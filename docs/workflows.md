@@ -3139,7 +3139,7 @@ A duplicate review that may need recovery also keeps its preceding accepted publ
 evidence until the duplicate finishes or is superseded. The panel counts eligible runs
 before applying the age cutoff, so the total includes runs still within the selected retention period.
 
-Settings backups preserve an explicitly saved history duration. If the duration was unset, restoring the backup uses the restored policy’s default of 30 days for age-based cleanup or 180 days for legacy cleanup.
+Settings backups preserve an explicitly saved history duration. If the duration was unset, restoring the backup uses the restored policy’s default of 30 days for age-based cleanup or 180 days for legacy cleanup. If unreadable limits paused cleanup when the backup was taken, restoring it keeps cleanup paused and preserves the valid limits for repair in Settings.
 
 When a review expires, cleanup records its start time and run ID against its pull request key, even if Inspector adopts that pull request later. Shipping can accept a later matching Local Inspector review. An older retained approval stays superseded even if Foreman still needs its history for a handoff.
 

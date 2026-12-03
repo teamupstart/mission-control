@@ -586,7 +586,7 @@ test("the compatibility PUT preserves omitted and explicit history durations acr
   assert.equal((await (await request("/api/workflows/config")).json()).retention.completedRunDays, 75);
   // The other limits still follow full replacement and its shortening check.
   assert.equal((await put({ skipPassedJudges: true })).status, 409);
-  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention.completedRunDays, 75);
+  assert.equal(getAppConfig(APP_CONFIG_ENTRIES.workflows)?.retention?.completedRunDays, 75);
 });
 
 test("the legacy config route reads overrides out of the catalog and writes back into it", async () => {

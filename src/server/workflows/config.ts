@@ -29,13 +29,15 @@ const schemasByMode = {
   legacy: policySchemas(180),
 };
 
-function unreadableStoredPolicy(stored: WorkflowPolicyInput | undefined): boolean {
+type StoredWorkflowPolicy = ReturnType<typeof getAppConfig<typeof CONFIG_ENTRY>>;
+
+function unreadableStoredPolicy(stored: StoredWorkflowPolicy): boolean {
   if (stored === undefined) return hasAppConfig(CONFIG_ENTRY); // An existing row failed JSON parsing.
   return !stored || typeof stored !== "object" || Array.isArray(stored);
 }
 
 // Undefined uses the active mode's defaults. Null suspends destructive cleanup.
-function storedRetention(stored: WorkflowPolicyInput | undefined) {
+function storedRetention(stored: StoredWorkflowPolicy) {
   if (unreadableStoredPolicy(stored)) return null;
   const limits = stored?.retention;
   if (limits === undefined) return undefined;
@@ -84,6 +86,11 @@ export function legacyWorkflowRetention(input: WorkflowPolicyPatch["retention"])
  */
 export function getWorkflowPolicy(): WorkflowPolicy {
   return schemasByMode[workflowHistoryMode()].read.parse(keepPreFieldCommandConsent(getAppConfig(CONFIG_ENTRY)));
+}
+
+export function getWorkflowPolicyForBackup() {
+  const stored = getAppConfig(CONFIG_ENTRY);
+  return CONFIG_ENTRY.schema.parse(unreadableStoredPolicy(stored) ? null : keepPreFieldCommandConsent(stored));
 }
 
 /**

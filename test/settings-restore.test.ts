@@ -509,6 +509,32 @@ test("v1 staging is deterministic, applies schema defaults, and generic merge pr
   );
 });
 
+for (const [label, stored, expected] of [
+  ["unreadable history duration", '{"retention":{"rawEvidenceDays":90,"completedRunDays":"bad","maxCompletedRuns":500}}',
+    { rawEvidenceDays: 90, completedRunDays: null, maxCompletedRuns: 500 }],
+  ["unreadable evidence limit", '{"retention":{"rawEvidenceDays":-1,"completedRunDays":365,"maxCompletedRuns":500}}',
+    { rawEvidenceDays: null, completedRunDays: 365, maxCompletedRuns: 500 }],
+  ["unreadable retention container", '{"retention":null}', null],
+  ["unreadable policy JSON", '{', null],
+] as const) {
+  test(`settings restore keeps cleanup paused for an ${label}`, async () => {
+    seedBaseline();
+    const entry = APP_CONFIG_ENTRIES.workflows;
+    db.prepare("UPDATE app_config SET value=? WHERE key=?").run(stored, entry.key);
+    assert.equal(getWorkflowRetentionForSweep(), null);
+    const backup = snapshot();
+    const root = join(home, backup.id);
+    new SettingsBackupStore(root).write(backup);
+    setWorkflowPolicy({ retention: { completedRunDays: 30 } });
+    assert.ok(getWorkflowRetentionForSweep());
+    assert.equal((await service(root).restore(backup.id, backup.digest)).status, "restored");
+    assert.equal(getWorkflowRetentionForSweep(), null);
+    assert.deepEqual(getAppConfig(entry)?.retention, expected);
+    patchWorkflowPolicy({ retention: { rawEvidenceDays: 90, completedRunDays: 365, maxCompletedRuns: 500 } });
+    assert.equal(getWorkflowRetentionForSweep()?.limits.completedRunDays, 365);
+  });
+}
+
 for (const savedDays of [undefined, 30, 75]) {
   const preference = savedDays === undefined ? "an implicit history duration" : `an explicit ${savedDays}-day history duration`;
   test(`settings backup and restore preserve ${preference} across policy switches`, async t => {

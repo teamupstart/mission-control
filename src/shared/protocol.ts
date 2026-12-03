@@ -8265,33 +8265,37 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, w
  * longer takes an operator's configured commands with it: those live in their own table with
  * their own revisions, and a preference this build cannot parse says nothing about them.
  */
-export function storedWorkflowPolicySchema<Retention>(retentionSchema: z.ZodType<Retention>) {
+function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) {
   const preferences = WorkflowPolicySchema.omit({ retention: true });
   const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
-  // A damaged limit must not hide its valid siblings when confirming a repair.
-  // Only the settings read recovers individual fields. The sweeper validates the whole object.
-  const fields = WorkflowRetentionLimitsSchema.shape;
-  const repairView = z.object({ retention: z.object({
-    rawEvidenceDays: fields.rawEvidenceDays.optional().catch(undefined),
-    completedRunDays: fields.completedRunDays.optional().catch(undefined),
-    maxCompletedRuns: fields.maxCompletedRuns.optional().catch(undefined),
-  }) });
+  const container = z.object({ retention: z.unknown().optional() });
   return z.unknown().transform(input => {
-    const limits = repairView.safeParse(input);
+    const stored = container.safeParse(input);
     return {
       ...readPreferences.parse(input),
-      retention: retentionSchema.parse(limits.success ? limits.data.retention : undefined),
+      retention: retentionSchema.parse(stored.success ? stored.data.retention : null),
     };
   });
 }
 
-// Backups round-trip the stored preference. Only the workflow policy owner knows which
-// default applies after restore, when the snapshot's feature flags are also back in effect.
-export const StoredWorkflowPolicySchema = storedWorkflowPolicySchema(
-  WorkflowPolicySchema.shape.retention.unwrap().extend({
-    completedRunDays: WorkflowRetentionLimitsSchema.shape.completedRunDays.optional(),
-  }).prefault({}),
-);
+// The settings form displays defaults for damaged fields and keeps their valid siblings.
+export function storedWorkflowPolicySchema<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const fields = WorkflowRetentionLimitsSchema.shape;
+  return readStoredPolicyWith(z.object({
+    rawEvidenceDays: fields.rawEvidenceDays.optional().catch(undefined),
+    completedRunDays: fields.completedRunDays.optional().catch(undefined),
+    maxCompletedRuns: fields.maxCompletedRuns.optional().catch(undefined),
+  }).catch({}).transform(limits => retentionSchema.parse(limits)));
+}
+
+// A backup must preserve the distinction between absent (use the active policy default)
+// and unreadable (pause the sweep). Store null for damage, including a damaged container.
+const backupLimits = WorkflowPolicySchema.shape.retention.unwrap().shape;
+export const StoredWorkflowPolicySchema = readStoredPolicyWith(z.object({
+  rawEvidenceDays: backupLimits.rawEvidenceDays.nullable().catch(null),
+  completedRunDays: backupLimits.completedRunDays.unwrap().optional().nullable().catch(null),
+  maxCompletedRuns: backupLimits.maxCompletedRuns.nullable().catch(null),
+}).prefault({}).nullable().catch(null));
 
 export const CodeRabbitComparisonSchema = z.object({
   interpreterVersion: z.literal(1), yaml: CodeRabbitConfigSnapshotSchema,

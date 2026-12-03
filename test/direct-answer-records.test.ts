@@ -543,6 +543,46 @@ async function nativeWorkPlayback(t: import("node:test").TestContext, agent: "co
   return { ...native, registry, jobs, setVoiceConfig };
 }
 
+test("an ordinary Codex work reply keeps its start queued until the owning turn's final", async t => {
+  const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true, directAnswers: false, completionAcknowledgment: false } });
+  const withdraw = t.mock.method(voiceStateStore.speech, "withdrawUnplayed", () => true);
+  const id = "ordinary-work";
+  const owner = "native-turn-" + id;
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  const [start] = jobs;
+  assert.ok(start);
+  assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  const final = (itemId: string, turnId?: string) => event({ type: "item_completed", turn_id: turnId,
+    item: { type: "AgentMessage", id: itemId, phase: "final_answer", content: [{ text: "CI passed." }] } });
+  const finalId = () => openDb().prepare("SELECT final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!.final_record_id;
+  for (const turnId of ["another-turn", undefined]) {
+    final("work-final-" + (turnId ?? "untagged"), turnId);
+    scan(onFinal);
+    assert.equal(finalId(), null);
+    assert.deepEqual(observed, []);
+    assert.equal(withdraw.mock.callCount(), 0);
+    assert.equal(start.valid(), true);
+    assert.equal(start.checkHandoff!(), true);
+  }
+  final("owning-final", owner);
+  scan(onFinal);
+  scan(onFinal);
+  assert.equal(finalId(), "owning-final");
+  assert.deepEqual(observed, [id]);
+  assert.deepEqual(withdraw.mock.calls.map(call => call.arguments), [[start.eventKey]]);
+  assert.equal(start.valid(), false);
+  assert.equal(jobs.length, 1, "only the start was enqueued");
+});
+
 test("only the owning Codex turn can spend a work reply's exact-prose completion cue", async t => {
   const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
   const { openDb } = await import("../src/server/db.ts");

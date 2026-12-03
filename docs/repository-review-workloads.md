@@ -309,11 +309,14 @@ Once the payload is gone, a durable link to the owner marker survives outside th
 directory until removal completes. Recovery checks the directory device and inode
 before retrying a removal interrupted by daemon exit.
 Maintenance can then retry cleanup using their ownership markers. Periodic maintenance
-skips live candidates and leases. Reconciliation inspects existing directories and leaves
+skips live candidates and leases. Discard relinquishes a candidate before replaying its
+publication intent, so maintenance can retry a failed replay in the same daemon.
+Reconciliation inspects existing directories and leaves
 unused artifact storage absent. Its failures log `repository_reconcile_failed` independently
 of Workflow retention results. Artifact operation logs record the underlying error code
 or class, including failures to clean up a digest or an abandoned candidate or lease.
-Callers receive `artifact_unavailable`. Unknown filesystem entries are counted for investigation.
+Callers receive `artifact_unavailable`. A failed seal retains its original error as the
+in-process cause. Unknown filesystem entries are counted for investigation.
 The cleanup transaction rechecks ownership before removing digest files.
 
 For truncated history, the materializer supplies a `shallow` file containing exactly the

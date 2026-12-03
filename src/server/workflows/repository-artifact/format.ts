@@ -32,8 +32,8 @@ export const objectBytes = (type: string, body: Buffer) =>
 
 export class RepositoryArtifactUnavailable extends Error {
   readonly code = "artifact_unavailable";
-  constructor() {
-    super("Repository artifact unavailable");
+  constructor(options?: ErrorOptions) {
+    super("Repository artifact unavailable", options);
   }
 }
 export class RepositoryCaptureChanged extends RepositoryArtifactUnavailable {}

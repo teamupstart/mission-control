@@ -32,6 +32,7 @@ import type { WorkflowStore } from "../store.ts";
 import {
   descriptor,
   isArtifactIntegrityFailure,
+  RepositoryArtifactUnavailable,
   RepositoryCaptureChanged,
   RepositoryContentMismatch,
   publishedFilename,
@@ -199,7 +200,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       if (error instanceof RepositoryCaptureChanged) throw error;
       this.failures++;
       workflowLog("warn", { event, error: workflowErrorCode(error) });
-      return unavailable();
+      throw new RepositoryArtifactUnavailable(event === "repository_seal" ? { cause: error } : undefined);
     } finally {
       workflowLog("info", { event, duration_ms: Date.now() - start });
     }
@@ -656,13 +657,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   async discard(candidate: WorkflowRepositoryArtifactCandidate) {
     const rollback = await this.exclusive(async () => {
       if (this.candidates.get(candidate.id) !== candidate) return;
+      // Discard ends the caller's ownership. If recovery fails, maintenance
+      // can replay the durable intent as soon as this operation leaves the queue.
+      this.forget(candidate.id);
       const path = this.marked("pending", candidate.id, candidate.nonce);
       const hasIntent = existsSync(join(path, "promotion"));
       let ticket = hasIntent ? await this.recoverPromotion(path) : null;
       if (!ticket && (!hasIntent || existsSync(join(path, "artifact")))) {
         ticket = this.reserveCandidate(path, candidate);
       }
-      this.forget(candidate.id);
       if (!ticket) this.removeDirectory(path);
       return ticket;
     });

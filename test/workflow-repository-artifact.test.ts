@@ -59,6 +59,24 @@ function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<t
 }
 const signal = new AbortController().signal;
 
+async function interceptAllocationSync(t: TestContext, allocation: () => string | undefined, intercept: (path: string) => void) {
+  const fs = (await import("node:fs")).default;
+  const sync = fs.fsyncSync;
+  const mock = t.mock.method(fs, "fsyncSync", (fd: number) => {
+    const path = allocation();
+    if (path) {
+      const dir = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      const entry = fstatSync(fd, { bigint: true });
+      if (dir && entry.dev === dir.dev && entry.ino === dir.ino) intercept(path);
+    }
+    return sync(fd);
+  });
+  syncBuiltinESMExports();
+  const restore = () => { mock.mock.restore(); syncBuiltinESMExports(); };
+  t.after(restore);
+  return restore;
+}
+
 test("a failed removal-slot open restores the private guard mode", () => {
   const guard = tempDir("removal-guard-");
   const fd = openSync(guard, constants.O_RDONLY | constants.O_DIRECTORY);
@@ -1072,6 +1090,48 @@ test("prepare rejects a changed checkout after manifest write while its charged 
     await t.waitFor(() => assert.equal(f.service.status().bytes, published));
     assert.equal(existsSync(pending), false);
   } finally { resume.resolve(); restore(); }
+});
+
+test("a failed allocation sync after seal marker replacement preserves the prepare error and charge during background removal", { timeout: 20_000 }, async t => {
+  const limit = 1024 ** 2;
+  const storage = new RepositoryArtifactStorage(limit, limit), f = fixture(t, "sha1", storage);
+  f.write("file", "sealed contents");
+  let pending: string | undefined;
+  const write = storage.write.bind(storage);
+  t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
+    await write(...args);
+    if (args[1] === join(args[0], "artifact", "manifest.json")) pending = args[0];
+  });
+  const failure = Object.assign(new Error("sealed allocation sync failed"), { code: "EIO" });
+  let charge = 0;
+  const restoreSync = await interceptAllocationSync(t, () => pending, path => {
+    const seal = JSON.parse(readFileSync(join(path, "owner.json"), "utf8")).sealed;
+    assert.equal(seal.inode, String(lstatSync(join(path, "artifact"), { bigint: true }).ino));
+    charge = seal.bytes;
+    throw failure;
+  });
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restoreUnlink = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (pending && name.startsWith(basename(pending) + ".file.")) { stalled.resolve(); await resume.promise; }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  try {
+    await assert.rejects(f.prepare(), (error: NodeJS.ErrnoException) => error.code === "artifact_unavailable" && error.cause === failure);
+    assert.ok(charge > 0 && pending);
+    const ticket = f.db.prepare("SELECT byte_count FROM workflow_repository_digest_removals WHERE id=?");
+    assert.equal(ticket.get(basename(pending))?.byte_count, charge);
+    await stalled.promise;
+    assert.equal(storage.allocationBytes(pending), charge);
+    assert.equal(f.service.status().bytes, charge);
+    assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
+    restoreSync();
+    resume.resolve();
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    assert.equal(ticket.get(basename(pending)), undefined);
+    assert.equal(existsSync(pending), false);
+    storage.checkTemporary(limit);
+  } finally { resume.resolve(); restoreUnlink(); }
 });
 
 test("discard of an unpublished sealed candidate preserves changed object bytes and the full removal charge", async t => {
@@ -6033,6 +6093,38 @@ test("publication sync failures before and after rename roll back the claim and 
     t.mock.restoreAll();
     syncBuiltinESMExports();
   }
+});
+
+test("maintenance retries discard after publication recovery sync fails in the same daemon", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  f.write("file", "unclaimed first publication");
+  const candidate = await f.prepare();
+  const pending = join(realpathSync(f.root), "pending", candidate.id), payload = join(pending, "artifact");
+  const published = join(f.root, "digests", candidate.digest);
+  const charge = storage.allocationBytes(pending);
+  const failure = Object.assign(new Error("rollback rename sync failed"), { code: "EIO" });
+  const ticket = f.db.prepare("SELECT byte_count,rollback_phase,cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
+  const restore = await interceptAllocationSync(t, () => pending, () => {
+    if (existsSync(published) && !existsSync(payload)) throw new Error("interrupted publication");
+    if (existsSync(payload) && ticket.get(candidate.id)?.rollback_phase === "reserved") throw failure;
+  });
+  try {
+    await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
+    assert.ok(existsSync(published));
+    await assert.rejects(f.service.discard(candidate), error => error === failure);
+    assert.equal(readFileSync(join(pending, "promotion"), "utf8"), candidate.digest);
+    assert.ok(existsSync(payload));
+    assert.deepEqual({ ...ticket.get(candidate.id) }, { byte_count: charge, rollback_phase: "reserved", cleanup_error: "deletion_failed" });
+    assert.equal(storage.allocationBytes(pending), charge);
+    assert.equal(f.service.status().bytes, charge);
+  } finally { restore(); }
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(pending), false);
+  assert.equal(existsSync(published), false);
+  assert.equal(ticket.get(candidate.id), undefined);
+  assert.equal(f.service.status().bytes, 0);
+  await f.service.discard(candidate);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
 });
 
 test("disk failure and a deferred SQLite failure after rename leave no claim and recover only the marked bytes", async (t) => {

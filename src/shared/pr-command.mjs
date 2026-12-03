@@ -53,7 +53,7 @@ export function commandWords(text) {
     const c = text[i];
     if (c === "\\" && quote !== "'") {
       if (++i === text.length) return [];
-      if (quote === '"' && !'\"\\$`\n'.includes(text[i])) word += "\\";
+      if (quote === '"' && !'"\\$`\n'.includes(text[i])) word += "\\";
       if (text[i] !== "\n") word += text[i];
     } else if (quote) {
       if (c === quote) quote = "";

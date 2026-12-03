@@ -331,17 +331,21 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (cursor?.startsWith("entry:")) {
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
-      const turnBoundFinal = record.final && cursor?.startsWith("turn:");
-      if ((turnBoundFinal || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
-        // Untagged legacy prose may seed an empty candidate. The owning turn's
-        // completion must still confirm it. Explicitly foreign prose is never evidence.
-        const canSeedUntagged = record.awaitsCompletion && record.turnId === undefined && legacyHash === null;
-        if (!canSeedUntagged) continue;
+      if ((cursor?.startsWith("turn:") || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
+        // Untagged legacy prose needs confirmation from the owning completion. It
+        // can supersede earlier untagged ordinary prose, but never an owned candidate.
+        if (!record.awaitsCompletion || record.turnId !== undefined) continue;
+        if (legacyHash !== null && (row.proposed_final_hash || legacyHash.includes("/"))) continue;
       }
       if (record.awaitsCompletion) {
         turnId ??= record.turnId ?? null;
-        legacyHash = proseEvidence(record.text) || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)
-          ? hashProse(record.text.trim()) + "/" + record.id : null;
+        const proof = proseEvidence(record.text);
+        if (proof || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)) {
+          const digest = hashProse(record.text.trim());
+          // A bare digest records provisional, untagged ordinary prose. Its final ID
+          // comes from task_complete. Keep the existing digest/id form for other grants.
+          legacyHash = proof === "turn-only" && record.turnId === undefined && !row.receipt ? digest : digest + "/" + record.id;
+        } else legacyHash = null;
         continue;
       }
       evidence = record.final ? proseEvidence(record.text) : null;

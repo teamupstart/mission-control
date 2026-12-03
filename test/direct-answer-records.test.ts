@@ -583,6 +583,49 @@ test("an ordinary Codex work reply keeps its start queued until the owning turn'
   assert.equal(jobs.length, 1, "only the start was enqueued");
 });
 
+for (const tagged of [true, false]) {
+  test(`ordinary legacy Codex work settles once with ${tagged ? "owned" : "untagged"} assistant prose and no final audio`, async t => {
+    const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+    const { openDb } = await import("../src/server/db.ts");
+    const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
+    setVoiceConfig({ spokenReplies: { workStarted: true, directAnswers: false, completionAcknowledgment: false } });
+    const id = tagged ? "ordinary-legacy-owned" : "ordinary-legacy-untagged";
+    const owner = "turn-" + id;
+    const prompt = deliver(id, null, "Fix CI");
+    const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
+    event({ type: "task_started", turn_id: owner });
+    event({ type: "user_message", turn_id: owner, message: prompt });
+    assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+    assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
+    const onFinal = admitWrittenAnswer.bind(null, registry);
+    const delivery = () => openDb().prepare("SELECT legacy_final_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    if (!tagged) event({ type: "agent_message", message: "Checking CI." });
+    const prose = "CI is still running.";
+    event({ type: "agent_message", turn_id: tagged ? owner : undefined, message: prose });
+    scan(onFinal);
+    const candidate = delivery().legacy_final_hash;
+    assert.ok(candidate);
+    event({ type: "agent_message", turn_id: "another-turn", message: "An unrelated reply." });
+    scan(onFinal);
+    assert.equal(delivery().legacy_final_hash, candidate);
+    if (tagged) {
+      event({ type: "agent_message", message: "Unattributed progress." });
+      scan(onFinal);
+      assert.equal(delivery().legacy_final_hash, candidate);
+    }
+    assert.equal(delivery().final_record_id, null);
+    assert.deepEqual(observed, []);
+    assert.equal(jobs[0]!.valid(), true);
+    event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+    scan(onFinal);
+    scan(onFinal);
+    assert.equal(delivery().final_record_id, `turn:${owner}:final`);
+    assert.deepEqual(observed, [id]);
+    assert.deepEqual(jobs.map(job => job.eventKey), [`start:session:${session.id}:${id}`]);
+    assert.equal(jobs[0]!.valid(), false);
+  });
+}
+
 test("only the owning Codex turn can spend a work reply's exact-prose completion cue", async t => {
   const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
   const { openDb } = await import("../src/server/db.ts");

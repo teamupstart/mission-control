@@ -384,12 +384,13 @@ test("the grant says what it bought and hands a self-resuming run back to its ob
   await expect(header.locator("button.btn-primary")).toHaveText("Start repair round 3");
 });
 
-// At the incident budget the dashboard offers two rounds. Near the cap it offers one.
+// The incident requested one round over HTTP. The dashboard offers two at that budget and one near the cap.
 for (const { limit, rounds, grantLabel } of [
+  { limit: 11, rounds: 1, grantLabel: null },
   { limit: 11, rounds: 2, grantLabel: "Grant 2 more rounds" },
   { limit: 39, rounds: 1, grantLabel: "Grant one more round" },
 ]) {
-  test(`a dashboard grant of ${rounds} after failed snapshot capture preserves the review and permits a fresh capture`, async ({
+  test(`a ${grantLabel ? "dashboard" : "direct HTTP"} grant of ${rounds} at limit ${limit} after failed snapshot capture preserves the review and permits a fresh capture`, async ({
     dashboard, daemon,
   }) => {
     test.setTimeout(180_000);
@@ -426,15 +427,23 @@ for (const { limit, rounds, grantLabel } of [
     expect(spent.run.gateState).toMatchObject({ parkedPhase: "capture_error" });
     await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
     const header = dashboard.locator("header.wf-run-head");
-    await header.getByRole("button", { name: grantLabel, exact: true }).click();
-    const responsePromise = dashboard.waitForResponse(response =>
-      response.url() === daemon.baseURL + path + "/grant-rounds" && response.request().method() === "POST");
-    await dashboard.getByRole("dialog").getByRole("button", { name: "Grant the rounds" }).click();
-    const response = await responsePromise;
-    expect(response.status()).toBe(200);
-    expect(await response.json()).toMatchObject({ idempotent: false });
-    const request = response.request().postDataJSON();
-    expect(request).toMatchObject({ requestId: expect.any(String), rounds });
+    let request: { requestId: string; rounds: number };
+    if (grantLabel) {
+      await header.getByRole("button", { name: grantLabel, exact: true }).click();
+      const responsePromise = dashboard.waitForResponse(response =>
+        response.url() === daemon.baseURL + path + "/grant-rounds" && response.request().method() === "POST");
+      await dashboard.getByRole("dialog").getByRole("button", { name: "Grant the rounds" }).click();
+      const response = await responsePromise;
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({ idempotent: false });
+      request = response.request().postDataJSON();
+      expect(request).toMatchObject({ requestId: expect.any(String), rounds });
+    } else {
+      request = { requestId: "incident-grant", rounds };
+      const response = await dashboard.request.post(daemon.baseURL + path + "/grant-rounds", { data: request });
+      expect(response.status()).toBe(200);
+      expect(await response.json()).toMatchObject({ idempotent: false });
+    }
     const replay = await api<{ idempotent: boolean }>(daemon, path + "/grant-rounds", request);
     expect(replay.idempotent).toBe(true);
     const granted = await detail();
@@ -447,7 +456,7 @@ for (const { limit, rounds, grantLabel } of [
     await expect(header.locator("p.wf-run-granted")).toContainText(`Round ${limit + rounds + 1}`);
     const start = header.getByRole("button", { name: `Start repair round ${freshRound}` });
     await expect(start).toBeEnabled();
-    await shoot(dashboard, `capture-error-granted-${rounds}`);
+    await shoot(dashboard, `capture-error-granted-${rounds}-at-${limit}`);
     await start.click();
     await dashboard.getByRole("dialog").getByRole("button", { name: `Start round ${freshRound}` }).click();
     await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");

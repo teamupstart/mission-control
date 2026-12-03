@@ -150,7 +150,7 @@ test("schemas bound keys and entries while accepting future ids", () => {
 });
 test("shipped registry is data-only, well formed, and disjoint from append-only tombstones", () => {
   assert.deepEqual(Object.keys(registry).sort(), [
-    "BUG_FIX_INSPECTOR_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SHAPER_SIGN_IN_FLAG_ID",
+    "BUG_FIX_INSPECTOR_FLAG_ID", "FEATURE_FLAGS", "HEADLESS_MODE_FLAG_ID", "INSPECTOR_REVIEW_RECOVERY_FLAG_ID", "LOCAL_INSPECTOR_FLAG_ID", "PERSONA_REPOSITORY_ACCESS_FLAG_ID", "POOLED_SWEEP_FLAG_ID", "RESIDENT_CARD_NAMES_FLAG_ID", "RETIRED_FEATURE_FLAG_IDS", "SHAPER_SIGN_IN_FLAG_ID", "WORKFLOW_HISTORY_RETENTION_FLAG",
   ]);
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.BUG_FIX_INSPECTOR_FLAG_ID)?.stage, "preview");
   assert.equal(registry.FEATURE_FLAGS.find((flag) => flag.id === registry.LOCAL_INSPECTOR_FLAG_ID)?.stage, "preview");

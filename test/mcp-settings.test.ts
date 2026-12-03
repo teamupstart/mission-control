@@ -706,6 +706,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
   });
 
   await t.test("workflow history can be kept longer while destructive edits and report muting retain operator authority", async t => {
+    const { workflowHistoryMode } = await import("../src/server/workflows/config.ts");
     const before = getWorkflowPolicy().retention;
     for (const field of ["maxCompletedRuns", "rawEvidenceDays", "completedRunDays"] as const) {
       const key = `workflows.retention.${field}`;
@@ -733,7 +734,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.equal(getWorkflowPolicy().skipPassedJudges, true);
     }
     assert.equal((await write(patch, "PUT")).status, 409);
-    assert.equal((await write({ ...patch, retentionConfirmation: { current: latest, proposed: before } })).status, 200);
+    assert.equal((await write({ ...patch, retentionConfirmation: { mode: workflowHistoryMode(), current: latest, proposed: before } })).status, 200);
     assert.deepEqual(getWorkflowPolicy().retention, before);
     for (const [key, destination] of [
       ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"],

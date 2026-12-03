@@ -3554,6 +3554,10 @@ export interface WorkflowPolicy {
  * one authority rather than a second copy of it.
  */
 export interface WorkflowConfig extends WorkflowPolicy {
+  /** Read-only policy used by the daemon to resolve these retention limits. */
+  retentionMode: WorkflowRetentionMode;
+  /** Read-only. Cleanup is paused until the operator saves valid retention limits. */
+  retentionNeedsRepair?: boolean;
   /**
    * A LIST rather than a `Record<repoRoot, …>` for `repoAllowlist`'s reason: repository
    * roots are absolute paths and make poor object keys, and the flat shape is how this
@@ -3563,6 +3567,9 @@ export interface WorkflowConfig extends WorkflowPolicy {
    */
   checkCommands: WorkflowCheckCommand[];
 }
+
+export const WORKFLOW_RETENTION_MODES = ["legacy", "age-only"] as const;
+export type WorkflowRetentionMode = typeof WORKFLOW_RETENTION_MODES[number];
 
 export interface WorkflowRetentionConfig {
   /** Remove raw evidence from eligible terminal runs after this many days. */
@@ -3574,9 +3581,11 @@ export interface WorkflowRetentionConfig {
 }
 
 /** A decrease can remove content during the next retention sweep. */
-export function retentionShortens(next: Partial<WorkflowRetentionConfig>, current: WorkflowRetentionConfig): boolean {
+export function retentionShortens(
+  next: Partial<WorkflowRetentionConfig>, current: WorkflowRetentionConfig, mode: WorkflowRetentionMode,
+): boolean {
   return (Object.keys(current) as (keyof WorkflowRetentionConfig)[])
-    .some(key => (next[key] ?? current[key]) < current[key]);
+    .some(key => (key !== "maxCompletedRuns" || mode === "legacy") && (next[key] ?? current[key]) < current[key]);
 }
 
 export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
@@ -3590,7 +3599,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   kindWorkflowDefaults: {},
   retention: {
     rawEvidenceDays: 30,
-    completedRunDays: 180,
+    completedRunDays: 30,
     maxCompletedRuns: 1_000,
   },
   // Authorised, and gated on `repoAllowlist` exactly as `liveEnabled` is - see the field.
@@ -3600,6 +3609,7 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
 /** The default policy under the legacy wire shape: no commands, because none are stored. */
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = {
   ...DEFAULT_WORKFLOW_POLICY,
+  retentionMode: "age-only",
   checkCommands: [],
 };
 

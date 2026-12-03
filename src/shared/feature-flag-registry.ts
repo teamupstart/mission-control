@@ -26,9 +26,20 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_HISTORY_RETENTION_FLAG,
+    label: "Workflow history retention",
+    description: "Expire finished history by age and automatically cancel stale blocked runs.",
+    // The operator explicitly approved automatic migration on upgrade, including for existing
+    // installations. A valid saved duration takes precedence over the 30-day default.
+    stage: "default-on",
+    sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
+    keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
+  },
   {
     id: POOLED_SWEEP_FLAG_ID,
     label: "Sweep ignored worktree files",

@@ -39,6 +39,7 @@ import {
 } from "../src/shared/workflow.ts";
 import { builtinWorkflowVersionId, NO_MISTAKES_REVIEW_WORKFLOW_SLUG } from "../src/shared/builtin-workflow.ts";
 import { mkMuxHandle } from "./helpers/session-fixture.ts";
+import { PNG_IMAGE } from "./helpers/llm-image-fixtures.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -64,6 +65,7 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
 const { stageAgentWorkflowEvidence } = await import("../src/server/workflows/images.ts");
+const { saveImageUpload } = await import("../src/server/uploads.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { setInspectorConfig } = await import("../src/server/inspector/config.ts");
@@ -426,6 +428,38 @@ async function personaFeedbackRun(
   );
   return { ...h, runId, bindingId, agentSessionId, paneId };
 }
+
+test("an expired manual request ID cannot stage evidence or open a round on a later run", async t => {
+  const checkout = realpathSync(tempDir("manual-round-replay-"));
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo", checkout] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] }));
+  const h = await personaFeedbackRun("expired-round", "v-expired-round", "manual", undefined, undefined, checkout);
+  t.after(() => h.manager.stop());
+
+  const now = Date.now();
+  assert.ok(h.manager.cancel(h.runId, "operator", now).ok);
+  assert.deepEqual(h.store.runRetention({
+    mode: "age-only", completedRunsBefore: now, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now,
+  }).deletedRunIds, [h.runId]);
+  const next = await h.manager.submit(h.bindingId, { requestId: "later-review" });
+  assert.ok(next.ok);
+  const runId = next.value.run.id;
+  await waitFor(() => h.store.getRun(runId)?.currentPhase === "persona_feedback", "later run did not reach repair");
+  assert.equal(h.store.getRun(runId)?.status, "waiting_for_session");
+  const rounds = h.store.listSubmissions(runId).map(submission => submission.id);
+  assert.deepEqual(rounds, [next.value.submission.id]);
+  const tray = h.manager.stagedEvidence(h.bindingId);
+  const { uploadId } = saveImageUpload(PNG_IMAGE, "manual-round.png");
+  const replay = await h.manager.resubmit(runId, {
+    requestId: "round-1", resubmitUnchanged: true,
+    evidence: [{ kind: "upload", uploadId, clientItemId: "round-proof", caption: "Manual round", repositoryScope: "repo-01" }],
+  });
+  assert.ok(!replay.ok);
+  assert.equal(replay.reason, "conflict");
+  assert.match(replay.message, /history has expired/);
+  assert.deepEqual(h.manager.stagedEvidence(h.bindingId), tray);
+  assert.deepEqual(h.store.listSubmissions(runId).map(submission => submission.id), rounds);
+});
 
 test("auto: a parked persona_feedback round resumes itself once the agent settles", async () => {
   const h = await personaFeedbackRun("auto-persona", "v-auto-persona", "auto");

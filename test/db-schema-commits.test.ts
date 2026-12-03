@@ -53,6 +53,30 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+test("schema 87 migrates expired review ownership independently of PR adoption", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`
+      DROP TABLE workflow_expired_review_owners;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_run_id TEXT;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_started_at INTEGER;
+      PRAGMA user_version = 87;
+      INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, local_review_head_sha, adopted_at, updated_at)
+        VALUES ('o/r#1', 'https://github.com/o/r/pull/1', 'o', 'r', 1, 'hook', 'open', 'reviewed-head', 1, 1);
+      UPDATE inspector_prs SET expired_review_run_id='old-review', expired_review_started_at=123;
+    `);
+    upgradeDatabaseToCurrentSchema(d);
+    const pr = d.prepare("SELECT * FROM inspector_prs WHERE key = 'o/r#1'").get();
+    assert.equal(pr?.local_review_head_sha, "reviewed-head");
+    const marker = d.prepare("SELECT run_id, started_at FROM workflow_expired_review_owners WHERE pr_key='o/r#1'").get();
+    assert.equal(marker?.run_id, "old-review");
+    assert.equal(marker?.started_at, 123);
+  } finally {
+    d.close();
+  }
+});
+
 test("a CREATE that fails leaves no part of the schema behind and reports SQLite's error", () => {
   const { d } = freshDatabase();
   // Near the end of the schema, after a hundred other tables: `CREATE TABLE IF NOT EXISTS`
@@ -235,18 +259,18 @@ test("an existing pooled slot schema gains the optional installed-roots proof on
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 90");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 95");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
     assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });
   } finally { d.close(); }
 });
 
-test("v91 slots have no evidence for ordinary files from earlier returns", () => {
+test("v96 slots have no evidence for ordinary files from earlier returns", () => {
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 91");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 96");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("returned_install_proof");
     assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });

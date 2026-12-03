@@ -14,7 +14,7 @@ import { AgentNameWithCallSign, InboxActionButton } from "./AgentName.tsx";
 import { AgentDot } from "./session-bits.tsx";
 
 /**
- * One Stuck row (`inbox` flag): a session the daemon's stall rules flagged, with the rule that
+ * One Stuck row: a session the daemon's stall rules flagged, with the rule that
  * fired, why, and the fix in place.
  *
  * Every control is drawn from its `INBOX_ACTIONS` entry through `InboxActionButton`, and only
@@ -100,7 +100,7 @@ export function StuckCard({
   const sendMessage = (text: string) => {
     if (!text.trim()) return;
     const editsAtSend = draftEdits.current;
-    run("message", () => api.sendText(session.id, text.trim(), true), () => {
+    run("message", () => api.sendText(session.id, text.trim(), true, false), () => {
       if (text === draft && draftEdits.current === editsAtSend) setDraft("");
     })();
   };

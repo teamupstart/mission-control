@@ -243,7 +243,6 @@ const shot = async (page: Page, name: string): Promise<void> => {
 test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven through the real daemon", async ({ page, daemon }) => {
   test.setTimeout(240_000);
   await enable(daemon, "headless-mode");
-  await enable(daemon, "async-input");
 
   const { h, core, ctl, placement } = await stand(page, daemon, daemon.repo);
   await core.start();
@@ -274,6 +273,8 @@ test("the pane's Needs you, Tasks, Workflows, Residents, chat and band, driven t
   await expect(band.locator("[data-background]")).toHaveCount(0);
   await expect(page.locator("#band[data-background], #pane [data-background]")).toHaveCount(0);
 
+  await expect(pane).toContainText("THIS REPO");
+  await expect(pane).not.toContainText("OTHER REPOS");
   await expect(pane.getByText("Needs you · 1")).toBeVisible();
   await expect(pane.getByRole("button", { name: /^▲ .*Add a linter|^▲ add a linter/i }).or(pane.getByRole("button", { name: /^▲ / })).first()).toBeVisible();
   await expect(pane.getByText(QUESTION, { exact: false }).first()).toBeVisible();

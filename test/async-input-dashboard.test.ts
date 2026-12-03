@@ -109,7 +109,8 @@ test("a call-mode card has no status line and renders exactly as before", () => 
   assert.equal(questionStatusLine(callMode, stopped(), NOW), null);
   const withSession = renderToStaticMarkup(createElement(ReviewCard, { review: callMode, session: stopped() }));
   const without = renderToStaticMarkup(createElement(ReviewCard, { review: callMode }));
-  assert.equal(withSession, without);
+  // The session adds only the asker's name beside the kind tag.
+  assert.equal(withSession.replace(/<strong class="review-agent">[^<]*<\/strong>/, ""), without);
   assert.doesNotMatch(withSession, /review-wait/);
 });
 
@@ -349,9 +350,9 @@ test("Asked and Closed entries show the whole question, never repeating a headin
 test("a filed question turned back into a blocking call retires its stored Asked entry", () => {
   const stored = question({ id: "q1" });
   const reattached = { ...stored, waitMode: undefined, meanwhile: undefined };
-  assert.deepEqual(timelineReviewsFor("s1", [stored], [reattached], true), []);
+  assert.deepEqual(timelineReviewsFor("s1", [stored], [reattached]), []);
   // A live row that still qualifies replaces its stored copy as before.
-  assert.equal(timelineReviewsFor("s1", [stored], [{ ...stored, meanwhile: "newer" }], true)[0]?.meanwhile, "newer");
+  assert.equal(timelineReviewsFor("s1", [stored], [{ ...stored, meanwhile: "newer" }])[0]?.meanwhile, "newer");
 });
 
 test("the Asked entry has an Answer button only while the question is open", () => {
@@ -378,19 +379,8 @@ test("the timeline admits a filed question in any status, and a merge-closed cal
     question({ id: "other-call", waitMode: undefined, status: "pending" }),
     question({ id: "elsewhere", sessionId: "s2" }),
   ];
-  assert.deepEqual(timelineReviewsFor("s1", [], live, true).map((r) => r.id).sort(), ["foreman", "merged-call", "open"]);
+  assert.deepEqual(timelineReviewsFor("s1", [], live).map((r) => r.id).sort(), ["foreman", "merged-call", "open"]);
   assert.equal(isConversationQuestionRecord({ waitMode: undefined, closedReason: null }), false);
-});
-
-test("with the flag off, a merge-closed call-mode question stays out of the conversation, as before", () => {
-  const mergedCall = question({ id: "merged-call", waitMode: undefined, status: "orphaned", closedReason: "merged", resolvedAt: 400 });
-  // From the history route as well as live: neither half may bring it back.
-  assert.deepEqual(timelineReviewsFor("s1", [mergedCall], [mergedCall], false), []);
-  // A filed question was asked only because the flag was on, and stays answerable after it goes off.
-  assert.deepEqual(timelineReviewsFor("s1", [], [question({ id: "open" })], false).map((r) => r.id), ["open"]);
-  // And an ordinary human answer is in the conversation whichever way the flag reads.
-  const answered = question({ id: "answered", waitMode: undefined, status: "answered", resolvedBy: "human", resolvedAt: 300 });
-  assert.deepEqual(timelineReviewsFor("s1", [answered], [], false).map((r) => r.id), ["answered"]);
 });
 
 // ---- Remind me later ----

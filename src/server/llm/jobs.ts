@@ -3,7 +3,7 @@ import { LLM_JOB_SPECS, type LlmJobId } from "@shared/llm-jobs.ts";
 import type { LlmConfig } from "@shared/protocol.ts";
 import { resolveLlmEffort, type LlmRunnerId } from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
-import { backgroundReasoningEffortEnabled, getLlmConfig, llmJobModel, llmJobRunner } from "./config.ts";
+import { getLlmConfig, llmJobModel, llmJobRunner } from "./config.ts";
 import { llmRunner } from "./index.ts";
 import { runStructured, type ModelReplyMiss } from "./structured.ts";
 import type { StructuredAttemptObserver, StructuredResult } from "./structured.ts";
@@ -128,7 +128,7 @@ export async function runJob(
 function jobExecution(job: LlmJobId, cfg: LlmConfig, runnerOverride?: LlmRunnerId): JobExecution {
   const runner = runnerOverride ?? llmJobRunner(job, cfg).id;
   const model = llmJobModel(job, cfg, runner).id;
-  const effort = !LLM_JOB_SPECS[job].fixedThinking && backgroundReasoningEffortEnabled()
+  const effort = !LLM_JOB_SPECS[job].fixedThinking
     ? resolveLlmEffort(runner, model, cfg.efforts?.[job]).level
     : null;
   return effort ? { runner, model, effort } : { runner, model };

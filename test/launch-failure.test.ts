@@ -280,9 +280,11 @@ function setup() {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   const dispatched: string[] = [];
-  (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
-    dispatch: async (id: string) => {
+  const operatorRequests = new Set<string>();
+  (tasks as unknown as { dispatcher: Pick<InstanceType<typeof Dispatcher>, "dispatch"> }).dispatcher = {
+    dispatch: async (id, options) => {
       dispatched.push(id);
+      if (options?.operatorRequest) operatorRequests.add(id);
     },
   };
   const app = buildApp({
@@ -291,15 +293,15 @@ function setup() {
     tasks,
     queues: {} as unknown as QueueManager,
   });
-  const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> => {
     const res = await app.request(path, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { registry, tasks, dispatched, post };
+  return { registry, tasks, dispatched, operatorRequests, post };
 }
 
 function wrangler(id: string, at: number): Task {
@@ -357,6 +359,32 @@ test("Report bug starts one Claude chat with a daemon-built brief, and a second 
   assert.equal(dispatched.length, 1, "one reason, one report session");
 
   assert.equal((await post("/api/launch-failures/report", { taskId: "nope", repoRoot: repo })).status, 404);
+});
+
+test("creation, saved dispatch and both retry paths attribute operator requests by caller", async () => {
+  const repoRoot = mkRepo("caller-attribution");
+  const { ensureToken } = await import("../src/server/auth.ts");
+  for (const operator of [true, false]) {
+    const { post, registry, dispatched, operatorRequests } = setup();
+    const headers: Record<string, string> = operator ? {} : { "x-harness-token": ensureToken() };
+    const created = await post("/api/tasks", { repoRoot, title: "Inspect the build", intent: "Inspect the build", kind: "chat" }, headers);
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const expected = [String(created.body.id)];
+    for (const kind of ["chat", "ship"] as const) {
+      const task = mkTask({ id: kind + "-" + operator, kind, repoRoot, status: "failed", title: kind, launchFailure: failure() });
+      registry.upsertTask(task);
+      const retry = await post("/api/launch-failures/retry", { taskId: task.id }, headers);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      expected.push((retry.body.task as Task).id);
+    }
+    const saved = mkTask({ id: "saved-" + operator, kind: "ship", repoRoot, status: "backlog" });
+    registry.upsertTask(saved);
+    const launch = await post(`/api/tasks/${saved.id}/dispatch`, { overridePauseHold: false }, headers);
+    assert.equal(launch.status, 200, JSON.stringify(launch.body));
+    expected.push(saved.id);
+    assert.deepEqual(dispatched, expected);
+    assert.deepEqual([...operatorRequests], operator ? expected : []);
+  }
 });
 
 test("Retry dispatches a backlog kind as the same task, files a chat again, and refuses a resident", async () => {

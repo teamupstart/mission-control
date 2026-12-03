@@ -131,7 +131,7 @@ export function VoiceWindowProvider({ state, enabled, acknowledgeVoiceMode, open
   const value = useMemo(() => enabled && state ? {
     state, openSetup, setMuted, mutePending: pendingMute !== null,
   } : null, [enabled, state, openSetup, setMuted, pendingMute]);
-  const transcript = enabled && state && voiceCaptures(state.mode) ? state.transcript : undefined;
+  const transcript = enabled && state && (voiceCaptures(state.mode) || (state.localHoldPolicy && state.mode === "waiting-for-key")) ? state.transcript : undefined;
   const phaseLabel = transcript && { ready: "Microphone ready", audio: "Audio detected", words: "Transcribing" }[transcript.phase];
   const transcriptRef = useRef<HTMLElement>(null);
   useTranscriptClearsToasts(transcriptRef, !!transcript?.text, `${transcript?.style}-${transcript?.corner}`);

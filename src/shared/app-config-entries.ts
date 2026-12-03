@@ -67,6 +67,7 @@ export type AppConfigCaptureKind =
   | "harnesses"
   | "foreman"
   | "inspector"
+  | "workflows"
   | "ui"
   | "standing";
 
@@ -450,7 +451,7 @@ export const APP_CONFIG_ENTRIES = {
     "foreman-instructions",
   ),
   workflows: fieldsEntry(
-    "workflows", StoredWorkflowPolicySchema, "workflow-policy", workflowFields, "generic",
+    "workflows", StoredWorkflowPolicySchema, "workflow-policy", workflowFields, "workflows",
     // Ship's dispatch default before per-kind defaults; migrated by the schema.
     ["defaultWorkflowId"],
   ),
@@ -521,7 +522,7 @@ export const APP_CONFIG_ENTRIES = {
    */
   backupsStatus: wholeEntry("backups.status", DatabaseBackupStatusSchema, "operational", null),
   /**
-   * Settings > Reports (`inbox` flag): the operator's guidance for when an agent posts a report.
+   * Settings > Reports: the operator's guidance for when an agent posts a report.
    * Muted agents are not here: they are rows of `report_mutes`, owned by `ReportManager`.
    */
   reports: {

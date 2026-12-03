@@ -2,25 +2,30 @@ import { test, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import type { AwaySource } from "../src/server/away/watcher.ts";
 import type { Session, SessionState, Task } from "../src/shared/types.ts";
 import type { WorkflowRunRepeatOffender, WorkflowRunSummary } from "../src/shared/workflow.ts";
 import type { EnsembleSummary } from "../src/shared/ensemble.ts";
 import type { UnpushedCommits } from "../src/shared/unpushed.ts";
 import type { ReportItem } from "../src/shared/reports.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
+import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The away watcher's buffer lifecycle: when a window opens, what lands in it, and
 // how it survives the moment of return. Real db for the config (as
-// away-config.test.ts does) and a fake registry, so the poll loop never runs and
-// each pass is driven explicitly.
+// away-config.test.ts does). Timer tests drive the registry subscription and clock.
+// Buffer tests supply a fake registry and drive each pass explicitly.
 
 const home = tempDir("mission-away-watch-");
 process.env.HARNESS_HOME = join(home, "state");
+process.env.MISSION_AWAY_POLL_MS = "5000";
 
 const { openDb } = await import("../src/server/db.ts");
 const { setAwayConfig } = await import("../src/server/away/config.ts");
 const { startAwayWatcher } = await import("../src/server/away/watcher.ts");
+const { createUnpushedObserver } = await import("../src/server/away/unpushed-observer.ts");
+const { Registry } = await import("../src/server/registry.ts");
 const { digestLines, rollupLine } = await import("../src/shared/away-buffer.ts");
 const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
@@ -81,7 +86,11 @@ function mkSession(over: Partial<Session> = {}): Session {
   };
 }
 
-/** A registry stand-in whose snapshot the test drives. */
+function manualSource(awayScopeView: AwaySource["awayScopeView"]): AwaySource {
+  return { awayScopeView, subscribe: () => () => {} };
+}
+
+/** A registry stand-in whose view the test drives. */
 function fakeRegistry(
   sessions: Session[] = [],
   tasks: Task[] = [],
@@ -90,14 +99,12 @@ function fakeRegistry(
 ) {
   const state = { sessions, tasks, workflowRuns, ensembleSummaries };
   return {
-    src: {
-      snapshot: () => ({
-        sessions: state.sessions,
-        tasks: state.tasks,
-        workflowRunSummaries: state.workflowRuns,
-        ensembleSummaries: state.ensembleSummaries,
-      }),
-    },
+    src: manualSource(() => ({
+      sessions: state.sessions,
+      tasks: state.tasks,
+      workflowRunSummaries: state.workflowRuns,
+      ensembleSummaries: state.ensembleSummaries,
+    })),
     set(
       next: Session[],
       nextTasks: Task[] = state.tasks,
@@ -172,6 +179,138 @@ function workflowRun(over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary
 
 const MIN = 60_000;
 
+test("return folds a pending task completion into the open digest", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const task = mkTask({ status: "running" });
+  registry.upsertTask(task);
+  setAwayConfig({ away: true }, 1000);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+
+  t.mock.timers.tick(10_000);
+  registry.upsertTask({ ...task, status: "done" });
+  setAwayConfig({ away: false });
+  watcher.flush();
+
+  assert.deepEqual(watcher.takePending()?.events.map(({ key }) => key), [`done:${task.id}`]);
+  assert.equal(watcher.buffer(), null);
+});
+
+test("a working hook with the same activity clears a stall on the fast cadence", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    syntheticId: "working", agent: "claude", name: "working", nameSource: "process",
+    cwd: "/repo", pid: 1, tty: null, gitBranch: null, gitRoot: null, repoRoot: null, startedAt: 0,
+    terminals: [mkMuxHandle({ paneId: "%1" })],
+  }]);
+  const recordActivity = () => registry.applyHook({
+    agent: "claude", event: "PreToolUse", toolName: "Bash", sessionId: "agent-1",
+    cwd: "/repo", transcriptPath: null, env: { tmuxPane: "%1" },
+  });
+  recordActivity();
+  t.mock.timers.setTime(11 * MIN);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+
+  const before = registry.getSession("working");
+  recordActivity();
+  assert.equal(registry.getSession("working")?.activity, before?.activity);
+  assert.equal(registry.getSession("working")?.state, "working");
+  assert.equal(registry.getSession("working")?.lastActivity, Date.now());
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(watcher.stalls(), []);
+});
+
+test("changed Git observations refresh a parked stall without a registry event", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 30 * MIN });
+  const registry = new Registry();
+  t.mock.method(registry, "sessionList", () => [mkSession({ id: "session", state: "idle" })]);
+  registry.upsertWorkflowRun(workflowRun({ status: "waiting_for_new_head" }));
+  let observation: UnpushedCommits = { state: "ahead", commits: 2, branch: "work", upstream: "origin/work" };
+  const observer = createUnpushedObserver({ checkoutFor: () => "/repo", read: async () => observation });
+  const reads = t.mock.method(registry, "awayScopeView");
+  const watcher = startAwayWatcher(registry, undefined, { unpushedObserver: observer });
+  t.after(() => watcher.stop());
+  assert.doesNotMatch(watcher.stalls()[0]?.reason ?? "", /not pushed/);
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  assert.match(watcher.stalls()[0]?.reason ?? "", /2 commits that are not pushed/);
+
+  observation = { state: "pushed", branch: "work", upstream: "origin/work" };
+  t.mock.timers.tick(MIN);
+  await Promise.resolve();
+  t.mock.timers.tick(5_000);
+  assert.doesNotMatch(watcher.stalls()[0]?.reason ?? "", /not pushed/);
+
+  t.mock.timers.tick(MIN);
+  await Promise.resolve();
+  const count = reads.mock.callCount();
+  t.mock.timers.tick(5_000);
+  assert.equal(reads.mock.callCount(), count, "same observation schedules no follow-up");
+});
+
+test("the watcher's pass and digest close never build the dashboard snapshot", (t) => {
+  const registry = new Registry();
+  const snapshot = t.mock.method(registry, "snapshot");
+  t.mock.method(registry, "sessionList", () => [mkSession()]);
+  setAwayConfig({ away: true }, 1);
+  const watcher = startAwayWatcher(registry, () => 30 * MIN);
+  t.after(() => watcher.stop());
+
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+  watcher.flush();
+  assert.ok(watcher.takePending());
+  assert.equal(snapshot.mock.callCount(), 0);
+});
+
+test("unrelated events and quiet 5-second intervals do not run a pass, while relevant bursts run once", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const registry = new Registry();
+  const reads = t.mock.method(registry, "sessionList", () => []);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.equal(reads.mock.callCount(), 1);
+
+  registry.emitUiSkinChanged();
+  t.mock.timers.tick(15_000);
+  assert.equal(reads.mock.callCount(), 1);
+
+  registry.upsertWorkflowRun(workflowRun());
+  t.mock.timers.tick(4_000);
+  registry.removeWorkflowRun("run");
+  t.mock.timers.tick(1_000);
+  assert.equal(reads.mock.callCount(), 2);
+  t.mock.timers.tick(5_000);
+  assert.equal(reads.mock.callCount(), 2);
+
+  registry.upsertWorkflowRun(workflowRun());
+  watcher.stop();
+  t.mock.timers.tick(MIN);
+  registry.removeWorkflowRun("run");
+  t.mock.timers.tick(MIN);
+  assert.equal(reads.mock.callCount(), 2);
+});
+
+test("the minute timer reports a stall when the threshold crosses without an event", (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 9 * MIN });
+  const registry = new Registry();
+  const reads = t.mock.method(registry, "sessionList", () => [mkSession({ lastActivity: 0 })]);
+  const watcher = startAwayWatcher(registry);
+  t.after(() => watcher.stop());
+  assert.deepEqual(watcher.stalls(), []);
+
+  t.mock.timers.tick(MIN - 1);
+  assert.equal(reads.mock.callCount(), 1);
+  assert.deepEqual(watcher.stalls(), []);
+  t.mock.timers.tick(1);
+  assert.equal(reads.mock.callCount(), 2);
+  assert.equal(watcher.stalls()[0]?.kind, "silent-working");
+  assert.equal(watcher.stalls()[0]?.forMs, 10 * MIN);
+});
+
 test("not away: no buffer is open", () => {
   const reg = fakeRegistry([mkSession()]);
   const w = startAwayWatcher(reg.src, () => 1000);
@@ -214,16 +353,12 @@ test("a session finishing while away lands in the buffer", () => {
   w.stop();
 });
 
-test("with the inbox flag on, a resident's digest line is named by the one naming rule", (t) => {
-  // Restore the flag on every path, so a failed assertion here cannot leave resident naming on
-  // for the tests after it.
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
+test("a resident's digest line is named by the one naming rule", () => {
   const resident = mkSession({ id: "a", name: "watcher-1", task: { id: "t-resident", title: "Watch lint" } as Session["task"] });
-  const residentRuns = [{ taskId: "t-resident", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
-  const titleWith = (enabled: boolean): string | undefined => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled });
+  const residentRuns = [{ taskId: "t-resident", profileId: "p-lint", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
+  const title = (): string | undefined => {
     let sessions = [{ ...resident, state: "working" as SessionState }];
-    const src = { snapshot: () => ({ sessions, tasks: [], residentRuns }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+    const src = manualSource(() => ({ sessions, tasks: [], residentRuns }));
     const w = startAwayWatcher(src, () => 1000);
     setAwayConfig({ away: true }, 500);
     w.tick(); // baseline
@@ -234,13 +369,11 @@ test("with the inbox flag on, a resident's digest line is named by the one namin
     setAwayConfig({ away: false }, 2000);
     return title;
   };
-  assert.equal(titleWith(false), "Watch lint went idle");
-  assert.equal(titleWith(true), "Linter watcher went idle");
+  assert.equal(title(), "Linter watcher went idle");
 });
 
-test("a call sign or reference name names a digest line only while voice is on as well as inbox", (t) => {
+test("a call sign or reference name names a digest line only while voice is on", (t) => {
   t.after(() => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
     applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: false });
   });
   const named = mkSession({ id: "a", name: "parser-1", task: { id: "t-alice", title: "Fix the parser", callSign: "Alice" } as Session["task"] });
@@ -248,10 +381,9 @@ test("a call sign or reference name names a digest line only while voice is on a
   const residentRuns = [{ taskId: "t-resident", profileId: "p-lint", settings: { identity: { name: "Linter watcher" }, board: { colorId: "teal" } } }];
   const residentProfiles = [{ id: "p-lint", settings: { identity: { name: "Linter watcher", referenceName: "Sage" } } }];
   const titlesWith = (voice: boolean): (string | undefined)[] => {
-    applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
     applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: voice });
     let sessions = [named, resident].map((s) => ({ ...s, state: "working" as SessionState }));
-    const src = { snapshot: () => ({ sessions, tasks: [], residentRuns, residentProfiles }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+    const src = manualSource(() => ({ sessions, tasks: [], residentRuns, residentProfiles }));
     const w = startAwayWatcher(src, () => 1000);
     setAwayConfig({ away: true }, 500);
     w.tick(); // baseline
@@ -274,13 +406,11 @@ test("a call sign or reference name names a digest line only while voice is on a
   assert.deepEqual(titlesWith(true), ['"Sage" went idle', "Alice went idle"]);
 });
 
-test("with the inbox flag on, a report is buffered while away and the digest names who posted", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report is buffered while away and the digest names who posted", () => {
   let clock = 1000;
   const steve = mkReport({ id: "r-1", createdAt: 1500, author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" } });
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const w = startAwayWatcher(src, () => clock);
   setAwayConfig({ away: true }, 500);
   w.tick(); // opens the window
@@ -307,14 +437,12 @@ test("with the inbox flag on, a report is buffered while away and the digest nam
   setAwayConfig({ away: false }, 5000);
 });
 
-test("the return digest counts the reports waiting on return, not the announcements buffered", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("the return digest counts the reports waiting on return, not the announcements buffered", () => {
   let clock = 1000;
   const named = (id: string, name: string, createdAt: number) =>
     mkReport({ id, createdAt, author: { key: `session:${name}`, name, residentProfileId: null } });
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   setAwayConfig({ away: true }, 500);
@@ -342,12 +470,10 @@ test("the return digest counts the reports waiting on return, not the announceme
   w.stop();
 });
 
-test("a report stamped while away is reported as counted too, so a window that missed its stamp stays quiet", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report stamped while away is reported as counted too, so a window that missed its stamp stays quiet", () => {
   let clock = 1000;
   let reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   let claimed = 0;
   const w = startAwayWatcher(src, () => clock, {
@@ -372,43 +498,11 @@ test("a report stamped while away is reported as counted too, so a window that m
   w.stop();
 });
 
-test("turning the inbox flag off while away takes buffered reports out of the digest and keeps everything else", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  let clock = 1000;
-  let reports: ReportItem[] = [];
-  let sessions = [mkSession({ id: "a", name: "auth", state: "working" as SessionState })];
-  const src = { snapshot: () => ({ sessions, tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
-  const counted: string[][] = [];
-  const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
-  setAwayConfig({ away: true }, 500);
-  w.tick();
-  reports = [mkReport({ id: "r-8", createdAt: 1500, announcedAs: "back", announcedAt: 1600, author: { key: "session:x", name: "Yara", residentProfileId: null } })];
-  sessions = [{ ...sessions[0]!, state: "idle" as SessionState }];
-  clock = 2000;
-  w.tick();
-  assert.equal(rollupLine(w.buffer()!), "1 report waiting: Yara · 1 finished");
-  // The flag goes off before you return.
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  clock = 3000;
-  w.tick();
-  assert.equal(rollupLine(w.buffer()!), "1 finished", "the open window's preview stops counting it");
-  setAwayConfig({ away: false }, 3500);
-  w.flush();
-  const digest = w.takePending()!;
-  assert.equal(rollupLine(digest), "1 finished");
-  assert.ok(!digestLines(digest).some((line) => line.includes("Yara")));
-  assert.deepEqual(counted, [], "nothing is marked counted while the flag is off");
-  w.stop();
-});
-
 test("a failed write marking reports counted still closes the window, so the digest is not merged twice", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
   t.mock.method(console, "error", () => undefined);
   let clock = 1000;
   const reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   let calls = 0;
   const w = startAwayWatcher(src, () => clock, {
     reportsCountedInDigest: () => { calls++; throw new Error("database is locked"); },
@@ -430,12 +524,10 @@ test("a failed write marking reports counted still closes the window, so the dig
   w.stop();
 });
 
-test("a report posted at the desk between two unclaimed away windows is not counted in their merged digest", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a report posted at the desk between two unclaimed away windows is not counted in their merged digest", () => {
   let clock = 1000;
   const reports: ReportItem[] = [];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   // First window [1000, 2000], closed and never claimed.
@@ -1003,14 +1095,12 @@ test("the daemon's repeat-offender channel reaches the buffer", () => {
   w.stop();
 });
 
-test("a muted author's reports are never buffered, one muted after buffering leaves, and the digest neither counts nor marks them", (t) => {
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false }); });
-  applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
+test("a muted author's reports are never buffered, one muted after buffering leaves, and the digest neither counts nor marks them", () => {
   let clock = 1000;
   const author = (key: string, name: string) => ({ key, name, residentProfileId: null });
   let reports: ReportItem[] = [];
   let reportMutes: { authorKey: string; authorName: string; mutedAt: number }[] = [{ authorKey: "session:loud", authorName: "Loud", mutedAt: 900 }];
-  const src = { snapshot: () => ({ sessions: [], tasks: [], reports, reportMutes }) } as unknown as Parameters<typeof startAwayWatcher>[0];
+  const src = manualSource(() => ({ sessions: [], tasks: [], reports, reportMutes }));
   const counted: string[][] = [];
   const w = startAwayWatcher(src, () => clock, { reportsCountedInDigest: (ids) => { counted.push(ids); } });
   setAwayConfig({ away: true }, 500);

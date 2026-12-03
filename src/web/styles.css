@@ -72,7 +72,7 @@
      STATE, and `--tone-color` - the spine, the swatch, the column head - had no purple
      member before it. */
   --held: var(--purple);
-  /* Idle's Stalled section (`idle-stalled`): a yellow apart from Needs you's amber, because a
+  /* Idle's Stalled section: a yellow apart from Needs you's amber, because a
      stalled session is something to act on, not a question waiting for an answer. */
   --stalled: #e3b341;
   --stalled-action-text: #f3d77a;
@@ -2093,6 +2093,8 @@ button.wf-run-version:focus-visible {
 
 .wf-run-posture-text {
   color: var(--fg);
+  /* A cleanup request's command sits on its own line, so it can be copied whole. */
+  white-space: pre-line;
   font-size: 12.5px;
   line-height: 1.5;
   max-width: 78ch;
@@ -7865,7 +7867,7 @@ a.btn {
   font-size: 14.5px;
   font-weight: 600;
 }
-/* Who asked, by the one naming rule (the inbox flag): a quiet label ahead of the title. */
+/* Who asked, by the one naming rule: a quiet label ahead of the title. */
 .review-agent {
   flex: 0 1 auto;
   min-width: 0;
@@ -7983,24 +7985,6 @@ a.btn {
 .attention-inbox .modal-head {
   flex: 0 0 auto;
 }
-.attention-inbox .modal-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.inbox-section {
-  margin: 16px 0 8px;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-.inbox-entry:first-child .inbox-section {
-  margin-top: 8px;
-}
 /* Settings > Reports. */
 .reports-settings-group + .reports-settings-group {
   margin-top: 20px;
@@ -8022,24 +8006,6 @@ a.btn {
 }
 .agent-report-muted {
   margin-top: 6px;
-}
-/* A section heading that carries a section-wide control: Reports' Mark all read. */
-.inbox-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: 16px 0 8px;
-}
-.inbox-entry:first-child .inbox-section-head {
-  margin-top: 8px;
-}
-.inbox-section-head .inbox-section {
-  margin: 0;
-}
-.inbox-section-head .inbox-section-action {
-  font-size: 12px;
-  padding: 2px 8px;
 }
 .inbox-item {
   border: 1px solid var(--border-soft);
@@ -8119,7 +8085,7 @@ a.btn {
   font-size: 13px;
 }
 
-/* Agent reports (`inbox` flag). A neutral rule, like the rows answered elsewhere: a report is
+/* Agent reports. A neutral rule, like the rows answered elsewhere: a report is
    something to read, never something owed, so it never borrows the "needs you" accent. */
 .inbox-reports {
   border-left: 3px solid var(--border);
@@ -8283,7 +8249,7 @@ a.btn {
   font-weight: 600;
 }
 
-/* ---- unified split inbox (`inbox-split` preview) ----
+/* ---- unified split inbox ----
 
    The attention inbox as a list and a detail pane. The modal takes a fixed height so the list and
    the pane scroll on their own while the head and the tabs stay put. Every band here draws its
@@ -8902,7 +8868,7 @@ a.btn {
   color: var(--fg);
   font-weight: 600;
 }
-/* A message-mode question's status line (`async-input`): whether its agent is still working past
+/* A message-mode question's status line: whether its agent is still working past
    it, in the working blue, or has stopped on it, in the attention gold. Wraps rather than clips,
    so a long meanwhile line on a narrow inbox card stays readable in full. */
 .review-wait {
@@ -8937,7 +8903,7 @@ a.btn {
   font: 500 11px/1.5 var(--mono);
   white-space: nowrap;
 }
-/* A filed question in the conversation (`async-input`): the answer card's shape, in the working
+/* A filed question in the conversation: the answer card's shape, in the working
    blue while it is open, quieter once it has ended. Scoped like `.review-snoozed`, because
    `.review-answer-who` paints the byline gold further down this file. */
 .review-asked {
@@ -9180,7 +9146,7 @@ a.btn {
   color: var(--working);
   border-bottom-color: var(--working);
 }
-/* An input review's body rendered as Markdown (`QuestionBody`, `markdown-questions`). The
+/* An input review's body rendered as Markdown (`QuestionBody`). The
    surface's own class keeps its box and type; these rules only undo what `.markdown` adds for
    plans, so a plain-text body looks as it did: no extra padding, and a blank line between
    paragraphs is one line of space, as `pre-wrap` drew it. `remark-breaks` keeps single
@@ -10143,6 +10109,15 @@ kbd {
   flex-direction: column;
   gap: 6px;
 }
+.compose-answer-aloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  margin-block-start: 0.35em;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.compose-answer-aloud:has(:disabled) { opacity: 0.65; }
 .transcript-compose .compose-row {
   display: flex;
   gap: 6px;
@@ -18748,8 +18723,8 @@ select.ensemble-judge-persona {
   .resident-loop .resident-loop-limits {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  /* Active hours is a preview section: it takes its full-width band under the loop only while
-     its flag draws it, so a profile without it keeps the original grid and no empty row. */
+  /* Active hours takes a full-width band under the loop. Keyed on the section being drawn, so a
+     grid without it keeps the original areas and no empty row. */
   .resident-cards:has(> .resident-editor-card-schedule) {
     grid-template-areas:
       "identity board"
@@ -34530,7 +34505,7 @@ span.line-run-prov {
    (BacklogColumn.tsx) takes the tile's workflow run and refuses a session an open run holds,
    so a held tile never lights up, never hints, and never accepts a backlog drop. The drop is
    a reset, and resetting an agent mid-run is exactly what the held marking exists to stop. */
-/* ---- Idle's Stalled section (`idle-stalled`, `StalledTileFacts.tsx`) ----
+/* ---- Idle's Stalled section (`StalledTileFacts.tsx`) ----
    The card keeps its own look and gains a yellow spine, a `stalled` tag and a small fact sheet:
    what is open, what it last did, and the step that moves it, with the fix beside it. */
 .tile.is-stalled {
@@ -38416,7 +38391,7 @@ body.foreman-sidecar-open .modal-backdrop {
   font: 13px/1.5 var(--sans);
   color: var(--fg);
 }
-/* How an answer filed as a message (async-input) reached its agent: "On its way to the
+/* How an answer filed as a message reached its agent: "On its way to the
    agent" while it waits in the outbox, then "Delivered to the agent" at the turn it went in
    with. Quiet on purpose - it is the card's footnote, not a second byline. */
 .review-delivery {
@@ -44052,7 +44027,7 @@ body.foreman-sidecar-open .modal-backdrop {
 .pinned-plan-change section { margin-top: 12px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .pinned-plan-change p { margin: 10px 0; }
 
-/* A Stuck row (`inbox` flag): the stall rules fired, and the fix is on the row. The accent the
+/* A Stuck row: the stall rules fired, and the fix is on the row. The accent the
    fleet uses for "needs you", because every control here settles it from this list. */
 .inbox-stuck {
   border-left: 3px solid var(--attention);
@@ -44324,3 +44299,25 @@ button.vi { cursor: pointer; }
 .persona-repository-access label { display: grid; gap: .35rem; }
 .persona-repository-access details { flex-basis: 100%; max-width: 68ch; }
 .persona-repository-access summary { cursor: pointer; }
+
+/* Headless mode: the `mctl setup` sub-menu under its flag row. Status colours are the Setup
+   checklist's (.setup-status-*): green ready, amber not set up, muted unknown or waiting. */
+.feature-flag-sub { padding: 0 12px 14px; }
+.headless-setup { border: 1px solid var(--border-soft); border-radius: 8px; background: var(--panel); }
+.headless-setup-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border-soft); }
+.headless-setup-toggle { flex: 1; display: flex; align-items: center; gap: 6px; background: none; border: 0; padding: 0; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
+.headless-setup-toggle code, .headless-setup-copy code, .headless-setup-foot code { font: 11px var(--mono); }
+.headless-setup-rows { list-style: none; margin: 0; padding: 0; }
+.headless-setup-row { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
+.headless-setup-row:first-child { border-top: 0; }
+.headless-setup-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 5px; background: var(--dim); }
+.headless-setup-row.is-ready .headless-setup-dot { background: var(--idle); }
+.headless-setup-row.is-missing .headless-setup-dot { background: var(--attention); }
+.headless-setup-copy { min-width: 0; overflow-wrap: anywhere; }
+.headless-setup-copy strong { font-size: 12.5px; font-weight: 620; }
+.headless-setup-copy p, .headless-setup-note { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; line-height: 1.5; }
+.headless-setup-note { padding: 10px 12px; margin: 0; }
+.headless-setup-actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.headless-setup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
+.headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
+.headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }

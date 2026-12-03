@@ -33,12 +33,17 @@ test("native Codex writes the spoken delivery receipt and restores the exact dis
   // Only the model response is a fixture. The lockfile's Codex binary owns the RPC and rollout.
   let modelRequests = 0;
   const provider = createServer((req, res) => {
-    req.resume();
-    if (req.url !== "/v1/responses") { res.writeHead(404).end(); return; }
-    modelRequests++;
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    const response = { id: "resp-local", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 } };
-    res.end(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response })}\n\n`);
+    let body = "";
+    req.on("data", chunk => { body += chunk; });
+    req.on("end", () => {
+      if (req.url !== "/v1/responses") { res.writeHead(404).end(); return; }
+      // Codex also sends background requests of its own (memory consolidation, sometimes) to the same
+      // endpoint. They are not the spoken turn, so count only the request that carries the spoken words.
+      if (body.includes("inspect the fixture")) modelRequests++;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      const response = { id: "resp-local", status: "completed", output: [], usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 } };
+      res.end(`event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response })}\n\n`);
+    });
   });
   provider.listen(0, "127.0.0.1");
   await once(provider, "listening");

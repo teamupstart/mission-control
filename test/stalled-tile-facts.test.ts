@@ -1,5 +1,5 @@
-// What is at stake: a Stalled card (`idle-stalled`) replaced the inbox's Stuck row for an idle
-// stall, so it has to carry everything that row did and the context it lacked. For each idle rule:
+// What is at stake: a Stalled card replaced the inbox's Stuck row for an idle stall, so it has to
+// carry everything that row did and the context it lacked. For each idle rule:
 // the open task or queue, or the parked run and its missing step; the last activity line;
 // Foreman's note when there is one; the Stuck row's fixes from the same `INBOX_ACTIONS` entries;
 // and Dismiss. A card that dropped any of these would send the operator back to the inbox it left.

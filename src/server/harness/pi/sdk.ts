@@ -1,3 +1,5 @@
+import { operatorInputGuidance } from "../../ask-channel-prompt.ts";
+import { injectionFingerprint } from "../../injections.ts";
 import { startPi } from "./sdk-startup.ts";
 import { withWorkUnit } from "../../agent-work-unit.ts";
 import type { PiUIBridge } from "./sdk-ui.ts";
@@ -9,6 +11,7 @@ import type {
   SdkEvent,
   SessionRequestAnswer,
   SdkLaunchOptions,
+  LaunchedSdkSession,
   SdkSessionHandle,
   SdkSpec,
   SdkTurn,
@@ -142,9 +145,12 @@ async function encodeImage(path: string, mediaType: string | null): Promise<PiIm
  * and re-subscribes through `onSessionReplaced`.
  */
 class PiSdkSession implements SdkSessionHandle {
+  acceptedPromptFingerprint: string | null = null;
   private unsubscribe: () => void = () => {};
   private session: PiSession;
   private stopped = false;
+  private stopping?: Promise<void>;
+  runtimeClosed?: Promise<void>;
   /** Set while `clearContext` is in flight, so the rebind knows the binding is a clear. */
   private clearing = false;
   /** The last `state` we published, so a stream of deltas does not become a stream of events. */
@@ -229,6 +235,7 @@ class PiSdkSession implements SdkSessionHandle {
   async seed(prompt: string): Promise<void> {
     this.requireLive();
     await this.deliver({ text: prompt }, "steer");
+    this.acceptedPromptFingerprint = injectionFingerprint(prompt);
   }
 
   // ---- delivery ------------------------------------------------------------------------
@@ -428,11 +435,19 @@ class PiSdkSession implements SdkSessionHandle {
     this.ui.answer(id, answer);
   }
 
-  async stop(): Promise<void> {
-    if (this.stopped) return;
-    this.stopped = true;
-    this.ui.close();
-    this.unsubscribe();
+  stop(): Promise<void> {
+    return this.stopping ??= this.disposeRuntime().catch(error => {
+      this.stopping = undefined;
+      throw error;
+    });
+  }
+
+  private async disposeRuntime(): Promise<void> {
+    if (!this.stopped) {
+      this.stopped = true;
+      this.ui.close();
+      this.unsubscribe();
+    }
     try {
       // Aborted BEFORE disposal, because `dispose` does not: it emits Pi's shutdown event
       // and drops the session, leaving a turn that is still streaming to spend tokens
@@ -450,10 +465,9 @@ class PiSdkSession implements SdkSessionHandle {
     }
     try {
       await this.runtime.dispose();
+      this.runtimeClosed = Promise.resolve();
     } catch (err) {
-      console.error(
-        `[sdk] pi disposal failed: ${classifyPiFailure(err, this.providerOfRecord()).message}`,
-      );
+      throw classifyPiFailure(err, this.providerOfRecord());
     }
     this.out.emit({ kind: "exited", reason: "the session was stopped", resumable: true });
     this.out.end();
@@ -600,8 +614,9 @@ class PiSdkSession implements SdkSessionHandle {
  */
 export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
   return {
+    runsInDaemon: true,
     answersRequests: true,
-    async launch(opts: SdkLaunchOptions): Promise<SdkSessionHandle> {
+    async launch(opts: SdkLaunchOptions): Promise<LaunchedSdkSession> {
       // REFUSED rather than dropped. Both are capabilities Pi does not have and nothing
       // declares it does (`mcp: null`, `multiRepoDispatch: null`), so arriving here means a
       // caller composed a launch this harness cannot honour - and a session that silently
@@ -654,7 +669,10 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
             missionToolCaller: opts.missionToolCaller,
             projectTrust: resolveTrust,
             signal,
-            appendSystemPrompt: opts.standingInstructions ? [opts.standingInstructions] : [],
+            appendSystemPrompt: [
+              ...(opts.missionToolsRequired ? [operatorInputGuidance()] : []),
+              ...(opts.standingInstructions ? [opts.standingInstructions] : []),
+            ],
             // Pi runs in this process, so the environment of the tools it runs is its launch
             // environment: the work unit goes there. Pi has no remote MCP client of its own.
             toolEnv: withWorkUnit(deps.toolEnv(opts.cwd, opts.stateHome, opts.namedEnvironment), opts.workUnitId),
@@ -673,7 +691,7 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
           const first = opts.prompt || opts.standingInstructionsPrompt;
           if (first) await session.seed(first);
         } catch (err) {
-          await session.stop();
+          if (!signal.aborted) await session.stop();
           throw err;
         }
         return session;

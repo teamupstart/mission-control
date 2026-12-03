@@ -582,7 +582,7 @@ export function useEventStream(): MissionState {
             new Map((msg.restoringSessions ?? []).map((session) => [session.id, session])),
           );
           setReviews(new Map(msg.reviews.map((r) => [r.id, r])));
-          // Absent while the `inbox` flag is off, which is no reports at all.
+          // Absent from a daemon that predates reports, which is no reports at all.
           setReports(new Map((msg.reports ?? []).map((report) => [report.id, report])));
           setReportMutes(msg.reportMutes ?? []);
           setTasks(new Map(msg.tasks.map((t) => [t.id, t])));

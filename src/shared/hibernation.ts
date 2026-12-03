@@ -15,7 +15,6 @@
  */
 import { z } from "zod";
 import { AGENT_IDENTITY } from "./agent.ts";
-import type { FeatureFlagId } from "./feature-flags.ts";
 import { capabilitiesFor } from "./harness-capabilities.ts";
 import { questionsAwaitingOperator } from "./async-input.ts";
 import { taskKindLaunchesHarness } from "./task.ts";
@@ -27,9 +26,6 @@ import {
   type Session,
   type Task,
 } from "./types.ts";
-
-/** The preview flag that gates the Hibernate action. Resume is never gated: see the docs. */
-export const TASK_HIBERNATION_FLAG: FeatureFlagId = "task-hibernation";
 
 /** The blocker a task carried when it was hibernated, for the Backlog card to say. */
 export const TaskHibernationBlockerSchema = z.object({
@@ -180,7 +176,7 @@ export function hibernateRefusal(session: HibernationCandidate): string | null {
   if (!session.agentSessionId) {
     return "Mission Control has not seen this conversation's id yet, so it could not reopen it.";
   }
-  // A question filed without stopping (`async-input`) counts too: hibernating would evict the
+  // A question filed without stopping counts too: hibernating would evict the
   // session and orphan it, so its answer would never reach the resumed conversation.
   if (questionsAwaitingOperator(session) > 0) return "It has a question waiting for you. Answer it first.";
   if (session.pendingTurns.length > 0) return "Messages are still waiting to be delivered to it.";

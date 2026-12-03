@@ -1,5 +1,7 @@
-import { useEffect, useId, useState } from "react";
+import { Fragment, useEffect, useId, useState } from "react";
 import { explicitlyDisabledFeatureFlags, resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagIntent, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { HeadlessSetupMenu } from "./HeadlessSetupMenu.tsx";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -37,7 +39,8 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
   };
   const row = (flag: FeatureFlagDefinition) => {
     const on = resolveFeatureFlag(flag.id, config, definitions);
-    return <div className="feature-flag-row" key={flag.id} data-anchor={`feature-flags/${flag.id}`}>
+    return <Fragment key={flag.id}>
+    <div className="feature-flag-row" data-anchor={`feature-flags/${flag.id}`}>
       <div className="feature-flag-copy"><strong>{flag.label}</strong><p>{flag.description}</p>
         {flag.optIn && <p className="settings-hint">Opt-in: Enable all leaves this off. Turn it on here.</p>}
         {errors[flag.id] && <p role="alert">{errors[flag.id]}</p>}
@@ -48,7 +51,9 @@ export function FeatureFlagsView({ definitions, config, pending = null, errors =
         onClick={() => onSet({ kind: "flag", id: flag.id, enabled: !on })}>
         <span className="settings-grant-dot" aria-hidden />{on ? "On" : "Off"}
       </button></Tooltip>
-    </div>;
+    </div>
+    {flag.id === HEADLESS_MODE_FLAG_ID && on && <div className="feature-flag-sub"><HeadlessSetupMenu /></div>}
+    </Fragment>;
   };
   return <section className="settings-section feature-flags" aria-label="Feature flags">
     <p className="settings-hint">Preview features that are still being finished. Turn one on to try it.</p>

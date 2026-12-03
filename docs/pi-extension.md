@@ -92,7 +92,7 @@ repair anything; only explicit install/repair and enabled startup publish.
 
 The destination resolver is shared with skills: `PI_EXTENSIONS_DIR` first, then `pi-extensions`
 under an explicit `MISSION_HOME` (including supported legacy aliases), then Pi's default home.
-For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory.
+For a custom `PI_CODING_AGENT_DIR`, set `PI_EXTENSIONS_DIR` to that home's `extensions` directory if Pi sessions started outside Mission Control should discover the integration. Mission Control terminal dispatch passes its verified extension link explicitly.
 An isolated daemon never reconciles a real machine's Pi directory against its own empty intent.
 Hook teardown removes only owned links without changing intent; plain hook installation never
 enables Pi integration.

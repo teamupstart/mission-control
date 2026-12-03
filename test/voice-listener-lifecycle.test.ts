@@ -10,13 +10,15 @@ import { setTimeout as delay } from "node:timers/promises";
 import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
 
+import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { nativeVoiceListener } from "../src/main/voice-listener.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { setVoiceConfig } from "../src/server/voice/config.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_LISTENER_PROTOCOL_VERSION, VOICE_REQUIRED_FLAGS, voiceStateOff } from "../src/shared/voice.ts";
+import { VOICE_LISTENER_PROTOCOL_VERSION, voiceStateOff } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
 async function until(condition: () => boolean, description: string, timeoutMs = 5000) {
@@ -32,16 +34,20 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
   before(() => {
     dir = tempDir("listener-lifecycle-");
     writeFileSync(join(dir, "token"), "fixture");
-    execFileSync("swiftc", ["-parse-as-library", "-module-cache-path", join(dir, "modules"),
+    execFileSync("swiftc", ["-parse-as-library", "-D", "FIXTURE_SPEECH_OUTPUT", "-module-cache-path", join(dir, "modules"),
       "native/voice-listener/Sources/VoiceListener/Listener.swift", "native/voice-listener/Sources/VoiceListener/Playback.swift",
       "native/voice-listener/Tests/Fixtures/LifecycleDevices.swift", "-o", join(dir, "listener")]);
   });
   after(() => rmSync(dir, { recursive: true, force: true }));
 
-  async function launch(t: TestContext, { sherpa = false, initialCapture = true, roster = [] as string[], inputDevice = "built-in", firstPostStatus = 200, firstPostAccepted = true, firstPostCutoff = 0, firstPostHeld = false, repeatedHeld = false, holdEndReports = false, holdAudioFetch = false, speechInstance = "", slowLoad = false, held = false, microphone = "granted", daemonProtocol = VOICE_LISTENER_PROTOCOL_VERSION } = {}) {
+  async function launch(t: TestContext, { localPipe = false, permissionFile = "", fixedHostUs = undefined as number | undefined, sherpa = false, initialCapture = true, roster = [] as string[], inputDevice = "built-in", firstPostStatus = 200, firstPostAccepted = true, firstPostCutoff = 0, firstPostHeld = false, repeatedHeld = false, holdEndReports = false, holdAudioFetch = false, speechInstance = "", slowLoad = false, held = false, microphone = "granted", daemonProtocol = VOICE_LISTENER_PROTOCOL_VERSION } = {}) {
     const events: string[] = [];
     const diagnostics: string[] = [];
     const hellos: { modelLoaded: boolean; version: string; microphone: string }[] = [];
+    let onHeldHello: ((response: ServerResponse) => void) | undefined;
+    function holdNextHello() {
+      return new Promise<ServerResponse>(resolve => { onHeldHello = resolve; });
+    }
     const speechEvents: { path: string; type: string; outcome?: string }[] = [];
     const transcripts: { phase: string; revision: string | null }[] = [];
     const audioRequests: string[] = [];
@@ -50,8 +56,13 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const modelDir = slowLoad ? join(dir, "slow-load") : dir;
     if (slowLoad) mkdirSync(modelDir);
     const posted: { text: string; revision: string | null }[] = [];
+    const localReleases: string[] = [];
     const captureBounds: { start: unknown; onset: unknown; end: unknown }[] = [];
+    const uploads: string[] = [];
+    let stallUpload = false;
     let acknowledgeStart!: () => void;
+    let stallStart = false;
+    const onsetChecks: { id: string; reported: boolean }[] = [];
     const startAck = new Promise<void>(resolve => { acknowledgeStart = resolve; });
     t.after(acknowledgeStart);
     const heldAttempts: number[] = [];
@@ -103,16 +114,29 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
           await delay(200);
         }
         hellos.push({ modelLoaded: hello.modelLoaded, version: hello.version, microphone: hello.microphone });
+        if (onHeldHello) {
+          onHeldHello(res);
+          onHeldHello = undefined;
+          return;
+        }
         res.end(JSON.stringify({ accepted: true, protocol: daemonProtocol }));
         return;
       }
+      if (url.pathname === "/voice/listener/onset-check") onsetChecks.push(JSON.parse(body));
       if (req.method === "POST" && url.pathname === "/voice/listener/speech") {
         const report = JSON.parse(body);
         speechReports.push({ ...report, revision: url.searchParams.get("revision") });
-        if (report.phase === "start" && (["dropped-segment", "capture-limit", "unfinished-segment"].includes(inputDevice) ||
+        if (report.phase === "start" && (stallStart || ["dropped-segment", "capture-limit", "unfinished-segment"].includes(inputDevice) ||
             (inputDevice === "stalled-onset" && report.speechStartUs === 625))) await startAck;
+        res.end(JSON.stringify({ accepted: true }));
+        return;
       }
       if (req.method === "POST" && url.pathname === "/voice/utterances") {
+        uploads.push(body);
+        if (stallUpload) {
+          stallUpload = false;
+          return;
+        }
         if (repeatedHeld && JSON.parse(body).text === "first") {
           heldAttempts.push(performance.now());
           if (heldAttempts.length <= 8) res.setHeader("x-voice-held-revision", "first");
@@ -126,6 +150,8 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
         const accepted = (posted.length > 0 || firstPostAccepted) &&
           !res.hasHeader("x-voice-held-revision") && !res.hasHeader("x-voice-release-revision");
         posted.push({ text: JSON.parse(body).text, revision: url.searchParams.get("revision") });
+        const localRelease = req.headers["x-voice-local-release-us"];
+        if (typeof localRelease === "string") localReleases.push(localRelease);
         captureBounds.push({ start: req.headers["x-voice-capture-start-host-us"], onset: req.headers["x-voice-speech-start-host-us"], end: req.headers["x-voice-capture-end-host-ms"] });
         res.end(JSON.stringify({ accepted }));
         return;
@@ -139,7 +165,9 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const executable = sherpa ? process.execPath : join(dir, "listener");
     const args = sherpa ? ["--import", "tsx", "test/helpers/sherpa-protocol-fixture.ts"] : [];
     const child = spawn(executable, args, { env: {
-      ...process.env, ...(speechInstance ? { MISSION_VOICE_LISTENER_INSTANCE: speechInstance } : {}), VOICE_FIXTURE_PERMISSION: microphone, MISSION_VOICE_DAEMON_URL: "http://127.0.0.1:" + address.port,
+      ...process.env, ...(localPipe && { MISSION_VOICE_HOLD_PIPE: "1" }), ...(speechInstance ? { MISSION_VOICE_LISTENER_INSTANCE: speechInstance } : {}), VOICE_FIXTURE_PERMISSION: microphone, MISSION_VOICE_DAEMON_URL: "http://127.0.0.1:" + address.port,
+      ...(permissionFile && { VOICE_FIXTURE_PERMISSION_FILE: permissionFile }),
+      ...(fixedHostUs !== undefined && { VOICE_FIXTURE_HOST_US: String(fixedHostUs) }),
       MISSION_VOICE_TOKEN_FILE: join(dir, "token"), MISSION_VOICE_MODEL_DIR: modelDir,
     } });
     const lines = createInterface({ input: child.stdout });
@@ -166,9 +194,507 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     const initial = await nextPoll(null);
     if (held) initial.setHeader("x-voice-held-revision", "first");
     apply(initial, "first", initialCapture);
-    return { events, diagnostics, posted, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
-      heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart };
+    return { events, diagnostics, posted, localReleases, captureBounds, child, closed, nextPoll, apply, hellos, instanceIds,
+      uploads, stallNextUpload: () => { stallUpload = true; },
+      onsetChecks, stallNextStart: () => { stallStart = true; }, heldAttempts, audioRequests, speechEvents, endReports, speechReports, transcripts, acknowledgeStart, holdNextHello };
   }
+
+  it("only the granted session opens and releases on the private pipe while the daemon directive is stalled", async t => {
+    ensureNativeStateLockAddon();
+    const now = 240_000_000;
+    const { events, child, nextPoll, posted, localReleases } = await launch(t, { localPipe: true, initialCapture: false, fixedHostUs: now });
+    const session = crypto.randomUUID();
+    const grant = crypto.randomUUID();
+    (await nextPoll("first")).end(JSON.stringify({ revision: "armed", capture: false, inputDevice: "built-in",
+      roster: [], localHold: { session, grant } }));
+    await nextPoll("armed"); // Leave the response pending through both physical edges.
+    const press = now - 1_000_000;
+    const release = now - 1_000;
+    const send = (action: string, key: number, release?: number, owner: string = session) =>
+      child.stdin.write(JSON.stringify({ action, session: owner, press: key, release }) + "\n");
+    const foreign = crypto.randomUUID();
+    send("start", press - 1, undefined, foreign);
+    await delay(100);
+    const lifecycle = () => events.filter(line => /^(opened|stopped) /.test(line));
+    assert.deepEqual(lifecycle(), []);
+    send("start", press);
+    await until(() => events.includes("holding audio"), "pipe key-down to open held capture");
+    send("start", press);
+    send("release", press - 1, release);
+    send("release", press, release, foreign);
+    await delay(100);
+    assert.deepEqual(lifecycle(), ["opened 1"]);
+    assert.equal(posted.length, 0);
+    send("release", press, release);
+    await until(() => events.includes("stopped 1"), "pipe key-up to stop capture");
+    await until(() => posted.length === 1, "released audio to reach the daemon");
+    assert.equal(posted[0]!.revision, `${grant}:${press}`);
+    assert.deepEqual(localReleases, [String(release)]);
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1"]);
+
+    await t.test("rejects starts one microsecond before and exactly at the accepted release and accepts the next microsecond", async () => {
+      const afterRelease = events.length;
+      const fresh = release + 1;
+      send("start", release - 1);
+      send("start", release);
+      send("start", fresh);
+      await until(() => events.includes("opened 2"), "first eligible press after release to open capture");
+      // Each clock read marks a start on the microphone's queue.
+      assert.deepEqual(events.slice(afterRelease).filter(e => /^(read start clock|opened |stopped )/.test(e)),
+        ["read start clock", "read start clock", "read start clock", "opened 2"]);
+      send("release", fresh, now);
+      await until(() => posted.length >= 2 && events.includes("stopped 2"), "fresh hold to close and post");
+      assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+      assert.deepEqual(posted.map(p => p.revision), [`${grant}:${press}`, `${grant}:${fresh}`]);
+      assert.deepEqual(localReleases, [String(release), String(now)]);
+    });
+  });
+
+  async function armedPipe(t: TestContext, inputDevice = "built-in", options: { fixedHostUs?: number; permissionFile?: string; speechInstance?: string } = {}) {
+    ensureNativeStateLockAddon();
+    const peer = await launch(t, { localPipe: true, initialCapture: false, inputDevice, ...options });
+    const session = crypto.randomUUID();
+    const grant = crypto.randomUUID();
+    (await peer.nextPoll("first")).end(JSON.stringify({ revision: "armed", capture: false,
+      roster: [], inputDevice, localHold: { session, grant } }));
+    const armedPoll = await peer.nextPoll("armed");
+    function start(press = voiceHostTimeUs()) {
+      peer.child.stdin.write(JSON.stringify({ session, action: "start", press }) + "\n");
+      return press;
+    }
+    const release = (press: number, releaseUs = voiceHostTimeUs()) => peer.child.stdin.write(JSON.stringify({
+      session, action: "release", press, release: releaseUs,
+    }) + "\n");
+    return { ...peer, start, release, grant, armedPoll, session };
+  }
+
+  it("reconciles a stalled direct onset while key-up still closes the input and preview", async t => {
+    const peer = await armedPipe(t, "partial-hold");
+    peer.stallNextStart();
+    const press = peer.start();
+    const revision = peer.grant + ":" + press;
+    await until(() => peer.speechReports.some(report => report.phase === "start"), "dated onset POST");
+    const id = crypto.randomUUID();
+    peer.armedPoll.setHeader("x-voice-onset-check", id);
+    peer.armedPoll.setHeader("x-voice-onset-deadline-us", String(voiceHostTimeUs()));
+    peer.armedPoll.end(JSON.stringify({ revision: "armed", capture: false, roster: [], inputDevice: "partial-hold",
+      localHold: { session: peer.session, grant: peer.grant } }));
+    await peer.nextPoll("armed");
+    peer.release(press);
+    await until(() => peer.events.includes("stopped 1") && peer.transcripts.some(s => s.phase === "closed" && s.revision === revision), "local close");
+    await delay(1250);
+    assert.deepEqual(peer.onsetChecks, []);
+    assert.equal(peer.posted.length, 0);
+    peer.acknowledgeStart();
+    await until(() => peer.onsetChecks.length === 1 && peer.posted.length === 1, "onset reconciliation and released hold");
+    assert.deepEqual(peer.onsetChecks, [{ id, reported: true }]);
+    assert.equal(peer.posted.at(0)?.revision, revision);
+  });
+
+  it("clips a buffered phrase at physical key-up before the first direct-hold POST while the directive is pending", async t => {
+    const peer = await armedPipe(t, "key-up-cutoff", { fixedHostUs: 100 });
+    const press = peer.start(100);
+    await until(() => peer.events.includes("holding audio"), "the microphone to buffer the phrase");
+    // The fixture words end at 900, 1000 and 1001 ms. Rounding up would include "tail".
+    const releaseUs = 1_000_999;
+    peer.release(press, releaseUs);
+    await until(() => peer.posted.length > 0, "the listener's first utterance POST");
+    assert.equal(peer.armedPoll.writableEnded, false);
+    assert.deepEqual(peer.localReleases, [String(releaseUs)]);
+    assert.equal(peer.captureBounds[0]!.end, String(Math.floor(releaseUs / 1000)));
+    assert.deepEqual(peer.posted, [{ revision: `${peer.grant}:${press}`, text: "keep this" }]);
+    assert.deepEqual(peer.events.filter(line => line.startsWith("decode ")), ["decode keep this"]);
+  });
+
+  it("native start rejects presses at or beyond two minutes old and opens for the last eligible microsecond", async t => {
+    const now = 240_000_000;
+    const peer = await armedPipe(t, "built-in", { fixedHostUs: now });
+    const cutoff = now - 120_000_000;
+    peer.start(cutoff - 1);
+    peer.start(cutoff);
+    peer.start(cutoff + 1);
+    await until(() => peer.events.includes("released microphone 1"), "last eligible press to open and expire");
+    // The clock read marks each start on the same queue as the microphone events.
+    assert.deepEqual(peer.events.filter(e => /^(read start clock|opened |stopped )/.test(e)),
+      ["read start clock", "read start clock", "read start clock", "opened 1", "stopped 1"]);
+    assert.equal(peer.posted.length, 0);
+  });
+
+  it("native start rejects a press one microsecond in the future and opens at the current host timestamp", async t => {
+    const now = 240_000_000;
+    const peer = await armedPipe(t, "built-in", { fixedHostUs: now });
+    peer.start(now + 1);
+    peer.start(now);
+    await until(() => peer.events.includes("holding audio"), "current press to open capture");
+    assert.deepEqual(peer.events.filter(e => /^(read start clock|opened |stopped )/.test(e)),
+      ["read start clock", "read start clock", "opened 1"]);
+    peer.release(now, now + 1);
+    await until(() => peer.posted.length > 0, "current press to complete");
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${now}`]);
+  });
+
+  it("an armed listener finishes a hold and captures a fresh hold across heartbeat and directive timeouts", { timeout: 50000 }, async t => {
+    const peer = await armedPipe(t);
+    const hello = await peer.holdNextHello();
+    const retryHello = peer.holdNextHello();
+    const first = peer.start();
+    await until(() => peer.events.includes("holding audio"), "held audio during the pending heartbeat");
+    await until(() => hello.destroyed, "unanswered 15-second heartbeat to time out", 20000);
+    assert.equal(hello.writableEnded, false);
+    const lifecycle = () => peer.events.filter(e => /^(opened|stopped) /.test(e));
+    assert.deepEqual(lifecycle(), ["opened 1"]);
+    peer.release(first);
+    await until(() => peer.events.includes("stopped 1") && peer.posted.length === 1, "key-up after heartbeat timeout");
+
+    // Withhold the replies again to exercise the same grant during a continuing stall.
+    const nextHello = await retryHello;
+    const nextDirective = await peer.nextPoll("armed");
+    const fresh = peer.start();
+    await until(() => peer.events.includes("opened 2"), "fresh key-down while both retries are pending");
+    peer.release(fresh);
+    await until(() => peer.events.includes("stopped 2") && peer.posted.length === 2, "fresh key-up to close and submit");
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${first}`, `${peer.grant}:${fresh}`]);
+    for (const response of [nextHello, nextDirective]) {
+      assert.equal(response.writableEnded, false);
+      assert.equal(response.destroyed, false);
+    }
+  });
+
+  for (const timestamp of ["missing", "equal", "earlier"] as const) {
+    it(`discards an invalid matching release (timestamp: ${timestamp}) and completes the next hold`, async t => {
+      const peer = await armedPipe(t);
+      const press = peer.start();
+      await until(() => peer.events.includes("holding audio"), "audio buffered for the invalid release");
+      const release = { missing: undefined, equal: press, earlier: press - 1 }[timestamp];
+      peer.child.stdin.write(JSON.stringify({ session: peer.session, action: "release", press, release }) + "\n");
+      await until(() => peer.events.includes("released microphone 1"), "invalid release to close the microphone");
+      assert.equal(peer.posted.length, 0);
+
+      const fresh = peer.start();
+      await until(() => peer.events.includes("opened 2"), "next hold to open the microphone");
+      peer.release(fresh);
+      await until(() => peer.posted.length > 0, "valid release to submit its utterance");
+      peer.child.stdin.end();
+      assert.deepEqual(await peer.closed, [0, null]);
+      assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+      assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${fresh}`]);
+    });
+  }
+
+  for (const durationUs of [119_999_999, 120_000_000, 120_000_001]) {
+    const accepted = durationUs < 120_000_000;
+    it(`native release-duration cutoff ${accepted ? "posts" : "discards"} a ${durationUs} us hold`, async t => {
+      const peer = await armedPipe(t);
+      const press = peer.start();
+      await until(() => peer.events.includes("holding audio"), "buffered speech before release");
+      // Advance only the timestamp on the release edge. The physical hold timer still has almost two minutes.
+      const release = press + durationUs;
+      peer.release(press, release);
+      await until(() => peer.events.includes("released microphone 1"), "release edge to close capture");
+      assert.ok(voiceHostTimeUs() - press < 120_000_000, "capture must close before the missing-key-up deadline");
+      await until(() => peer.events.includes("released phrase 4"), "buffered speech to drain or be discarded");
+      if (accepted) await until(() => peer.posted.length > 0, "below-limit utterance to post");
+      peer.child.stdin.end();
+      assert.deepEqual(await peer.closed, [0, null]);
+      assert.deepEqual(peer.posted.map(p => p.revision), accepted ? [`${peer.grant}:${press}`] : []);
+      assert.deepEqual(peer.localReleases, accepted ? [String(release)] : []);
+      assert.equal(peer.events.includes("decode phrase 1"), accepted);
+    });
+  }
+
+  it("rejects a direct press after microphone permission is revoked and captures on the same grant after restoration", async t => {
+    const permissionFile = join(dir, "microphone-permission");
+    writeFileSync(permissionFile, "granted");
+    const peer = await armedPipe(t, "built-in", { permissionFile });
+    assert.equal(peer.hellos.at(-1)?.microphone, "granted");
+
+    writeFileSync(permissionFile, "denied");
+    const denied = peer.start();
+    await until(() => peer.events.includes("read permission denied") || peer.events.includes("opened 1"), "listener to handle the denied press");
+    assert.ok(peer.events.includes("read permission denied"));
+    peer.release(denied);
+    assert.ok(!peer.events.includes("opened 1"));
+    assert.equal(peer.posted.length, 0);
+
+    writeFileSync(permissionFile, "granted");
+    const fresh = peer.start();
+    await until(() => peer.events.includes("holding audio"), "fresh press to open capture");
+    peer.release(fresh);
+    await until(() => peer.posted.length > 0, "restored hold to post");
+    assert.equal(peer.armedPoll.writableEnded, false);
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 1", "stopped 1"]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${fresh}`]);
+  });
+
+  it("recovers on the same grant after a direct microphone-open failure", async t => {
+    const peer = await armedPipe(t, "fail-first-open");
+    const failed = peer.start();
+    await until(() => peer.events.includes("input open failed"), "first input-open attempt to fail");
+    await until(() => peer.diagnostics.includes("Voice listener could not open the selected push-to-talk input."), "input-open diagnostic");
+    peer.release(failed);
+    assert.equal(peer.child.exitCode, null);
+    const fresh = peer.start();
+    await until(() => peer.events.includes("holding audio"), "same listener to buffer the second hold");
+    assert.equal(peer.posted.length, 0);
+    peer.release(fresh);
+    await until(() => peer.posted.length > 0, "recovered hold to post");
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 2", "stopped 2"]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${peer.grant}:${fresh}`]);
+  });
+
+  it("starts a still-held pipe press when its matching grant arrives", async t => {
+    ensureNativeStateLockAddon();
+    const permissionFile = join(dir, "arming-permission");
+    writeFileSync(permissionFile, "granted");
+    const peer = await launch(t, { localPipe: true, initialCapture: false, permissionFile });
+    const poll = await peer.nextPoll("first");
+    const session = crypto.randomUUID();
+    const grant = crypto.randomUUID();
+    const press = voiceHostTimeUs();
+    const before = peer.events.length;
+    peer.child.stdin.write(JSON.stringify({ action: "start", session, press }) + "\n");
+    await until(() => peer.events.slice(before).includes("read permission granted"), "listener to observe the press before its grant");
+    assert.ok(!peer.events.includes("opened 1"));
+    poll.end(JSON.stringify({ revision: "armed", localHold: { session, grant }, capture: false, roster: [], inputDevice: "built-in" }));
+    await peer.nextPoll("armed");
+    await until(() => peer.events.includes("holding audio"), "grant to open the held microphone");
+    const release = voiceHostTimeUs();
+    peer.child.stdin.write(JSON.stringify({ action: "release", session, press, release }) + "\n");
+    await until(() => peer.posted.length === 1, "early press to finish");
+    assert.equal(peer.posted[0]?.revision, `${grant}:${press}`);
+    assert.deepEqual(peer.localReleases, [String(release)]);
+  });
+
+  it("retries the identical direct utterance after an unanswered upload times out", async t => {
+    const peer = await armedPipe(t);
+    peer.stallNextUpload();
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "held microphone to buffer speech");
+    const release = voiceHostTimeUs();
+    peer.release(press, release);
+    await until(() => peer.uploads.length === 1, "first upload to stall");
+    await until(() => peer.posted.length === 1, "retry after the 30-second upload timeout", 45_000);
+    assert.deepEqual(peer.uploads, [peer.uploads[0], peer.uploads[0]]);
+    assert.equal(peer.posted[0]?.revision, `${peer.grant}:${press}`);
+    assert.deepEqual(peer.localReleases, [String(release)]);
+  });
+
+  it("finishes daemon-directed speech when key-up serves the first direct grant", async t => {
+    const peer = await launch(t, { localPipe: true, held: true });
+    const poll = await peer.nextPoll("first");
+    await until(() => peer.events.includes("holding audio"), "unarmed listener to record the held directive");
+    poll.setHeader("x-voice-release-revision", "first");
+    poll.setHeader("x-voice-release-host-ms", "1000");
+    poll.end(JSON.stringify({ revision: "armed", capture: false, inputDevice: "built-in", roster: [],
+      localHold: { session: crypto.randomUUID(), grant: crypto.randomUUID() } }));
+    await peer.nextPoll("armed");
+    await until(() => peer.posted.length === 1, "fallback hold to post after arming");
+    assert.equal(peer.posted[0]?.revision, "first");
+    assert.deepEqual(peer.localReleases, []);
+  });
+
+  it("spoken playback cancels direct capture, suppresses presses while playing and allows one fresh hold after rearming", async t => {
+    const peer = await armedPipe(t, "built-in", { speechInstance: crypto.randomUUID() });
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "direct hold to buffer speech");
+
+    const id = crypto.randomUUID();
+    const path = `/voice/speech/jobs/${id}/events`;
+    const microphoneEvents = () => peer.events.filter(line => /^(opened|stopped) /.test(line));
+    // Keep the same grant so withdrawal alone cannot account for closing the mic.
+    const directive = { localHold: { session: peer.session, grant: peer.grant }, capture: false, inputDevice: "built-in", roster: [] };
+    peer.armedPoll.end(JSON.stringify({ ...directive, revision: "speaking",
+      speak: { id, kind: "system", voiceId: "fixture", text: "Build finished." } }));
+    const speaking = await peer.nextPoll("speaking");
+    await until(() => peer.speechEvents.some(event => event.type === "started") &&
+      peer.events.includes("released microphone 1") && peer.events.includes("released phrase 4"),
+    "playback to start and discard the microphone and buffered speech before key-up");
+
+    peer.release(press);
+    const duringPlayback = peer.start();
+    await delay(100);
+    peer.release(duringPlayback);
+    assert.deepEqual(peer.speechEvents, [{ path, type: "started" }]);
+    assert.deepEqual(microphoneEvents(), ["opened 1", "stopped 1"]);
+    assert.deepEqual(peer.posted, []);
+
+    speaking.end(JSON.stringify({ ...directive, revision: "stopping", speak: { id, stop: true } }));
+    await until(() => peer.speechEvents.some(event => event.type === "ended"), "playback to acknowledge stop");
+    assert.deepEqual(peer.speechEvents.at(-1), { path, type: "ended", outcome: "stopped" });
+    assert.deepEqual(peer.posted, []);
+
+    (await peer.nextPoll("stopping")).end(JSON.stringify({ ...directive, revision: "rearmed" }));
+    const pending = await peer.nextPoll("rearmed");
+    assert.deepEqual(microphoneEvents(), ["opened 1", "stopped 1"]);
+    const fresh = peer.start();
+    await until(() => peer.events.includes("opened 2"), "post-playback press to open the microphone");
+    assert.deepEqual(microphoneEvents(), ["opened 1", "stopped 1", "opened 2"]);
+    peer.release(fresh);
+    await until(() => peer.events.includes("stopped 2") && peer.posted.length > 0, "post-playback release to close and submit");
+    assert.deepEqual(microphoneEvents(), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+    assert.deepEqual(peer.posted, [{ revision: `${peer.grant}:${fresh}`, text: "phrase 1 phrase 2 phrase 3 phrase 4 final phrase" }]);
+    assert.equal(pending.writableEnded, false);
+  });
+
+  it("withdrawing the native grant closes active capture before key-up and discards the delayed release", async t => {
+    const peer = await armedPipe(t);
+    const press = peer.start();
+    await until(() => peer.events.includes("holding audio"), "direct hold to buffer speech");
+    peer.apply(peer.armedPoll, "withdrawn", false);
+    await peer.nextPoll("withdrawn");
+    await until(() => peer.events.includes("released microphone 1") && peer.events.includes("released phrase 4"),
+      "withdrawal to release the microphone and buffered speech before key-up");
+
+    peer.release(press);
+    // A fresh press on the same pipe must also stay disarmed while this poll is pending.
+    const stalePress = peer.start();
+    peer.release(stalePress);
+    await delay(100);
+    assert.equal(peer.child.exitCode, null);
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 1", "stopped 1"]);
+    assert.deepEqual(peer.posted, []);
+  });
+
+  it("withdrawing the native grant during decoding discards the released hold and only posts the fresh hold", async t => {
+    const peer = await armedPipe(t, "blocked-decoder");
+    const first = peer.start();
+    await until(() => peer.events.includes("holding audio"), "first hold to buffer speech");
+    peer.release(first);
+    await until(() => peer.events.includes("decode queued hold"), "released hold to enter the blocked decoder");
+    assert.ok(peer.events.includes("stopped 1"));
+
+    peer.apply(peer.armedPoll, "withdrawn", false);
+    const withdrawnPoll = await peer.nextPoll("withdrawn");
+    assert.ok(!peer.events.includes("released queued hold"));
+    writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+    await until(() => peer.events.includes("released queued hold"), "withdrawn decode to finish and release its segment");
+    assert.equal(peer.posted.length, 0);
+
+    const grant = crypto.randomUUID();
+    withdrawnPoll.end(JSON.stringify({ revision: "rearmed", capture: false, inputDevice: "built-in", roster: [],
+      localHold: { session: peer.session, grant } }));
+    await peer.nextPoll("rearmed");
+    const fresh = peer.start();
+    await until(() => peer.events.includes("opened 2"), "fresh hold to open the microphone");
+    peer.release(fresh);
+    await until(() => peer.posted.length > 0, "fresh hold to reach the utterance endpoint");
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${fresh}`]);
+  });
+
+  it("replacing the native grant cancels active capture and discards its delayed release", async t => {
+    const peer = await armedPipe(t);
+    const old = peer.start();
+    await until(() => peer.events.includes("opened 1"), "original input to open");
+    const grant = crypto.randomUUID();
+    peer.armedPoll.end(JSON.stringify({ revision: "replacement", capture: false, roster: [], inputDevice: "built-in",
+      localHold: { session: peer.session, grant } }));
+    await peer.nextPoll("replacement");
+    assert.ok(peer.events.includes("stopped 1"));
+    const fresh = peer.start();
+    await until(() => peer.events.includes("opened 2"), "replacement input to open");
+    peer.release(old);
+    peer.release(fresh);
+    await until(() => peer.posted.length > 0, "replacement utterance");
+    peer.child.stdin.end();
+    await peer.closed;
+    assert.deepEqual(peer.posted.map(p => p.revision), [`${grant}:${fresh}`]);
+  });
+
+  for (const count of [8, 9]) {
+    it(`the native backlog retains the last eight of ${count} released holds while decoding is blocked`, async t => {
+      const peer = await armedPipe(t, "blocked-decoder");
+      const revisions: string[] = [];
+      for (let opening = 1; opening <= count; opening++) {
+        const press = peer.start();
+        await until(() => peer.events.includes("opened " + opening), "input to open");
+        peer.release(press);
+        await until(() => peer.events.includes("stopped " + opening), "hold to join backlog");
+        revisions.push(`${peer.grant}:${press}`);
+      }
+      assert.equal(peer.posted.length, 0);
+      writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+      await until(() => peer.posted.length >= 8, "backlog to drain");
+      assert.deepEqual(peer.posted.map(p => p.revision), revisions.slice(-8));
+    });
+  }
+
+  it("exits without submitting an active direct hold when the supervisor pipe closes", async t => {
+    const peer = await armedPipe(t);
+    peer.start();
+    await until(() => peer.events.includes("holding audio"), "active capture");
+    peer.child.stdin.end();
+    assert.deepEqual(await peer.closed, [0, null]);
+    assert.deepEqual(peer.posted, []);
+  });
+
+  it("a fresh direct press after a missed key-up discards the active hold and submits only the fresh hold", async t => {
+    const peer = await armedPipe(t, "exclusive");
+    const lifecycle = () => peer.events.filter(e => /^(opened|stopped) /.test(e));
+    peer.start();
+    await until(() => peer.events.includes("holding audio"), "first hold to buffer speech");
+    assert.deepEqual(lifecycle(), ["opened 1"]);
+
+    const fresh = peer.start();
+    await until(() => peer.events.includes("opened 2") && peer.events.includes("released first hold"),
+      "newer press to replace the microphone and discard the first hold's speech");
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2"]);
+    assert.deepEqual(peer.posted, []);
+
+    peer.release(fresh);
+    await until(() => peer.events.includes("stopped 2") && peer.posted.length > 0, "fresh release to stop and submit");
+    assert.deepEqual(lifecycle(), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+    assert.ok(!peer.events.includes("decode first hold"));
+    assert.deepEqual(peer.posted, [{ revision: `${peer.grant}:${fresh}`, text: "phrase 1 phrase 2 phrase 3 phrase 4 final phrase" }]);
+    assert.equal(peer.armedPoll.writableEnded, false);
+  });
+
+  it("a rapid second hold opens and closes while the first input awaits its final callback and decoding", async t => {
+    const peer = await armedPipe(t, "direct-exclusive");
+    const first = peer.start();
+    await until(() => peer.events.includes("holding audio"), "first hold to buffer speech");
+    peer.release(first);
+    await until(() => peer.events.includes("waiting for final input"), "first input to await its final callback");
+
+    const second = peer.start();
+    await until(() => peer.events.includes("opened 2"), "second press to open without the final callback");
+    peer.release(second);
+    await until(() => peer.events.includes("stopped 2") && peer.events.includes("decode queued hold"),
+      "second key-up to close while first decode is blocked");
+    assert.deepEqual(peer.events.filter(e => /^(opened|stopped) /.test(e)), ["opened 1", "stopped 1", "opened 2", "stopped 2"]);
+    assert.ok(!peer.events.includes("overlapping microphones"));
+    assert.deepEqual(peer.posted, []);
+    writeFileSync(join(dir, "decode-" + peer.child.pid), "");
+    await until(() => peer.posted.length >= 2, "both held messages to drain in order");
+    assert.deepEqual(peer.posted, [
+      { revision: `${peer.grant}:${first}`, text: "queued hold" },
+      { revision: `${peer.grant}:${second}`, text: "phrase 1 phrase 2 phrase 3 phrase 4 final phrase" },
+    ]);
+    assert.equal(peer.armedPoll.writableEnded, false);
+  });
+
+  it("discards a private pipe hold at the physical two-minute deadline without key-up", async t => {
+    ensureNativeStateLockAddon();
+    const { events, child, nextPoll, posted } = await launch(t, { localPipe: true, initialCapture: false });
+    const session = crypto.randomUUID();
+    (await nextPoll("first")).end(JSON.stringify({ revision: "armed", capture: false, inputDevice: "built-in",
+      roster: [], localHold: { session, grant: crypto.randomUUID() } }));
+    await nextPoll("armed");
+    // The physical timestamp leaves half a second of the hold budget at receipt.
+    const press = voiceHostTimeUs() - 119_500_000;
+    child.stdin.write(JSON.stringify({ action: "start", session, press }) + "\n");
+    await until(() => events.includes("holding audio"), "pending hold to open");
+    await until(() => events.includes("released microphone 1"), "missing key-up to discard held audio");
+    assert.deepEqual(posted, []);
+  });
 
   it("the supervised Swift peer authenticates its polls, fetch and reports and acknowledges an unseen stop", async t => {
     const {nextPoll, speechEvents, events, audioRequests, posted, transcripts, apply} = await launch(t, {speechInstance: crypto.randomUUID()});
@@ -443,7 +969,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
 
   it("a reconnecting desktop supervisor reclaims its live lease only for its own replacement helper", async t => {
     ensureToken();
-    for (const id of [...VOICE_REQUIRED_FLAGS, "voice"] as const) applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    applyFeatureFlagIntent({ kind: "flag", id: "voice", enabled: true });
     setVoiceConfig({ backend: "fluidaudio", muted: false });
     const app = new Hono();
     const starts: { id: string | undefined; status: number }[] = [];

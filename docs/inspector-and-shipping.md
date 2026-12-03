@@ -8,6 +8,10 @@ completed after verified PR publication; versions 18 and 19 include the final In
 A published workflow keeps its own completion policy. Installing that gate does not enable
 Inspector globally or grant posting permission.
 
+Saving Inspector settings refreshes session summaries and wakes active workflow gates
+against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
+change supplies no fresh GitHub observation to a gate waiting for a push or a repair grant.
+
 The GitHub Inspector reviews the pull requests **Mission Control opened** - and only those -
 against the reviewed repo's [`INSPECTOR.md`](#inspectormd), leaves inline review comments for what it finds,
 answers replies in its own threads, re-reviews on every push, and resolves its own
@@ -1138,8 +1142,8 @@ the daemon saves required archives before it resets or removes the worktrees.
 An agent that is still working, awaiting input or review, or carrying queued work is not
 completed from an intermediate merge. Its episode must first finish idle with an empty queue.
 
-**Settings > Shipping > Close assigned sessions after their pull requests merge** controls
-agents without task-owned worktrees:
+**Settings > Shipping > Auto-complete tasks** controls whether to close an assigned agent
+without task-owned worktrees when its merged task completes.
 
 | Setting | Assigned-session behavior |
 |---|---|
@@ -1150,12 +1154,11 @@ Provider or archive failures preserve the unreturned resource records. See
 [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for the grace period,
 automatic return requirements, and manual reconciliation.
 
-## Automatic PR branch updates (preview)
+## Automatic PR branch updates
 
-Enable **Automatic PR branch updates** in Settings > Feature flags. The daemon's PR
-poller then updates an open, non-draft PR only when GitHub reports `BEHIND` and its checks
-and required reviews are ready. This works with Inspector and automatic shipping disabled,
-including PRs you intend to merge by hand. Enabling it never grants merge permission.
+The daemon's PR poller updates an open, non-draft PR only when GitHub reports `BEHIND` and its
+checks and required reviews are ready. This works with Inspector and automatic shipping
+disabled, including PRs you intend to merge by hand. It never grants merge permission.
 
 The PR link shows **Updating branch** until GitHub reports a new head, then **Waiting for
 checks** or **Waiting for review** as that commit is evaluated. A refusal shows GitHub's
@@ -1165,8 +1168,7 @@ messages; that action asks the agent to resolve and push, explicitly without mer
 Each PR/head/target-commit pair is attempted at most once, including across daemon restarts
 and lost responses. A changed head or target commit is read again before
 another attempt. GitHub's expected-head guard protects the write. The update happens on
-GitHub, without editing the agent's local worktree. Disabling the preview stops new attempts
-and hides its status; an update GitHub already accepted may still finish. The poller follows
+GitHub, without editing the agent's local worktree. The poller follows
 PRs associated with live sessions and their attached repositories.
 
 ## Reading CI warnings

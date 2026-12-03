@@ -383,6 +383,22 @@ test("a mission set to auto-complete lands its task on Foreman's empty verdict",
   assert.match(task?.outcome ?? "", /changed nothing/);
 });
 
+test("an auto-on-conclusion mission records managed shutdown and requests its own stop", async t => {
+  const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+  const {managedEpisode} = await import("../src/server/managed-episodes.ts");
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+  const f = runningMission({completionPolicy: "auto-on-conclusion"});
+  f.registry.bindTaskToWorkEpisode(f.taskId, f.sessionId);
+  f.registry.renameSession(f.sessionId, "Managed recurring run");
+  const episode = f.registry.getSession(f.sessionId)!.managedEpisode!;
+  assert.equal(episode.refusal, null);
+  await f.tasks.concludeScheduledMissionRun(f.sessionId, {outcome: "empty", summary: "No changes", gaps: []});
+  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
+  assert.equal(managedEpisode(episode.id)?.state, "ending");
+  assert.ok(f.kill.killed.includes(f.sessionId));
+});
+
 test("the conclusion is terminal, and the session that produced it is closed with it", async () => {
   const f = runningMission({ completionPolicy: "auto-on-conclusion" });
   await f.tasks.concludeScheduledMissionRun(f.sessionId, {

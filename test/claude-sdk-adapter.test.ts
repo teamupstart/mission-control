@@ -43,6 +43,7 @@ import { CompactionError } from "../src/server/harness/compaction.ts";
 /** A hand-driven query: frames go in when the test says so, controls are recorded. */
 class FakeQuery implements ClaudeSdkQuery {
   recoveryProcessId: number | null = null;
+  runtimeClosed?: Promise<void>;
   readonly control: string[] = [];
   iterationStarts = 0;
   usageCalls = 0;
@@ -278,10 +279,11 @@ test("every Claude SDK launch asks decisions through request_input: allow, disal
   const launched = fakeDeps();
   await claudeSdkSpec(launched.deps).launch(launchOpts({ standingInstructions: "Never run E2E locally." }));
   const options = (await launched.started).options;
-  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input"], "calling it raises no permission card");
+  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input", "mcp__mission-control__request_plan_decisions"], "calling it raises no permission card");
   assert.deepEqual(options.disallowedTools, ["AskUserQuestion"], "the built-in is removed");
   const append = String(options.systemPrompt?.append);
   assert.ok(append.startsWith(askChannelPrompt), "the redirect leads the append");
+  assert.match(append, /use `mcp__mission-control__request_plan_decisions`/);
   assert.ok(append.includes(DECISION_CONTEXT_RULE), "and says a decision carries its context and tradeoffs");
   assert.ok(append.endsWith("\n\nNever run E2E locally."), "and the operator's own words still follow");
 });
@@ -311,7 +313,7 @@ test("a task's SDK session asks through request_input, never the built-in AskUse
   );
   const options = (await withMcp.started).options;
   assert.deepEqual(options.disallowedTools, ["AskUserQuestion"]);
-  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input"]);
+  assert.deepEqual(options.allowedTools, ["mcp__mission-control__request_input", "mcp__mission-control__request_plan_decisions"]);
   assert.deepEqual(options.systemPrompt, {
     type: "preset",
     preset: "claude_code",
@@ -1021,6 +1023,8 @@ test("a stop racing authentication relaunch disposes the fresh query before atta
   const relaunchReleased = new Promise<void>((resolve) => {
     releaseRelaunch = resolve;
   });
+  let closeReplacement!: () => void;
+  const replacementClosed = new Promise<void>(resolve => { closeReplacement = resolve; });
   const deps: ClaudeSdkDeps = {
     executable: async () => "/fake/bin/claude",
     env: () => ({ PATH: "/usr/bin" }),
@@ -1028,6 +1032,7 @@ test("a stop racing authentication relaunch disposes the fresh query before atta
       const query = new FakeQuery();
       const turns: ClaudeSdkUserMessage[] = [];
       const launchIndex = starts.length;
+      query.runtimeClosed = launchIndex === 0 ? Promise.resolve() : replacementClosed;
       starts.push({ query, options, turns });
       if (launchIndex === 0) {
         void (async () => {
@@ -1065,11 +1070,21 @@ test("a stop racing authentication relaunch disposes the fresh query before atta
   await relaunchStarted;
   try {
     await handle.stop();
+    const closed = handle.runtimeClosed;
+    assert.ok(closed);
+    let confirmed = false;
+    void closed.then(() => { confirmed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(confirmed, false, "a pending launch can still acquire a child");
     releaseRelaunch();
     await assert.rejects(recovering, /this session's driver has stopped/);
     assert.equal(starts.length, 2);
     assert.deepEqual(starts[1]!.query.control, ["return"]);
     assert.equal(starts[1]!.query.iterationStarts, 0, "the stopped session must not attach it");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(confirmed, false, "disposing the new query does not prove child exit");
+    closeReplacement();
+    await closed;
     const events = await terminal;
     const exited = events.find((event) => event.kind === "exited");
     assert.equal(exited?.kind === "exited" && exited.resumable, true);
@@ -1146,6 +1161,8 @@ test("authentication recovery resumes even when the stale process never drains a
   const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "" }));
   t.after(() => handle.stop());
   const stale = starts[0]!.query;
+  let closeStale!: () => void;
+  stale.runtimeClosed = new Promise<void>(resolve => { closeStale = resolve; });
   // Neither the closed input nor the SDK's own stop ends this process: `return()` never
   // settles and the stale query's stream never finishes.
   let returnCalls = 0;
@@ -1173,6 +1190,18 @@ test("authentication recovery resumes even when the stale process never drains a
   starts[1]!.query.emit({ type: "result", subtype: "success", session_id: "agent-auth-undrained" } as ClaudeSdkMessage);
   const done = await collect(handle.events, (event) => event.kind === "turn_done");
   assert.equal(done.some((event) => event.kind === "exited"), false, "the resumed session stays live");
+
+  starts[1]!.query.runtimeClosed = Promise.resolve();
+  await handle.stop();
+  await collect(handle.events, event => event.kind === "exited");
+  const closure = handle.runtimeClosed;
+  assert.ok(closure);
+  let confirmed = false;
+  void closure.then(() => { confirmed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(confirmed, false, "the stale child is still alive");
+  closeStale();
+  await closure;
 });
 
 test("authentication recovery resumes when stopping the stale process throws synchronously", async (t) => {
@@ -2250,4 +2279,43 @@ test("a sub-agent's frame during the parent's turn updates its activity without 
   assert.equal(closed.filter((e) => e.kind === "turn_done").length, 1);
   assert.equal(await handle.sendIfIdle({ text: "next" }), "started", "the session is idle once its turn ends");
   await handle.stop();
+});
+
+test("failed authentication relaunch preserves positive closure after the pidless original child exits", async () => {
+  const { starts, deps } = wedgedAuthDeps({staleIgnoresInputClose: false});
+  let replacementClosed!: () => void;
+  const replacement = new Promise<void>(resolve => { replacementClosed = resolve; });
+  const launch = deps.query;
+  deps.query = params => {
+    if (params.options.resume) {
+      params.onFailedStartClosure!(replacement);
+      return Promise.reject(new Error("fixture refused replacement start"));
+    }
+    return launch(params);
+  };
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({prompt: ""}));
+  const stale = starts[0]!.query;
+  let closeChild!: () => void;
+  stale.runtimeClosed = new Promise<void>(resolve => { closeChild = resolve; });
+  stale.emit(INIT("failed-relaunch-native"));
+  await collect(handle.events, event => event.kind === "bound");
+  stale.emit(NOT_LOGGED_IN("failed-relaunch-native"));
+  await collect(handle.events, event => event.kind === "turn_done");
+  await assert.rejects(handle.send({text: "continue after login"}), /fixture refused replacement start/);
+  const events = await collect(handle.events, event => event.kind === "exited");
+  assert.ok(events.some(event => event.kind === "exited" && event.resumable));
+  assert.equal(handle.recoveryProcessId, null);
+  const closure = handle.runtimeClosed;
+  assert.ok(closure);
+  let confirmed = false;
+  void closure.then(() => { confirmed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(confirmed, false, "the original stream has ended but its child is still alive");
+  closeChild();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(confirmed, false, "a rejected constructor still owes its own child closure");
+  replacementClosed();
+  await closure;
+  assert.equal(confirmed, true);
+  assert.equal(starts.length, 1);
 });

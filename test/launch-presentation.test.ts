@@ -104,7 +104,7 @@ function mkMarker(
   };
 }
 
-type SdkHandle = import("../src/server/harness/types.ts").SdkSessionHandle;
+type SdkHandle = import("../src/server/harness/types.ts").LaunchedSdkSession;
 type SdkEvent = import("../src/server/harness/types.ts").SdkEvent;
 type SdkLaunchOptions = import("../src/server/harness/types.ts").SdkLaunchOptions;
 
@@ -116,6 +116,7 @@ function fakeHandle(): SdkHandle & { launchedWith: SdkLaunchOptions | null; end:
   let ended = false;
   let waiting: (() => void) | null = null;
   const handle = {
+    acceptedPromptFingerprint: null,
     launchedWith: null as SdkLaunchOptions | null,
     end: (): void => {
       ended = true;
@@ -718,6 +719,7 @@ async function terminalDispatch(options: {
   let worktree: string | null = null;
   let atSpawn: { fingerprint: string; displayText: string | null } | null = null;
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     ...MISSION_TEST_MCP_DEPS,
     spawn: async (_label, _short, cwd) => {

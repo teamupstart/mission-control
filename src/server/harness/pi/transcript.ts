@@ -1,9 +1,10 @@
+import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import { readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Session, ToolCall, TranscriptMessage } from "@shared/types.ts";
-import type { TranscriptSpec } from "../types.ts";
-import { jsonlMessages } from "../../transcript.ts";
+import type { EmitReplyRecord, TranscriptSpec } from "../types.ts";
+import { jsonlMessages, jsonlReplyEvidence } from "../../transcript.ts";
 import { TOOL_INPUT_CAP } from "../claude/transcript.ts";
 import { piTurnFailure } from "./sdk-errors.ts";
 import { piPassiveRead } from "./meta.ts";
@@ -138,21 +139,18 @@ function piToolCall(block: Record<string, unknown>): ToolCall {
   return { name, input: json.length > TOOL_INPUT_CAP ? `${json.slice(0, TOOL_INPUT_CAP)}…` : json };
 }
 
-/**
- * Turn one parsed pi JSONL record into renderable messages. Keeps
- * `message` records (user prompts and assistant turns with text and/or tool calls); drops the
- * `session` / `model_change` / `thinking_level_change` bookkeeping records, `thinking` parts
- * (not conversation), and whole `toolResult` messages - pi gives a tool's answer its own
- * record under a third role, so the role guard below is what drops it, not a part filter.
- */
-export function piToMessages(o: unknown): TranscriptMessage[] {
-  if (!o || typeof o !== "object") return [];
+/** Decode native messages and tool-result ancestry before either reader filters them. */
+function decodePiRecord(o: unknown) {
+  if (!o || typeof o !== "object") return null;
   const rec = o as Record<string, unknown>;
-  if (rec.type !== "message") return [];
+  if (rec.type !== "message") return null;
   const m = rec.message as Record<string, unknown> | undefined;
-  if (!m || typeof m !== "object") return [];
+  if (!m || typeof m !== "object") return null;
   const role = m.role;
-  if (role !== "user" && role !== "assistant") return [];
+  const parentId = typeof rec.id === "string" && rec.id && (typeof rec.parentId === "string" || rec.parentId === null)
+    ? rec.parentId : undefined;
+  if (role === "toolResult" && parentId !== undefined) return { kind: "link" as const, id: String(rec.id), parentId };
+  if (role !== "user" && role !== "assistant") return null;
 
   let text = "";
   const tools: ToolCall[] = [];
@@ -173,7 +171,28 @@ export function piToMessages(o: unknown): TranscriptMessage[] {
   text = text.trim();
   const ts = typeof rec.timestamp === "string" ? Date.parse(rec.timestamp) || 0 : 0;
   const id = typeof rec.id === "string" ? rec.id : `${role}-${ts}-${text.length}`;
-  const messages: TranscriptMessage[] = text || tools.length ? [{ id, role, text, tools, ts }] : [];
+  const final = role === "assistant" && typeof rec.id === "string" && !!rec.id && m.stopReason === "stop" && !!text && !tools.length;
+  return { kind: "message" as const, role: role as "user" | "assistant", id, ts, text, tools, parentId, final,
+    stopReason: m.stopReason, errorMessage: m.errorMessage, provider: m.provider };
+}
+
+function piReplyEvidence(o: unknown, emit: EmitReplyRecord) {
+  const record = decodePiRecord(o);
+  if (!record) return;
+  if (record.kind === "link") { emit(record); return; }
+  const { id, role, text, parentId, final } = record;
+  emit({ kind: "message", id, role, text, parentId, final });
+  if (role === "assistant" && record.stopReason === "aborted") emit({ kind: "abort" });
+}
+
+export function piToMessages(o: unknown): TranscriptMessage[] {
+  const m = decodePiRecord(o);
+  if (!m || m.kind !== "message") return [];
+  const { role, id, ts, text, tools } = m;
+  const receipt = m.final && writtenReplyReceipt(text);
+  const messages: TranscriptMessage[] = text || tools.length ? [
+    { id, role, text, tools, ts, ...(receipt && { writtenReplyReceipt: receipt }) },
+  ] : [];
   // Pi renders "Operation aborted" from metadata, even when content is empty. Project the
   // same separate user marker as Claude and Codex, after any partial output. Reading the
   // recorded outcome covers both runtimes and direct terminal interrupts on every backend;
@@ -191,7 +210,7 @@ export function piToMessages(o: unknown): TranscriptMessage[] {
 
 /** Pi's transcript capability: a located JSONL file, read as messages and as runtime meta. */
 export const piMessages = jsonlMessages({
-  parseBatch: (records) => records.flatMap(piToMessages),
+  parseBatch: (records) => records.flatMap(record => piToMessages(record)),
   narration: () => null,
 });
 
@@ -203,7 +222,7 @@ export const piTranscript: TranscriptSpec = {
   // pi has no TodoWrite-style progress tool, so there is no "what's happening now" one-liner
   // to surface - null degrades to showing nothing, which is the right answer for a harness
   // with no such notion.
-  messages: piMessages,
+  messages: { ...piMessages, replyEvidenceAfter: jsonlReplyEvidence(piReplyEvidence) },
   retain: null,
   // pi launches no sub-agents Mission Control can see.
   subagentLaunch: null,

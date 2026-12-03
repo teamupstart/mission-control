@@ -1,9 +1,10 @@
+import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "../src/shared/harness-runtime.mjs";
 import { isTerminalBackendId } from "../src/shared/terminal.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { Session } from "../src/shared/types.ts";
 import { mkMuxHandle, mkTask, openedResource } from "./helpers/session-fixture.ts";
@@ -34,6 +35,8 @@ process.env.HARNESS_HOME = home;
 // is faked through the dispatcher's `spawn` seam.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // The ask channel rides on every Claude launch, so its redirect always leads the one
 // `--append-system-prompt`; the measurement below is what this feature adds AFTER it.
@@ -127,6 +130,7 @@ function mkDiscovered(over: Partial<DiscoveredSession>): DiscoveredSession {
 interface TerminalRun {
   registry: InstanceType<typeof Registry>;
   argv: string[];
+  env: Record<string, string>;
   terminalBackend: string | null;
   /** The composed prompt, from the pane paste or (for Pi) from the launch argv. */
   prompt: string;
@@ -163,16 +167,20 @@ async function terminalDispatch(options: {
   );
   const nativeId = `native-${options.taskId}`;
   let argv: string[] = [];
+  let env: Record<string, string> = {};
   let terminalBackend: string | null = null;
   let pasted: string | null = null;
   let sessionId = "";
   const dispatcher = new Dispatcher(registry, async () => {}, {
+    piExtensionInstalled: () => true,
     headlessModeEnabled: () => options.headlessMode ?? false,
     resolveRuntime: () => "terminal",
     missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
     verifyMissionMcpTools: async () => ({ ok: true }),
-    spawn: async (_label, _short, cwd, _bin, args, _stateHome, selectedBackend) => {
+    spawn: async (_label, _short, cwd, _bin, args, _stateHome, selectedBackend, extraEnv) => {
       argv = [...(args ?? [])];
+      env = { ...extraEnv };
       terminalBackend = selectedBackend ?? null;
       const discovered = mkDiscovered({
         agent: options.agent,
@@ -210,7 +218,7 @@ async function terminalDispatch(options: {
   assert.equal(task?.status, "running", `dispatch failed: ${task?.error ?? "unknown"}`);
   // Pi's turn one travels in the argv rather than through a paste.
   const prompt = pasted ?? String(argv[argv.length - 1]);
-  return { registry, argv, terminalBackend, prompt, sessionId, nativeId };
+  return { registry, argv, env, terminalBackend, prompt, sessionId, nativeId };
 }
 
 test("a saved terminal backend reaches the next launch and stays with its task home", async () => {
@@ -371,6 +379,8 @@ test("codex · terminal carries it in turn one, and nowhere else", async () => {
       intent: "THE-OPERATOR-REQUEST",
     });
     assert.match(run.prompt, /Never run the E2E suite locally/, `${agent} turn one`);
+    assert.match(run.prompt, /use Mission Control's `request_input` MCP tool/);
+    assert.match(run.prompt, /approval of a plan, use `request_plan_decisions`/);
     assert.ok(run.prompt.includes(BLOCK), "the default precedes the repository addition");
     // Above the request it governs.
     assert.ok(
@@ -1023,6 +1033,7 @@ test("a RESUME that falls back to prose corrects the snapshot, so the next assig
 /** The smallest handle `adopt` can pump: a stream that ends, and controls that do nothing. */
 function stubHandle() {
   return {
+    acceptedPromptFingerprint: null,
     events: (async function* () {})(),
     async send() {
       return "started" as const;
@@ -1136,11 +1147,19 @@ function registryTask(run: TerminalRun, taskId: string) {
   return task;
 }
 
-test("Pi standing instructions move out of turn one without changing the empty launch", async () => {
+test("Pi terminal uses an absolute extension path and sends pinned instructions to the prompt hook", async (t) => {
+  const prior = process.env.PI_EXTENSIONS_DIR;
+  process.env.PI_EXTENSIONS_DIR = "pi-relative-extension-dir";
+  t.after(() => {
+    if (prior === undefined) delete process.env.PI_EXTENSIONS_DIR;
+    else process.env.PI_EXTENSIONS_DIR = prior;
+  });
   const repo = seedRepo("pi-terminal-channel");
   const intent = "THE-OPERATOR-REQUEST";
   const baseline = await terminalDispatch({ agent: "pi", repo, taskId: "pi-none", intent });
-  assert.deepEqual(baseline.argv, ["--session-id", baseline.argv[1],
+  assert.equal(baseline.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV], "");
+  assert.equal(baseline.argv[1], resolve("pi-relative-extension-dir", "mission-control.js"));
+  assert.deepEqual(baseline.argv, ["--extension", baseline.argv[1], "--session-id", baseline.argv[3],
     withTaskKindContract(registryTask(baseline, "pi-none"), intent, {
       planDiscovery: await taskPlanDiscovery(registryTask(baseline, "pi-none")),
     })]);
@@ -1150,7 +1169,8 @@ test("Pi standing instructions move out of turn one without changing the empty l
   const expectedPrompt = withTaskKindContract(registryTask(run, "pi-rule"), intent, {
     planDiscovery: await taskPlanDiscovery(registryTask(run, "pi-rule")),
   });
-  assert.deepEqual(run.argv, ["--append-system-prompt", BLOCK, "--session-id", run.argv[3], expectedPrompt]);
+  assert.deepEqual(run.argv, ["--extension", baseline.argv[1], "--session-id", run.argv[3], expectedPrompt]);
+  assert.equal(run.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV], BLOCK);
   assert.equal(run.prompt, expectedPrompt);
   assert.equal(run.prompt.includes(RULE), false);
   const snapshot = run.registry.standingInstructionsFor(run.sessionId);
@@ -1160,7 +1180,7 @@ test("Pi standing instructions move out of turn one without changing the empty l
 
 // Opt-in runtime measurement. The temporary observer only reads the live system prompt;
 // it never supplies instructions, calls a model, or installs the later phase's extension.
-test("live Pi receives the dispatched block once and preserves another append", {
+test("live Pi retains its native append when dispatch leaves the append flag unset", {
   skip: !process.env.MISSION_PI_LIVE_PROBE_BIN,
 }, async () => {
   const repo = seedRepo("pi-live-channel");
@@ -1177,19 +1197,21 @@ export default function (pi) {
 }
 `);
   const other = "PI-INDEPENDENT-APPEND-PROBE";
+  const piHome = join(home, "pi-isolated");
+  mkdirSync(piHome, { recursive: true });
+  writeFileSync(join(piHome, "APPEND_SYSTEM.md"), other);
   const cwd = run.registry.getSession(run.sessionId)?.cwd;
   assert.ok(cwd, "the dispatched session has a worktree");
   execFileSync(process.env.MISSION_PI_LIVE_PROBE_BIN!, [
     "--mode", "rpc", "--offline", "--no-session", "--no-extensions", "--no-skills",
-    "--no-context-files", "--extension", observer, "--append-system-prompt", other,
-    ...run.argv,
+    "--no-context-files", "--extension", observer,
+    ...run.argv.slice(2),
   ], {
     cwd,
-    env: { ...process.env, PI_CODING_AGENT_DIR: join(home, "pi-isolated") },
+    env: { ...process.env, PI_CODING_AGENT_DIR: piHome },
     input: "", timeout: 30_000, encoding: "utf8",
   });
   const systemPrompt = readFileSync(output, "utf8");
-  assert.equal(systemPrompt.split(BLOCK).length - 1, 1);
   assert.equal(systemPrompt.split(other).length - 1, 1);
   assert.equal(run.prompt.includes(RULE), false);
   assert.equal(run.registry.standingInstructionsFor(run.sessionId)?.mechanism, "pi-append-system-prompt");

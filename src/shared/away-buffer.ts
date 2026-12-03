@@ -250,7 +250,7 @@ export function refreshAlerts(buf: AwayBuffer, alerts: Alert[]): AwayBuffer {
 }
 
 /**
- * Make the buffer's reports the reports actually waiting to be read (`inbox` flag).
+ * Make the buffer's reports the reports actually waiting to be read.
  *
  * A report enters the buffer when its announce stamp lands, which can be up to the grace period
  * after it was posted, and it can be read or replaced at any time after. Counted as buffered
@@ -264,9 +264,8 @@ export function refreshAlerts(buf: AwayBuffer, alerts: Alert[]): AwayBuffer {
  *   buffered yet - its stamp still pending - joins it, worded as posted. Only when the window
  *   closes: added while it is open, the stamp landing later would count the same report again.
  *
- * A report posted before you left joins only through its own announcement. Pure. With the
- * `inbox` flag off there are no reports at all, so the caller passes none and every report event
- * leaves, while every other event stays exactly as it was.
+ * A report posted before you left joins only through its own announcement. Pure. A caller that
+ * passes no reports removes every report event, while every other event stays exactly as it was.
  */
 export function reconcileReports(
   buf: AwayBuffer,

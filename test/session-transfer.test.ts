@@ -111,6 +111,96 @@ test("resolution revalidates the transfer vocabulary after asynchronous observat
   assert.equal(f.registry.getTask(f.task!.id)?.status, "running");
 });
 
+test("adopting an unmuted source clears the previously opened successor's mute", async (t) => {
+  const f = transferFixture(t);
+  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+  assert.ok(result.ok);
+  const { speakerStore } = await import("../src/server/voice/speakers.ts");
+  const sourceKey = `session:${f.source.id}`;
+  const successorKey = `session:${f.candidate.syntheticId}`;
+  const sourceVoice = speakerStore.voice(sourceKey);
+  assert.equal(speakerStore.muted(sourceKey), false);
+  speakerStore.setMuted(successorKey, true);
+  assert.equal(speakerStore.muted(successorKey), true);
+
+  f.discover();
+  assert.equal((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+  assert.equal(speakerStore.muted(successorKey), false);
+  assert.equal(speakerStore.voice(successorKey), sourceVoice);
+});
+
+for (const when of ["before preparation", "during preparation", "failed task", "cancelled task"] as const) {
+  test("managed handoff refuses before stopping or launching: " + when, async t => {
+    const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+    const {endManagedEpisode} = await import("../src/server/managed-episodes.ts");
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+    t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+    const f = transferFixture(t, {task: false});
+    t.after(() => { openDb().prepare("DELETE FROM sdk_sessions WHERE id=?").run(f.source.id); });
+    f.registry.renameSession(f.source.id, "Enrolled for handoff");
+    const id = f.registry.getSession(f.source.id)!.managedEpisode!.id;
+    if (when === "before preparation") endManagedEpisode(id);
+    if (when === "failed task" || when === "cancelled task") {
+      const task = mkTask({id: f.source.id + "-task", sessionId: f.source.id, status: "running"});
+      f.registry.upsertTask(task);
+      f.registry.bindTaskToWorkEpisode(task.id, f.source.id);
+      f.registry.renameSession(f.source.id, "Bound task");
+      const {managedDeparture} = await import("../src/server/managed-episodes.ts");
+      managedDeparture(f.source.id);
+      f.registry.upsertTask({...task, status: when === "failed task" ? "failed" : "cancelled"});
+    }
+    const result = await handOffToTerminal(f.registry, f.supervisor, f.source, {...f.deps, prepare: async session => {
+      assert.equal(when, "during preparation");
+      const prepared = await f.deps.prepare!(session);
+      endManagedEpisode(id);
+      return prepared;
+    }});
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /already ending|binding is unavailable/);
+    assert.equal(f.counts().stops, 0);
+    assert.equal(f.counts().launches, 0);
+    assert.equal(transferForSource(f.source.id), null);
+  });
+}
+
+for (const delivered of [false, true]) {
+  test(`verified handoff preserves the ${delivered ? "delivered task" : "standalone"} managed episode`, async t => {
+    const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+    const {managedEpisode, recordEpisodeDelivery} = await import("../src/server/managed-episodes.ts");
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+    const f = transferFixture(t, {task: false});
+    f.registry.renameSession(f.source.id, "Enrolled source");
+    const episode = f.registry.getSession(f.source.id)!.managedEpisode!;
+    assert.equal(episode.refusal, null);
+    if (delivered) {
+      const task = mkTask({id: f.source.id + "-task", sessionId: f.source.id, status: "running"});
+      f.registry.upsertTask(task);
+      f.registry.bindTaskToWorkEpisode(task.id, f.source.id);
+      f.registry.renameSession(f.source.id, "Task bound");
+      const done = {...task, status: "done" as const, outcome: "Delivered", completedAt: Date.now()};
+      f.registry.upsertTask(done);
+      recordEpisodeDelivery(episode.id, done);
+    }
+    const before = managedEpisode(episode.id)!;
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false});
+    const result = await handOffToTerminal(f.registry, f.supervisor, f.registry.getSession(f.source.id)!, f.deps);
+    assert.ok(result.ok);
+    f.discover({pid: 100_002});
+    assert.notEqual((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+    assert.equal(managedEpisode(episode.id)?.sessionId, f.source.id);
+    f.discover();
+    assert.equal((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+    const after = managedEpisode(episode.id)!;
+    assert.equal(after.sessionId, f.candidate.syntheticId);
+    assert.equal(after.source.runtime, "terminal");
+    assert.equal(after.source.pid, f.candidate.pid);
+    assert.deepEqual(after.grants, before.grants);
+    assert.equal(after.deliveryOutcome, before.deliveryOutcome);
+    if (delivered) assert.equal(f.registry.getTask(before.taskId!)?.sessionId, after.sessionId);
+    assert.equal(f.registry.getSession(after.sessionId)?.managedEpisode?.id, episode.id);
+  });
+}
+
 test("source lookup returns the durable adoption without adding resolved history to fleet pages", async (t) => {
   const f = transferFixture(t);
   const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
@@ -513,10 +603,11 @@ test("queued human turns and an uncertain delivery remain intact through removal
   const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
   const { unexpectedActiveSdkDelivery } = await import("./helpers/pending-turn-sender.ts");
   const note = f.source.agentSessionId!;
-  createPendingTurn({ id: `${note}-uncertain`, noteKey: note, text: "Possibly delivered", now: 1 });
+  createPendingTurn({ id: `${note}-uncertain`, noteKey: note, text: "Possibly delivered", now: 1, operatorTarget: { sessionId: f.source.id } });
   const sending = claimNextPendingTurn(note, 2)!;
   markPendingTurnUncertain(sending.id, sending.revision, "No acknowledgement", 3);
-  createPendingTurn({ id: `${note}-queued`, noteKey: note, text: "Human's next turn", now: 4 });
+  createPendingTurn({ id: `${note}-queued`, noteKey: note, text: "Human's next turn", now: 4,
+    operatorTarget: { sessionId: f.source.id, answerChoice: true, answerPolicy: "explicit" } });
   f.registry.refreshPendingTurns(note);
   const original = listPendingTurns(note);
   let sends = 0;
@@ -526,7 +617,7 @@ test("queued human turns and an uncertain delivery remain intact through removal
   });
   pending.start(); t.after(() => pending.stop());
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps); assert.ok(result.ok);
+  const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps); assert.ok(result.ok, JSON.stringify(result));
   t.mock.timers.tick(9000); f.registry.applyDiscovery([]);
   assert.deepEqual(listPendingTurns(note), original);
   f.discover(); await f.transfers.recheck(result.transfer.id);
@@ -534,7 +625,50 @@ test("queued human turns and an uncertain delivery remain intact through removal
   await Promise.resolve();
   assert.deepEqual(listPendingTurns(note), original);
   assert.deepEqual(f.registry.getSession(f.candidate.syntheticId)?.pendingTurns.map((turn) => turn.state), ["uncertain", "queued"]);
+  const targets = openDb().prepare("SELECT id, operator_session_id, answer_choice, answer_policy FROM pending_turns WHERE note_key = ? ORDER BY seq").all(note);
+  assert.equal(targets[0]!.operator_session_id, f.source.id, "an uncertain send is never rebound");
+  assert.deepEqual({ ...targets[1] }, { id: note + "-queued", operator_session_id: f.candidate.syntheticId, answer_choice: 1, answer_policy: "explicit" });
   assert.equal(sends, 0, "handoff cannot retry an uncertain delivery or let queued work overtake it");
+});
+
+test("a queued operator request reaches the adopted terminal with its original ID, choice and confirmed binding", async t => {
+  const f = transferFixture(t);
+  const { createPendingTurn } = await import("../src/server/db.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { PendingTurnManager } = await import("../src/server/pending-turns.ts");
+  const { parseRequestLine } = await import("../src/shared/voice-direct-answers.ts");
+  const { unexpectedActiveSdkDelivery } = await import("./helpers/pending-turn-sender.ts");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false }));
+  const native = f.source.agentSessionId!;
+  const id = native + "-send";
+  createPendingTurn({ id, noteKey: native, text: "Did CI pass?", now: Date.now(),
+    operatorTarget: { sessionId: f.source.id, answerChoice: true, answerPolicy: "explicit" } });
+  const handoff = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);
+  assert.ok(handoff.ok, JSON.stringify(handoff));
+  const successor = f.discover();
+  assert.equal((await f.transfers.recheck(handoff.transfer.id)).state, "adopted");
+  let prompt: string | null = null;
+  const manager = new PendingTurnManager(f.registry, { ...unexpectedActiveSdkDelivery, sendWhenIdle: async () => assert.fail("already transferred") },
+    { idleSettleMs: 0, inject: async (session, text, _options, guard) => {
+      assert.equal(session.id, successor.id);
+      assert.equal(guard?.(), null);
+      prompt = text;
+      return { ok: true, pasted: true, submitVerified: true };
+    } });
+  manager.start(); t.after(() => manager.stop());
+  const hook = (event: "Stop" | "UserPromptSubmit") => f.registry.applyHook({
+    event, agent: "claude", sessionId: native, cwd: successor.cwd!, transcriptPath: null, env: { tmuxPane: f.candidate.terminals[0]!.paneId },
+  });
+  hook("Stop");
+  for (let i = 0; !prompt && i < 100; i++) await delay(20);
+  assert.equal(parseRequestLine(prompt ?? "")?.requestId, id);
+  hook("UserPromptSubmit");
+  hook("Stop");
+  const delivered = () => openDb().prepare("SELECT session_id, caller_identity, answer_policy FROM operator_request_deliveries WHERE request_id = ?").get(id);
+  for (let i = 0; !delivered() && i < 100; i++) await delay(20);
+  assert.deepEqual({ ...delivered() }, { session_id: successor.id, caller_identity: f.registry.operatorReplyIdentity(successor.id), answer_policy: "explicit" });
 });
 
 test("pending questions and answers made during the gap survive without duplicate continuation", async (t) => {

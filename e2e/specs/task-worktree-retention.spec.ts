@@ -24,7 +24,7 @@ import { expect, test } from "../fixtures/test.ts";
  * Everything here is real: a real native worktree from the daemon's own pool, a real git
  * commit made in it, the real observation pass, the real claim, and the real provider-aware
  * teardown. Two things are staged, both while the daemon is STOPPED and both only because a
- * browser test cannot wait a month: the ledger's own timestamps are moved backwards, and the
+ * browser test cannot wait a week: the ledger's own timestamps are moved backwards, and the
  * daemon is restarted so its observation pass runs now rather than on its six-hour cadence.
  * Moving a stored timestamp is a fixture technique - there is deliberately no production
  * setting to advance time or switch retention off. The exhaustive staged/unstaged/untracked/ignored fingerprint matrix lives in the
@@ -147,6 +147,12 @@ test("an edited checkout postpones automatic cleanup and is reclaimed once publi
   dashboard,
   daemon,
 }) => {
+  // A stored 30-day window, longer than the 7-day default, so the edit below shortens it and
+  // exercises the branch that keeps a deadline at least one observe interval away.
+  const stored = await fetch(`${daemon.baseURL}/api/worktrees/config`, {
+    method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskRetentionDays: 30 }),
+  });
+  expect(stored.ok, await stored.text()).toBe(true);
   await dispatch(dashboard, daemon, INTENT);
   // Every wait here is on real server work - provisioning a checkout, settling a killed
   // session, a restart's first retention pass - so each names a timeout instead of taking
@@ -192,7 +198,9 @@ test("an edited checkout postpones automatic cleanup and is reclaimed once publi
   await dashboard.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const retention = dashboard.getByRole("region", { name: "Task worktree retention" });
   const days = retention.getByRole("spinbutton", { name: "Retention window (days)" });
+  // The stored window, not the 7-day default, sets the seeded deadline.
   await expect(days).toHaveValue("30");
+  expect(seeded.cleanupDueAt).toBe(seeded.unownedSince! + 30 * DAY_MS);
   await expect(retention).toContainText("unpushed commits");
   await expect(retention).toContainText("Lengthening recomputes unclaimed deadlines but keeps a later grace deadline unchanged.");
   await days.fill("6");

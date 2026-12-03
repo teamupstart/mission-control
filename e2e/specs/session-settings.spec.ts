@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _electron as electron, type Page } from "@playwright/test";
 import { buildSync } from "esbuild";
-import { SESSION_SETTINGS_FLAG_ID } from "../../src/shared/feature-flag-registry.ts";
 import { SESSION_SETTINGS_ACCESS } from "../../src/shared/session-settings-metadata.ts";
 import { api, connect, dispatch } from "../fixtures/session-control.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -47,10 +46,6 @@ async function callSettings(client: Awaited<ReturnType<typeof connect>>, args: R
   return payload;
 }
 
-async function enableSettingsPreview(daemon: Parameters<typeof api>[0]) {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: SESSION_SETTINGS_FLAG_ID, enabled: true }, "PUT");
-}
-
 async function pauseDashboardTimers(page: Page) {
   const time = new Date();
   await page.clock.install({ time });
@@ -58,7 +53,6 @@ async function pauseDashboardTimers(page: Page) {
 }
 
 test("a registered session changes the theme in two open windows and the peer retries a failed refresh", async ({ page, browser, daemon }) => {
-  await enableSettingsPreview(daemon);
   // This browser-only case starts with saved desktop consent. The Electron case below grants it by clicking Trust.
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
@@ -175,7 +169,6 @@ test("a stalled theme save releases the next choice and reconciles open dashboar
 
 test("a desktop Trust click revokes access across dashboards and a refused save can retry", async ({ daemon, browser }) => {
   test.skip(process.platform !== "darwin", "the sandboxed desktop fixture requires macOS");
-  await api(daemon, "/api/feature-flags", { kind: "master", enabled: true }, "PUT");
   await daemon.crash();
   const authorizationModule = join(daemon.home, "session-settings-authorization.cjs");
   buildSync({
@@ -320,7 +313,6 @@ test("a desktop Trust click revokes access across dashboards and a refused save 
 });
 
 test("the first dashboard snapshot recovers a preference missed during connection", async ({ page, daemon }) => {
-  await enableSettingsPreview(daemon);
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -354,7 +346,6 @@ test("the first dashboard snapshot recovers a preference missed during connectio
 });
 
 test("typed Harnesses defaults and Display preferences update an open dashboard", async ({ dashboard: page, daemon }) => {
-  await enableSettingsPreview(daemon);
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -402,7 +393,6 @@ test("typed Harnesses defaults and Display preferences update an open dashboard"
     await preference;
     expect(await callSettings(client, { operation: "get", key: judgeKey })).toMatchObject({ value: true });
 
-    await api(daemon, "/api/feature-flags", { kind: "flag", id: "inbox", enabled: true }, "PUT");
     await page.getByRole("tab", { name: "Reports", exact: true }).click();
     const guidance = page.getByRole("textbox", { name: "Report guidance" });
     await expect(guidance).toBeVisible();
@@ -421,7 +411,7 @@ test("typed Harnesses defaults and Display preferences update an open dashboard"
 });
 
 test("saving Workflow retention from a stale panel preserves a session's judge preference", async ({ dashboard: page, daemon }) => {
-  await enableSettingsPreview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-history-retention", enabled: false }, "PUT");
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -457,20 +447,19 @@ test("saving Workflow retention from a stale panel preserves a session's judge p
 });
 
 test("an individual flag intent updates open dashboards and a human edit reads back through the tool", async ({ page, browser, daemon }) => {
-  await enableSettingsPreview(daemon);
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
-  const client = await connect(daemon, await dispatch(daemon, "Show Idle rail section counts"));
+  const client = await connect(daemon, await dispatch(daemon, "Show resident names on cards"));
   const peer = await browser.newPage();
   try {
-    const key = "featureFlags.idle-rail-section-counts";
+    const key = "featureFlags.resident-card-names";
     for (const window of [page, peer]) await window.goto(`${daemon.baseURL}/#/settings/feature-flags`);
     const filter = (window: Page) => window.getByRole("textbox", { name: "Filter feature flags" });
-    for (const window of [page, peer]) await filter(window).fill("Counts on Idle rail sections");
-    const flag = (window: Page) => window.getByRole("button", { name: /^Counts on Idle rail sections:/ });
+    for (const window of [page, peer]) await filter(window).fill("Resident names on cards");
+    const flag = (window: Page) => window.getByRole("button", { name: /^Resident names on cards:/ });
     for (const window of [page, peer]) await expect(flag(window)).toHaveAttribute("aria-pressed", "false");
-    expect(await callSettings(client, { operation: "find", query: "counts on idle rail sections" })).toMatchObject({
+    expect(await callSettings(client, { operation: "find", query: "resident names on cards" })).toMatchObject({
       matches: [{ key, access: "read-write" }],
     });
     expect(await callSettings(client, { operation: "set", key, value: true })).toMatchObject({ value: true });
@@ -486,7 +475,7 @@ test("an individual flag intent updates open dashboards and a human edit reads b
 });
 
 test("a stale retention confirmation is refused and the operator can confirm again", async ({ dashboard: page, daemon }) => {
-  await enableSettingsPreview(daemon);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "workflow-history-retention", enabled: false }, "PUT");
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -521,7 +510,6 @@ test("a stale retention confirmation is refused and the operator can confirm aga
 });
 
 test("Voice refreshes from a session and a reaffirmation refuses an older dashboard placement write", async ({ dashboard: page, daemon }) => {
-  await enableSettingsPreview(daemon);
   await enableVoice(daemon);
   await api(daemon, "/api/voice/confirmation", { confirmation: "toast" }, "PUT");
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
@@ -560,7 +548,6 @@ test("Voice refreshes from a session and a reaffirmation refuses an older dashbo
 });
 
 test("the open Task Sources editor shows a Jira filter changed through mission_settings", async ({ dashboard: page, daemon }) => {
-  await enableSettingsPreview(daemon);
   withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
     SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
   ));
@@ -644,8 +631,7 @@ test.describe("saved Repository Index", () => {
   test.use({ daemonEnv: { MC_E2E_USE_REPO_INDEX_DEFAULTS: "1" } });
 
   test("the open Repository Index drops a directory changed through mission_settings", async ({ dashboard: page, daemon }) => {
-    await enableSettingsPreview(daemon);
-    withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
+      withDaemonDb(daemon, db => db.prepare("INSERT INTO app_config (key, value) VALUES (?, ?)").run(
       SESSION_SETTINGS_ACCESS.key, JSON.stringify(true),
     ));
     const client = await connect(daemon, await dispatch(daemon, "Stop indexing the dev folder"));

@@ -100,10 +100,20 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // GET /api/ui/config's default body gains `idleBandHidden: false` (no new route).
   // Headless setup adds GET /api/headless/setup and POST /api/headless/setup/{shim,step,run}, which answer 404 with `headless-mode` off.
   // Spoken replies gates GET /api/voice/speakers and PUT /api/voice/speakers/mute.
+  // Retiring 23 preview flags opened every route they gated: the report, report guidance and
+  // mute routes, POST /mcp/awaiting, the session control request routes, GET and PUT
+  // /api/agent-environment, POST /api/sessions/:id/hibernate and the Stuck row's
+  // POST /api/sessions/:id/inbox-message no longer answer 403 or 404 with a preview off.
+  // The signed spoken_reply tool adds the preview-gated POST /mcp/spoken-reply route.
+  // The tray adds GET /api/report/counts and advertises its counts capability in GET /api/health.
+  // Workflow config GET and PUT include the effective retention mode and its 30-day default.
+  // POST /api/usage/automation accepts workflow:persona in its spend role enum.
+  // POST /voice/listener/onset-check returns 404 with Voice off.
+  // Managed session history adds the list, end, and resume routes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 511);
+  assert.equal(others.length, 517);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e5574e40586d7ba58311cb9625df5e7ef9ab34562bc71b8356824662ee4eb7ea");
+    "8c4a93510e38a895c5b5948bbb879b1e62e59c2c0863cca01a2aaa3966330405");
 });
 
 function sourceFiles(dir: string): string[] {

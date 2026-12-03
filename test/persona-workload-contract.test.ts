@@ -6,6 +6,7 @@ import { readFile, appendFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   PersonaWorkloadRequestSchema,
+  PERSONA_WORKLOAD_PROMPT_CHARS,
   PersonaWorkloadEventSchema,
   REPOSITORY_DEFAULT_BUDGETS,
   REPOSITORY_OPERATION_IDS,
@@ -65,6 +66,29 @@ function request(
     requiredCapability: "repository_evidence_v1",
   });
 }
+test("only the second repository Persona call can append 12,000 UTF-8 bytes of citation guidance", () => {
+  const first = request();
+  const base = "x".repeat(PERSONA_WORKLOAD_PROMPT_CHARS);
+  const suffix = "界".repeat(4_000);
+  assert.equal(Buffer.byteLength(suffix), 12_000);
+  const second = { ...first, accounting: { ...first.accounting, attempt: 2 },
+    prompt: base + suffix, citationCorrectionOffset: base.length };
+  const fits = (value: unknown) => PersonaWorkloadRequestSchema.safeParse(value).success;
+  assert.ok(fits({ ...first, prompt: base }));
+  assert.equal(fits({ ...second, prompt: base }), false);
+  assert.ok(fits({ ...second, prompt: base + "!" }));
+  const justUnder = "界".repeat(3_999) + "ab";
+  assert.equal(Buffer.byteLength(justUnder), 11_999);
+  assert.ok(fits({ ...second, prompt: base + justUnder }));
+  assert.ok(fits(second));
+  assert.equal(fits({ ...second, prompt: second.prompt + "!" }), false);
+  assert.equal(fits({ ...second, citationCorrectionOffset: undefined }), false);
+  assert.equal(fits({ ...second, citationCorrectionOffset: base.length + 1 }), false);
+  assert.equal(fits({ ...second, accounting: first.accounting }), false);
+  assert.equal(fits({ ...second, accounting: { ...second.accounting, attempt: 3 } }), false);
+  assert.equal(fits({ ...second, persona: undefined, accounting: { ...second.accounting, purpose: "inspector_review" } }), false);
+});
+
 const view: RepositoryViewDescriptor = {
   version: 1,
   snapshotDigest: "a".repeat(64),

@@ -79,7 +79,7 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `MISSION_CODEX_HOOK` | app's `dist/satellites/codex-hook.mjs` | path to the bundled [Codex hook bridge](sessions.md#precise-status-for-codex-hooks-that-ride-on-the-dispatch) the dispatcher points a Codex launch at. If the path doesn't exist the hook overrides are dropped entirely and the session runs uninstrumented rather than failing to launch |
 | `WEZTERM_BIN` | auto | wezterm CLI path override |
 | `GHOSTTY_BIN` | `/Applications/Ghostty.app/Contents/MacOS/ghostty` | [Ghostty](sessions.md#which-terminal-you-use-is-declared-not-assumed) path override, for a non-standard install location. It answers *is Ghostty installed* and is never executed - the app drives the GUI through AppleScript, not this binary. There is deliberately no bare `ghostty` on `PATH` fallback: on Linux that binary is normally present and this integration cannot work there at all, so it would report "installed" on the one platform where every call must fail |
-| `MISSION_MACOS_TERMINAL_BIN` | `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal` | Overrides Terminal.app detection for the macOS Terminal preview. Mission Control controls the app by its AppleScript bundle ID |
+| `MISSION_MACOS_TERMINAL_BIN` | `/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal` | Overrides Terminal.app detection for the [macOS Terminal](harnesses-and-terminals.md#macos-terminal) target. Mission Control controls the app by its AppleScript bundle ID |
 | `ITERM_BIN` | `/Applications/iTerm.app/Contents/MacOS/iTerm2` | [iTerm2](sessions.md#iterm2-automation-and-permission-recovery) app-bundle binary override for a non-standard installation. Availability reads only this path. Mission Control never runs it for discovery or actions; it controls an already-running iTerm2 through AppleScript, and passive checks do not launch the app |
 | `CMUX_BIN` | auto | cmux CLI path override. The default looks inside the app bundle (`/Applications/cmux.app/Contents/Resources/bin/cmux`) before PATH, because the cask does not symlink it |
 | `HERDR_BIN` | `herdr` | [Herdr](harnesses-and-terminals.md#herdr) CLI path override. Initial support requires stable Herdr 0.8.2 or newer on protocol 20 or newer, controls only the default local server, and is allowlisted to macOS and Linux |
@@ -97,15 +97,15 @@ See [archive submission authentication](archives.md) for the live-binding checks
 | `FOREMAN_BACKLOG_STORE_BACKOFF_MS` | `15000` | Backlog autopilot: first wait after the daemon refuses to store a plan, doubling per consecutive failure up to 10 min - a broken route can't cost a model call per tick, and after three it schedules one task at a time rather than stopping |
 | `FOREMAN_QUEUE_SETTLE_MS` | `10000` | how long a session must sit idle before its work counts as settled - shared by the work queue's verify step, the PR follow-up, and the backlog autopilot's "is this agent free?" test |
 | `MISSION_GOAL_MODEL` | `claude-haiku-4-5` | [Goal](sessions.md#goal): the model that reconciles each instruction with the durable objective. **Settings → Models → Goal** wins where it is set, then this, then the shipped default |
-| `MISSION_AWAY_POLL_MS` | `5000` | [Away mode](attention-and-alerts.md#away-mode): how often the daemon re-checks for stuck sessions |
+| `MISSION_AWAY_POLL_MS` | `5000` | Time in milliseconds to batch [Away mode](attention-and-alerts.md#away-mode) input changes. The daemon checks time-based stall thresholds after one quiet minute. |
 | `MISSION_AWAY_DIGEST_MODEL` | `claude-haiku-4-5` | [Away mode](attention-and-alerts.md#away-mode): the model that writes the return digest's narrative. **Settings → Models → Away digest** wins where it is set, then this, then the shipped default |
 | `MISSION_AWAY_DIGEST_TIMEOUT_MS` | `20000` | Away mode: hard cap on the digest call; on a timeout the deterministic rollup stands alone |
 | `CLAUDE_SETTINGS_PATH` | `~/.claude/settings.json` | which settings file the hook / statusLine / [cost telemetry](sessions.md#cost-telemetry) installers edit. Overridable so tests never touch your real one |
 
-**`WORK_UNIT_ID` is set, never read.** Mission Control does not take it as a setting. With the
-`work-unit-id` preview on when an agent starts, Mission Control sets it in that agent's
-environment to the task's [work unit](work-units.md#the-launch-environment) id, so MCP config
-that references it sends the `x-work-unit-id` header. A value in the daemon's own environment, or
+**`WORK_UNIT_ID` is set, never read.** Mission Control does not take it as a setting. When an
+agent starts, Mission Control sets it in that agent's environment to the task's
+[work unit](work-units.md#the-launch-environment) id, so MCP config that references it sends the
+`x-work-unit-id` header. A value in the daemon's own environment, or
 in the shell of the terminal server a pane runs in, is removed from every process Mission
 Control starts: an agent carries only its own launch's value, or none.
 
@@ -545,36 +545,31 @@ and [Codex configuration reference](https://learn.chatgpt.com/docs/config-file/c
 ### Task worktree retention
 
 **Settings > Worktrees > Task worktree retention** stores `worktrees.taskRetentionDays` in the
-daemon-owned configuration. It defaults to **30 days** and accepts whole days from **7 to 90**,
-when the seven-day feature flag is off and report-only mode is unset. Invalid writes are rejected, out-of-range numeric stored
-values are clamped, and missing or nonnumeric stored values use 30. The observation cadence is
-independent of `MISSION_WORKTREE_SWEEP_MS`.
+daemon-owned configuration. It defaults to **7 days** and accepts whole days from **7 to 90**.
+Invalid writes are rejected, out-of-range numeric stored values are clamped, and missing or
+nonnumeric stored values use 7. The daemon adopts changes without a restart and recomputes
+deadlines on successful observation. The observation cadence is independent of
+`MISSION_WORKTREE_SWEEP_MS`.
 
-Turn on **Seven-day worktree cleanup** in **Settings > Feature flags** to enforce seven-day
-retention. Switching it off restores the stored Worktrees window. The daemon adopts changes
-without a restart and recomputes deadlines on successful observation.
-`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` still takes precedence for a read-only trial.
-If the daemon previously used `MISSION_WORKTREE_CLEANUP_PREVIEW=enforce`, enable the flag to
-continue using seven days.
-
-**Reclaim orphaned task worktrees** in **Settings > Feature flags** adds two classes to the same
-retention clock: disposable task checkouts Git no longer recognizes, and tasks whose terminal
-home is proved absent. Report-only mode evaluates both classes whether or not that flag is on,
-records what it would do as the retention blocker, and never archives, fetches or deletes.
-See [orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts).
-
-**Return worktree pool slots automatically** in **Settings > Feature flags** changes what the
-window means for a finished task's native pool slots: they can return before it ends, and local
-files no longer hold them past it. See
+The same retention clock also covers disposable task checkouts Git no longer recognizes and tasks
+whose terminal home is proved absent. See
+[orphaned task checkouts](worktrees-and-checks.md#orphaned-task-checkouts). For a finished task's
+native pool slots, the window works differently: they can return before it ends, and local files
+no longer hold them past it. See
 [Pool slots of finished tasks](worktrees-and-checks.md#pool-slots-of-finished-tasks).
+
+`MISSION_WORKTREE_CLEANUP_PREVIEW=report-only` selects a read-only trial: retention evaluates
+every class, records what it would do as the retention blocker, and never archives, fetches,
+resets or deletes. Any other nonempty value except `enforce` also selects report-only. `enforce`,
+or no value, is the normal behavior.
 
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
 ## Agent environment
 
-Enable **Agent environment** in Settings > Feature flags. In Settings > Harnesses, find **Agent environment** below
-the per-harness model and effort controls. Enter a name and select **Add variable**. Each addition
+In Settings > Harnesses, find **Agent environment** below the per-harness model and effort
+controls. Enter a name and select **Add variable**. Each addition
 is saved immediately. Select **Delete** beside a name to remove it from future launches. For example, a repository can reference `MY_TOKEN` in a
 Claude MCP header or as a Codex `bearer_token_env_var`.
 
@@ -591,14 +586,13 @@ reserved because Mission Control selects the Codex profile for each session.
 If another Settings tab saves a different list first, the older tab reloads the saved names
 and shows a conflict message. You can then edit the current list.
 
-The preview adds selected variables to the usual launch environment. Terminal launches
+Agent environment adds selected variables to the usual launch environment. Terminal launches
 transfer them through a private one-use Unix socket. The pane must present the random ticket
 delivered with its launch command. An invalid ticket leaves the handoff available to the pane.
 The terminal backend and processes that can inspect its launch command are trusted. A pane has two minutes to collect its
 environment. If the handoff expires, the pane reports the failure and you can start a new
 launch. Resuming an unmanaged terminal conversation skips the lookup. Embedded Pi receives
 the variables in its shell tool environment. Residents continue to use profile secrets.
-Disabling the preview stops future lookups and retains the saved list.
 
 ## Voice listener backend
 

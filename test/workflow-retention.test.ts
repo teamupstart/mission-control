@@ -58,13 +58,14 @@ function insertRun(
   id: string,
   status: "completed" | "cancelled" | "failed" | "blocked" | "running",
   completedAt: number | null,
+  phase = status === "blocked" ? "capture_interrupted" : "phase",
 ): void {
   db.prepare(
     `INSERT INTO workflow_runs (
        id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
        trigger_source, trigger_key, started_at, updated_at, completed_at
-     ) VALUES (?, 'binding', 'version', ?, 'phase', 5, 'manual', ?, 1, ?, ?)`,
-  ).run(id, status, `trigger:${id}`, completedAt ?? 1, completedAt);
+     ) VALUES (?, 'binding', 'version', ?, ?, 5, 'manual', ?, 1, ?, ?)`,
+  ).run(id, status, phase, `trigger:${id}`, completedAt ?? 1, completedAt);
 }
 
 function insertSubmission(id: string, runId: string): void {
@@ -210,11 +211,106 @@ function seedReusableCatalog(): void {
   ).run();
 }
 
+for (const previousVersion of [73, 84, 88, 90]) {
+  test(`schema ${previousVersion} backfills only bindings with existing runs and preserves the marker after expiry`, async () => {
+    const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+    seedReusableCatalog();
+    store.insertBinding({
+      ...store.getBinding("binding")!, id: "unused-binding", noteKey: "unused-note", sessionId: "unused", now: 1,
+    });
+    db.exec(`DROP TRIGGER workflow_binding_mark_run;
+      ALTER TABLE workflow_bindings DROP COLUMN has_run;
+      PRAGMA user_version = ${previousVersion}`);
+    insertRun("previous", "completed", 1);
+    upgradeDatabaseToCurrentSchema(db);
+    assert.equal(store.bindingHasRun("binding"), true);
+    assert.equal(store.bindingHasRun("unused-binding"), false);
+    const sweep = store.runRetention({
+      mode: "age-only", rawEvidenceBefore: 0, completedRunsBefore: 1, maxCompletedRuns: 1000, now: 2,
+    });
+    assert.deepEqual(sweep.deletedRunIds, ["previous"]);
+    upgradeDatabaseToCurrentSchema(db);
+    assert.equal(new WorkflowStore(db).bindingHasRun("binding"), true);
+    assert.equal(store.bindingHasRun("unused-binding"), false);
+  });
+}
+
 test("retention config defaults old blobs and rejects unsafe ranges", () => {
   assert.deepEqual(WorkflowConfigSchema.parse({}), DEFAULT_WORKFLOW_CONFIG);
   assert.throws(() => WorkflowConfigSchema.parse({
     retention: { rawEvidenceDays: 0, completedRunDays: 29, maxCompletedRuns: 99 },
   }));
+});
+
+test("standalone and store sweeps require an explicit retention mode before changing history", async () => {
+  const { runWorkflowRetention } = await import("../src/server/workflows/retention.ts");
+  insertRun("finished", "completed", 1);
+  const now = 31 * 86_400_000;
+  const limits = { rawEvidenceDays: 30, completedRunDays: 30, maxCompletedRuns: 1000 };
+  // @ts-expect-error Check that an untyped caller cannot silently select a retention policy.
+  assert.throws(() => runWorkflowRetention(store, { limits }, now), /retention mode is required/);
+  // @ts-expect-error Direct store callers must select a policy too.
+  assert.throws(() => store.runRetention({ rawEvidenceBefore: now, completedRunsBefore: now, maxCompletedRuns: 0, now }), /retention mode is required/);
+  assert.equal(store.getRun("finished")?.evidencePrunedAt, null);
+  assert.deepEqual(runWorkflowRetention(store, { mode: "legacy", limits }, now).deletedRunIds, []);
+  assert.deepEqual(runWorkflowRetention(store, { mode: "age-only", limits }, now).deletedRunIds, ["finished"]);
+});
+
+test("a Foreman completion without an accepted publication ages out on a live binding", t => {
+  seedReusableCatalog();
+  db.exec("UPDATE workflow_bindings SET state='active', trigger_mode='foreman_complete', note_key='no-publication'");
+  db.exec("INSERT INTO session_work_cycles(logical_key, generation, updated_at) VALUES ('no-publication', 4, 1)");
+  t.after(() => db.exec("DELETE FROM session_work_cycles WHERE logical_key='no-publication'"));
+  insertRun("finished", "completed", 1);
+  insertSubmission("review", "finished");
+  db.exec("UPDATE workflow_runs SET trigger_source='foreman', current_phase='complete', publication_handoff_generation=4");
+  const limits = { mode: "age-only" as const, maxCompletedRuns: 1000, now: 2, rawEvidenceBefore: 1 };
+  assert.deepEqual(store.runRetention({ ...limits, completedRunsBefore: 0 }).compactedRunIds, ["finished"]);
+  assert.deepEqual(store.runRetention({ ...limits, completedRunsBefore: 1 }).deletedRunIds, ["finished"]);
+});
+
+test("Foreman retention preserves publication evidence through the armed CI follow-up generation", t => {
+  seedReusableCatalog();
+  const note = "ci-only-publication";
+  const ciGeneration = 5;
+  db.prepare("UPDATE workflow_bindings SET state='active', trigger_mode='foreman_complete', note_key=? WHERE id='binding'").run(note);
+  db.prepare("INSERT INTO session_work_cycles(logical_key, generation, updated_at) VALUES (?, ?, 1)").run(note, ciGeneration - 1);
+  t.after(() => db.prepare("DELETE FROM session_work_cycles WHERE logical_key=?").run(note));
+  insertRun("published", "completed", 1);
+  insertSubmission("review", "published");
+  const rawEvidence = "accepted publication check output";
+  insertTextArtifact("review", "accepted-proof", rawEvidence);
+  // Isolate the CI window from both the initial handoff and a duplicate's recovery receipt.
+  db.prepare(`UPDATE workflow_runs SET trigger_source='foreman', current_phase='complete',
+    publication_handoff_generation=NULL, publication_ci_generation=? WHERE id='published'`).run(ciGeneration);
+  db.prepare(`INSERT INTO workflow_node_attempts (id, submission_id, node_id, attempt, state,
+    session_action_snapshot_json, output_json, input_fingerprint, created_at, updated_at)
+    VALUES ('pr-action', 'review', 'publish', 1, 'completed', ?, ?, 'fp', 1, 1)`).run(
+    JSON.stringify({ completion: { kind: "pull_request" } }),
+    JSON.stringify({ expectation: { kind: "pull_request", acceptedContentTreeOid: "a".repeat(40) }, continuationSubmissionId: "publication" }),
+  );
+  db.exec(`INSERT INTO workflow_submissions (id, run_id, round, segment, parent_submission_id,
+    continuation_node_id, continuation_node_attempt_id, mode, trigger_source, trigger_key,
+    evidence_fingerprint, context_json, evidence_json, status, created_at, updated_at, completed_at)
+    SELECT 'publication', run_id, round, 1, id, 'publish', 'pr-action', mode, trigger_source,
+      'publication-key', evidence_fingerprint, context_json, evidence_json, status, 1, 1, 1
+    FROM workflow_submissions WHERE id='review'`);
+
+  const sweep = () => store.runRetention({
+    mode: "age-only", completedRunsBefore: 10, rawEvidenceBefore: 10, maxCompletedRuns: 1000, now: 11,
+  });
+  const advance = () => db.prepare("UPDATE session_work_cycles SET generation=generation+1 WHERE logical_key=?").run(note);
+  for (const generation of [ciGeneration - 1, ciGeneration]) {
+    const result = sweep();
+    assert.equal(result.failedRunCount, 0);
+    assert.deepEqual(result.compactedRunIds, [], `generation ${generation}`);
+    assert.deepEqual(result.deletedRunIds, [], `generation ${generation}`);
+    assert.equal(store.getRun("published")?.evidencePrunedAt, null);
+    assert.equal(store.listSubmissionTextArtifacts("review")[0]?.content, rawEvidence);
+    advance();
+  }
+  assert.deepEqual(sweep().deletedRunIds, ["published"]);
+  assert.equal(store.getRun("published"), null);
 });
 
 test("stage one prunes only eligible terminal evidence and records a sentinel first", () => {
@@ -266,6 +362,7 @@ test("stage one prunes only eligible terminal evidence and records a sentinel fi
   );
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 10,
     completedRunsBefore: 0,
     maxCompletedRuns: 100,
@@ -314,6 +411,7 @@ test("stage one prunes only eligible terminal evidence and records a sentinel fi
     "retained",
   );
   const repeated = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 10,
     completedRunsBefore: 0,
     maxCompletedRuns: 100,
@@ -323,6 +421,7 @@ test("stage one prunes only eligible terminal evidence and records a sentinel fi
     compactedRunIds: [],
     deletedRunIds: [],
     failedRunCount: 0,
+    finishedBatchFull: false,
   });
   assert.equal(
     store.listEvents("compact").filter((event) => event.kind === "evidence_pruned").length,
@@ -403,6 +502,7 @@ test("stage one skips non-evidence contexts and isolates malformed rows by run",
   insertSubmission("submission-valid", "d-valid");
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 10,
     completedRunsBefore: 0,
     maxCompletedRuns: 100,
@@ -441,6 +541,7 @@ test("stage two isolates a malformed run and deletes later eligible families", (
   ).run();
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: 10,
     maxCompletedRuns: 1,
@@ -474,15 +575,26 @@ test("retention preserves unconfirmed external workloads and local owners until 
   });
   db.prepare(`INSERT INTO workflow_repository_workloads(id,attempt_id,digest,state,deadline)
     VALUES('retention-call',?,'digest','cancellation_pending',1)`).run(attempt);
-  const sweep = () => store.runRetention({ rawEvidenceBefore: 0, completedRunsBefore: 10, maxCompletedRuns: 0, now: 10 }).deletedRunIds;
+  db.exec(`INSERT INTO workflow_repository_artifacts(digest,locator,metadata_json,state,created_at)
+    VALUES('digest','retention-locator','{}','ready',1);
+    INSERT INTO workflow_repository_snapshot_claims(submission_id,digest,state,created_at)
+    VALUES('retention-sub','digest','active',1)`);
+  const claim = () => db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(sub)?.state;
+  const compact = () => store.runRetention({ mode: "legacy", rawEvidenceBefore: 10, completedRunsBefore: 0, maxCompletedRuns: 100, now: 10 }).compactedRunIds;
+  const sweep = () => store.runRetention({ mode: "legacy", rawEvidenceBefore: 0, completedRunsBefore: 10, maxCompletedRuns: 0, now: 10 }).deletedRunIds;
+  assert.deepEqual(compact(), []);
   assert.equal(store.workflowStatusCounts().completedRunCount, 0);
   assert.deepEqual(sweep(), []);
   db.exec("INSERT INTO workflow_repository_local_owners(workload_id) VALUES('retention-call')");
   db.exec("UPDATE workflow_repository_workloads SET state='failed' WHERE id='retention-call'");
   assert.deepEqual(sweep(), []);
   assert.ok(store.repositoryLocalOwner("retention-call"));
+  assert.equal(claim(), "active");
+  assert.deepEqual(compact(), []);
   db.exec("DELETE FROM workflow_repository_local_owners WHERE workload_id='retention-call'");
   assert.equal(store.workflowStatusCounts().completedRunCount, 1);
+  assert.deepEqual(compact(), [run]);
+  assert.equal(claim(), "released");
   assert.deepEqual(sweep(), [run]);
 });
 
@@ -556,6 +668,7 @@ test("stage two keeps the newest cap and never deletes failed or uncertain famil
                'medium', 1, 'open', 1, 1)`,
   ).run();
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: 200,
     maxCompletedRuns: 100,
@@ -613,6 +726,7 @@ test("each retention stage processes a fixed-size batch", () => {
   const compacted = (() => {
     try {
       return store.runRetention({
+        mode: "legacy",
         rawEvidenceBefore: WORKFLOW_RETENTION_BATCH_SIZE + 1,
         completedRunsBefore: 0,
         maxCompletedRuns: 100,
@@ -628,6 +742,7 @@ test("each retention stage processes a fixed-size batch", () => {
   ).get() as { count: number };
   assert.equal(uncompacted.count, 1);
   assert.equal(store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: WORKFLOW_RETENTION_BATCH_SIZE + 1,
     completedRunsBefore: 0,
     maxCompletedRuns: 100,
@@ -639,6 +754,7 @@ test("each retention stage processes a fixed-size batch", () => {
     insertRun(`delete-${String(index).padStart(3, "0")}`, "completed", index);
   }
   const deleted = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: WORKFLOW_RETENTION_BATCH_SIZE + 101,
     maxCompletedRuns: 100,
@@ -651,7 +767,264 @@ test("each retention stage processes a fixed-size batch", () => {
   );
 });
 
+test("upgrade applies 30-day cleanup automatically and measures blocked-run history from cancellation", async t => {
+  const { getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const { setAppConfig, deleteAppConfig } = await import("../src/server/db.ts");
+  const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: false, repoAllowlist: [] });
+  t.after(() => deleteAppConfig(APP_CONFIG_ENTRIES.workflows));
+  const registry = new Registry();
+  const day = 86_400_000;
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  let manager = new WorkflowManager(registry, store);
+  try {
+    assert.equal(getWorkflowPolicy().retention.completedRunDays, 30);
+    seedReusableCatalog();
+    insertRun("finished", "completed", now - 31 * day);
+    insertRun("cancelled-old", "cancelled", now - 31 * day);
+    insertRun("recent", "cancelled", now - 29 * day);
+    insertRun("stale", "blocked", null);
+    insertSubmission("stale-sub", "stale");
+    db.exec("UPDATE workflow_runs SET current_phase='round_limit' WHERE id='stale'");
+    db.exec("UPDATE workflow_submissions SET round=8 WHERE id='stale-sub'");
+    assert.equal(manager.grantRepairRounds("stale", { requestId: "before-expiry", rounds: 1 }, 2).ok, true);
+    insertRun("update-only", "blocked", null);
+    db.prepare("UPDATE workflow_runs SET updated_at=? WHERE id='update-only'").run(now);
+    insertRun("recent-activity", "blocked", null);
+    store.appendEvent("recent-activity", "operator_note", {}, now);
+    insertRun("pinned", "blocked", null);
+    insertSubmission("pinned-sub", "pinned");
+    db.exec(`INSERT INTO workflow_deliveries (id, run_id, submission_id, kind, session_id,
+      note_key, payload, payload_sha256, state, created_at, updated_at)
+      VALUES ('pending','pinned','pinned-sub','persona_feedback','s','n','p','sha','uncertain',1,1)`);
+    registry.applyDiscovery([]);
+    manager.start();
+    assert.equal(store.getRun("finished"), null);
+    assert.equal(store.getRun("cancelled-old"), null);
+    assert.ok(store.getRun("recent"));
+    assert.equal(store.getRun("stale")?.status, "cancelled");
+    assert.equal(store.getRun("stale")?.completedAt, now);
+    const denied = manager.grantRepairRounds("stale", { requestId: "after-expiry", rounds: 1 });
+    assert.equal(denied.ok ? "granted" : denied.reason, "run_not_waiting");
+    assert.equal(store.getRun("stale")?.status, "cancelled");
+    assert.equal(store.getRun("recent-activity")?.status, "blocked");
+    assert.equal(store.getRun("pinned")?.status, "blocked");
+    // Restart against the same durable rows on either side of the deletion boundary.
+    // Recovery performs the same sweep as the daily timer.
+    const recoverAt = async (at: number) => {
+      await manager.stop();
+      t.mock.timers.setTime(at);
+      manager = new WorkflowManager(registry, store);
+      manager.start();
+    };
+    await recoverAt(now + 30 * day - 1);
+    assert.equal(store.getRun("update-only")?.status, "blocked");
+    assert.equal(store.getRun("stale")?.completedAt, now);
+    assert.equal(store.getRun("recent-activity")?.status, "blocked");
+    await recoverAt(now + 30 * day);
+    assert.equal(store.getRun("update-only")?.status, "cancelled");
+    assert.equal(store.getRun("stale"), null);
+    assert.equal(store.getRun("recent-activity")?.status, "cancelled");
+    assert.equal(store.getRun("recent-activity")?.completedAt, now + 30 * day);
+    assert.equal(store.getRun("pinned")?.status, "blocked");
+  } finally {
+    await manager.stop();
+  }
+});
+
+test("retention skips unknown blocked phases before selecting a batch for cancellation", async () => {
+  seedReusableCatalog();
+  for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) {
+    insertRun(`legacy-${i}`, "blocked", null, "unrecognized_phase");
+  }
+  insertRun("z-known", "blocked", null);
+  const registry = new Registry();
+  registry.applyDiscovery([]);
+  const manager = new WorkflowManager(registry, store);
+  try {
+    manager.start();
+    assert.equal(store.getRun("z-known")?.status, "cancelled");
+    const preserved = db.prepare(
+      "SELECT COUNT(*) AS count FROM workflow_runs WHERE current_phase = 'unrecognized_phase' AND status = 'blocked' AND completed_at IS NULL",
+    ).get();
+    assert.equal(preserved?.count, WORKFLOW_RETENTION_BATCH_SIZE);
+  } finally {
+    await manager.stop();
+  }
+});
+
+test("Inspector observation resets across restarts preserve a block's inactivity cutoff", async t => {
+  const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+  const { enabled } = getInspectorConfig();
+  setInspectorConfig({ enabled: false });
+  t.after(() => { setInspectorConfig({ enabled }); });
+  const blockedAt = Date.now();
+  const day = 86_400_000;
+  const cutoff = blockedAt + 30 * day;
+  t.mock.timers.enable({ apis: ["Date"], now: blockedAt });
+  seedReusableCatalog();
+  const state = {
+    prKey: "owner/repo#31", prUrl: "https://github.com/owner/repo/pull/31",
+    targetHeadSha: "head-a", failedHeadSha: "head-a", enteredAt: blockedAt - 1,
+    lastObservedAt: blockedAt, observedHeadSha: "head-b", reviewPosture: "live",
+    waitReason: "head_mismatch", findingFingerprints: [],
+  };
+  for (const id of ["stale-gate", "recent-gate"]) {
+    insertRun(id, "running", null);
+    store.setRunState(id, "blocked", "inspector_head_mismatch", state, blockedAt);
+  }
+  insertRun("new-block", "running", null);
+  store.setRunState("new-block", "waiting_for_inspector", "inspector_review",
+    { ...state, waitReason: "review_pending" }, blockedAt);
+  const registry = new Registry();
+  registry.applyDiscovery([]);
+  const restartAt = async (at: number) => {
+    t.mock.timers.setTime(at);
+    const manager = new WorkflowManager(registry, store);
+    try { manager.start(); } finally { await manager.stop(); }
+  };
+  await restartAt(blockedAt + 10 * day);
+  const recovered = store.getRun("stale-gate")!;
+  assert.deepEqual(recovered.gateState, { ...state, lastObservedAt: null, observedHeadSha: null });
+  assert.equal(recovered.updatedAt, blockedAt);
+  const newlyBlocked = store.getRun("new-block")!;
+  assert.equal(newlyBlocked.currentPhase, "inspector_disabled");
+  assert.equal(newlyBlocked.updatedAt, blockedAt + 10 * day);
+  store.appendEvent("recent-gate", "operator_note", {}, blockedAt + 10 * day);
+
+  await restartAt(cutoff - 1);
+  assert.equal(store.getRun("stale-gate")?.status, "blocked");
+  await restartAt(cutoff);
+  assert.equal(store.getRun("stale-gate")?.status, "cancelled");
+  assert.equal(store.getRun("stale-gate")?.completedAt, cutoff);
+  assert.equal(store.getRun("recent-gate")?.status, "blocked");
+  assert.equal(store.getRun("new-block")?.status, "blocked");
+  await restartAt(cutoff + 10 * day);
+  assert.equal(store.getRun("new-block")?.completedAt, cutoff + 10 * day);
+  assert.equal(store.getRun("recent-gate")?.completedAt, cutoff + 10 * day);
+});
+
+test("unreadable retention pauses cleanup until an hourly retry can use the saved limits independently", async t => {
+  const { setAppConfig, deleteAppConfig } = await import("../src/server/db.ts");
+  const { APP_CONFIG_ENTRIES } = await import("../src/shared/app-config-entries.ts");
+  const entry = APP_CONFIG_ENTRIES.workflows;
+  t.after(() => deleteAppConfig(entry));
+  const hour = 3_600_000;
+  const day = 24 * hour;
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now });
+  seedReusableCatalog();
+  insertRun("keep", "completed", now - 45 * day);
+  insertSubmission("keep-proof", "keep");
+  insertRun("expire", "completed", now - 76 * day);
+  insertRun("blocked", "blocked", null);
+  db.prepare("UPDATE workflow_runs SET updated_at=? WHERE id='blocked'").run(now - 45 * day);
+  setAppConfig(entry, { retention: { completedRunDays: -1 } });
+  const registry = new Registry();
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  const assertPaused = () => {
+    assert.equal(manager.status().lastRetentionError, "retention_config_invalid");
+    assert.equal(store.getRun("keep")?.evidencePrunedAt, null);
+    assert.equal(store.getRun("expire")?.status, "completed");
+    assert.equal(store.getRun("blocked")?.status, "blocked");
+  };
+  const tick = async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+  };
+  try {
+    registry.applyDiscovery([]);
+    manager.start();
+    assertPaused();
+    for (const unreadable of ["{", "null", "[]", '{"retention":null}']) {
+      db.prepare("UPDATE app_config SET value=? WHERE key=?").run(unreadable, entry.key);
+      await tick();
+      assertPaused();
+    }
+    setAppConfig(entry, { checksEnabled: "unreadable", retention: { completedRunDays: 75, rawEvidenceDays: 90 } } as never);
+    await tick();
+    assert.equal(manager.status().lastRetentionError, null);
+    assert.equal(store.getRun("keep")?.evidencePrunedAt, null);
+    assert.equal(store.getRun("blocked")?.status, "blocked");
+    assert.equal(store.getRun("expire"), null);
+    setAppConfig(entry, { retention: null } as never);
+    await tick();
+    assert.equal(manager.status().lastRetentionError, "retention_config_invalid");
+    setAppConfig(entry, { retention: { completedRunDays: 75 } });
+    await tick();
+    assert.equal(manager.status().lastRetentionError, null);
+    assert.equal(manager.status().lastRetentionAt, Date.now());
+  } finally { await manager.stop(); }
+});
+
+test("an hourly sweep retries publishing committed deletions before starting the daily interval", async t => {
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: true });
+  seedReusableCatalog();
+  insertRun("expired", "completed", 1);
+  insertRun("healthy", "completed", 2);
+  const registry = new Registry();
+  registry.initializeWorkflowRuns(store.listRunSummaries());
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  t.after(() => manager.stop());
+  const publishRemoval = registry.removeWorkflowRun.bind(registry);
+  const remove = t.mock.method(registry, "removeWorkflowRun");
+  let fault = true;
+  remove.mock.mockImplementation((id: string) => {
+    if (fault && id === "expired") throw new Error("publication failed");
+    publishRemoval(id);
+  });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("expired"), null);
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  assert.equal(manager.status().lastRetentionDeleted, 2);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy"]);
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  fault = false;
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy", "expired", "expired"]);
+  assert.equal(manager.status().lastRetentionError, null);
+});
+
+test("an hourly sweep republishes a committed inactivity cancellation without cancelling again", async t => {
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: true });
+  seedReusableCatalog();
+  insertRun("inactive", "blocked", null);
+  const registry = new Registry();
+  registry.initializeWorkflowRuns(store.listRunSummaries());
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  t.after(() => manager.stop());
+  const cancel = t.mock.method(store, "cancelRun");
+  const publish = registry.upsertWorkflowRun.bind(registry);
+  let attempts = 0;
+  t.mock.method(registry, "upsertWorkflowRun", (run: Parameters<typeof publish>[0]) => {
+    if (run.status === "cancelled" && ++attempts === 1) throw new Error("publication failed");
+    publish(run);
+  });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("inactive")?.status, "cancelled");
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.equal(attempts, 2);
+  assert.equal(cancel.mock.callCount(), 1);
+  assert.equal(manager.status().lastRetentionError, null);
+});
+
 test("manager publishes committed run removals and isolates retention sweep failure", async () => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: false });
   seedReusableCatalog();
   for (let index = 1; index <= 1_002; index += 1) {
     insertRun(`sse-${String(index).padStart(3, "0")}`, "completed", index);
@@ -728,6 +1101,7 @@ test("deleting runs drops their orphaned reserved coverage staging and keeps row
   insertCoverageStaging("coverage-staged", null, "staged");
 
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: 2,
     maxCompletedRuns: 1,
@@ -756,3 +1130,454 @@ test("the orphaned coverage staging sweep finds coverage by index, not by table 
     plan.join("\n"),
   );
 });
+
+test("legacy retention sweeps finished history hourly and leaves stale blocked runs recoverable", async t => {
+  const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const previous = featureEnabled(id);
+  assert.ok(applyFeatureFlagIntent({ kind: "flag", id, enabled: false }).ok);
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: previous }); });
+  const hour = 3_600_000;
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+  seedReusableCatalog();
+  // Two runs reach 180 days between sweeps. Only the oldest falls outside the newest 1,000.
+  const finishedAt = start - 180 * 24 * hour + hour / 2;
+  insertRun("oldest", "completed", finishedAt);
+  insertRun("inside-floor", "completed", finishedAt + 1);
+  for (let i = 0; i < 999; i++) insertRun(`recent-${i}`, "completed", start);
+  insertRun("stale", "blocked", null);
+
+  const registry = new Registry();
+  registry.applyDiscovery([]);
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  try {
+    manager.start();
+    assert.equal(manager.status().lastRetentionAt, start);
+    assert.equal(store.getRun("oldest")?.status, "completed");
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour - 1);
+    assert.equal(store.getRun("oldest")?.status, "completed");
+    t.mock.timers.tick(1);
+    assert.equal(manager.status().lastRetentionAt, start + hour);
+    assert.equal(manager.status().lastRetentionDeleted, 1);
+    assert.equal(store.getRun("oldest"), null);
+    assert.equal(store.getRun("inside-floor")?.status, "completed");
+    const blocked = store.getRun("stale");
+    assert.equal(blocked?.status, "blocked");
+    assert.equal(blocked.completedAt, null);
+  } finally { await manager.stop(); }
+});
+
+test("daily sweeps use the same saved 75-day cutoff for blocked and finished runs", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const hour = 3_600_000;
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  patchWorkflowPolicy({ retention: { completedRunDays: 75 } });
+  const registry = new Registry();
+  const blocked = t.mock.method(store, "staleBlockedRuns");
+  const finished = t.mock.method(store, "runRetention");
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  try {
+    registry.applyDiscovery([]);
+    manager.start();
+    for (let i = 0; i < 24; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(hour);
+    }
+    const sweeps = finished.mock.calls.map(call => call.arguments[0]);
+    const epochs = [start, start + 24 * hour];
+    const cutoffs = epochs.map(now => now - 75 * 24 * hour);
+    assert.deepEqual(sweeps.map(sweep => sweep.now), epochs);
+    assert.deepEqual(sweeps.map(sweep => sweep.completedRunsBefore), cutoffs);
+    assert.deepEqual(blocked.mock.calls.map(call => call.arguments[0]), cutoffs);
+  } finally {
+    await manager.stop();
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  }
+});
+
+test("a sending delivery protects a stale blocked run until the send settles", () => {
+  insertRun("sending-run", "blocked", null);
+  insertSubmission("sending-sub", "sending-run");
+  db.exec(`INSERT INTO workflow_deliveries (id, run_id, submission_id, kind, session_id,
+      note_key, payload, payload_sha256, state, created_at, updated_at)
+      VALUES ('sending-delivery','sending-run','sending-sub','persona_feedback','s','n','p','sha','sending',1,1)`);
+  assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), []);
+  assert.equal(store.getRun("sending-run")?.status, "blocked");
+  db.exec("UPDATE workflow_deliveries SET state='delivered' WHERE id='sending-delivery'");
+  assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), ["sending-run"]);
+});
+
+test("a repository workload and its local owner independently protect a stale block", () => {
+  insertRun("owned", "blocked", null);
+  insertSubmission("owned-sub", "owned");
+  insertCommandArtifact("owned", "owned-sub", "owned-attempt");
+  store.insertLlmCall({
+    id: "owned-call", runId: "owned", submissionId: "owned-sub", nodeAttemptId: "owned-attempt",
+    purpose: "persona_review", runner: "claude", model: "fixture", attempt: 1, state: "cancelled",
+    startedAt: 1, finishedAt: 2, durationMs: 1, inputBytes: 0, outputBytes: 0, costUsd: null, errorCode: null,
+  });
+  db.exec(`INSERT INTO workflow_repository_workloads(id,attempt_id,digest,state,deadline)
+    VALUES ('owned-call','owned-attempt','digest','cancellation_pending',1)`);
+  assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), []);
+  db.exec("INSERT INTO workflow_repository_local_owners(workload_id) VALUES('owned-call')");
+  db.exec("UPDATE workflow_repository_workloads SET state='failed' WHERE id='owned-call'");
+  assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), []);
+  assert.equal(store.getRun("owned")?.status, "blocked");
+  db.exec("DELETE FROM workflow_repository_local_owners WHERE workload_id='owned-call'");
+  assert.deepEqual(store.staleBlockedRuns(10).map(row => row.id), ["owned"]);
+});
+
+test("a stale block with fresh activity during the cancellation batch stays recoverable", async t => {
+  seedReusableCatalog();
+  insertRun("a-first", "blocked", null);
+  insertRun("b-active-again", "blocked", null);
+  const registry = new Registry();
+  const manager = new WorkflowManager(registry, store);
+  t.after(() => manager.stop());
+  const cancel = manager.cancel.bind(manager);
+  t.mock.method(manager, "cancel", (id: string, reason: string, at: number) => {
+    const result = cancel(id, reason, at);
+    store.appendEvent("b-active-again", "inspector_recheck_requested", {}, at);
+    return result;
+  });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("a-first")?.status, "cancelled");
+  assert.equal(store.getRun("b-active-again")?.status, "blocked");
+});
+
+for (const scenario of ["full batch", "rejected cancellation", "thrown cancellation"] as const) {
+  test(`history sweep retries hourly after ${scenario}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+    const hour = 3_600_000;
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    const registry = new Registry();
+    const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+    try {
+      seedReusableCatalog();
+      if (scenario === "full batch") {
+        for (let i = 0; i <= WORKFLOW_RETENTION_BATCH_SIZE; i++) {
+          insertRun(`block-${String(i).padStart(3, "0")}`, "blocked", null);
+        }
+      } else {
+        insertRun("a-failure", "blocked", null);
+        insertRun("b-healthy", "blocked", null);
+        const cancel = manager.cancel.bind(manager);
+        t.mock.method(manager, "cancel", (run: string, request: string, at: number) => {
+          if (run !== "a-failure") return cancel(run, request, at);
+          if (scenario === "thrown cancellation") throw new Error("fixture failure");
+          return { ok: false, reason: "conflict", message: "fixture rejection" };
+        });
+      }
+      registry.applyDiscovery([]);
+      manager.start();
+      const remaining = () => store.staleBlockedRuns(Date.now()).map(row => row.id);
+      if (scenario === "full batch") {
+        assert.deepEqual(remaining(), [`block-${WORKFLOW_RETENTION_BATCH_SIZE}`]);
+        assert.equal(manager.status().lastRetentionError, null);
+      } else {
+        assert.deepEqual(remaining(), ["a-failure"]);
+        assert.equal(store.getRun("a-failure")?.status, "blocked");
+        assert.equal(store.getRun("b-healthy")?.status, "cancelled");
+        assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+        t.mock.restoreAll();
+      }
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(hour - 1);
+      assert.ok(remaining().length > 0);
+      if (scenario !== "full batch") assert.equal(store.getRun("a-failure")?.completedAt, null);
+      t.mock.timers.tick(1);
+      assert.deepEqual(remaining(), []);
+      if (scenario !== "full batch") {
+        const retried = store.getRun("a-failure");
+        assert.equal(retried?.status, "cancelled");
+        assert.equal(retried?.completedAt, Date.now());
+      }
+      assert.equal(manager.status().lastRetentionError, null);
+    } finally {
+      await manager.stop();
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    }
+  });
+}
+
+for (const stage of ["deletion", "compaction"] as const) {
+  test(`a full ${stage} batch schedules hourly catch-up even when a selected row becomes ineligible`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+    const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+    const hour = 3_600_000;
+    const start = Date.now();
+    const deleting = stage === "deletion";
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+    const registry = new Registry();
+    const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    try {
+      seedReusableCatalog();
+      // At 45 days only the stage with the 30-day threshold can produce a backlog.
+      patchWorkflowPolicy({ retention: {
+        rawEvidenceDays: deleting ? 90 : 30, completedRunDays: deleting ? 30 : 90,
+      } });
+      let lastId = "";
+      for (let i = 0; i <= WORKFLOW_RETENTION_BATCH_SIZE; i++) {
+        lastId = `finished-${i}`;
+        insertRun(lastId, "completed", start - 45 * 24 * hour + i);
+        insertSubmission(`submission-${i}`, lastId);
+      }
+      // After selection, move the second candidate inside the retention period.
+      // Its transaction skips it without failing or contributing to the success count.
+      const operation = deleting ? "DELETE" : "UPDATE OF evidence_pruned_at";
+      db.exec(`CREATE TEMP TRIGGER skip_selected_run AFTER ${operation} ON workflow_runs
+        WHEN OLD.id = 'finished-0' BEGIN UPDATE workflow_runs SET completed_at = ${start} WHERE id = 'finished-1'; END`);
+      t.after(() => { db.exec("DROP TRIGGER skip_selected_run"); });
+      registry.applyDiscovery([]);
+      manager.start();
+      assert.equal(manager.status().lastRetentionError, null);
+      assert.equal(manager.status().lastRetentionDeleted, deleting ? WORKFLOW_RETENTION_BATCH_SIZE - 1 : 0);
+      assert.equal(manager.status().lastRetentionCompacted, deleting ? 0 : WORKFLOW_RETENTION_BATCH_SIZE - 1);
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(hour - 1);
+      const pending = store.getRun(lastId);
+      assert.ok(pending);
+      assert.equal(pending.evidencePrunedAt, null);
+      t.mock.timers.tick(1);
+      assert.equal(manager.status().lastRetentionDeleted, deleting ? 1 : 0);
+      assert.equal(manager.status().lastRetentionCompacted, deleting ? 0 : 1);
+      if (deleting) assert.equal(store.getRun(lastId), null);
+      else assert.equal(store.getRun(lastId)?.evidencePrunedAt, start + hour);
+    } finally {
+      await manager.stop();
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    }
+  });
+}
+
+test("a per-run deletion failure retries the finished run at the next hourly tick", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const hour = 3_600_000;
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+  const registry = new Registry();
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  try {
+    seedReusableCatalog();
+    patchWorkflowPolicy({ retention: { rawEvidenceDays: 90, completedRunDays: 30 } });
+    insertRun("retry-deletion", "completed", start - 45 * 24 * hour);
+    db.exec(`CREATE TEMP TRIGGER fail_finished_deletion BEFORE DELETE ON workflow_runs
+      WHEN OLD.id = 'retry-deletion'
+      BEGIN SELECT RAISE(ABORT, 'fixture deletion failure'); END`);
+    registry.applyDiscovery([]);
+    manager.start();
+    assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+    assert.equal(manager.status().lastRetentionDeleted, 0);
+    assert.equal(manager.status().lastRetentionCompacted, 0);
+    db.exec("DROP TRIGGER fail_finished_deletion");
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour - 1);
+    assert.equal(store.getRun("retry-deletion")?.status, "completed");
+    assert.equal(manager.status().lastRetentionAt, start);
+    t.mock.timers.tick(1);
+    assert.equal(store.getRun("retry-deletion"), null);
+    assert.equal(manager.status().lastRetentionAt, start + hour);
+    assert.equal(manager.status().lastRetentionDeleted, 1);
+    assert.equal(manager.status().lastRetentionError, null);
+  } finally {
+    db.exec("DROP TRIGGER IF EXISTS fail_finished_deletion");
+    await manager.stop();
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  }
+});
+
+test("persistent blocked cancellations rotate behind later eligible runs and remain retryable", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const registry = new Registry();
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  try {
+    seedReusableCatalog();
+    for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) insertRun(`a-failure-${i}`, "blocked", null);
+    insertRun("z-healthy", "blocked", null);
+    const cancel = manager.cancel.bind(manager);
+    const attempts = t.mock.method(manager, "cancel", (run: string, request: string, at: number) => {
+      if (run.startsWith("a-failure-")) return { ok: false, reason: "conflict", message: "persistent failure" };
+      return cancel(run, request, at);
+    });
+    registry.applyDiscovery([]);
+    manager.start();
+    assert.equal(attempts.mock.callCount(), WORKFLOW_RETENTION_BATCH_SIZE);
+    assert.equal(store.getRun("z-healthy")?.status, "blocked");
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+    assert.equal(store.getRun("z-healthy")?.status, "cancelled");
+    assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+    assert.equal(attempts.mock.callCount(), 2 * WORKFLOW_RETENTION_BATCH_SIZE);
+    attempts.mock.restore();
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+    assert.deepEqual(store.staleBlockedRuns(Date.now()), []);
+    assert.equal(manager.status().lastRetentionError, null);
+  } finally {
+    await manager.stop();
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  }
+});
+
+test("artifact reconciliation recovery clears health without repeating age-only history cleanup", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
+  const { getWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const artifacts = new WorkflowCommandArtifactService(db, tempDir("retention-reconcile-"));
+  const reconcile = t.mock.method(artifacts, "reconcile");
+  reconcile.mock.mockImplementationOnce(() => { throw new Error("temporary artifact failure"); });
+  const hour = 3_600_000;
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: start });
+  const registry = new Registry();
+  const history = t.mock.fn(store.runRetention.bind(store));
+  const manager = new WorkflowManager(registry, store, {
+    commandArtifacts: artifacts, runRetention: history, resumptionIntervalMs: 48 * hour,
+  });
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  try {
+    seedReusableCatalog();
+    insertRun("expired", "completed", 1);
+    registry.applyDiscovery([]);
+    manager.start();
+    const limits = getWorkflowPolicy().retention;
+    assert.deepEqual(history.mock.calls[0]?.arguments, [{
+      now: start, mode: "age-only", maxCompletedRuns: limits.maxCompletedRuns,
+      rawEvidenceBefore: start - limits.rawEvidenceDays * 24 * hour,
+      completedRunsBefore: start - limits.completedRunDays * 24 * hour,
+    }]);
+    assert.equal(manager.status().lastRetentionError, "retention_failed");
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+    assert.equal(reconcile.mock.callCount(), 2);
+    assert.equal(history.mock.callCount(), 1);
+    assert.equal(manager.status().lastRetentionError, null);
+    assert.equal(manager.status().lastRetentionDeleted, 1);
+    assert.equal(manager.status().lastRetentionAt, start);
+  } finally {
+    await manager.stop();
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  }
+});
+
+test("hourly compaction reaches newer evidence past a full batch of failures and retries the failed rows", async t => {
+  const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+  const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+  const previous = featureEnabled(id);
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: previous }); });
+  const hour = 3_600_000;
+  const now = Date.now();
+  const finishedAt = now - 45 * 24 * hour;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now });
+  seedReusableCatalog();
+  patchWorkflowPolicy({ retention: { rawEvidenceDays: 30, completedRunDays: 90 } });
+  for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) {
+    insertRun(`fault-${i}`, "completed", finishedAt);
+    insertRawSubmission(`sub-${i}`, `fault-${i}`, "full_workflow", "{", "completed");
+  }
+  insertRun("later", "completed", finishedAt + 1);
+  insertSubmission("later-sub", "later");
+  const registry = new Registry();
+  registry.applyDiscovery([]);
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  try {
+    manager.start();
+    assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+    assert.equal(manager.status().lastRetentionCompacted, 0);
+    assert.equal(store.getRun("later")?.evidencePrunedAt, null);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+    assert.equal(store.getRun("later")?.evidencePrunedAt, now + hour);
+    const later = store.getSubmission("later-sub");
+    assert.ok(later);
+    assert.equal((later.context as unknown as WorkflowContextSnapshot).evidence.diff, "");
+    assert.equal(manager.status().lastRetentionCompacted, 1);
+    assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM workflow_runs WHERE evidence_pruned_at IS NULL").get()?.n,
+      WORKFLOW_RETENTION_BATCH_SIZE);
+    db.prepare("UPDATE workflow_submissions SET context_json = ? WHERE context_json = '{'").run(JSON.stringify(context));
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(hour);
+    assert.equal(manager.status().lastRetentionCompacted, WORKFLOW_RETENTION_BATCH_SIZE);
+    assert.equal(manager.status().lastRetentionError, null);
+    for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) {
+      assert.equal(store.getRun(`fault-${i}`)?.evidencePrunedAt, now + 2 * hour);
+      const submission = store.getSubmission(`sub-${i}`);
+      assert.ok(submission);
+      const snapshot = submission.context as unknown as WorkflowContextSnapshot;
+      assert.equal(snapshot.evidence.retention?.state, "pruned");
+      assert.equal(snapshot.evidence.diff, "");
+      assert.deepEqual(snapshot.evidence.transcript, []);
+    }
+  } finally { await manager.stop(); }
+});
+
+for (const mode of ["age-only", "legacy"] as const) {
+  test(`${mode} deletion passes a full batch of persistent failures and retries them after recovery`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { WORKFLOW_HISTORY_RETENTION_FLAG: id } = await import("../src/shared/feature-flag-registry.ts");
+    const { patchWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+    const hour = 3_600_000;
+    const now = Date.now();
+    const finishedAt = now - 45 * 24 * hour;
+    t.mock.timers.enable({ apis: ["Date", "setInterval"], now });
+    const registry = new Registry();
+    const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: mode === "age-only" });
+    try {
+      seedReusableCatalog();
+      patchWorkflowPolicy({ retention: { rawEvidenceDays: 90, completedRunDays: 30, maxCompletedRuns: 100 } });
+      for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) insertRun(`fault-${i}`, "completed", finishedAt);
+      insertRun("later", "cancelled", finishedAt + 1);
+      const floorSize = mode === "legacy" ? 100 : 0;
+      for (let i = 0; i < floorSize; i++) insertRun(`keep-${i}`, "completed", finishedAt + 2);
+      db.exec(`CREATE TEMP TRIGGER reject_oldest_deletions BEFORE DELETE ON workflow_runs
+        WHEN OLD.id LIKE 'fault-%' BEGIN SELECT RAISE(ABORT, 'persistent deletion failure'); END`);
+      registry.applyDiscovery([]);
+      manager.start();
+      assert.equal(manager.status().lastRetentionDeleted, 0);
+      assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+      assert.ok(store.getRun("later"));
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(hour);
+      assert.equal(store.getRun("later"), null);
+      assert.equal(manager.status().lastRetentionDeleted, 1);
+      assert.equal(store.workflowStatusCounts().completedRunCount, floorSize + WORKFLOW_RETENTION_BATCH_SIZE);
+      db.exec("DROP TRIGGER reject_oldest_deletions");
+      await new Promise(resolve => setImmediate(resolve));
+      t.mock.timers.tick(hour);
+      assert.equal(manager.status().lastRetentionDeleted, WORKFLOW_RETENTION_BATCH_SIZE);
+      assert.equal(manager.status().lastRetentionError, null);
+      assert.equal(store.workflowStatusCounts().completedRunCount, floorSize);
+      for (let i = 0; i < floorSize; i++) assert.ok(store.getRun(`keep-${i}`));
+    } finally {
+      db.exec("DROP TRIGGER IF EXISTS reject_oldest_deletions");
+      await manager.stop();
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    }
+  });
+}

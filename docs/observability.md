@@ -469,7 +469,11 @@ later sighting or the shared poll cadence retries a pending association using it
 time, author and creation evidence, even if the merge has already been captured. Retries
 remain bounded by the same retention horizon and 500-row poll limit.
 Retained PR URLs, frozen context and row metadata count toward the total telemetry byte
-budget, including the cached admission estimate immediately after insertion.
+budget, including the cached admission estimate immediately after insertion. Settings and health
+read the exact logical byte total from a counter maintained in the same transaction as each
+charged row. Delivery state changes also maintain per-profile counts and byte totals. Settings
+looks up the oldest undelivered payload in timestamp order by profile. Upgrading an existing
+database seeds these totals from its retained rows.
 Expiry removes settled observations without reporting a gap. Only an uncaptured association
 or a missing merge verdict counts as incomplete coverage at the late-outcome horizon.
 Changing collection consent retires retained PR observation windows in the same transaction.
@@ -531,7 +535,7 @@ that attribute returns the session spans of a plan and all its phases.
   events. The catalog lint requires it on any span-bearing event with a session or task ref, so
   a new one cannot be added without it.
 - **Which value.** The work unit the session's agent was started with, from the session's launch
-  record - never the preview flag and never the task, so a span never names an id the agent's
+  record - never the task, so a span never names an id the agent's
   own MCP calls do not carry. It is there from the session's first event, before its task is
   bound. A span that reports a launch attempt (`mission.dispatch`, `mission.session.restore`)
   carries that attempt's decision whether or not an agent started. A pull request fact carries
@@ -558,13 +562,12 @@ that attribute returns the session spans of a plan and all its phases.
     later opt-in cannot replay activity from before it. The 30 days match the late pull request
     horizon, and outlive Phase 2's own record of an ended session, which is pruned after 7.
 - **When it is absent.** A session with no launch record: one Mission Control did not launch
-  (discovered in a pane), a resident's session (it has no work unit), and a session whose agent
-  was started with the **MCP call attribution** preview (`work-unit-id`) off. Absence follows the record, not the
+  (discovered in a pane), and a resident's session (it has no work unit). Absence follows the
+  record, not the
   session's reported origin: a runtime transfer target is reported as `discovered` and still
   carries its record's id. Also absent: a span with no session or task, and a task outcome past
   the two limits above. Such payloads are exactly what
-  they were before this attribute existed. A switch of the preview takes effect at each agent's
-  next start, as the agent's environment does.
+  they were before this attribute existed.
 - **Never a metric dimension.** It is on `FORBIDDEN_METRIC_DIMENSIONS`: one series per piece of
   work would grow without bound. Metric cardinality does not change.
 

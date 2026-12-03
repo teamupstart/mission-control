@@ -61,7 +61,7 @@ mctl status --line   # Mission Control  3 running · 1 waiting · 4/20 slots
 
 With the `headless-mode` flag on, the desktop app stages its bundled mod to `{stateDir}/mod/` each time it starts, by writing a sibling folder and renaming it into place. Staging does not install the mod. If the installed version differs from the staged one, `mctl doctor` reports `mod-current` as failed and `mctl setup` replaces the install.
 
-The app does not put `mctl` on your PATH by itself. On an explicit install request (the app's `POST /api/headless/setup/shim` action, which the Settings sub-menu will call) it writes a small script at `~/.local/bin/mctl` that runs the `mctl` bundled in the app, using the app's own runtime. It looks for the app each time it runs, so an app update or a move keeps it working. When the app is gone it prints `Mission Control.app not found, reinstall it or remove ~/.local/bin/mctl` and exits 1. The app refuses to replace a `~/.local/bin/mctl` it did not write, and it leaves one it did write exactly as it is; to refresh an outdated one, remove it and install again.
+The app does not put `mctl` on your PATH by itself. On an explicit install request (the app's `POST /api/headless/setup/shim` action, which the Settings sub-menu below calls) it writes a small script at `~/.local/bin/mctl` that runs the `mctl` bundled in the app, using the app's own runtime. It looks for the app each time it runs, so an app update or a move keeps it working. When the app is gone it prints `Mission Control.app not found, reinstall it or remove ~/.local/bin/mctl` and exits 1. The app refuses to replace a `~/.local/bin/mctl` it did not write, and it leaves one it did write exactly as it is; to refresh an outdated one, remove it and install again.
 
 If `~/.local/bin` is not on your PATH, add this line to your shell profile and open a new terminal. Mission Control never edits the profile:
 
@@ -70,3 +70,20 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 To remove the command, run `rm ~/.local/bin/mctl`.
+
+## Set up from Settings
+
+With the flag on, **Settings > Feature flags** shows an expandable **mctl setup** sub-menu directly under the Headless mode row. It is absent while the flag is off. It lists one row per check, in the order `mctl setup` runs them, each read from the app's own daemon:
+
+| Row | What it checks | Button |
+|---|---|---|
+| `mctl` command | `~/.local/bin/mctl` exists, runs, and is the first `mctl` on your login shell's PATH | Install mctl command |
+| Claude Code | `claude` is found | none |
+| Mods can load | no setting, version or policy stops Claude Code loading the mod | none; the row says what to change |
+| Mission Control mod | the mod is installed and enabled for your user | Install mod |
+| Mod is current | the installed mod matches the build this app staged | Update mod |
+| Foreman background service | the LaunchAgent that runs tasks while the app is closed is installed (its file exists; the row does not say whether launchd has loaded it) | none; a link to Settings > Setup |
+
+Green means ready, amber means not set up (including a Foreman service that is not installed), and grey means unknown or waiting on an earlier row. The header says Ready only when every row is green, so install the Foreman service in Settings > Setup to reach it. The header says `N to fix` or `Ready`. **Run full setup** runs the same steps as `mctl setup`, and **Check again** reads every row again; both refresh every row when they finish. A failed action shows its message in its own row.
+
+When the `mctl` command is installed but `~/.local/bin` is not on your PATH, the row stays amber (`Not on PATH`) and shows the line to add to `~/.zprofile`, with a Copy button. Mission Control does not edit the file; paste the line, then press Check again. When everything is green, open a new Claude Code session, or run `/reload-plugins` in one that is already open.

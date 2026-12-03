@@ -286,8 +286,24 @@ test("the same three keys are a withheld retry or an exhausted node, by phase al
   );
   assert.deepEqual(
     workflowCheckCleanupBlock(record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail)),
-    { nodeId: "check-1", attempts: 3, error: "lease unresolved" },
+    { nodeId: "check-1", attempts: 3, error: "lease unresolved", attention: null },
   );
+});
+
+test("a cleanup block carries what a person must do once the reclamation pass cannot finish", () => {
+  const detail = asJson({
+    nodeId: "check-1",
+    attempts: 1,
+    error: "the worktree could not be handed back",
+    attention: "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  });
+  const blocked = record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail);
+  assert.equal(
+    workflowCheckCleanupBlock(blocked)?.attention,
+    "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  );
+  // A declared key of this phase, so the run stays storable with it.
+  assert.equal(workflowRunLifecycleViolation(blocked), null);
 });
 
 test("a round-limit block keeps the gate the run was reviewing under", () => {

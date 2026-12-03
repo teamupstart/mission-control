@@ -14,7 +14,7 @@ process.env.MISSION_HOME = join(home, "state");
 
 const { openDb } = await import("../src/server/db.ts");
 const { VOICE_SPEECH_NEURAL_VOICES } = await import("../src/shared/voice-models.ts");
-const { VOICE_CONFIG_DEFAULTS, applyVoiceConfigPatch, VoiceConfigSchema } = await import("../src/shared/voice.ts");
+const { VOICE_CONFIG_DEFAULTS, applyVoiceConfigPatch, VoiceConfigPatchSchema, VoiceConfigSchema } = await import("../src/shared/voice.ts");
 const {
   SPEAKER_VOICE_IDS, boundedSpokenLine, inboxAnnouncementLine, speechSafeTopic, VOICE_SPOKEN_REPLIES_FLAG,
 } = await import("../src/shared/voice-announcements.ts");
@@ -65,10 +65,32 @@ test("the speaker voices are the Supertonic 3 catalog, and a resident revision w
 });
 
 test("the inbox switches start on, private announcements off, and older configs parse with those defaults", () => {
-  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { inboxQuestions: true, reports: true, privateAnnouncements: false });
+  assert.deepEqual(VOICE_CONFIG_DEFAULTS.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: true, privateAnnouncements: false });
   assert.deepEqual(VoiceConfigSchema.parse({ speech: { playback: true } }).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
   const patched = applyVoiceConfigPatch(VOICE_CONFIG_DEFAULTS, { spokenReplies: { reports: false } });
-  assert.deepEqual(patched.spokenReplies, { inboxQuestions: true, reports: false, privateAnnouncements: false });
+  assert.deepEqual(patched.spokenReplies, { workStarted: false, completionAcknowledgment: false, directAnswers: true, scope: "addressed", intent: "questions", inboxQuestions: true, reports: false, privateAnnouncements: false });
+});
+
+test("spoken reply patches validate the same fields as saved settings and leave omitted fields alone", () => {
+  const settings = {
+    workStarted: true, completionAcknowledgment: true, directAnswers: false, scope: "explicit", intent: "invitations",
+    inboxQuestions: false, reports: false, privateAnnouncements: true,
+  } satisfies VoiceConfig["spokenReplies"];
+  const saved = VoiceConfigSchema.parse({ spokenReplies: settings });
+  assert.deepEqual(saved.spokenReplies, settings);
+  for (const [key, value] of Object.entries(settings)) {
+    const oneField = { spokenReplies: { [key]: value } };
+    assert.deepEqual(VoiceConfigPatchSchema.parse(oneField), oneField);
+    assert.deepEqual(VoiceConfigSchema.parse(oneField).spokenReplies, { ...VOICE_CONFIG_DEFAULTS.spokenReplies, [key]: value });
+    const invalid = { spokenReplies: { [key]: "unsupported" } };
+    assert.equal(VoiceConfigSchema.safeParse(invalid).success, false, key);
+    assert.equal(VoiceConfigPatchSchema.safeParse(invalid).success, false, key);
+  }
+  const empty = VoiceConfigPatchSchema.parse({ spokenReplies: {} });
+  assert.deepEqual(applyVoiceConfigPatch(saved, empty).spokenReplies, settings);
+  const unknown = { spokenReplies: { futureOption: true } };
+  assert.equal(VoiceConfigPatchSchema.safeParse(unknown).success, false);
+  assert.deepEqual(VoiceConfigSchema.parse(unknown).spokenReplies, VOICE_CONFIG_DEFAULTS.spokenReplies);
 });
 
 // ---- speaker identity ----

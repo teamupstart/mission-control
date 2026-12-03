@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { ENVIRONMENT_CHECK_INFO } from "@shared/environment-checks.ts";
 import { envVar } from "@shared/harness-runtime.mjs";
@@ -24,7 +24,7 @@ export interface PiExtensionReading extends EnvironmentCheckResult {
 export function piExtensionLinkPath(): string {
   const spec = capabilitiesFor("pi").extensions;
   if (!spec) throw new Error("Pi has no extension directory capability");
-  return join(extensionsDirFor(spec), spec.linkName);
+  return resolve(extensionsDirFor(spec), spec.linkName);
 }
 
 /** Both first install and owned repair are available; foreign entries remain untouched. */

@@ -1,6 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
-import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import type { FeatureFlagDefinition, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -57,6 +57,17 @@ export interface SettingsControl {
   risky?: true;
   backup: SettingsBackupCoverage;
 }
+
+export const SHIPPING_LIFECYCLE_CONTROL = {
+  id: "shipping-lifecycle",
+  label: "Auto-complete tasks",
+  description: "Close idle assigned sessions after their merged tasks complete.",
+  category: "shipping",
+  anchor: "shipping/auto-complete",
+  keywords: ["after any merge", "close assigned sessions", "session", "merged pull request"],
+  kind: "jump",
+  backup: backupDomains("shipping"),
+} satisfies SettingsControl;
 
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
@@ -723,11 +734,11 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-spoken-replies",
     label: "Spoken replies",
-    description: "Turn spoken replies on or off, choose a voice, play a sample of an ask, and choose which inbox items sessions and residents announce aloud.",
+    description: "Choose when sessions and residents answer aloud and which inbox items they announce. Turn playback on or off, choose a voice, and hear a sample question.",
     category: "voice",
     anchor: "voice/spoken-replies",
     keywords: ["voice picker", "automatic", "play sample", "speak aloud", "playback", "mute speech", "Apple", "system voice", "download", "Supertonic", "OpenRAIL-M",
-      "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
+      "work started", "completion acknowledgment", "direct answers", "answer aloud", "addressed spoken messages", "inbox announcements", "announce questions", "announce reports", "private announcements", "speaker voice"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -1410,6 +1421,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("inspector"),
     risky: true,
   },
+  SHIPPING_LIFECYCLE_CONTROL,
   {
     id: "yolo",
     label: "YOLO mode",
@@ -1478,8 +1490,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  * category gate, live, never frozen at module load.
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
-  return ALL_SETTINGS_CONTROLS.filter((control) => settingsCategoryAvailable(control.category, flags) &&
-    (control.id !== "agent-environment-names" || resolveFeatureFlag("agent-environment", flags)));
+  return ALL_SETTINGS_CONTROLS.filter((control) => settingsCategoryAvailable(control.category, flags));
 }
 
 /**

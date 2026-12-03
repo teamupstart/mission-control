@@ -93,7 +93,7 @@ export function createFinalizeDeps(deps: {
       if (!session) return false;
       // The exact safe-idle predicate `TaskManager.assign` re-checks before it rebinds an agent:
       // idle, live hook instrumentation, and no review parked on a human.
-      // `questionsAwaitingOperator` also counts a message-mode question (`async-input`).
+      // `questionsAwaitingOperator` also counts a message-mode question.
       if (session.state !== "idle" || !session.instrumented || questionsAwaitingOperator(session) > 0) return false;
       const probe = await paneAcceptsPrompt(session);
       return probe.ok;

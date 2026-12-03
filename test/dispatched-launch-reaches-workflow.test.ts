@@ -1176,7 +1176,8 @@ for (const scenario of [
     const slug = `recommendation-${scenario.replaceAll(" ", "-")}`;
     const question = RECOMMENDATION_FIXTURE.openingPrompt;
     const d = dispatch(slug, { title: "Investigate local inspector diff size limit", intent: question, kind: "bugfix", workflowId: "w" }, false);
-    const now = Date.now() - 30_000;
+    const transcriptAt = Date.now();
+    const now = transcriptAt - 30_000;
     const transcriptPath = join(home, `${slug}.jsonl`);
     const parked = scenario.startsWith("parked");
     /** Parked rows whose earlier verdict already saw everything the classifier can now be shown. */
@@ -1211,6 +1212,13 @@ for (const scenario of [
       ? DIRECT_INSTRUCTION
       : held ? `${RECOMMENDATION_FIXTURE.approval}. Do not open a PR.` : RECOMMENDATION_FIXTURE.approval;
     const readGoal = () => d.registry.getGoal(d.sessionId);
+    // Hook event time describes activity. The registry timestamps acceptance on receipt.
+    // Keep receipt and transcript times together even if the worker pauses between hooks.
+    const submit = (text: string, offset: number) => {
+      const clock = t.mock.method(Date, "now", () => transcriptAt + offset);
+      try { submitEcho(d.registry, d.noteKey, text, now + offset, transcriptPath); }
+      finally { clock.mock.restore(); }
+    };
     /** Turns from this index on are recorded two minutes later, as work that kept going. */
     let lateFrom = Number.POSITIVE_INFINITY;
     const recordTranscript = (turns: Array<["user" | "assistant", string]>) => {
@@ -1218,7 +1226,7 @@ for (const scenario of [
         type: role,
         uuid: String(index),
         // Recorded as the hook reports it, so each human turn sits beside its capture time.
-        timestamp: new Date(Date.now() + index + (index >= lateFrom ? 120_000 : 0)).toISOString(),
+        timestamp: new Date(transcriptAt + index + (index >= lateFrom ? 120_000 : 0)).toISOString(),
         message: { role, content },
       })).join("\n") + "\n");
     };
@@ -1369,7 +1377,7 @@ for (const scenario of [
       turns.push(["user", MISSION_PACKET], ["assistant", `**Alternative recommendation:** ${COMPETING_RECOMMENDATION}.`]);
     }
     recordTranscript(turns);
-    submitEcho(d.registry, d.noteKey, d.echoed, now, transcriptPath);
+    submit(d.echoed, 0);
     workAndPark(d.registry, d.noteKey, now + 1);
     modelAvailable = true;
     refiner = startGoalRefiner(d.registry);
@@ -1381,7 +1389,7 @@ for (const scenario of [
       // The follow-up question is its own revision, captured and reconciled in order.
       refiner();
       instruction = "What about the 200k-token models?";
-      submitEcho(d.registry, d.noteKey, instruction, now + 2, transcriptPath);
+      submit(instruction, 2);
       refiner = startGoalRefiner(d.registry);
       await waitForRevision(2);
       approvalRevision = 3;
@@ -1402,7 +1410,7 @@ for (const scenario of [
     }
     recordTranscript(turns);
     implemented = true;
-    submitEcho(d.registry, d.noteKey, approval, now + 4, transcriptPath);
+    submit(approval, 4);
     const approvalAcceptedAtOf = (revision: number) =>
       readGoal()?.recentPrompts?.find((p) => p.revision === revision)?.acceptedAt ?? revision2AcceptedAt;
     let revision2AcceptedAt = 0;
@@ -1416,8 +1424,8 @@ for (const scenario of [
       refiner();
       assert.equal(resolvedSessionIntent(readGoal())?.objective, CAP_OBJECTIVE);
       // A burst of 32 distinct instructions pushes revision 2 out of the bounded record.
-      if (evicted) for (let i = 0; i < 32; i++) submitEcho(d.registry, d.noteKey, `Note ${i} for later.`, now + 6, transcriptPath);
-      submitEcho(d.registry, d.noteKey, approval, now + 6, transcriptPath);
+      if (evicted) for (let i = 0; i < 32; i++) submit(`Note ${i} for later.`, 6);
+      submit(approval, 6);
       approvalRevision = evicted ? 35 : 3;
       if (headElided) {
         // Approval A and its reply stay in the window's six opening turns. B's reply and B's own
@@ -1447,7 +1455,7 @@ for (const scenario of [
       assert.equal(getSessionGoal(d.noteKey)?.recentPromptsSince, readGoal()?.recentPromptsSince);
     }
     if (elidedRepeat) {
-      submitEcho(d.registry, d.noteKey, approval, now + 6, transcriptPath);
+      submit(approval, 6);
       assert.equal(readGoal()?.promptRevision, 3, "the repeat is a revision of its own");
       approvalRevision = 3;
     }
@@ -1582,7 +1590,7 @@ for (const scenario of [
       // Only the human's own standalone release lifts it.
       refiner();
       instruction = "Resume automatic handoff.";
-      submitEcho(d.registry, d.noteKey, instruction, now + 8, transcriptPath);
+      submit(instruction, 8);
       workAndPark(d.registry, d.noteKey, now + 9);
       refiner = startGoalRefiner(d.registry);
       await waitForRevision(3);
@@ -1612,7 +1620,7 @@ for (const scenario of [
       // Nothing remembers revision 2, and the record says so: its turn is not attributed.
       const answered = promptSection(classifications.at(-1)!, REPLY_SECTION);
       assert.ok(answered);
-      assert.ok(answered.includes("no longer on record, so its own turn cannot be confirmed"));
+      assert.ok(answered.includes("no longer on record, so its own turn cannot be confirmed"), answered);
       assert.ok(!answered.includes(CAP_RECOMMENDATION));
       if (headElided) {
         // A's turn really was the one visible match, in the head of a truncated window.
@@ -1797,6 +1805,7 @@ for (const boundary of [
   "transaction already-read source race", "transaction budget exhausted",
   "transaction tracked-file race", "transaction head race",
   "registration drift", "omitted existing claim", "documentation task", "multi-repository task",
+  "history expired before registration", "history expired before continuation",
   ...receiptExcludedCheckouts,
 ] as const) {
   test(`registered 18-item packet at the 1:3 to 1:4 continuation: ${boundary}`, async (t) => {
@@ -1905,8 +1914,29 @@ for (const boundary of [
     } satisfies Parameters<typeof d.workflows.stageAgentEvidence>[1];
     const register = (input = packet) => d.workflows.stageAgentEvidence(d.sessionId, input);
     const receipt = () => d.workflows.store.continuationReceipt(d.noteKey, "intent:1:3", realpathSync(repo));
+    const expireLastRun = () => {
+      // Seed finished history without reserving this packet. This isolates the
+      // binding's first-run guard from the separate proof-reservation guard.
+      const finishedAt = now - 31 * 86_400_000;
+      const runId = `previous-${d.bindingId}`;
+      openDb().prepare(`INSERT INTO workflow_runs (
+        id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
+        trigger_source, trigger_key, started_at, updated_at, completed_at)
+        SELECT ?, id, workflow_version_id, 'cancelled', 'cancelled', max_repair_rounds,
+          'manual', ?, ?, ?, ? FROM workflow_bindings WHERE id = ?`)
+        .run(runId, runId, finishedAt, finishedAt, finishedAt, d.bindingId);
+      const store = d.workflows.store;
+      const result = store.runRetention({
+        mode: "age-only", rawEvidenceBefore: 0, completedRunsBefore: now - 30 * 86_400_000,
+        maxCompletedRuns: 1000, now,
+      });
+      assert.ok(result.deletedRunIds.includes(runId));
+      assert.equal(store.latestRunForBinding(d.bindingId), null);
+      assert.equal(store.activeBindingForNote(d.noteKey)?.id, d.bindingId);
+    };
+    if (boundary === "history expired before registration") expireLastRun();
     const receiptIneligible = excludedCheckout || boundary === "registration drift" || boundary === "documentation task" ||
-      boundary === "multi-repository task";
+      boundary === "multi-repository task" || boundary === "history expired before registration";
     let registered;
     if (boundary === "split registration") {
       const first = await register({
@@ -1956,6 +1986,11 @@ for (const boundary of [
       registered = await register();
     }
     if (receiptIneligible) assert.equal(receipt(), null);
+    if (boundary === "history expired before continuation") {
+      assert.ok(receipt(), "first-run staging issued a checkout receipt");
+      expireLastRun();
+      assert.ok(receipt(), "the old receipt still exists when continuation is evaluated");
+    }
     assert.equal(registered.artifacts.length, 10);
     assert.equal(registered.images.length, 8);
     assert.equal(registered.coverage?.length, 5);
@@ -2141,7 +2176,7 @@ for (const boundary of [
     assert.equal(await tick(), boundary !== "claim race" && !rejectsInTransaction);
     if (boundary === "historical packet" || boundary === "reserved packet" ||
         boundary === "stale proof" || boundary === "unreadable proof" || boundary === "split registration" ||
-        boundary === "omitted existing claim" || receiptIneligible) {
+        boundary === "omitted existing claim" || boundary === "history expired before continuation" || receiptIneligible) {
       assert.equal(prompts.length, 1);
       const prompt = prompts[0]!;
       assert.match(prompt, /18 registered items belong to another or unknown intent episode and are excluded/);

@@ -1,4 +1,4 @@
-// The first line of every outbox message Mission Control writes about a review (`async-input`).
+// The first line of every outbox message Mission Control writes about a review.
 //
 // Browser-safe: no `node:` import may reach this module. It is the only writer and the only
 // parser of the line. The daemon composes it where a review's outbox row is written, the

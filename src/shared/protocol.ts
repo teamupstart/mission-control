@@ -64,7 +64,7 @@ import {
   STANDING_INSTRUCTIONS_MAX_REPOSITORIES,
   STANDING_INSTRUCTIONS_MECHANISMS,
 } from "./standing-instructions.ts";
-import { LLM_SPEND_ROLES } from "./llm-spend.ts";
+import { LLM_SPEND_ROLES, REVIEW_CORRECTION_SPEND_SUFFIX } from "./llm-spend.ts";
 import { OPEN_TARGET_IDS } from "./open-targets.ts";
 import { SETUP_DEPENDENCY_IDS, SETUP_SERVICE_IDS } from "./setup-catalog.ts";
 import {
@@ -105,6 +105,7 @@ import {
   INSPECTOR_PR_STATES,
   INSPECTOR_SEVERITIES,
   INSPECTOR_SOURCES,
+  MANAGED_END_DISPOSITIONS,
   PROMPTED_COMPLETION_OUTCOMES,
   PROMPTED_DIRECT_HANDOFF_KINDS,
   PROMPTED_RECOVERY_DELIVERY_STATES,
@@ -137,6 +138,8 @@ import { INSPECTOR_LIMITS, INSPECTOR_MAX_EXTRA_REVIEWS, INSPECTOR_POSTURES } fro
 import {
   DEFAULT_WORKFLOW_BINDING_DEFAULTS,
   DEFAULT_WORKFLOW_POLICY,
+  DEFAULT_WORKFLOW_CONFIG,
+  WORKFLOW_RETENTION_MODES,
   DEFAULT_WORKFLOW_RESUMPTION_POLICY,
   DEFAULT_WORKFLOW_EVIDENCE_READINESS_POLICY,
   CONTEXT_EVIDENCE_REF_KINDS,
@@ -480,7 +483,7 @@ export const TRANSCRIPT_DEFAULT_TAIL_TURNS = 48;
 const PromptOriginSchema = z.enum(["human", "foreman", "workflow"]).default("human");
 
 /**
- * A Stuck row's fixed message (`inbox` flag): Nudge, Continue or Tell it to push. The text is
+ * A Stuck row's fixed message: Nudge, Continue or Tell it to push. The text is
  * the daemon's, chosen by kind, so a caller can never send other words under the
  * daemon-written turn prefix.
  */
@@ -491,6 +494,10 @@ export type InboxMessageInput = z.infer<typeof InboxMessageSchema>;
 
 /** A message the user sends into a session from the dashboard. */
 export const SendTextSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   text: z.string().min(1),
   /** Whether to submit (press Enter) after typing. Default true. */
   submit: z.boolean().optional().default(true),
@@ -714,8 +721,8 @@ export const CreateReviewSchema = z
      */
     snoozable: z.boolean().optional(),
     /**
-     * The MCP child can return a receipt instead of long-polling (`async-input`, and for a plan
-     * form `filed-plan-decisions` too). The daemon decides how the ask waits and answers
+     * The MCP child can return a receipt instead of long-polling, for a question and for a plan
+     * form. The daemon decides how the ask waits and answers
      * `wait: "message"` or `wait: "call"`; a child from an older build never sends this and is
      * always told `call`.
      */
@@ -1207,7 +1214,7 @@ export const McpClearBlockerSchema = z.object({
   resolution: blockerLine(SESSION_BLOCKER_LIMITS.resolution).optional(),
 });
 
-// ---- agent reports (`inbox` flag) ----
+// ---- agent reports ----
 
 /**
  * What an agent sends with `post_report`. The MCP tool validates the same fields first, so the
@@ -3684,8 +3691,6 @@ export const WORKTREES_CONFIG_LIMITS = {
   maxClaimFingerprintPathBytes: 1024,
   defaultClaimTimeoutMinutes: 10,
   maxClaimTimeoutMinutes: 240,
-  maxClaimSeedPaths: 64,
-  maxClaimSeedExcludes: 64,
 } as const;
 
 const WorktreeSetupArgvSchema = z
@@ -3745,50 +3750,15 @@ const WorktreeClaimFingerprintPathSchema = z
   );
 
 /**
- * One seed path: a repository-relative glob matched level by level in a sibling slot, so each
- * segment is a literal name or a one-level pattern. `**` is refused, because matching it would
- * mean walking every installed dependency tree to find the paths to clone.
+ * A claim once carried `seed`, the paths a cold slot cloned copy-on-write from an idle sibling.
+ * Seeding was removed, so a stored or backed-up claim that still names one is read without it
+ * rather than refused by the strict schema below.
  */
-const WorktreeClaimSeedPathSchema = z
-  .string()
-  .min(1)
-  .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPathBytes)
-  .refine(
-    repositoryRelativeGlob,
-    "a seed path is a repository-relative glob, with no leading slash, empty, . or .. segment, or backslash",
-  )
-  .refine(
-    (glob) => glob.split("/").every((segment) => !segment.includes("**")),
-    "a seed path cannot use **; name each directory level, with * for one level",
-  )
-  // In any letter case: on a case-insensitive disk `.Git` is the worktree's own `.git`, and a
-  // seed must never replace a checkout's Git administrative pointer.
-  .refine(
-    (glob) => glob.split("/").every((segment) => segment.toLowerCase() !== ".git"),
-    "a seed path cannot name .git",
-  );
-
-/** A path removed from a seed's clone before it is placed. `**` is allowed here. */
-const WorktreeClaimSeedExcludeSchema = z
-  .string()
-  .min(1)
-  .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPathBytes)
-  .refine(
-    repositoryRelativeGlob,
-    "a seed exclusion is a repository-relative glob, with no leading slash, empty, . or .. segment, or backslash",
-  );
-
-/**
- * Which ignored dependency trees a cold slot clones copy-on-write from an idle sibling before
- * its steps run, and what to leave out of the clone.
- */
-const WorktreeClaimSeedSchema = z
-  .object({
-    paths: z.array(WorktreeClaimSeedPathSchema).min(1).max(WORKTREES_CONFIG_LIMITS.maxClaimSeedPaths),
-    exclude: z.array(WorktreeClaimSeedExcludeSchema).max(WORKTREES_CONFIG_LIMITS.maxClaimSeedExcludes).default([]),
-  })
-  .strict();
-export type WorktreeClaimSeed = z.infer<typeof WorktreeClaimSeedSchema>;
+function dropRetiredClaimSeed(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !("seed" in raw)) return raw;
+  const { seed: _retired, ...rest } = raw as Record<string, unknown>;
+  return rest;
+}
 
 const WorktreeClaimStepSchema = z
   .object({
@@ -3808,7 +3778,7 @@ const WorktreeClaimStepSchema = z
  * setup, and before the final proof. Stored beside `setupArgv`, so settings backups capture it
  * with the rest of the repository override.
  */
-export const WorktreeClaimSchema = z
+export const WorktreeClaimSchema = z.preprocess(dropRetiredClaimSeed, z
   .object({
     steps: z.array(WorktreeClaimStepSchema).min(1).max(WORKTREES_CONFIG_LIMITS.maxClaimSteps),
     /** Covers the whole claim, every step together. */
@@ -3823,13 +3793,8 @@ export const WorktreeClaimSchema = z
       .array(WorktreeClaimFingerprintPathSchema)
       .max(WORKTREES_CONFIG_LIMITS.maxClaimFingerprintPaths)
       .default([]),
-    /**
-     * Seeding. Not a fingerprint input: what a seed copies changes how a cold slot gets its
-     * dependencies, never which dependencies a commit needs.
-     */
-    seed: WorktreeClaimSeedSchema.optional(),
   })
-  .strict();
+  .strict());
 export type WorktreeClaim = z.infer<typeof WorktreeClaimSchema>;
 
 const WorktreeRepositoryConfigSchema = z
@@ -4705,9 +4670,8 @@ export const UI_CONFIG_DEFAULTS = {
   residentCardNameStyles: [] as readonly ResidentCardNameStyle[],
   keybindings: {},
   /**
-   * `notify` and `reportsInInbox` are the `inbox` flag's "What notifies you" switches. Every one
-   * defaults on, which is exactly what each kind of item did before the switches existed, and
-   * none is read while the flag is off.
+   * `notify` and `reportsInInbox` are the "What notifies you" switches. Every one defaults on,
+   * which is exactly what each kind of item did before the switches existed.
    */
   alerts: {
     notifications: false,
@@ -4905,7 +4869,7 @@ export const UiConfigSchema = z.object({
       notifications: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.notifications),
       sound: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.sound),
       /**
-       * Which kinds of item raise a notification (`inbox` flag). A switch only stops the
+       * Which kinds of item raise a notification. A switch only stops the
        * notification; the item is still in the inbox. A record stored before these keys existed
        * parses to every switch on, which is what it already did, so no migration is owed.
        */
@@ -5798,13 +5762,19 @@ export const SpendModelUsageSchema = z.object({
   reportedCostUsd: z.number().min(0).max(100_000).nullable(),
 });
 
+const ClaudeCorrectionIdentitySchema = z.object({
+  runner: z.literal("claude"),
+  runId: z.templateLiteral([z.uuid(), REVIEW_CORRECTION_SPEND_SUFFIX]),
+});
 export const SpendReportSchema = z.object({
   role: z.enum(LLM_SPEND_ROLES),
   runner: z.string().min(1).max(64),
   runId: z.string().min(1).max(200),
+  otelSessionId: z.string().uuid().optional(),
   ts: z.number().int().positive(),
   models: z.array(SpendModelUsageSchema).min(1).max(32),
-});
+}).refine(report => report.otelSessionId === undefined || ClaudeCorrectionIdentitySchema.safeParse(report).success,
+  { path: ["otelSessionId"], message: "A separate OTel session ID requires a Claude review correction" });
 export type SpendReportBody = z.infer<typeof SpendReportSchema>;
 
 // ---- Foreman session work queues ----
@@ -6268,6 +6238,10 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * multi-line intent or a bulleted gap list at all.
  */
 export const InjectPromptSchema = z.object({
+  /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
+  answerAloud: z.boolean().optional(),
+  /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
+  answerCommand: z.boolean().optional(),
   codeRabbit: z.object({ prKey: z.string().min(1).max(512), observationId: z.string().guid() }).optional(),
   /**
    * A Stacked pull requests prompt or broken-stack action, by identity only (see
@@ -6398,6 +6372,14 @@ export type OpenSessionFile = z.infer<typeof OpenSessionFileSchema>;
  * resume argv - so a request can say which of two things to run and never what to run.
  * A free-text command here would be remote code execution on the daemon's host.
  */
+export const EndManagedEpisodeSchema = z.object({
+  expectedSessionId: z.string().min(1),
+  expectedTaskId: z.string().min(1).nullable(),
+  expectedDisposition: z.enum(MANAGED_END_DISPOSITIONS),
+});
+
+export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
+
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),
   payload: z.enum(["shell", "agent"]),
@@ -7359,6 +7341,10 @@ export type SubmitWorkflowEvidence = z.infer<typeof SubmitWorkflowEvidenceSchema
 
 export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewInput, WorkflowPersonaReviewInput> = z.object({
   version: z.literal(1),
+  citationManifest: z.object({
+    images: z.array(WorkflowEvidenceImageSchema.shape.id).max(WORKFLOW_IMAGE_LIMITS.maxCount),
+    artifacts: z.array(WorkflowEvidenceTextArtifactSchema.shape.id).max(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount),
+  }).optional(),
   operationId: z.string().min(1).max(200),
   submissionId: z.string().min(1).max(200),
   round: z.number().int().min(1),
@@ -7375,7 +7361,8 @@ export const WorkflowPersonaReviewInputSchema: z.ZodType<WorkflowPersonaReviewIn
     gaps: z.array(z.enum(WORKFLOW_EVIDENCE_READINESS_GAP_CODES)).max(WORKFLOW_EVIDENCE_READINESS_GAP_CODES.length),
   })).max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims),
 }).superRefine((input, ctx) => {
-  if (!utf8AtMost(JSON.stringify(input), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
+  const { citationManifest: _manifest, ...readiness } = input;
+  if (!utf8AtMost(JSON.stringify(readiness), 256 * 1_024)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Persona readiness input exceeds 256 KiB" });
   if (new Set(input.criteria.map((row) => row.criterionId)).size !== input.criteria.length
       || (input.status === "ready" && (input.evaluatorVersion === null || input.criteria.some((row) => row.material && row.gaps.length > 0)))) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Incoherent Persona readiness input" });
@@ -7486,7 +7473,7 @@ export const CodeRabbitConfigSnapshotSchema = z.object({
   source: z.enum([".coderabbit.yaml", ".coderabbit.config.ts"]), committed: z.boolean().optional(), digest: z.string().length(64).nullable(), enabled: z.boolean(),
   state: z.enum(["enabled", "disabled", "missing", "invalid", "unreadable"]), diagnostic: z.string().max(1000),
 });
-const WorkflowContextSnapshotInputSchema = z.object({
+const WorkflowContextSnapshotFields = z.object({
   primaryGoal: z.object({
     rawPrompt: z.string().max(16_000),
     openingAsk: z.string().nullable().optional(),
@@ -7614,7 +7601,18 @@ const WorkflowContextSnapshotInputSchema = z.object({
     error: z.string().max(8_000).nullable(),
     reusedFromSubmissionId: z.string().min(1).max(200).nullable().optional(),
   }),
-}).and(WorkflowSteeringContextSchema);
+});
+const WorkflowContextSnapshotInputSchema = WorkflowContextSnapshotFields.and(WorkflowSteeringContextSchema);
+
+const capturedEvidence = WorkflowContextSnapshotFields.shape.evidence.shape;
+export const RepositoryProbeEvidenceSchema = z.object({
+  headSha: capturedEvidence.headSha,
+  diffFingerprint: capturedEvidence.diffFingerprint,
+  contentTreeOid: capturedEvidence.contentTreeOid,
+  stagedImageGeneration: capturedEvidence.stagedImageGeneration,
+  workingTreeStatusDigest: z.string().regex(/^[0-9a-f]{64}$/),
+  publication: capturedEvidence.publication.unwrap().pick({ version: true, localArtifacts: true }).optional(),
+});
 
 export const WorkflowContextSnapshotSchema = WorkflowContextSnapshotInputSchema.transform((value) => {
   const legacyMappings = value.canonicalCriteria.flatMap((criterion) =>
@@ -8109,8 +8107,7 @@ export type UpdateWorkflowCommand = z.infer<typeof UpdateWorkflowCommandSchema>;
  * the kind's built-in, `null` is an explicit None, and a string names a workflow identity.
  * `pipeline` has no key: Conductor owns what runs after its work.
  *
- * Not `.strict()`: the tolerant read below falls back to the COMPLETE default on any parse
- * failure, so a key a newer build added would otherwise cost the operator their allowlist.
+ * Allow unknown keys so a kind added by a newer build does not invalidate the repository grants.
  */
 const KindWorkflowDefaultsSchema = z.object(
   Object.fromEntries(
@@ -8156,12 +8153,17 @@ const WorkflowRetentionLimitsSchema = z.strictObject({
   maxCompletedRuns: WorkflowPolicySchema.shape.retention.unwrap().shape.maxCompletedRuns.unwrap(),
 });
 export const WorkflowSettingsPatchSchema = WorkflowPolicyPatchSchema.safeExtend({
+  retentionRepairFrom: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES),
+    limits: WorkflowRetentionLimitsSchema,
+  }).optional(),
   retentionConfirmation: z.strictObject({
+    mode: z.enum(WORKFLOW_RETENTION_MODES).optional(),
     current: WorkflowRetentionLimitsSchema,
     proposed: WorkflowRetentionLimitsSchema,
   }).optional(),
-}).refine(patch => !patch.retentionConfirmation || patch.retention !== undefined, {
-  message: "Retention confirmation requires proposed limits",
+}).refine(patch => (!patch.retentionConfirmation && !patch.retentionRepairFrom) || patch.retention !== undefined, {
+  message: "Retention confirmation or repair requires proposed limits",
 });
 export type WorkflowSettingsPatch = z.output<typeof WorkflowSettingsPatchSchema>;
 
@@ -8219,7 +8221,7 @@ function aliasLegacyDefaultWorkflowId(body: unknown): unknown {
  * schema is what lets the existing Settings form keep saving through one request while the
  * durable owner changes underneath it.
  */
-export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, WorkflowPolicySchema.extend({
+const workflowConfigBody = WorkflowPolicySchema.extend({
   checkCommands: z
     .array(WorkflowCheckCommandSchema)
     .max(WORKFLOW_LIMITS.checkCommands)
@@ -8239,6 +8241,23 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
       { message: "Each repository may configure a slot only once" },
     )
     .default([]),
+});
+
+export function workflowRetentionSchema(defaultHistoryDays: number) {
+  const fields = WorkflowPolicySchema.shape.retention.unwrap();
+  return fields.extend({
+    completedRunDays: fields.shape.completedRunDays.unwrap().default(defaultHistoryDays),
+  }).prefault({});
+}
+
+// Keep omissions observable until the compatibility route resolves the stored overrides.
+export const WorkflowConfigWriteSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retention: WorkflowPolicyPatchSchema.shape.retention.unwrap().strip().optional(),
+}));
+
+export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, workflowConfigBody.extend({
+  retentionMode: z.enum(WORKFLOW_RETENTION_MODES).default(DEFAULT_WORKFLOW_CONFIG.retentionMode),
+  retentionNeedsRepair: z.boolean().optional(),
 }));
 
 /**
@@ -8246,12 +8265,12 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * throw.
  *
  * `.default()` already covers an UPGRADE - a blob written before a field existed simply
- * lacks it - so this outer `.catch()` is only for a blob that is present and unreadable: a
+ * lacks it - so the fallback is only for a blob that is present and unreadable: a
  * downgrade from a newer build, or a hand-edited row. `getWorkflowPolicy` is on the path of
- * every workflow read, every binding gate and the retention sweep, so a throw there takes
+ * workflow reads and binding gates, so a throw there takes
  * all of them down over a preference.
  *
- * It falls back to the COMPLETE default rather than field by field, and that is what makes it
+ * It falls back to defaults for authorization as a unit, and that is what makes it
  * safe. The falling-back field is `repoAllowlist`, not the consent booleans: the default
  * allowlist is EMPTY, and `repoAllowlisted(cwd, root, [])` is false for every path, so an
  * unreadable config authorises nothing in any repository whatever `liveEnabled` reads as.
@@ -8260,15 +8279,43 @@ export const WorkflowConfigSchema = z.preprocess(aliasLegacyDefaultWorkflowId, W
  * the boolean would already be wrong; the pair is the gate and only the pair. A field-by-field
  * fallback would be the dangerous one - it could keep a parsed allowlist beside a defaulted
  * consent flag and grant exactly what neither half was written to allow. An operator whose
- * config cannot be read sees the panel showing defaults, which is a state they can fix.
+ * config cannot be read sees authorization defaults. Independently valid retention limits remain visible.
  *
  * Commands are deliberately NOT in this fallback any more. An unreadable policy blob no
  * longer takes an operator's configured commands with it: those live in their own table with
  * their own revisions, and a preference this build cannot parse says nothing about them.
  */
-export const StoredWorkflowPolicySchema = z
-  .preprocess(migrateLegacyDefaultWorkflowId, WorkflowPolicySchema)
-  .catch(DEFAULT_WORKFLOW_POLICY);
+function readStoredPolicyWith<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const preferences = WorkflowPolicySchema.omit({ retention: true });
+  const readPreferences = z.preprocess(migrateLegacyDefaultWorkflowId, preferences).catch(() => preferences.parse({}));
+  const container = z.object({ retention: z.unknown().optional() });
+  return z.unknown().transform(input => {
+    const stored = container.safeParse(input);
+    return {
+      ...readPreferences.parse(input),
+      retention: retentionSchema.parse(stored.success ? stored.data.retention : null),
+    };
+  });
+}
+
+// The settings form displays defaults for damaged fields and keeps their valid siblings.
+export function storedWorkflowPolicySchema<Retention>(retentionSchema: z.ZodType<Retention>) {
+  const fields = WorkflowRetentionLimitsSchema.shape;
+  return readStoredPolicyWith(z.object({
+    rawEvidenceDays: fields.rawEvidenceDays.optional().catch(undefined),
+    completedRunDays: fields.completedRunDays.optional().catch(undefined),
+    maxCompletedRuns: fields.maxCompletedRuns.optional().catch(undefined),
+  }).catch({}).transform(limits => retentionSchema.parse(limits)));
+}
+
+// A backup must preserve the distinction between absent (use the active policy default)
+// and unreadable (pause the sweep). Store null for damage, including a damaged container.
+const backupLimits = WorkflowPolicySchema.shape.retention.unwrap().shape;
+export const StoredWorkflowPolicySchema = readStoredPolicyWith(z.object({
+  rawEvidenceDays: backupLimits.rawEvidenceDays.nullable().catch(null),
+  completedRunDays: backupLimits.completedRunDays.unwrap().optional().nullable().catch(null),
+  maxCompletedRuns: backupLimits.maxCompletedRuns.nullable().catch(null),
+}).prefault({}).nullable().catch(null));
 
 export const CodeRabbitComparisonSchema = z.object({
   interpreterVersion: z.literal(1), yaml: CodeRabbitConfigSnapshotSchema,

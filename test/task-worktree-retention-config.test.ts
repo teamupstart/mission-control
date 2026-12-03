@@ -22,7 +22,12 @@ old.exec(`ALTER TABLE task_worktree_retention DROP COLUMN retention_ms;
 old.close();
 const db = await import("../src/server/db.ts");
 const { getWorktreesConfig, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
-const { TaskWorktreeRetentionObserver, defaultRetentionObserverDeps, taskResourceGeneration, RETENTION_OBSERVE_INTERVAL_MS } = await import("../src/server/task-worktree-retention.ts");
+const {
+  TaskWorktreeRetentionObserver, backgroundWorktreeCleanupMode, createDaemonRetentionObserver,
+  defaultRetentionObserverDeps, taskResourceGeneration, RETENTION_OBSERVE_INTERVAL_MS,
+} = await import("../src/server/task-worktree-retention.ts");
+const { orphanedWorktreeReclaimMode } = await import("../src/server/worktrees/orphaned-task-checkout.ts");
+const { nativeLeaseAutoReturnMode } = await import("../src/server/worktrees/native-lease-return.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 const DAY = 86400000;
 const START = 1800000000000;
@@ -48,7 +53,7 @@ test("version 32 upgrade captures recovery before adding the policy and preserve
 });
 
 test("config defaults, validates writes, clamps damaged stored values, and preserves unrelated patches", () => {
-  assert.equal(getWorktreesConfig().taskRetentionDays, 30);
+  assert.equal(getWorktreesConfig().taskRetentionDays, 7);
   for (const value of [0, 6, 91, 14.5, null, "14"]) {
     assert.equal(WorktreesConfigPatchSchema.safeParse({ taskRetentionDays: value }).success, false);
   }
@@ -58,11 +63,76 @@ test("config defaults, validates writes, clamps damaged stored values, and prese
   }
   setWorktreesConfig({ maxSlots: 8 });
   assert.equal(getWorktreesConfig().taskRetentionDays, 90);
-  for (const [stored, expected] of [[0, 7], [100, 90], [14.9, 14], [null, 30], ["bad", 30]]) {
+  for (const [stored, expected] of [[0, 7], [100, 90], [14.9, 14], [null, 7], ["bad", 7]]) {
     db.openDb().prepare("UPDATE app_config SET value = ? WHERE key = ?").run(JSON.stringify({ taskRetentionDays: stored }), APP_CONFIG_ENTRIES.worktrees.key);
     assert.equal(getWorktreesConfig().taskRetentionDays, expected);
   }
   setWorktreesConfig({ taskRetentionDays: 30 });
+});
+
+test("all three cleanup modes enforce by default and honor the same report-only override", (t) => {
+  const key = "MISSION_WORKTREE_CLEANUP_PREVIEW";
+  const previous = process.env[key];
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  for (const [value, expected] of [
+    ["", "enforce"],
+    ["enforce", "enforce"],
+    ["report-only", "report-only"],
+    ["unrecognized", "report-only"],
+  ] as const) {
+    process.env[key] = value;
+    for (const mode of [backgroundWorktreeCleanupMode, orphanedWorktreeReclaimMode, nativeLeaseAutoReturnMode]) {
+      assert.equal(mode(), expected, `${mode.name} with ${key}=${JSON.stringify(value)}`);
+    }
+  }
+});
+
+test("the daemon honors a saved retention window and checks report-only at the cleanup boundary", async (t) => {
+  const previousMode = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+  const previousDays = getWorktreesConfig().taskRetentionDays;
+  t.after(() => {
+    if (previousMode === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+    else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previousMode;
+    setWorktreesConfig({ taskRetentionDays: previousDays });
+  });
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "enforce";
+  setWorktreesConfig({ taskRetentionDays: 14 });
+  const task = mkTask({ id: "daemon-retention", status: "cancelled", worktreePath: "/wt/daemon-retention" });
+  db.upsertTask(task);
+  let now = START;
+  const queued: string[] = [];
+  const reported: string[] = [];
+  const observer = createDaemonRetentionObserver({
+    listTasks: () => [task],
+    refreshTaskAutomaticCleanup: () => {},
+  }, {
+    backgroundWorktreeUseBlocker: () => null,
+    backgroundWorktreeOccupancyBlocker: async () => null,
+    backgroundNativeEarlyReturnBlocker: async () => "not a native pool slot",
+    backgroundWorktreeActivity: async () => ({ kind: "known", digest: "stable-checkout" }),
+    backgroundWorktreeReportOnly: async (_task, path) => { reported.push(path); return null; },
+    enqueueRetentionCleanup: async ({ taskId }) => { queued.push(taskId); return { kind: "not-queued" }; },
+  }, () => now);
+
+  await observer.runPass();
+  const deadline = START + 14 * DAY;
+  assert.equal(db.getTaskWorktreeRetention(task.id)?.cleanupDueAt, deadline);
+  now = deadline - 1;
+  await observer.runPass();
+  assert.deepEqual(queued, [], "no cleanup before the configured deadline");
+
+  now = deadline;
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  await observer.runPass();
+  assert.deepEqual(reported, [task.worktreePath]);
+  assert.deepEqual(queued, [], "report-only evaluates the due checkout without queuing cleanup");
+
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "enforce";
+  await observer.runPass();
+  assert.deepEqual(queued, [task.id], "the same checkout is eligible for cleanup at the deadline");
 });
 
 test("a live observer rereads config after each probe; grace survives later passes and restart", async () => {

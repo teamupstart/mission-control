@@ -257,8 +257,11 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   // Ending processing retires its start even when the final has no proposal or its prose differs.
   // Keep settlement separate: only the verified final path below can admit final speech.
   const endOwnedTurn = (recordTurnId?: string) => {
-    // A known turn ignores foreign endings. Retire untagged steer uptake at the first terminal boundary.
-    if (recordTurnId !== undefined && recordTurnId !== turnId && !(cursor === "uptake" && !turnId)) return;
+    // A steer bound to a known turn needs a matching end. With no turn ID to match,
+    // its uptake lasts only until the first terminal boundary.
+    if (cursor === "uptake") {
+      if (turnId && recordTurnId !== turnId) return;
+    } else if (recordTurnId !== undefined && recordTurnId !== turnId) return;
     if (cursor === "uptake" || ownsRequest() || (seen && row.request_record_id && turnId && recordTurnId === turnId) || cursor?.startsWith("shared:")) {
       d.prepare(`UPDATE operator_request_deliveries SET work_turn_ended_at = ?
         WHERE request_id = ? AND work_turn_ended_at IS NULL`).run(Date.now(), row.request_id);
@@ -338,13 +341,17 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (cursor?.startsWith("entry:")) {
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
+      // Without a turn ID, even final-tagged prose from a single-input turn is
+      // provisional until the owning completion repeats it.
+      const awaitsCompletion = record.awaitsCompletion ||
+        (record.final && record.turnId === undefined && !row.receipt && cursor?.startsWith("turn:"));
       if ((cursor?.startsWith("turn:") || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
-        // Untagged legacy prose needs confirmation from the owning completion. It
+        // Untagged prose needs confirmation from the owning completion. It
         // can supersede earlier untagged ordinary prose, but never an owned candidate.
-        if (!record.awaitsCompletion || record.turnId !== undefined) continue;
+        if (!awaitsCompletion || record.turnId !== undefined) continue;
         if (legacyHash !== null && row.proposed_final_hash) continue;
       }
-      if (record.awaitsCompletion) {
+      if (awaitsCompletion) {
         turnId ??= record.turnId ?? null;
         const proof = proseEvidence(record.text);
         if (proof || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)) {

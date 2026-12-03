@@ -666,7 +666,7 @@ test("only the owning Codex turn can spend a work reply's exact-prose completion
   assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
 });
 
-async function stagedLegacyWork(t: import("node:test").TestContext, id: string) {
+async function stagedCodexWork(t: import("node:test").TestContext, id: string) {
   const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
   const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, observed } = await nativeWorkPlayback(t);
   setVoiceConfig({ spokenReplies: { directAnswers: false, completionAcknowledgment: true } });
@@ -680,11 +680,37 @@ async function stagedLegacyWork(t: import("node:test").TestContext, id: string) 
   return { owner, event, prose, scan: () => scan(admitWrittenAnswer.bind(null, registry)), jobs, session, observed };
 }
 
+test("an untagged single-input Codex final waits for the owning completion before speaking", async t => {
+  const id = "untagged-final-with-completion";
+  const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  scan();
+  event({ type: "task_complete", turn_id: "other-turn", last_agent_message: prose });
+  scan();
+  assert.deepEqual(observed, []);
+  assert.equal(jobs.length, 0);
+  closeDb();
+  event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+  scan();
+  scan();
+  assert.deepEqual(observed, [id]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
+});
+
+test("an owning completion with different prose cannot confirm an untagged Codex final", async t => {
+  const { owner, event, prose, scan, jobs, observed } = await stagedCodexWork(t, "untagged-final-mismatch");
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  event({ type: "task_complete", turn_id: owner, last_agent_message: "A different result." });
+  scan();
+  assert.deepEqual(observed, []);
+  assert.deepEqual(jobs, []);
+});
+
 for (const source of ["foreign", "untagged", "owning"] as const) {
   test(`legacy Codex completion with the first assistant message ${source}`, async t => {
     const { openDb } = await import("../src/server/db.ts");
     const id = "legacy-first-" + source;
-    const { owner, event, prose, scan, jobs, session, observed } = await stagedLegacyWork(t, id);
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
     const delivery = () => openDb().prepare("SELECT legacy_final_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
     const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
     const messageId = source + "-message";
@@ -707,7 +733,7 @@ for (const source of ["foreign", "untagged", "owning"] as const) {
 
   test(`legacy Codex completion after an intervening ${source} assistant message`, async t => {
     const id = "legacy-work-" + source;
-    const { owner, event, prose, scan, jobs, session, observed } = await stagedLegacyWork(t, id);
+    const { owner, event, prose, scan, jobs, session, observed } = await stagedCodexWork(t, id);
     event({ type: "agent_message", turn_id: owner, message: prose });
     scan();
     const turnIds = { foreign: "another-turn", untagged: undefined, owning: owner };
@@ -1098,6 +1124,53 @@ for (const agent of ["claude", "codex"] as const) {
     assert.deepEqual(lines, ["I’m on it.", "My reply is ready."]);
   });
 }
+
+test("an untagged final leaves a known-turn Codex steer's start queued for the listener", async t => {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { openDb } = await import("../src/server/db.ts");
+  const { instance } = (await import("./helpers/voice-supervisor.ts")).fixtureVoiceSupervisor("dev");
+  const { append, scan, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  let held = true;
+  const wav = new Uint8Array([1]);
+  const manager = new VoiceSpeechManager({ directory: session.cwd!, now: Date.now, changed() {}, claims: announcementClaims,
+    holdAnnouncements: () => held, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav, durationMs: 30 }; } } });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+
+  const event = (payload: object) => append({ type: "event_msg", payload });
+  const id = "steer-in-busy-turn";
+  event({ type: "task_started", turn_id: "busy" });
+  const prompt = deliver(id, null, "Check CI again");
+  event({ type: "user_message", turn_id: "busy", message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  const start = manager.live;
+  assert.ok(start && start.state === "preparing");
+  const binding = () => openDb().prepare(`SELECT native_reply_cursor, native_turn_id, work_turn_ended_at
+    FROM operator_request_deliveries WHERE request_id = ?`).get(id);
+  const taken = binding();
+  assert.equal(taken?.native_reply_cursor, "uptake");
+  assert.equal(taken.native_turn_id, "busy");
+  assert.equal(taken.work_turn_ended_at, null);
+
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: "Ready." }] } });
+  scan();
+  assert.deepEqual(binding(), taken);
+  held = false;
+  manager.resume();
+  await nextTick();
+  assert.equal(start.text, "I’m on it.");
+  assert.equal(manager.speak(instance)?.id, start.id);
+  assert.deepEqual(manager.audio(start.id, instance), wav);
+  event({ type: "task_complete", turn_id: "busy" });
+  scan();
+  assert.equal(typeof binding()?.work_turn_ended_at, "number");
+});
 
 test("a later input or terminal record retires a queued steer start before handoff", async () => {
   const { recordWorkStart, workStartHandoffReady } = await import("../src/server/voice/direct-answer-records.ts");

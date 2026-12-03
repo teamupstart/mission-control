@@ -1818,6 +1818,9 @@ for (const mode of ["rollback", "repair"] as const) {
       };
       const readIntent = binding.readPublicationIntent;
       binding.readPublicationIntent = (...args) => queued("intent", intent, () => readIntent(...args));
+      const openFile = binding.openPublicationFile;
+      binding.openPublicationFile = (...args) => args[1] === "manifest.json"
+        ? queued("openat", published, () => openFile(...args)) : openFile(...args);
       for (const name of ["lstat", "readdir"]) {
         const original = fs.promises[name];
         let sampled = false;
@@ -1838,7 +1841,7 @@ for (const mode of ["rollback", "repair"] as const) {
     assert.deepEqual(result, { deleted: 1, orphans: 0 });
     assert.deepEqual(syncLookups, []);
     const operations = observations.map(sample => sample.op);
-    for (const op of ["intent", "lstat", "readdir"]) assert.ok(operations.includes(op), op);
+    for (const op of ["intent", "lstat", submission ? "readdir" : "openat"]) assert.ok(operations.includes(op), op);
     assert.deepEqual(operations.filter(op => ["displace", "install", "rollback", "restore"].includes(op)),
       submission ? ["displace", "install"] : ["rollback"]);
     for (const sample of observations) {
@@ -1855,6 +1858,45 @@ for (const mode of ["rollback", "repair"] as const) {
     } else assert.equal(existsSync(published), false);
   });
 }
+
+test("rollback verifies the manifest through the held digest directory", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id)), artifact = join(pending, "artifact");
+  const published = join(f.root, "digests", digest), good = join(f.root, "good"), damaged = join(f.root, "damaged");
+  mkdirSync(dirname(published));
+  renameSync(artifact, good);
+  cpSync(good, published, { recursive: true });
+  const original = lstatSync(published).ino;
+  const manifest = join(published, "manifest.json");
+  chmodSync(manifest, 0o600);
+  writeFileSync(manifest, "invalid");
+  chmodSync(manifest, 0o400);
+  writeFileSync(join(pending, "promotion"), digest);
+  const release = t.mock.method(storage, "release");
+  const move = t.mock.method(cleanup, "moveStagedPublicationAsync");
+  const openFile = cleanup.openPublicationFile;
+  const swap = t.mock.method(cleanup, "openPublicationFile", async (fd: number, name: string) => {
+    assert.equal(name, "manifest.json");
+    renameSync(published, damaged);
+    renameSync(good, published);
+    try { return await openFile(fd, name); }
+    finally { renameSync(published, good); renameSync(damaged, published); }
+  });
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(swap.mock.callCount(), 1);
+  assert.equal(move.mock.callCount(), 0);
+  assert.equal(lstatSync(published).ino, original);
+  assert.equal(readFileSync(manifest, "utf8"), "invalid");
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(release.mock.callCount(), 0);
+  swap.mock.restore();
+  renameSync(published, damaged);
+  renameSync(good, published);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(lstatSync(damaged).ino, original);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+});
 
 test("rollback retains staging when the verified digest source is replaced before its rename", async t => {
   const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
@@ -1881,12 +1923,49 @@ test("rollback retains staging when the verified digest source is replaced befor
   assert.ok(storage.hasCharge(realpathSync(pending)));
   assert.equal(releases.mock.callCount(), 0);
 
+  // An ambiguous move retained the full allowance. Even a transient error
+  // before reading its durable record must not lower that charge on retry.
+  const fsp = (await import("node:fs/promises")).default;
+  const readlink = fsp.readlink;
+  const probeWrite = () => storage.write(f.root, join(f.root, "probe"), "x", "additional", signal);
+  const fault = t.mock.method(fsp, "readlink", async (...args: Parameters<typeof readlink>) => {
+    if (args[0] === join(pending, "rollback-source")) {
+      await assert.rejects(probeWrite(), { code: "artifact_storage_limit" });
+      throw Object.assign(new Error("could not read rollback record"), { code: "EIO" });
+    }
+    return readlink(...args);
+  });
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.ok(fault.mock.callCount() > 0);
+  fault.mock.restore();
+  await assert.rejects(probeWrite(), { code: "artifact_storage_limit" });
+  assert.equal(releases.mock.callCount(), 0);
+
   // Recover the durable state of an exit between the rename and its identity check.
   renameSync(published, artifact);
   const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import fs from "node:fs/promises";
+    import { join } from "node:path";
     import { WorkflowStore } from "./src/server/workflows/store.ts";
     import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
-    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+    import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+    const root = process.argv[1], storage = new RepositoryArtifactStorage();
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root, storage);
+    const readlink = fs.readlink;
+    let chargedWhileReading = false;
+    fs.readlink = async (...args) => {
+      if (String(args[0]).endsWith("/rollback-source")) {
+        await assert.rejects(storage.write(root, join(root, "probe"), "x", "additional", new AbortController().signal),
+          { code: "artifact_storage_limit" });
+        chargedWhileReading = true;
+        throw Object.assign(new Error("interrupted rollback record read"), { code: "EIO" });
+      }
+      return readlink(...args);
+    };
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.ok(chargedWhileReading);
+    fs.readlink = readlink;
     console.log(JSON.stringify(await service.reconcile()));
   `, f.root], { encoding: "utf8" });
   assert.deepEqual(JSON.parse(output.trimEnd().split("\n").at(-1)!), { deleted: 0, orphans: 1 });

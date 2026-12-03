@@ -358,6 +358,11 @@ napi_value RenameNoReplace(napi_env env, napi_callback_info info) { return Renam
 struct FilesystemWork {
   std::string result;
   virtual ~FilesystemWork() = default;
+  virtual void resolve(napi_env env) {
+    napi_value value = Undefined(env);
+    if (!result.empty()) napi_create_string_utf8(env, result.data(), result.size(), &value);
+    napi_resolve_deferred(env, deferred, value);
+  }
   int error = 0;
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
@@ -375,9 +380,7 @@ void ExclusiveRenameExecute(napi_env, void* data) {
 void FilesystemComplete(napi_env env, napi_status status, void* data) {
   auto* move = static_cast<FilesystemWork*>(data);
   if (status == napi_ok && !move->error) {
-    napi_value value = Undefined(env);
-    if (!move->result.empty()) napi_create_string_utf8(env, move->result.data(), move->result.size(), &value);
-    napi_resolve_deferred(env, move->deferred, value);
+    move->resolve(env);
   } else {
     const char* reason = move->error ? std::strerror(move->error) : "filesystem worker failed";
     // libuv does not name ESTALE on every supported platform.
@@ -730,10 +733,12 @@ void ReadDirectoryComplete(napi_env env, napi_status status, void* data) {
 }
 
 napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value argv[3];
+  size_t argc = 4;
+  napi_value argv[4];
   int32_t parent, limit, timeout_ms;
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+  bool strict = false;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || (argc != 3 && argc != 4) ||
+      (argc == 4 && napi_get_value_bool(env, argv[3], &strict) != napi_ok) ||
       napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 ||
       napi_get_value_int32(env, argv[1], &limit) != napi_ok || limit <= 0 ||
       napi_get_value_int32(env, argv[2], &timeout_ms) != napi_ok || timeout_ms <= 0) {
@@ -741,7 +746,7 @@ napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
   }
   const int held = fcntl(parent, F_DUPFD_CLOEXEC, 0);
   if (held < 0) return PlanIoError(env);
-  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, false, 0, {}};
+  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, strict, 0, {}};
   if (!work) { close(held); return ThrowSystemError(env, "ENOMEM", "could not allocate directory listing"); }
   napi_value promise, resource;
   if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
@@ -988,6 +993,7 @@ NAPI_MODULE_INIT() {
       {"exchangePaths", nullptr, ExchangePaths, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readPublicationIntent", nullptr, ReadPublicationIntent, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"openPublicationFile", nullptr, OpenPublicationFile, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"moveStagedPublicationAsync", nullptr, MoveStagedPublicationAsync, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"checkCleanupAccess", nullptr, CheckCleanupAccess, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"bindCleanupJournal", nullptr, BindCleanupJournal, nullptr, nullptr, nullptr, napi_default_method, nullptr},

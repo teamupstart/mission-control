@@ -20,6 +20,46 @@ struct CleanupIdentity {
 
 constexpr int kCleanupDirectory = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 
+// Keep both the lookup and the returned file bound to the caller's open source.
+struct PublicationFileWork : FilesystemWork {
+  std::string name;
+  CleanupFd directory{-1}, file{-1};
+  void resolve(napi_env env) override {
+    napi_value fd;
+    if (napi_create_int32(env, file.fd, &fd) == napi_ok &&
+        napi_resolve_deferred(env, deferred, fd) == napi_ok) file.fd = -1;
+  }
+};
+
+void OpenPublicationFileExecute(napi_env, void* data) {
+  auto* job = static_cast<PublicationFileWork*>(data);
+  CleanupFd directory(job->directory.fd);
+  job->directory.fd = -1;
+  do { job->file.fd = openat(directory.fd, job->name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK); }
+  while (job->file.fd < 0 && errno == EINTR);
+  if (job->file.fd < 0) job->error = errno;
+}
+
+napi_value OpenPublicationFile(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t directory;
+  std::string name;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, args[0], &directory) != napi_ok || directory < 0 || !ReadEntry(env, args[1], &name))
+    return ThrowTypeError(env, "expected a publication directory descriptor and one file name");
+  auto* job = new (std::nothrow) PublicationFileWork{};
+  if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate publication file work");
+  job->name = std::move(name);
+  job->directory.fd = fcntl(directory, F_DUPFD_CLOEXEC, 0);
+  if (job->directory.fd < 0) {
+    const int error = errno;
+    delete job;
+    return ThrowSystemError(env, uv_err_name(uv_translate_sys_error(error)), "could not hold publication directory");
+  }
+  return ScheduleFilesystemWork(env, "open publication file", job, OpenPublicationFileExecute);
+}
+
 bool ReadCleanupId(napi_env env, napi_value arg, uint64_t* value) {
   bool lossless;
   return napi_get_value_bigint_uint64(env, arg, value, &lossless) == napi_ok && lossless;

@@ -301,10 +301,14 @@ before acting on it. It awaits directory lookups and file-size checks in staging
 and the digest store. Moves between them run on a filesystem worker using the verified staging descriptor.
 Each move refuses occupied destinations. The service serializes publication and replay
 and reserves space before queuing a move into staging.
-Before rolling a digest back, the worker records the verified source directory's device
-and inode in staging and flushes the record. It checks the directory actually moved.
-Restart keeps the intent and reservation if the original cannot be identified.
-This includes restoring a displaced publication when installation fails. Replay awaits
+Before rolling a digest back, replay opens the digest directory and holds it through
+the rename. It verifies the manifest, lists entries and reads each object relative
+to that descriptor. The verified file lengths determine the transfer's charge.
+The worker records the directory's device and inode in staging, flushes the record
+and checks the directory actually moved. A retry keeps its existing reservation.
+Fresh replay reserves the full allowance for an outstanding rollback record until
+the original can be verified and cleanup can finish.
+If installation fails during repair of an active digest, replay restores the displaced publication. Replay awaits
 the staging and digest directory flushes before retiring the intent and releasing its
 charge. A failed rollback flush is retried even if the rename already succeeded. Periodic maintenance skips live candidates and leases.
 Reconciliation inspects existing directories and leaves

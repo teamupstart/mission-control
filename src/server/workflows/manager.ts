@@ -5365,8 +5365,7 @@ export class WorkflowManager {
         if (!binding?.sessionId) continue;
         ledger = openBySession.get(binding.sessionId)?.find(row => this.matchesUnpinnedGate(binding, state, row));
         if (!ledger) {
-          const url = this.gateCandidateUrl(binding, this.registry.getSession(binding.sessionId));
-          const candidate = url && parsePrUrl(url);
+          const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), { gate: state });
           if (candidate) ledger = rows.get(candidate.key);
         }
       }

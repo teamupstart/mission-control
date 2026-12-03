@@ -915,7 +915,7 @@ test("Inspector pass protects a pending evidence decision and its recovery child
   assert.equal(service.artifacts().some(row => row.digest === original.digest), false);
 });
 
-test("a fresh round releases the previously recoverable claim while its own distinct snapshot stays readable", async t => {
+test("a fresh round releases the previously recoverable claim while preserving its scheduled reader and readable snapshot", async t => {
   // No Inspector pass can reclaim this claim. Starting round two supersedes it.
   const { store, service, source, original, parent, runId, baseline } =
     await parkAfterEvidenceDecision(t, "fresh-after-recovery", "skipped");
@@ -927,12 +927,21 @@ test("a fresh round releases the previously recoverable claim while its own dist
   store.setRunState(runId, "running", "persona_review", null);
   const fresh = service.activeSnapshot(id)!;
   assert.notEqual(fresh.digest, original.digest);
+  const now = Date.now();
+  const retryAt = now + 60_000;
+  const reader = store.insertAttempt({ id: "fresh-inspector-retry", submissionId: id, nodeId: "inspect",
+    attempt: 1, state: "retry_wait", retryAt, persona: null, inputFingerprint: "fresh", now });
+  assert.equal(service.activeSnapshot(parent)?.digest, original.digest);
   await service.reconcile();
   assert.equal(service.activeSnapshot(parent), null);
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
   assert.equal(service.status().bytes, baseline + fresh.artifact.byteCount);
   assert.equal(store.getRun(runId)?.status, "running");
   assert.equal(store.getSubmission(id)?.status, "running");
+  const scheduled = store.getAttempt(reader.id)!;
+  assert.equal(scheduled.state, "retry_wait");
+  assert.equal(scheduled.retryAt, retryAt);
+  assert.equal(service.activeSnapshot(id)?.digest, fresh.digest);
   assert.equal(await readClaimedFile(service, id, t.signal), "author repair");
   store.cancelRun(runId, "test complete");
   await service.reconcile();

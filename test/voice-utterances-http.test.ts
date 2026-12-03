@@ -2389,8 +2389,9 @@ test("a revoked owner cannot claim a field while an onset probe is pending", asy
   assert.deepEqual(await response.json(), { accepted: false });
 });
 
-for (const [captureSeconds, deadlineMs] of [[120, 480_000], [300, 660_000]] as const) {
-  test(`a dictation claim with ${captureSeconds}s capture expires at ${deadlineMs} ms`, async t => {
+for (const [captureSeconds, deadlineMs] of [[undefined, 210_000], [120, 480_000], [300, 660_000]] as const) {
+  const peer = captureSeconds === undefined ? "fixed 60s capture" : `${captureSeconds}s capture`;
+  test(`a dictation claim with ${peer} expires at ${deadlineMs} ms`, async t => {
     const { revision, hostUs } = await setupOnsetCountdown(t, "4.2", false, captureSeconds);
     const router = registry.voiceRouter!;
     t.mock.method(router, "resolveDictation", async () => ({ windowId: "dashboard", target: "draft" }));

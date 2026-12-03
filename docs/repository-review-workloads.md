@@ -126,9 +126,11 @@ completes. A surviving sealed candidate from an older rollback also goes through
 background file verification and removal before the pending allocation is released.
 Sealing records the candidate's digest, directory identity, and full temporary charge.
 Discard, startup recovery, and successful publication that reuses or repairs an existing
-copy hand the surviving candidate to a worker. Publication can return its claim while
-the worker verifies and removes the files. The charge survives restart until removal
-and the parent directory sync finish.
+copy hand the surviving candidate to a worker. Discard returns once the disposal
+ticket is durable and the worker is scheduled. Publication can return its claim
+while the worker verifies and removes the files. Worker failures stay on the ticket
+for maintenance to retry. The charge survives restart until removal and the parent
+directory sync finish.
 If publication stopped before the first claim committed, recovery charges the byte
 count from the durable seal and looks for its device and inode in the pending and
 published directories. A missing inode keeps its charge, and a different directory

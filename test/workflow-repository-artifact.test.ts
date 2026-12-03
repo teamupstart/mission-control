@@ -167,6 +167,14 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
       } }),
     request,
     prepare: (sourceBase: string | null = null) => service.prepare({ checkout, sourceBase }, signal),
+    async discardAndWait(candidate: Awaited<ReturnType<typeof service.prepare>>) {
+      await service.discard(candidate);
+      const ticket = db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?");
+      await t.waitFor(() => {
+        assert.equal(ticket.get(candidate.id), undefined);
+        assert.equal(existsSync(join(root, "pending", candidate.id)), false);
+      });
+    },
   };
 }
 
@@ -469,7 +477,7 @@ test("one service per root protects live candidates, provisional claims and leas
   f.activate(second);
   assert.ok(supervisor.activeSnapshot(second.submissionId));
   await lease.release();
-  await f.service.discard(pending);
+  await f.discardAndWait(pending);
   await supervisor.release(first.submissionId);
   await supervisor.release(second.submissionId);
   await f.service.reconcile();
@@ -578,7 +586,7 @@ test("transient verification I/O errors preserve ready claims and both submissio
     assert.deepEqual(f.service.activeSnapshot(first.submissionId)?.artifact, before);
     assert.deepEqual(f.service.activeSnapshot(second.submissionId)?.artifact, before);
   }
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   for (const snapshot of [second, first]) {
     const lease = await f.service.materialize(f.request(snapshot), signal);
     assert.equal(lease.identity.digest, first.digest);
@@ -700,7 +708,7 @@ test("packed delta reconstruction enforces the allocation limit on the base as w
     mock.mock.restore();
     syncBuiltinESMExports();
   }
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 test("aggregate required storage is checked across layers before copying any blobs", async (t) => {
@@ -728,7 +736,7 @@ test("aggregate required storage is checked across layers before copying any blo
     rmSync(join(f.checkout, "extra"));
     const candidate = await f.prepare();
     assert.equal(blobWrites, 2);
-    await f.service.discard(candidate);
+    await f.discardAndWait(candidate);
   } finally {
     writes.mock.restore();
     syncBuiltinESMExports();
@@ -762,7 +770,7 @@ test("required worktree bytes stop boundary sampling and sealing before the next
     }
     assert.deepEqual(readdirSync(join(f.root, "pending")), []);
     rmSync(join(f.checkout, "d"));
-    await f.service.discard(await f.prepare());
+    await f.discardAndWait(await f.prepare());
   } finally {
     watch.mock.restore();
     syncBuiltinESMExports();
@@ -878,9 +886,9 @@ test("concurrent and sealed candidates retain their storage reservations until c
     const candidate = await preparing;
     await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
     assert.equal(blobWrites, 1);
-    await f.service.discard(candidate);
+    await f.discardAndWait(candidate);
     const holder = await f.service.promote(await f.prepare(), f.submission());
-    await f.service.discard(await f.prepare());
+    await f.discardAndWait(await f.prepare());
     assert.deepEqual(readdirSync(join(f.root, "pending")), []);
     await f.service.release(holder.submissionId);
     await f.service.reconcile();
@@ -902,7 +910,7 @@ test("first capture reports a startup reconciliation failure and retries before 
   assert.deepEqual(warnings.mock.calls.map(call => call.arguments[0]), ["[workflow] event=repository_seal error=EIO"]);
   assert.equal(existsSync(join(f.root, "pending")), false);
   startup.mock.restore();
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
 
@@ -980,7 +988,7 @@ test("restart charges both abandoned publications while pending capacity defers 
   assert.ok(paths.every(p => !existsSync(p.payload) && !existsSync(p.published)));
   assert.equal(f.service.status().bytes, 0);
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 for (const repair of [false, true]) {
@@ -1134,6 +1142,59 @@ test("a failed allocation sync after seal marker replacement preserves the prepa
   } finally { resume.resolve(); restoreUnlink(); }
 });
 
+test("failed seal marker rename preserves the original owner and charges the temporary marker's payload until removal completes", { timeout: 20_000 }, async t => {
+  const limit = 1024 ** 2;
+  const storage = new RepositoryArtifactStorage(limit, limit), f = fixture(t, "sha1", storage);
+  f.write("file", "sealed before replacement");
+  const fs = (await import("node:fs")).default, rename = fs.renameSync;
+  const failure = Object.assign(new Error("seal marker replacement failed"), { code: "EIO" });
+  let pending = "", id = "", bytes = 0;
+  const fault = t.mock.method(fs, "renameSync", (...args: Parameters<typeof rename>) => {
+    const [from, to] = args;
+    if (typeof from === "string" && basename(from) === "owner.tmp" && to === join(dirname(from), "owner.json")) {
+      const next = JSON.parse(readFileSync(from, "utf8"));
+      if (next.sealed) {
+        pending = dirname(from);
+        id = next.id;
+        bytes = next.sealed.bytes;
+        const owner = JSON.parse(readFileSync(to, "utf8"));
+        assert.equal(owner.sealed, undefined);
+        assert.equal(owner.nonce, next.nonce);
+        assert.equal(next.sealed.inode, String(lstatSync(join(pending, "artifact"), { bigint: true }).ino));
+        throw failure;
+      }
+    }
+    return rename(...args);
+  });
+  syncBuiltinESMExports();
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (id && name.startsWith(id + ".file.")) { stalled.resolve(); await resume.promise; }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  try {
+    await assert.rejects(f.prepare(), (error: NodeJS.ErrnoException) => error.code === "artifact_unavailable" && error.cause === failure);
+    await stalled.promise;
+    assert.ok(bytes > 0);
+    assert.equal(JSON.parse(readFileSync(join(pending, "owner.tmp"), "utf8")).sealed.bytes, bytes);
+    assert.equal(JSON.parse(readFileSync(join(pending, "owner.json"), "utf8")).sealed, undefined);
+    assert.equal(storage.allocationBytes(pending), bytes);
+    assert.equal(f.db.prepare("SELECT byte_count FROM workflow_repository_digest_removals WHERE id=?").get(id)?.byte_count, bytes);
+    assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
+    assert.equal(f.service.status().bytes, bytes);
+    resume.resolve();
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    assert.equal(existsSync(pending), false);
+    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(id), undefined);
+    storage.checkTemporary(limit);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  } finally {
+    resume.resolve(); restore();
+    fault.mock.restore(); syncBuiltinESMExports();
+  }
+});
+
 test("discard of an unpublished sealed candidate preserves changed object bytes and the full removal charge", async t => {
   const storage = new RepositoryArtifactStorage();
   const f = fixture(t, "sha1", storage);
@@ -1148,10 +1209,10 @@ test("discard of an unpublished sealed candidate preserves changed object bytes 
   chmodSync(path, 0o600);
   writeFileSync(path, foreign);
   chmodSync(path, 0o400);
-  await assert.rejects(f.service.discard(candidate), { code: "artifact_unavailable" });
-  const ticket = f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id);
-  assert.equal(ticket?.cleanup_error, "deletion_failed");
-  assert.equal(ticket.byte_count, bytes);
+  await f.service.discard(candidate);
+  const ticket = f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
+  assert.equal(ticket.get(candidate.id)?.byte_count, bytes);
+  await t.waitFor(() => assert.equal(ticket.get(candidate.id)?.cleanup_error, "deletion_failed"));
   assert.deepEqual(readFileSync(path), foreign);
   assert.equal(storage.allocationBytes(pending), bytes);
   assert.equal(f.service.status().bytes, bytes);
@@ -1162,7 +1223,7 @@ test("discard of an unpublished sealed candidate preserves changed object bytes 
   assert.equal(f.service.status().bytes, 0);
 });
 
-test("discarding a sealed candidate before publication keeps foreground operations available and charges failed removal until retry", { timeout: 20_000 }, async t => {
+test("discard resolves during stalled unlink and preserves the charge through failed removal and parent sync until retry", { timeout: 20_000 }, async t => {
   const limit = 2 * 1024 ** 2;
   const storage = new RepositoryArtifactStorage(limit, limit);
   const f = fixture(t, "sha1", storage);
@@ -1186,9 +1247,13 @@ test("discarding a sealed candidate before publication keeps foreground operatio
     return io.unlinkEntryAt(parent, name, expected);
   } });
   const ticket = () => f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(discarded.id);
-  const cleanup = f.service.discard(discarded);
+  const discardedInBackground = f.service.discard(discarded);
   try {
-    await Promise.race([stalled.promise, cleanup.then(() => { throw new Error("sealed payload bypassed the worker"); })]);
+    await stalled.promise;
+    assert.equal(await Promise.race([
+      discardedInBackground.then(() => true),
+      new Promise<boolean>(resolve => setImmediate(resolve, false)),
+    ]), true, "discard must resolve before the worker can resume unlink");
     assert.equal(ticket()?.byte_count, bytes);
     const published = await f.service.promote(other, f.submission());
     f.activate(published);
@@ -1196,8 +1261,7 @@ test("discarding a sealed candidate before publication keeps foreground operatio
     assert.ok(existsSync(lease.objectDirectory));
     await lease.release();
   } finally { resume.resolve(); restore(); }
-  await assert.rejects(cleanup, { code: "artifact_unavailable" });
-  assert.equal(ticket()?.cleanup_error, "deletion_failed");
+  await t.waitFor(() => assert.equal(ticket()?.cleanup_error, "deletion_failed"));
   assert.equal(storage.allocationBytes(path), bytes);
   assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
   const restoreSync = await interceptDigestSync(t, path, () => {
@@ -1323,7 +1387,7 @@ test("recovery charges a previous writer's displaced bytes if cleanup still fail
     assert.ok(f.service.activeSnapshot(holder.submissionId));
   } finally { restore(); }
   assert.equal((await f.service.reconcile()).orphans, 0);
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
   await f.service.release(holder.submissionId);
   await f.service.reconcile();
 });
@@ -1378,7 +1442,7 @@ for (const kind of ["pending", "leases"] as const) {
       await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
       await assert.rejects(f.service.materialize(request, signal), { code: "artifact_unavailable" });
       f.write("file", "small");
-      await f.service.discard(await f.prepare());
+      await f.discardAndWait(await f.prepare());
     } finally {
       restoreInventory();
       fault.mock.restore();
@@ -1414,7 +1478,7 @@ test("an unmeasurable retained lease blocks allocation while independent digests
   rmSync(ticket);
   await f.service.releaseLocalLease(id, randomUUID());
   assert.equal((await f.service.reconcile()).orphans, 0);
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 test("reader leases share storage with pending candidates until their directories are removed", async (t) => {
@@ -1474,7 +1538,7 @@ test("capture leaves free space on the state volume and releases failed reservat
     disk.mock.restore();
     syncBuiltinESMExports();
   }
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 test("worktree growth after fstat retries without extending the read buffer", async (t) => {
@@ -1511,7 +1575,7 @@ test("worktree growth after fstat retries without extending the read buffer", as
     syncBuiltinESMExports();
   }
   assert.ok(grew);
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
 
@@ -1672,7 +1736,7 @@ test("failed owner marker writes and renames clean up only their new pending and
     ...Array(2).fill("[workflow] event=repository_materialize error=EIO"),
   ]);
   await lease.release();
-  await f.service.discard(other);
+  await f.discardAndWait(other);
   await f.service.release(holder.submissionId);
   await f.service.reconcile();
 });
@@ -1718,7 +1782,7 @@ test("allocation sync failures stop pending and lease writers before their first
       }
     }
   }
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
   const retry = await f.service.materialize(f.request(holder), signal);
   await retry.release();
   await f.service.release(holder.submissionId);
@@ -1913,7 +1977,7 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   const id = f.submission();
   await assert.rejects(f.service.promote(invalid, id));
   assert.equal(readFileSync(path, "utf8"), "corrupt");
-  await f.service.discard(invalid);
+  await f.discardAndWait(invalid);
 
   const candidate = await f.prepare();
   const unknown = join(digestDir, "foreign");
@@ -1922,7 +1986,7 @@ test("promotion repairs an owned corrupt digest from verified bytes and preserve
   assert.ok(lstatSync(unknown).isDirectory());
   const pending = join(f.root, "pending", candidate.id);
   assert.equal(existsSync(join(pending, "promotion")), false);
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   assert.equal(existsSync(pending), false);
   // Replay an older intent written before discovering the foreign entry.
   const legacy = interruptedCapture(f);
@@ -2546,7 +2610,7 @@ test("promotion preserves an unowned corrupt directory at the candidate digest",
   mkdirSync(dest, { recursive: true });
   writeFileSync(join(dest, "manifest.json"), "unowned", { mode: 0o400 });
   await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   assert.equal(readFileSync(join(dest, "manifest.json"), "utf8"), "unowned");
   assert.equal((await f.service.reconcile()).orphans, 1);
 });
@@ -3263,7 +3327,7 @@ for (const occupant of ["vacant", "verified copy"] as const) {
       const refused = await f.prepare();
       const incoming = f.submission();
       await assert.rejects(f.service.promote(refused, incoming), { code: "artifact_unavailable" });
-      await f.service.discard(refused);
+      await f.discardAndWait(refused);
       assert.equal(f.service.activeSnapshot(incoming), null);
       assert.equal(readFileSync(unexpected, "utf8"), "unrelated evidence");
       assert.equal(reservation.get(first.digest)!.superseded, 0);
@@ -4365,7 +4429,7 @@ test("digest deletion keeps cleanup ownership until the parent sync succeeds on 
     await assert.rejects(f.service.promote(candidate, f.submission()), { code: "artifact_unavailable" });
   } finally { resume(); }
   assert.ok(existsSync(path));
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   assert.equal(existsSync(path), false);
   assert.equal(f.service.artifacts()[0]?.cleanupError, "deletion_failed");
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
@@ -4437,18 +4501,19 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
         } else assert.equal(result, null);
       }
       assert.equal(reads, outcome === "guard-error" ? 1 : 2);
+      const ticket = f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
+      await t.waitFor(() => {
+        for (const path of stale) assert.equal(ticket.get(basename(path))?.cleanup_error, "deletion_failed");
+      });
     } finally {
       blocked.mock.restore();
       syncBuiltinESMExports();
     }
     assert.deepEqual(await f.service.reconcile(), { deleted: stale.size, orphans: 0 });
     assert.deepEqual(readdirSync(join(f.root, "pending")), accepted ? [accepted.id] : []);
-    if (accepted) await f.service.discard(accepted);
+    if (accepted) await f.discardAndWait(accepted);
   }
-  assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill([
-    "[workflow] event=repository_digest_cleanup error=EBUSY",
-    "[workflow] event=repository_pending_cleanup error=artifact_unavailable",
-  ]).flat());
+  assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill("[workflow] event=repository_digest_cleanup error=EBUSY"));
 });
 
 test("a sensitive alias found only in omitted history refuses capture before publication", async t => {
@@ -4471,7 +4536,7 @@ test("a sensitive alias found only in omitted history refuses capture before pub
   const clean = await f.prepare(base);
   const directory = join(f.root, "pending", clean.id, "artifact");
   assert.equal(existsSync(join(directory, f.git("rev-parse", "HEAD~2:.env"))), false);
-  await f.service.discard(clean);
+  await f.discardAndWait(clean);
 });
 
 test("unborn HEAD reopens the submitted index and worktree with an empty history boundary", async t => {
@@ -4514,7 +4579,7 @@ test("ambiguous allowed and sensitive object aliases, missing selected objects, 
   f.write("elsewhere", "new");
   f.git("commit", "-qam", "next");
   rmSync(join(f.checkout, ".git/objects", historical.slice(0, 2), historical.slice(2)));
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
   await assert.rejects(f.prepare(f.git("rev-parse", "HEAD^")));
   await assert.rejects(f.service.prepare({ checkout: f.checkout, sourceBase: null }, AbortSignal.abort()));
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
@@ -4712,7 +4777,7 @@ test("a historical denied blob present only in the pinned base refuses capture w
   assert.ok(!f.git("ls-files", "--stage").includes(blob));
   assert.deepEqual(readdirSync(f.checkout).filter(name => name !== ".git"), ["public.txt"]);
   assert.notEqual(f.git("hash-object", "--no-filters", "public.txt"), blob);
-  await f.service.discard(await f.prepare(head));
+  await f.discardAndWait(await f.prepare(head));
   await expectAliasCaptureRefused(f, base);
 });
 
@@ -4733,7 +4798,7 @@ for (const layer of ["index", "worktree"] as const) {
     f.git("commit", "-qam", "submitted head");
     for (const anchor of [base, "HEAD"])
       assert.ok(!f.git("ls-tree", "-r", anchor).includes(deniedBlob));
-    await f.service.discard(await f.prepare(base));
+    await f.discardAndWait(await f.prepare(base));
 
     f.write("public.txt", payload);
     if (layer === "index") {
@@ -4811,7 +4876,7 @@ test("ancestor alias scan at a shallow merge refuses a queued match before the o
   const clean = commit(submittedTree, [deniedCommit], "other branch");
   f.git("update-ref", "HEAD", commit(submittedTree, [shallow, clean], "merge"));
   const candidate = await f.prepare();
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
 });
 
 test("ancestor alias scan reaches a denied alias through a 100-parent merge and stops at 101 parents", async t => {
@@ -4827,7 +4892,7 @@ test("ancestor alias scan reaches a denied alias through a 100-parent merge and 
   setMergeAncestor(parents);
   await expectAliasCaptureRefused(f);
   setMergeAncestor([...parents, commit(submittedTree, [], "one additional clean parent")]);
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 test("ancestor alias scan refuses a match at commit 2048 and seals with the same match at commit 2049", async t => {
@@ -4838,7 +4903,7 @@ test("ancestor alias scan refuses a match at commit 2048 and seals with the same
   f.git("update-ref", "HEAD", head);
   await expectAliasCaptureRefused(f);
   f.git("update-ref", "HEAD", commit(submittedTree, [head], "one more"));
-  await f.service.discard(await f.prepare());
+  await f.discardAndWait(await f.prepare());
 });
 
 function writePaddedCommit(input: string, tree: string, parents: string[], size: number) {
@@ -4872,7 +4937,7 @@ test("ancestor alias scan inspects an exact-fit commit and seals when it is one 
     const padded = f.git("hash-object", "-w", "-t", "commit", input);
     assert.equal(Number(f.git("cat-file", "-s", padded)) + deniedCommitBytes, budget + Number(extraByte));
     f.git("update-ref", "HEAD", commit(submittedTree, [padded], "submitted"));
-    if (extraByte) await f.service.discard(await f.prepare());
+    if (extraByte) await f.discardAndWait(await f.prepare());
     else await expectAliasCaptureRefused(f);
   }
 });
@@ -4889,7 +4954,7 @@ test("ancestor alias scan refuses a tree ending at 64 MiB of metadata and seals 
     const ancestor = f.git("hash-object", "-w", "-t", "commit", input);
     assert.equal(Number(f.git("cat-file", "-s", ancestor)) + treeBytes, 64 * 1024 ** 2 + Number(extraByte));
     f.git("update-ref", "HEAD", commit(submittedTree, [ancestor], "public"));
-    if (extraByte) await f.service.discard(await f.prepare());
+    if (extraByte) await f.discardAndWait(await f.prepare());
     else await expectAliasCaptureRefused(f);
   }
 });
@@ -4994,7 +5059,7 @@ test("object reads refuse linked loose files, fanout directories, pack files, in
   const fanout = join(objects, head.slice(0, 2));
   await requiresOrdinary(join(fanout, head.slice(2)));
   await requiresOrdinary(fanout);
-  await f.service.discard(await f.prepare(head.slice(0, 9)));
+  await f.discardAndWait(await f.prepare(head.slice(0, 9)));
   f.git("repack", "-ad");
   const pack = join(objects, "pack");
   for (const ext of [".idx", ".pack"]) await requiresOrdinary(join(pack, readdirSync(pack).find(s => s.endsWith(ext))!));
@@ -5046,7 +5111,7 @@ test("abbreviated bases require one distinct object across loose and packed stor
     const candidate = await f.prepare(id.slice(0, 12));
     const manifest = manifestSchema.parse(JSON.parse(readFileSync(join(f.root, "pending", candidate.id, "artifact", "manifest.json"), "utf8")));
     assert.equal(manifest.view.base, id);
-    await f.service.discard(candidate);
+    await f.discardAndWait(candidate);
   }
 });
 
@@ -5112,7 +5177,7 @@ test("wide merges retain HEAD parent IDs and a diff-only base", async (t) => {
   assert.equal(manifest.view.base, wide);
   assert.equal(existsSync(join(artifact, wide)), true);
   assert.equal(existsSync(join(artifact, roots[0]!)), false);
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   f.git("update-ref", "HEAD", wide);
   await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
@@ -5133,7 +5198,7 @@ test("a sealed v1 artifact reopens with its retained parent and historical file 
   const pending = await f.prepare(parent);
   const root = join(f.root, "legacy");
   cpSync(join(f.root, "pending", pending.id, "artifact"), root, { recursive: true });
-  await f.service.discard(pending);
+  await f.discardAndWait(pending);
   const path = join(root, "manifest.json");
   const legacy = manifestSchema.parse(JSON.parse(readFileSync(path, "utf8")));
   legacy.view.base = legacy.view.head;
@@ -5555,7 +5620,7 @@ test("CRLF worktree reads preserve literal bytes while status and diffs use Git'
   assert.ok(cleanView.worktree.every(entry => !entry.classifications.includes("unstaged")));
   f.git("config", "core.autocrlf", "false");
   assert.equal(await f.service.stillCurrent(candidate, signal), false);
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   f.git("config", "core.autocrlf", "true");
   f.write("edit", "staged\r\n");
   f.git("add", "edit");
@@ -5609,7 +5674,7 @@ test("legacy crlf and text attributes match Git for CRLF-only edits, including a
   assert.equal(view.worktreeDiffTree, f.git("write-tree"));
   assert.notEqual(view.worktreeTree, view.worktreeDiffTree);
   assert.equal(f.git("status", "--porcelain=v1"), "M  raw");
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
 });
 
 test("CRLF normalization preserves the sensitive nonempty blob alias check", async (t) => {
@@ -5639,7 +5704,7 @@ test("assume-unchanged follows Git status and comparisons while retaining the li
   const candidate = await f.prepare();
   f.git("update-index", "--no-assume-unchanged", "changed");
   assert.equal(await f.service.stillCurrent(candidate, signal), false);
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   f.git("update-index", "--assume-unchanged", "changed");
   const snapshot = await f.service.promote(await f.prepare(), f.submission());
   f.activate(snapshot);
@@ -5686,11 +5751,11 @@ test("core.fileMode follows the indexed executable bit for tracked files and pre
   f.git("config", "core.fileMode", "true");
   assert.deepEqual(f.git("diff", "--name-only").split("\n"), ["exec", "plain"]);
   assert.equal(await f.service.stillCurrent(candidate, signal), false);
-  await f.service.discard(candidate);
+  await f.discardAndWait(candidate);
   const modes = await f.prepare();
   const changed = manifestSchema.parse(JSON.parse(readFileSync(join(f.root, "pending", modes.id, "artifact", "manifest.json"), "utf8")));
   assert.deepEqual(changed.view.worktree.map(e => e.classifications), [["committed", "unstaged"], ["committed", "unstaged"]]);
-  await f.service.discard(modes);
+  await f.discardAndWait(modes);
   f.git("config", "core.fileMode", "false");
   f.write("exec", "edited\n");
   assert.equal(f.git("diff", "--name-only"), "exec");
@@ -5699,7 +5764,7 @@ test("core.fileMode follows the indexed executable bit for tracked files and pre
   assert.deepEqual(last.view.worktree.map(e => e.classifications), [["committed", "unstaged"], ["committed"]]);
   f.git("add", "exec");
   assert.equal(last.view.worktreeTree, f.git("write-tree"));
-  await f.service.discard(edited);
+  await f.discardAndWait(edited);
   for (const name of ["intent", "untracked"]) {
     f.write(name, "new executable");
     chmodSync(join(f.checkout, name), 0o755);
@@ -5710,7 +5775,7 @@ test("core.fileMode follows the indexed executable bit for tracked files and pre
   f.git("add", "intent");
   f.git("-c", "core.fileMode=true", "add", "untracked");
   assert.equal(freshView.worktreeTree, f.git("write-tree"));
-  await f.service.discard(fresh);
+  await f.discardAndWait(fresh);
 });
 
 test("core.symlinks preserves the indexed link type and literal bytes of a regular placeholder", async (t) => {
@@ -5730,7 +5795,7 @@ test("core.symlinks preserves the indexed link type and literal bytes of a regul
   f.git("config", "core.symlinks", "true");
   assert.match(f.git("diff", "--summary"), /mode change 120000 => 100644 link/);
   assert.equal(await f.service.stillCurrent(clean, signal), false);
-  await f.service.discard(clean);
+  await f.discardAndWait(clean);
   f.git("config", "core.symlinks", "false");
   f.git("config", "core.fileMode", "false");
   f.write("link", "new-target");
@@ -6172,7 +6237,7 @@ test("disk failure and a deferred SQLite failure after rename leave no claim and
     "[workflow] event=repository_promote error=ERR_SQLITE_ERROR",
   ]);
   assert.ok(existsSync(join(f.root, "digests", c.digest)));
-  await f.service.discard(c);
+  await f.discardAndWait(c);
   assert.deepEqual(readdirSync(join(f.root, "digests")), []);
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
 });
@@ -6187,7 +6252,7 @@ test("a failed or cancelled capture releases its provisional claim while another
     assert.throws(() => f.activate(first));
     const refused = await f.prepare();
     await assert.rejects(f.service.promote(refused, first.submissionId), { code: "artifact_unavailable" });
-    await f.service.discard(refused);
+    await f.discardAndWait(refused);
     f.activate(second);
     const snapshot = f.service.activeSnapshot(second.submissionId);
     assert.ok(snapshot);
@@ -6465,8 +6530,8 @@ for (const which of ["worktree", "admin", "common", "temporarily displaced admin
     const retry = await prepare();
     assert.equal(retry.digest, before.digest);
     assert.equal(retry.boundary === before.boundary, restored);
-    await f.service.discard(retry);
-    await f.service.discard(before);
+    await f.discardAndWait(retry);
+    await f.discardAndWait(before);
   });
 }
 

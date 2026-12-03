@@ -669,7 +669,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       if (!ticket) this.removeDirectory(path);
       return ticket;
     });
-    if (rollback && !await this.drainRemoval(rollback)) unavailable();
+    if (rollback) void this.drainRemoval(rollback);
   }
   promote(
     candidate: WorkflowRepositoryArtifactCandidate,

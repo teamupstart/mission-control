@@ -183,7 +183,14 @@ a backlink to its `.git` file. Other separate Git directories need a local
 `core.worktree` setting naming the submitted checkout. Capture holds the validated
 directories open while reading and opens the object store relative to the common
 directory handle. Replacing a directory invalidates capture even when all Git
-contents match. Directory identities travel only in the local stability fingerprint.
+contents match. During a linked checkout read, capture watches the common Git
+directory itself for moves and attribute changes. A group or permission change
+invalidates the sample even if it is reversed before capture finishes. Packing
+shared refs can proceed during the read on supported local filesystems. On Linux
+network and unrecognized filesystems, capture retains the common directory's
+ctime check because inotify can miss changes from another client. Ref maintenance
+on these mounts can invalidate a sample. Directory identities travel only in the
+local stability fingerprint.
 
 New captures seal the pinned base and HEAD commits and their trees, along with the
 submitted index and worktree. History queries retain only HEAD (zero commits for an
@@ -529,9 +536,10 @@ drivers and permits pagination without making a larger unrestricted patch. Each 
 its literal path and modes; binaries and gitlinks carry metadata only. Log path filtering
 compares retained parent entries and includes deletions; a boundary remains explicit.
 
-Per-attempt defaults are 128 calls, 32 MiB of serialized successful results and 15 minutes;
-per-call defaults are 1 MiB, 100 items and 10 seconds. Blob/command buffering is also bounded
-at 1 MiB. A direct read of a larger blob returns `budget_exhausted`, even for a small
+Each attempt allows 128 calls and 32 MiB of serialized successful results. Persona repository
+attempts have a 15-minute ceiling. Local Inspector repository access shares the Inspector
+Command deadline (20 minutes by default). Per-call defaults are 1 MiB, 100 items and 10 seconds.
+Blob/command buffering is also bounded at 1 MiB. A direct read of a larger blob returns `budget_exhausted`, even for a small
 requested window. Search skips oversized, binary and invalid UTF-8 blobs. Diffs report
 those paths as metadata. A missing allowed blob still fails the query. A result that
 cannot fit one item fails explicitly. Partial pages carry a

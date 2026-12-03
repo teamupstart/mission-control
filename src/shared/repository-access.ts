@@ -11,7 +11,7 @@ export {
 import { z } from "zod";
 import { boundedRecord } from "./zod-shapes.ts";
 import { WORKFLOW_FINDING_REASONS } from "./workflow-reasons.ts";
-import { WORKFLOW_EXECUTION_LIMITS } from "./workflow.ts";
+import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS, WORKFLOW_EXECUTION_LIMITS } from "./workflow.ts";
 import {
   RepositoryEvidenceReferenceSchema,
   PersonaSnapshotSchema,
@@ -131,7 +131,7 @@ export const RepositoryBudgetsSchema = z.strictObject({
   callMs: z.number().int().min(1).max(30000).default(10000),
   attemptCalls: z.number().int().min(1).max(128).default(128),
   attemptBytes: z.number().int().min(4096).max(33554432).default(33554432),
-  attemptMs: z.number().int().min(1).max(900000).default(900000),
+  attemptMs: z.number().int().min(1).max(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).default(15 * 60_000),
 });
 export const REPOSITORY_DEFAULT_BUDGETS = RepositoryBudgetsSchema.parse({});
 export const RepositoryPolicySchema = z.strictObject({
@@ -494,7 +494,9 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
   cancellationGeneration: count,
   requiredCapability: z.literal(REPOSITORY_EVIDENCE_CAPABILITY),
 }).refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
-  "Persona workload identity must match the review purpose").refine(request => {
+  "Persona workload identity must match the review purpose").refine(request =>
+    request.accounting.purpose === "inspector_review" || request.budgets.attemptMs <= REPOSITORY_DEFAULT_BUDGETS.attemptMs,
+  "Persona repository attempt exceeds its time budget").refine(request => {
     const offset = request.citationCorrectionOffset;
     if (offset === undefined) return request.prompt.length <= PERSONA_WORKLOAD_PROMPT_CHARS;
     const length = request.prompt.length - offset;

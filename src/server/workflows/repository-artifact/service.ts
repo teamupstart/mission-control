@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -61,6 +61,9 @@ const markerSchema = z.strictObject({
   nonce: z.uuid(),
   kind: z.enum(["pending", "leases"]),
   createdAt: z.int().positive(),
+  sealed: z.strictObject({
+    digest: digestSchema, device: z.string().regex(/^\d+$/), inode: z.string().regex(/^\d+$/), bytes: z.int().nonnegative(),
+  }).optional(),
 });
 type Marker = z.infer<typeof markerSchema>;
 type Namespace = Marker["kind"] | "digests" | "removals" | "detaching";
@@ -131,7 +134,7 @@ async function syncDirectoryAsync(path: string) {
 function removeMarkedDirectory(path: string) {
   const owner = join(path, "owner.json");
   const names = readdirSync(path);
-  if (names.includes("previous")) unavailable();
+  if (names.includes("previous") || (basename(dirname(path)) === "pending" && existsSync(join(path, "artifact", "manifest.json")))) unavailable();
   for (const name of names) {
     if (name !== "owner.json") rmSync(join(path, name), { recursive: true });
   }
@@ -251,14 +254,17 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     this.live.add(marker.id);
     return { marker, path };
   }
-  private marked(kind: Marker["kind"], id: string, nonce?: string) {
+  private allocation(kind: Marker["kind"], id: string, nonce?: string) {
     const path = join(this.namespace(kind), z.uuid().parse(id));
     if (!lstatSync(path).isDirectory() || realpathSync(path) !== path) unavailable();
     const owner = join(path, "owner.json");
     if (!lstatSync(owner).isFile()) unavailable();
     const marker = markerSchema.parse(JSON.parse(readFileSync(owner, "utf8")));
     if (marker.id !== id || marker.kind !== kind || (nonce && nonce !== marker.nonce)) unavailable();
-    return path;
+    return { path, marker };
+  }
+  private marked(kind: Marker["kind"], id: string, nonce?: string) {
+    return this.allocation(kind, id, nonce).path;
   }
   private forget(id: string) {
     this.live.delete(id);
@@ -290,13 +296,26 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const { marker, path } = this.allocate("pending");
       try {
         const { digest, boundary } = await seal(input, path, signal, { storage: this.storage });
+        const { dev, ino } = lstatSync(join(path, "artifact"), { bigint: true });
+        marker.sealed = { digest, device: String(dev), inode: String(ino), bytes: this.storage.allocationBytes(path) };
+        writeFileSync(join(path, "owner.tmp"), JSON.stringify(marker), { flag: "wx", mode: 0o600, flush: true });
+        renameSync(join(path, "owner.tmp"), join(path, "owner.json"));
+        syncDirectory(path);
         const candidate = Object.freeze({ id: marker.id, nonce: marker.nonce, digest, boundary });
         this.candidates.set(marker.id, candidate);
-        const { dev, ino } = lstatSync(join(path, "artifact"), { bigint: true });
         this.sealed.set(candidate, { checkout: input.checkout, dev, ino });
         return candidate;
       } catch (error) {
-        this.abandon(marker);
+        // The final checkout-boundary check can fail after the manifest is
+        // written. That payload has the same disposal contract as a returned seal.
+        if (existsSync(join(path, "artifact", "manifest.json"))) {
+          try {
+            const disposal = await this.reserveAbandonedCandidate(this.marked("pending", marker.id, marker.nonce), marker);
+            if (disposal) void this.drainRemoval(disposal);
+          } catch (cleanupError) {
+            workflowLog("warn", { event: "repository_pending_cleanup", error: workflowErrorCode(cleanupError) });
+          } finally { this.forget(marker.id); }
+        } else this.abandon(marker);
         throw error;
       }
     });
@@ -574,6 +593,44 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     }
     return this.recoverAbandonedPublication(pending, digest, null);
   }
+  private reserveCandidate(path: string, candidate: WorkflowRepositoryArtifactCandidate) {
+    if (existsSync(join(path, "previous"))) unavailable();
+    return this.ownership.reserveCandidateDisposal(candidate.id, candidate.nonce, candidate.digest,
+      this.sealed.get(candidate) ?? unavailable(), this.storage.allocationBytes(path));
+  }
+
+  private async reserveAbandonedCandidate(path: string, marker: Marker) {
+    if (existsSync(join(path, "previous"))) unavailable();
+    const artifact = join(path, "artifact");
+    if (!existsSync(artifact) && existsSync(join(path, "promotion"))) return;
+    const sealed = marker.sealed;
+    if (sealed) {
+      const bytes = this.storage.retainAllocation(path, sealed.bytes);
+      return this.ownership.reserveCandidateDisposal(marker.id, marker.nonce, sealed.digest,
+        { dev: BigInt(sealed.device), ino: BigInt(sealed.inode) }, bytes);
+    }
+    // Older captures have only the final manifest. The worker authenticates its
+    // canonical encoding and every surviving object before staging any leaf.
+    if (!existsSync(join(artifact, "manifest.json"))) return;
+    const identity = await fs.lstat(artifact, { bigint: true });
+    if (!identity.isDirectory() || realpathSync(artifact) !== artifact) unavailable();
+    const intent = join(path, "promotion");
+    let digest: string;
+    if (existsSync(intent)) digest = digestSchema.parse(readFileSync(intent, "utf8"));
+    else {
+      const file = await fs.open(join(artifact, "manifest.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      const signal = AbortSignal.timeout(600_000);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || !stat.size) unavailable();
+        const hash = createHash("sha256");
+        for await (const chunk of file.createReadStream({ autoClose: false, end: stat.size - 1, signal })) hash.update(chunk);
+        digest = hash.digest("hex");
+      } finally { await file.close(); }
+    }
+    return this.ownership.reserveCandidateDisposal(marker.id, marker.nonce, digest, identity, this.storage.allocationBytes(path));
+  }
+
   async discard(candidate: WorkflowRepositoryArtifactCandidate) {
     const rollback = await this.exclusive(async () => {
       if (this.candidates.get(candidate.id) !== candidate) return;
@@ -581,10 +638,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const hasIntent = existsSync(join(path, "promotion"));
       let ticket = hasIntent ? await this.recoverPromotion(path) : null;
       if (!ticket && (!hasIntent || existsSync(join(path, "artifact")))) {
-        if (existsSync(join(path, "previous"))) unavailable();
-        const identity = this.sealed.get(candidate) ?? unavailable();
-        ticket = this.ownership.reserveCandidateDisposal(candidate.id, candidate.nonce, candidate.digest, identity,
-          this.storage.allocationBytes(path));
+        ticket = this.reserveCandidate(path, candidate);
       }
       this.forget(candidate.id);
       if (!ticket) this.removeDirectory(path);
@@ -600,9 +654,18 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       this.measured("repository_promote", async () => {
         if (this.candidates.get(candidate.id) !== candidate) unavailable();
         const pending = this.marked("pending", candidate.id, candidate.nonce);
+        const sealed = this.sealed.get(candidate) ?? unavailable();
         const { manifest, publish, prior } = await this.preparePublication(pending, candidate.digest, true);
-        const snapshot = this.ownership.attach(submissionId, candidate.digest, manifest, publish, prior);
-        this.abandon({ kind: "pending", id: candidate.id, nonce: candidate.nonce });
+        let disposal: DigestRemoval | undefined;
+        const snapshot = this.ownership.attach(submissionId, candidate.digest, manifest, () => {
+          const published = publish();
+          if (published.dev !== sealed.dev || published.ino !== sealed.ino) disposal = this.reserveCandidate(pending, candidate);
+          return published;
+        }, prior);
+        if (disposal) {
+          this.forget(candidate.id);
+          void this.drainRemoval(disposal);
+        } else this.abandon({ kind: "pending", id: candidate.id, nonce: candidate.nonce });
         return snapshot;
       }),
     );
@@ -800,8 +863,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         let inventory = this.ownership.removalFiles(ticket.id);
         if (!inventory) {
           if (!directory || ticket.rollback_entry !== "artifact" || ticket.device === null || ticket.inode === null) return unavailable();
-          const files = await this.inspectRemovalFiles(join(path, ticket.rollback_entry), ticket.digest,
-            { dev: BigInt(ticket.device), ino: BigInt(ticket.inode) });
+          const artifact = join(path, ticket.rollback_entry);
+          const { marker } = this.allocation("pending", ticket.id, ticket.rollback_nonce ?? unavailable());
+          // A legacy capture without a recorded digest must also prove the Git
+          // object names and headers in its manifest before it can authorize disposal.
+          const manifest = !marker.sealed && !existsSync(join(path, "promotion"))
+            ? await verifyDirectory(artifact, ticket.digest, AbortSignal.timeout(600_000)) : undefined;
+          const files = await this.inspectRemovalFiles(artifact, ticket.digest,
+            { dev: BigInt(ticket.device), ino: BigInt(ticket.inode) }, manifest);
           this.ownership.recordRemovalFiles(ticket.id, files.map(({ name, identity }) => ({ name, identity })), true);
           inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
         }
@@ -832,7 +901,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       // Both snapshot payloads go through the verified remover. Only sealing
       // controls may remain in the allocation when its marker receipt is made.
       const entries = await fs.readdir(path);
-      if (entries.some(name => !["owner.json", "wrapper", "promotion", "promotion.tmp"].includes(name))) unavailable();
+      if (entries.some(name => !["owner.json", "owner.tmp", "wrapper", "promotion", "promotion.tmp"].includes(name))) unavailable();
       for (const entry of entries) {
         if (entry === "owner.json") continue;
         if (entry === "wrapper") await fs.rm(join(path, entry), { recursive: true });
@@ -992,7 +1061,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       if (startupOnly && this.started) return { deleted: 0, orphans: 0, pending, rollbacks };
       let deleted = 0,
         orphans = 0;
-      const promotions: string[] = [];
+      const promotions: { path: string; marker: Marker }[] = [];
       const cleanupFailed = async (error: unknown, owned: string | undefined, kind: "pending" | "leases") => {
         workflowLog("warn", { event: "repository_orphan_cleanup", error: workflowErrorCode(error) });
         if (owned) {
@@ -1049,11 +1118,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           }
           let owned: string | undefined;
           try {
-            owned = this.marked(kind, id);
+            const allocation = this.allocation(kind, id);
+            owned = allocation.path;
             const rollback = kind === "pending" ? this.ownership.removalById(id) : null;
-            if (kind === "pending" && (rollback?.rollback_nonce || existsSync(join(owned, "promotion")))) {
-              await this.storage.restoreAbandoned(owned, kind, rollback);
-              promotions.push(owned);
+            const hasIntent = kind === "pending" && existsSync(join(owned, "promotion"));
+            if (kind === "pending" && (rollback?.rollback_nonce || hasIntent || allocation.marker.sealed || existsSync(join(owned, "artifact", "manifest.json")))) {
+              if (allocation.marker.sealed && !rollback && !hasIntent) this.storage.retainAllocation(owned, allocation.marker.sealed.bytes);
+              else await this.storage.restoreAbandoned(owned, kind, rollback);
+              promotions.push(allocation);
               continue;
             }
             this.removeDirectory(owned);
@@ -1066,9 +1138,10 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       }
       // Account for surviving candidates and leases before a rollback moves
       // any published bytes back into the shared temporary allowance.
-      for (const pending of promotions) {
+      for (const { path: pending, marker } of promotions) {
         try {
           if (await this.recoverPromotion(pending)) continue;
+          if (await this.reserveAbandonedCandidate(pending, marker)) continue;
           this.removeDirectory(pending);
           deleted++;
         } catch (error) { await cleanupFailed(error, pending, "pending"); }

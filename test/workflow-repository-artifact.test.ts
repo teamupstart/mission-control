@@ -907,7 +907,7 @@ test("repair fills missing files from the sealed candidate within the temporary 
   f.activate(incoming);
   assert.ok(await f.service.verify(holder, signal));
   assert.ok(await f.service.verify(incoming, signal));
-  assert.equal(f.service.status().bytes, charge);
+  await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
   assert.equal(lstatSync(surviving, { bigint: true }).ino, inode);
   assert.equal(lstatSync(surviving).mode & 0o777, 0o400);
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);
@@ -963,6 +963,103 @@ test("restart charges both abandoned publications while pending capacity defers 
   assert.equal(f.service.status().bytes, 0);
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   await f.service.discard(await f.prepare());
+});
+
+for (const repair of [false, true]) {
+  test(`same-digest ${repair ? "in-place repair" : "deduplication"} attaches a readable claim while its sealed candidate unlink is stalled`, { timeout: 20_000 }, async t => {
+    const f = fixture(t);
+    f.write("file", "original");
+    const holder = await f.service.promote(await f.prepare(), f.submission());
+    f.activate(holder);
+    const bytes = f.service.status().bytes;
+    const candidate = await f.prepare();
+    if (repair) rmSync(join(f.root, "digests", holder.digest, f.git("hash-object", "file")));
+    const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+    t.signal.addEventListener("abort", resume.resolve, { once: true });
+    const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+      if (name.startsWith(candidate.id + ".file.")) { stalled.resolve(); await resume.promise; }
+      return io.unlinkEntryAt(parent, name, expected);
+    } });
+    try {
+      const next = await f.service.promote(candidate, f.submission());
+      f.activate(next);
+      assert.equal(f.service.status().bytes, 2 * bytes);
+      await stalled.promise;
+      for (const snapshot of [holder, next]) {
+        const lease = await f.service.materialize(f.request(snapshot), signal);
+        assert.equal(lease.identity.digest, candidate.digest);
+        await lease.release();
+      }
+    } finally { resume.resolve(); restore(); }
+    await t.waitFor(() => assert.equal(f.service.status().bytes, bytes));
+    assert.equal(existsSync(join(f.root, "pending", candidate.id)), false);
+  });
+}
+
+for (const legacy of [false, true]) {
+  test(`startup dispatches an unpublished sealed allocation (${legacy ? "legacy manifest" : "durable seal"}) and keeps its charge through unlink`, { timeout: 20_000 }, async t => {
+    const storage = new RepositoryArtifactStorage();
+    const f = fixture(t, "sha1", storage);
+    f.write("file", "abandoned");
+    const candidate = interruptedCapture(f);
+    const pending = join(realpathSync(f.root), "pending", candidate.id);
+    if (legacy) {
+      const owner = join(pending, "owner.json");
+      const marker = JSON.parse(readFileSync(owner, "utf8"));
+      delete marker.sealed;
+      writeFileSync(owner, JSON.stringify(marker));
+    }
+    const payload = join(pending, "artifact");
+    const bytes = readdirSync(payload).reduce((n, file) => n + lstatSync(join(payload, file)).size, 0);
+    assert.equal(existsSync(join(pending, "promotion")), false);
+    const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+    t.signal.addEventListener("abort", resume.resolve, { once: true });
+    const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+      if (name.startsWith(candidate.id + ".file.")) { stalled.resolve(); await resume.promise; }
+      return io.unlinkEntryAt(parent, name, expected);
+    } });
+    try {
+      await f.service.reconcile("startup");
+      assert.equal(f.service.status().bytes, bytes);
+      await stalled.promise;
+      assert.equal(storage.allocationBytes(pending), bytes);
+      f.write("file", "other snapshot");
+      const other = await f.service.promote(await f.prepare(), f.submission());
+      f.activate(other);
+      assert.ok(await f.service.verify(other, signal));
+    } finally { resume.resolve(); restore(); }
+    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined));
+    assert.equal(existsSync(pending), false);
+    assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+  });
+}
+
+test("discard of an unpublished sealed candidate preserves changed object bytes and the full removal charge", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "sealed contents");
+  const candidate = await f.prepare();
+  const pending = join(realpathSync(f.root), "pending", candidate.id);
+  assert.equal(existsSync(join(pending, "promotion")), false);
+  const path = join(pending, "artifact", f.git("hash-object", "file"));
+  const bytes = storage.allocationBytes(pending);
+  const original = readFileSync(path);
+  const foreign = Buffer.alloc(original.length, 0x41);
+  chmodSync(path, 0o600);
+  writeFileSync(path, foreign);
+  chmodSync(path, 0o400);
+  await assert.rejects(f.service.discard(candidate), { code: "artifact_unavailable" });
+  const ticket = f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id);
+  assert.equal(ticket?.cleanup_error, "deletion_failed");
+  assert.equal(ticket.byte_count, bytes);
+  assert.deepEqual(readFileSync(path), foreign);
+  assert.equal(storage.allocationBytes(pending), bytes);
+  assert.equal(f.service.status().bytes, bytes);
+  chmodSync(path, 0o600);
+  writeFileSync(path, original);
+  chmodSync(path, 0o400);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(f.service.status().bytes, 0);
 });
 
 test("discarding a sealed candidate before publication keeps foreground operations available and charges failed removal until retry", { timeout: 20_000 }, async t => {
@@ -1065,7 +1162,7 @@ test("a stalled rollback candidate unlink leaves publication and readers availab
   const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
   t.signal.addEventListener("abort", resume.resolve, { once: true });
   const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
-    if (typeof expected === "string" && f.db.prepare("SELECT rollback_entry FROM workflow_repository_digest_removals WHERE id=?")
+    if (name.startsWith(candidate.id + ".file.") && f.db.prepare("SELECT rollback_entry FROM workflow_repository_digest_removals WHERE id=?")
       .get(candidate.id)?.rollback_entry === "artifact") {
       stalled.resolve();
       await resume.promise;
@@ -1084,7 +1181,7 @@ test("a stalled rollback candidate unlink leaves publication and readers availab
     await lease.release();
   } finally { resume.resolve(); restore(); }
   assert.equal((await recovery).orphans, 1);
-  assert.equal(f.service.status().bytes, 2 * bytes);
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 2 * bytes));
   assert.equal(f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.cleanup_error, "deletion_failed");
   const restoreSync = await interceptDigestSync(t, pending, () => {
     if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.directory_removed) {
@@ -1156,6 +1253,13 @@ for (const kind of ["pending", "leases"] as const) {
     const parent = join(realpathSync(f.root), kind);
     const [id] = readdirSync(parent);
     const payload = join(parent, id!, kind === "pending" ? "artifact" : "objects");
+    const directory = lstatSync(payload, { bigint: true });
+    const io = nativePlanFiles();
+    const restoreInventory = interceptRemovalIO(t, { async readBoundedRemovalFiles(fd, limit) {
+      if (kind === "pending" && fstatSync(fd, { bigint: true }).ino === directory.ino)
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return io.readBoundedRemovalFiles(fd, limit);
+    } });
     const fs = (await import("node:fs")).default;
     const { syncBuiltinESMExports } = await import("node:module");
     const remove = fs.rmSync;
@@ -1176,6 +1280,7 @@ for (const kind of ["pending", "leases"] as const) {
       f.write("file", "small");
       await f.service.discard(await f.prepare());
     } finally {
+      restoreInventory();
       fault.mock.restore();
       syncBuiltinESMExports();
     }
@@ -2073,7 +2178,7 @@ test("a second missing file occupied during in-place repair survives EEXIST and 
   renameSync(join(published, "manifest.json"), join(f.root, "preserved-file"));
   assert.ok(f.activate(await f.service.promote(candidate, id)));
   assert.ok(await f.service.verify(holder, signal));
-  assert.equal(f.service.status().bytes, charge);
+  await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
 });
 
 test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
@@ -2475,11 +2580,11 @@ test("a same-digest claim activated during cleanup inspection keeps the original
     assert.equal(f.service.activeSnapshot(next.submissionId)?.digest, first.digest);
     resume.resolve();
     assert.deepEqual(await cleanup, { deleted: 0, orphans: 0 });
-    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(first.digest), undefined);
+    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=? AND rollback_nonce IS NULL").get(first.digest), undefined);
     assert.equal(lstatSync(source, { bigint: true }).ino, original);
     assert.ok(await f.service.verify(next, signal));
     assert.ok(charged > baseline);
-    assert.equal(f.service.status().bytes, charged);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, charged));
     await f.service.release(next.submissionId);
     await t.waitFor(() => assert.equal(f.service.status().bytes, baseline));
     assert.equal(existsSync(source), false);
@@ -3116,7 +3221,7 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     const shared = await f.service.promote(await f.prepare(), f.submission());
     assert.ok(f.activate(first));
     assert.ok(f.activate(shared));
-    const bytes = f.service.status().bytes - base;
+    const bytes = f.service.activeSnapshot(shared.submissionId)!.artifact.byteCount;
     assert.ok(bytes > 0);
     const published = join(f.root, "digests", first.digest);
     const displaced = join(f.root, "displaced-with-reader");
@@ -3132,13 +3237,13 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     assert.ok(f.activate(replacement));
     assert.equal(f.service.activeSnapshot(shared.submissionId)?.digest, replacement.digest);
     assert.ok(await f.service.verify(shared, signal));
-    assert.equal(f.service.status().bytes, base + 2 * bytes);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes));
     const old = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=1").get(first.digest)!;
     assert.equal(old.device, String(original.dev));
     assert.equal(old.inode, String(original.ino));
     assert.equal(old.byte_count, bytes);
     const duplicate = await f.service.promote(await f.prepare(), f.submission());
-    assert.equal(f.service.status().bytes, base + 2 * bytes);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes));
     await f.service.release(duplicate.submissionId);
     await f.service.release(replacement.submissionId);
     assert.equal((await f.service.reconcile()).deleted, 0);
@@ -5189,7 +5294,7 @@ for (const [title, replacement, legacyHolder] of [
     const holder = await f.service.promote(await f.prepare(), f.submission());
     f.activate(holder);
     assert.equal(holder.digest, candidate.digest);
-    assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge);
+    await t.waitFor(() => assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge));
     if (previousHolder) {
       assert.ok(await f.service.verify(previousHolder, signal));
       await f.service.release(previousHolder.submissionId);
@@ -6159,7 +6264,7 @@ for (const which of ["worktree", "admin", "common", "temporarily displaced admin
     await assert.rejects(prepare(), RepositoryCaptureChanged);
     hook.mock.restore();
     assert.ok(replaced);
-    assert.deepEqual(readdirSync(join(f.root, "pending")), [before.id]);
+    await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "pending")), [before.id]));
     assert.equal(await f.service.stillCurrent(before, signal), restored);
     const retry = await prepare();
     assert.equal(retry.digest, before.digest);

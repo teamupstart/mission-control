@@ -4548,6 +4548,11 @@ export class WorkflowManager {
       : [];
     if (latestRuns.length) {
       session = this.currentCompletionSession(sessionId, claim);
+      // The store does not see a blocker or a declared wait; one raised during the readback
+      // must keep the generation armed, exactly as the probe path below already requires.
+      if (hasBlocker(session) || isAwaiting(session)) {
+        throw new Error("Foreman completion session is no longer idle for handoff");
+      }
       assertTargetsCurrent(session);
     }
     const deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS;

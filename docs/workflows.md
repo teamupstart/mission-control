@@ -2847,10 +2847,11 @@ Inspector reads GitHub about every ninety seconds, so that head is often missing
 previous push when Foreman claims the author's next idle a few seconds after End. Before such a
 claim, the daemon requires the checkout to still be at the exact commit the publication's
 continuation captured. A commit made after the action, even with the same tree, keeps its fresh
-review. The daemon then reads the ledger row for that same pull request. If the row does not yet
-name that commit, the daemon asks GitHub once, bounded to ten seconds. Concurrent claims share
-that one read. The row must belong to the same session, repository and branch, must be open, and
-must have been observed no earlier than the action's own reading. The ordinary comparison still
+review. The daemon then reads the ledger row for that same pull request. An observation
+qualifies only when it names that commit, belongs to the same session, repository and branch, is
+open, and was observed no earlier than the action's own reading. A matching commit alone is not
+enough. When the row has no qualifying observation, the daemon asks GitHub once, bounded to ten
+seconds, and concurrent claims share that one read. The ordinary comparison still
 requires the checkout to sit at that head with the accepted content. When the claim is written,
 the daemon reads the row again. The claim receipt records the readback it used. A failed, timed
 out, closed, merged, foreign or different-head readback leaves the head unproven, and the claim

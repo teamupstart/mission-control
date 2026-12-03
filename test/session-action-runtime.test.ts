@@ -3145,17 +3145,24 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       try { return readFileSync(callsPath, "utf8").split("\n").filter(Boolean).length; } catch { return 0; }
     };
     let readbacks = 0;
+    const concurrent = scenario === "missing head with a concurrent evaluation";
+    // Checkout HEAD reads, counted from just before Foreman evaluates: each claim's readback makes one.
+    let headReads = 0;
+    // Concurrent claims must share one in-flight read, so hold that read until both have arrived.
+    let releaseRead: (() => void) | undefined;
+    const heldRead = concurrent ? new Promise<void>(resolve => { releaseRead = resolve; }) : Promise.resolve();
     // Set after End: the row the action adopted now resolves to a different repository.
     let repositoryMoved = false;
     const h: Harness = await harness(`readback-gap-${scenario.replaceAll(" ", "-")}`, {
       readRepositoryId: async root => repositoryMoved && root === h.repository.root ? "/another-repository" : root,
-      // A head-pinned revision read would also refuse an abbreviated head. Accept a prefix here
-      // so this scenario proves the readback's own full-object-ID check refuses it.
+      onReadRepositoryHead: () => { headReads++; },
       // The head-pinned revision read would also refuse another head. Accept any head here so
       // this scenario proves the readback itself never offers a commit other than the captured one.
       ...(scenario === "reobserved head is not the captured commit" ? {
         publicationCheckoutRevision: () => h.contentTree.oid,
       } : {}),
+      // A head-pinned revision read would also refuse an abbreviated head. Accept a prefix here
+      // so this scenario proves the readback's own full-object-ID check refuses it.
       ...(scenario === "readback names an abbreviated head" ? {
         publicationCheckoutRevision: (_cwd: string, _retained: readonly unknown[], _deadline?: number, expectedHead?: string) =>
           expectedHead && !h.full(h.head.sha).startsWith(expectedHead) ? null : h.contentTree.oid,
@@ -3166,7 +3173,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       ...(scenario === "readback hangs" ? { publicationReadbackTimeoutMs: 250 } : {}),
       reobservePullRequest: prKey => {
         readbacks++;
-        return scenario === "readback hangs" ? new Promise(() => {}) : reobserveInspectorPr(h.registry, prKey);
+        return scenario === "readback hangs" ? new Promise(() => {})
+          : heldRead.then(() => reobserveInspectorPr(h.registry, prKey));
       },
     });
     try {
@@ -3292,8 +3300,17 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       };
       const race = identityRace[scenario];
       if (race) afterProbe = () => { afterProbe = undefined; race(); };
-      const concurrent = scenario === "missing head with a concurrent evaluation";
-      const evaluations = concurrent ? await Promise.all([evaluate(), evaluate()]) : [await evaluate()];
+      headReads = 0;
+      const evaluations = concurrent ? await (async () => {
+        const both = Promise.all([evaluate(), evaluate()]);
+        // Both claims read the checkout and reach the readback while the first GitHub read is
+        // still held, so a second claim cannot pass by arriving after the first one finished.
+        await waitFor(() => readbacks === 1 && headReads === 2, "both claims must reach the readback while the first read is held");
+        for (let tick = 0; tick < 5; tick++) await new Promise(resolve => setImmediate(resolve));
+        assert.equal(readbacks, 1, "the second claim joined the in-flight read instead of starting its own");
+        releaseRead!();
+        return both;
+      })() : [await evaluate()];
       assert.ok(evaluations.some(Boolean), "Foreman claimed the verified idle");
       assert.equal(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, cycle.generation, "the generation was spent");
       assert.equal(new Set(claims.map(claim => claim.expectedWorkCycle.generation)).size, 1);
@@ -3387,19 +3404,21 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
 }
 
 // The readback awaits Git and GitHub before the claim reaches the store. A claim whose
-// publication offers no comparison probe used to reach the store with the targets it read
-// before that await, so a repository that became a target meanwhile was never reviewed.
-test("a repository target that changes during the publication readback fails the claim closed", async () => {
+// publication offers no comparison probe used to reach the store with what it read before that
+// await: a repository that became a target meanwhile was never reviewed, and a blocker or a
+// declared wait raised meanwhile still spent the generation.
+for (const [index, change] of (["a repository target changes", "a blocker is reported", "the session declares a wait"] as const).entries()) {
+test(`${change} during the publication readback: the claim fails closed`, async () => {
   const { adoptInspectorPr } = await import("../src/server/db.ts");
-  const sibling = "/readback-sibling-checkout";
+  const sibling = `/readback-sibling-checkout-${index}`;
   let duringHeadRead: (() => void) | undefined;
   const options: HarnessOptions = {
     pullRequest: true, realLedger: true, probeEvidence: true,
     onReadRepositoryHead: () => { const change = duringHeadRead; duringHeadRead = undefined; change?.(); },
   };
-  const h = await harness("readback-target-race", options);
+  const h = await harness(`readback-claim-race-${index}`, options);
   try {
-    h.repository.root = "/repo/readback-target-race";
+    h.repository.root = `/repo/readback-claim-race-${index}`;
     const base = h.full("base");
     const task = mkTask({
       id: h.sessionId, sessionId: h.sessionId, status: "running", worktreePath: "/repo",
@@ -3420,8 +3439,8 @@ test("a repository target that changes during the publication readback fails the
     h.runActionTurn();
     const now = Date.now();
     adoptInspectorPr({
-      key: "owner/repo#2190", url: "https://github.com/owner/repo/pull/2190", owner: "owner", repo: "repo",
-      number: 2190, repoRoot: h.repository.root, cwd: "/repo", sessionId: h.sessionId, source: "hook",
+      key: `owner/repo#${2190 + index}`, url: `https://github.com/owner/repo/pull/${2190 + index}`, owner: "owner", repo: "repo",
+      number: 2190 + index, repoRoot: h.repository.root, cwd: "/repo", sessionId: h.sessionId, source: "hook",
       state: "open", headSha: null, reviewPosture: null, round: 0, lastReviewedAt: null, lastError: null,
       failCount: 0, lastFailKind: null, nextAttemptAt: null, lastAttemptSha: null, mergedAt: null,
       mergeBlock: null, observedHeadSha: null, observedState: null, observedAt: null, headRefName: null,
@@ -3439,20 +3458,30 @@ test("a repository target that changes during the publication readback fails the
       expectedIntent: { objective: "Publish the reviewed plan", objectiveVersion: 1, promptRevision: 1, episodeKey: "intent:1:1" },
     };
     let headReads = 0;
-    // While the readback reads the checkout's HEAD, the sibling's worktree changes, which makes
-    // it a repository this conversation must now review.
+    // While the readback reads the checkout's HEAD, the session or its targets change.
     duringHeadRead = () => {
       headReads++;
-      h.registry.recordWorktreeHeads(new Map([[sibling, h.full("sibling-changed")]]));
+      if (change === "a repository target changes") {
+        // The sibling's worktree changes, which makes it a repository this conversation must review.
+        h.registry.recordWorktreeHeads(new Map([[sibling, h.full("sibling-changed")]]));
+      } else if (change === "a blocker is reported") {
+        assert.ok(h.registry.reportBlocker(h.sessionId, { kind: "dependency", reason: "Release signoff still pending",
+          waitingOn: "Release owner", resumeWhen: "Approved", referenceUrl: null, details: null }).ok);
+      } else {
+        assert.ok(h.registry.reportAwaiting(h.sessionId, { what: "Waiting for CI checks", wakeSource: "command",
+          expectedBy: Date.now() + 60_000, referenceUrl: null, details: null }).ok);
+      }
     };
     const runsBefore = h.store.listRuns().length;
-    await assert.rejects(h.manager.claimCompletion(h.sessionId, claim), /repository ownership changed/);
+    await assert.rejects(h.manager.claimCompletion(h.sessionId, claim),
+      change === "a repository target changes" ? /repository ownership changed/ : /session is no longer idle for handoff/);
     assert.equal(headReads, 1, "the readback awaited the checkout HEAD read");
     assert.equal(h.store.listRuns().length, runsBefore, "no run was created against the stale targets");
     assert.notEqual(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, generation, "the generation stays armed for a fresh claim");
     assert.notEqual(h.store.publicationHandoffTree(runId, generation), null, "the handoff stays unspent");
   } finally { await h.stop(); }
 });
+}
 
 // ---- the same handoff across a full daemon restart, claimed by the real Foreman worker -----------
 //

@@ -306,7 +306,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     assert.deepEqual(peer.events.filter(line => line.startsWith("decode ")), ["decode keep this"]);
   });
 
-  for (const seconds of [120, 330]) it(`native start rejects presses at or beyond ${seconds} seconds old and opens for the last eligible microsecond`, async t => {
+  for (const seconds of [120, 180, 330]) it(`native start rejects presses at or beyond ${seconds} seconds old and opens for the last eligible microsecond`, async t => {
     const now = 660_000_000;
     const peer = await armedPipe(t, "built-in", { fixedHostUs: now, ...(seconds !== 120 && { captureSeconds: 300, holdLimitMs: seconds * 1000 }) });
     const cutoff = now - seconds * 1_000_000;
@@ -382,10 +382,10 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
     });
   }
 
-  for (const limitUs of [120_000_000, 330_000_000]) for (const durationUs of [limitUs - 1, limitUs, limitUs + 1]) {
+  for (const limitUs of [120_000_000, 180_000_000, 330_000_000]) for (const durationUs of [limitUs - 1, limitUs, limitUs + 1]) {
     const accepted = durationUs < limitUs;
     it(`native release-duration cutoff ${accepted ? "posts" : "discards"} a ${durationUs} us hold`, async t => {
-      const peer = await armedPipe(t, "built-in", { ...(limitUs === 330_000_000 && { captureSeconds: 300, holdLimitMs: limitUs / 1000 }) });
+      const peer = await armedPipe(t, "built-in", { ...(limitUs !== 120_000_000 && { captureSeconds: 300, holdLimitMs: limitUs / 1000 }) });
       const press = peer.start();
       await until(() => peer.events.includes("holding audio"), "buffered speech before release");
       // Advance only the timestamp on the release edge. The physical hold timer still has its full budget.

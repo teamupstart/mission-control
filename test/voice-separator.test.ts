@@ -491,6 +491,25 @@ test("a completed separated capture is remembered past the recent history, and a
   assert.deepEqual([cards.get("late:1")?.state, cards.get("late:2")?.state], ["cancelled", "cancelled"]);
 });
 
+test("a Unix-only split routes at seven minutes and is refused one millisecond later", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { router, cards, delivered } = harness(t, { cancelWindow: false });
+  const capture: VoiceUtterance = { id: "unix-boundary", text: EXAMPLE, capturedAt: now - 420_000,
+    backend: "fluidaudio", words: timed(EXAMPLE) };
+  assert.equal(await router.accept({ ...capture, id: "unix-stale", capturedAt: capture.capturedAt - 1 }), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cards.size, 0);
+  assert.deepEqual(delivered, []);
+
+  assert.equal(await router.accept(capture), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered.map(({ name, text }) => [name, text]), [
+    ["Steve", "check the build"],
+    ["Carol", "give me a report on the status of some project"],
+  ]);
+});
+
 test("a capture dated ahead of the daemon keeps its record through the expiry instant", async t => {
   const { router, cards, advanceHost, hostNow } = harness(t);
   await fill(router, 49);

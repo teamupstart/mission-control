@@ -167,7 +167,9 @@ function cleanupBase(ticket: string) {
   return ticket.replace(/\.cleanup\..+$/, ".cleanup");
 }
 
-async function finishDirectoryReceipt(parent: string, ticket: string) {
+type CleanupGate = <T>(operation: () => Promise<T>) => Promise<T>;
+
+async function finishDirectoryReceipt(parent: string, ticket: string, gate: CleanupGate) {
   const match = cleanupTicket.exec(ticket) ?? unavailable();
   const { receiptDev, receiptIno, phase } = match.groups ?? {};
   if ((phase !== "prepared" && phase !== "confirmed" && phase !== "deleted" && phase !== "retired")
@@ -176,8 +178,8 @@ async function finishDirectoryReceipt(parent: string, ticket: string) {
   const path = join(parent, match[1]!);
   const proof = join(parent, base + "." + receiptDev + "." + receiptIno + ".retired");
   if (await lstatIfPresent(path)) unavailable();
-  const finish = (step: typeof phase) => cleanupBinding().finalizeCleanupReceipt(
-    parent, base, BigInt(match[2]!), BigInt(match[3]!), BigInt(receiptDev!), BigInt(receiptIno!), step);
+  const finish = (step: typeof phase) => gate(() => cleanupBinding().finalizeCleanupReceipt(
+    parent, base, BigInt(match[2]!), BigInt(match[3]!), BigInt(receiptDev!), BigInt(receiptIno!), step));
   if (phase === "prepared" || phase === "deleted") {
     await syncCleanupDirectory(parent); // persist the prepared ticket before withdrawing either directory
     await finish(phase); // the worker records confirmation while it still holds the gate
@@ -207,9 +209,9 @@ async function readRemovalTicket(parent: string, ticket: string, nonce?: string)
   return { match, id, proof, linked, payloadNonce };
 }
 
-async function finishRemoval(parent: string, ticket: string, nonce?: string): Promise<string> {
+async function finishRemoval(parent: string, ticket: string, nonce: string | undefined, gate: CleanupGate): Promise<string> {
   const { match, id, proof, linked, payloadNonce } = await readRemovalTicket(parent, ticket, nonce);
-  if (match.groups?.phase) return finishDirectoryReceipt(parent, ticket);
+  if (match.groups?.phase) return finishDirectoryReceipt(parent, ticket, gate);
   const path = join(parent, id);
   if (match.groups?.deletionConfirmed) {
     // Only the operator issues this disposition for an old nonce-less ticket.
@@ -269,10 +271,10 @@ async function finishRemoval(parent: string, ticket: string, nonce?: string): Pr
   // ticket. Older withdrawn tickets can adopt a surviving sealed inventory,
   // but a missing inventory after withdrawal has no safe reconstruction.
   const binding = !withdrawn || Boolean(match.groups?.binding);
-  const journal = match.groups?.journal ?? await cleanup.bindCleanupJournal(...identity, binding);
+  const journal = match.groups?.journal ?? await gate(() => cleanup.bindCleanupJournal(...identity, binding));
   let inventory = match.groups?.inventory;
   if (!inventory) {
-    inventory = await cleanup.sealCleanupInventory(...identity, journal, binding, Boolean(payloadNonce));
+    inventory = await gate(() => cleanup.sealCleanupInventory(...identity, journal, binding, Boolean(payloadNonce)));
     const bound = join(parent, [base, journal, inventory, "withdrawn"].join("."));
     await renameNoReplaceAsync(withdrawnProof, bound);
     await syncCleanupDirectory(parent);
@@ -284,15 +286,15 @@ async function finishRemoval(parent: string, ticket: string, nonce?: string): Pr
     for (const name of await fs.readdir(captured, { encoding: "buffer" })) {
       if (name.equals(ownerFileName) || name.equals(receiptFileName)) continue;
       if (!payloadNonce) unavailable();
-      await cleanup.removeCleanupPayload(...identity, name, journal, inventory);
+      await gate(() => cleanup.removeCleanupPayload(...identity, name, journal, inventory!));
     }
   }
   // The worker checks the directory and linked owner on the descriptor used
   // for removal. Only an empty original can advance to the receipt phase.
-  const receipt = await cleanup.prepareCleanupReceipt(...identity, journal, inventory);
+  const receipt = await gate(() => cleanup.prepareCleanupReceipt(...identity, journal, inventory!));
   const prepared = base + "." + receipt + ".prepared";
   await renameNoReplaceAsync(withdrawnProof, join(parent, prepared));
-  return finishDirectoryReceipt(parent, prepared);
+  return finishDirectoryReceipt(parent, prepared, gate);
 }
 
 export class WorkflowRepositoryArtifactService implements RepositoryArtifactMaterializer {
@@ -478,15 +480,16 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   }
   // Admission probes and staging or lease removal use the same nonblocking native
   // lock under this storage root. Queue our own callers before taking that lock.
-  private withCleanupGate(operation: () => Promise<void>) {
+  private readonly withCleanupGate: CleanupGate = operation => {
     const work = this.cleanupGate.then(operation);
-    this.cleanupGate = work.catch(() => {});
+    this.cleanupGate = work.then(() => {}, () => {});
     return work;
+  };
+  private async removeDirectory(owned: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string, confirm?: () => void) {
+    const { work } = await this.startDirectoryRemoval(owned, mode, nonce, confirm);
+    await work;
   }
-  private removeDirectory(owned: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string, confirm?: () => void) {
-    return this.withCleanupGate(() => this.finishDirectory(owned, mode, nonce, confirm));
-  }
-  private async finishDirectory({ path, ticket }: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string,
+  private async startDirectoryRemoval({ path, ticket }: MarkedDirectory, mode: "issue" | "replay" = "issue", nonce?: string,
     confirm?: () => void) {
     const parent = dirname(path), base = cleanupBase(ticket);
     const id = basename(path);
@@ -506,6 +509,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     if (mode === "issue" && !ticket.endsWith(".recover")) {
       await fs.link(join(path, "owner.json"), join(parent, ticket));
       this.storage.recordCleanupTicket(path, ticket);
+      if (owner) await syncCleanupDirectory(parent);
     }
     // A durable SQL disposal reservation already accounts for the authenticated
     // payload before removal. Only sealing controls remain for the staging worker.
@@ -518,13 +522,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       await renameNoReplaceAsync(join(parent, ticket), join(parent, base));
       ticket = base;
     }
-    const disposition = await finishRemoval(parent, ticket, nonce);
-    // Keep the filesystem proof until the supervisor can distinguish this
-    // completed deletion from an original that moved before ticket creation.
-    if (owner && !owner.lease_deleted) this.ownership.confirmLeaseDeletion(id, String(owner.lease_nonce));
-    confirm?.();
-    await fs.unlink(disposition);
-    if (this.storage.hasCharge(path)) this.storage.release(path);
+    const work = finishRemoval(parent, ticket, nonce, this.withCleanupGate).then(async disposition => {
+      // Keep the filesystem proof until the supervisor can distinguish this
+      // completed deletion from an original that moved before ticket creation.
+      if (owner && !owner.lease_deleted) this.ownership.confirmLeaseDeletion(id, String(owner.lease_nonce));
+      confirm?.();
+      await fs.unlink(disposition);
+      if (this.storage.hasCharge(path)) this.storage.release(path);
+    });
+    return { work };
   }
   private async abandon(marker: Pick<Marker, "kind" | "id" | "nonce">) {
     try {
@@ -1393,6 +1399,21 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return work;
   }
 
+  private async handoffSupervisorLease(owned: MarkedDirectory, mode: "issue" | "replay", nonce: string) {
+    const id = basename(owned.path);
+    const { work } = await this.startDirectoryRemoval(owned, mode, nonce);
+    const done = work.then(() => {
+      this.finishReader(id);
+      return true;
+    }).finally(() => this.releasingLeases.delete(id));
+    // The materializer can return after handoff. A supervisor awaiting closure
+    // receives the same worker result, including the underlying filesystem error.
+    void done.catch(error => workflowLog("warn", { event: "repository_lease_cleanup", error: workflowErrorCode(error) }));
+    const release = { nonce, work: done };
+    this.releasingLeases.set(id, release);
+    return release;
+  }
+
   /** A supervisor confirming cleanup needs the worker result. Wait outside the publication queue. */
   async releaseLocalLease(id: string, nonce: string) {
     const removal = await this.queueReaderRelease(id, nonce);
@@ -1417,14 +1438,17 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       const receipt = names.find(name => leaseTicket.exec(name)?.[1] === id);
       if (dir && receipt) return { work: this.drainReaderLease(dir, receipt, nonce) };
       const ticket = names.find(name => cleanupTicket.exec(name)?.[1] === id);
-      if (dir && ticket) await this.removeDirectory({ path, ticket }, "replay", nonce);
-      else if (owner?.lease_deleted) {
+      if (dir && ticket) {
+        if (owner) return this.handoffSupervisorLease({ path, ticket }, "replay", nonce);
+        await this.removeDirectory({ path, ticket }, "replay", nonce);
+      } else if (owner?.lease_deleted) {
         if (this.storage.hasCharge(path)) this.storage.release(path);
       } else if (dir && await lstatIfPresent(path)) {
         if (!owner) this.forget(id);
-        const { marker } = await this.marked("leases", id, nonce);
-        if (marker.reader && !owner) return this.handoffReaderLease(path, marker);
-        await this.remove("leases", id, nonce);
+        const owned = await this.marked("leases", id, nonce);
+        if (owner) return this.handoffSupervisorLease(owned, "issue", nonce);
+        if (owned.marker.reader) return this.handoffReaderLease(path, owned.marker);
+        await this.removeDirectory(owned, "issue", nonce);
       } else if (owner || this.storage.hasCharge(path)) {
         if (!this.storage.hasCharge(path)) this.storage.reserveUnmeasured(path);
         unavailable();
@@ -1557,6 +1581,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
             continue;
           }
           if (kind === "pending" && this.ownership.removalById(ticket[1]!)?.rollback_nonce) continue;
+          if (kind === "leases" && this.releasingLeases.has(ticket[1]!)) continue;
           const owner = kind === "leases" && this.ownership.localLease(ticket[1]!);
           if (owner && !owner.lease_cleanup_claimed && !owner.lease_deleted) {
             if (!await this.accountRetainedLease(directory, ticket[1]!, ticket)) orphans++;
@@ -1564,6 +1589,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           }
           try {
             if (this.live.has(ticket[1]!)) unavailable();
+            if (owner) {
+              const release = await this.handoffSupervisorLease({ path, ticket: name }, "replay", String(owner.lease_nonce));
+              rollbacks.push(release.work.catch(() => false));
+              continue;
+            }
             await this.removeDirectory({ path, ticket: name }, "replay");
             if (kind === "leases") this.finishReader(ticket[1]!);
             deleted++;
@@ -1573,10 +1603,15 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         }
         for (const id of names) {
           if ((kind === "leases" && leaseTicket.test(id)) || cleanupTicket.test(id) || this.live.has(id) || removing.has(id) || (kind === "pending" && this.removals.has(id))) continue;
+          if (kind === "leases" && this.releasingLeases.has(id)) continue;
           const owner = kind === "leases" && this.ownership.localLease(id);
           if (owner && owner.lease_deleted) { orphans++; continue; }
           if (owner && owner.lease_cleanup_claimed) {
-            try { await this.remove("leases", id, String(owner.lease_nonce)); deleted++; }
+            try {
+              const nonce = String(owner.lease_nonce);
+              const release = await this.handoffSupervisorLease(await this.marked("leases", id, nonce), "issue", nonce);
+              rollbacks.push(release.work.catch(() => false));
+            }
             catch (error) { await cleanupFailed(error, join(directory, id)); }
             continue;
           }

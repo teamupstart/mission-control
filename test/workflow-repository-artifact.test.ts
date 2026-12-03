@@ -8577,6 +8577,37 @@ function supervisorLease(f: ReturnType<typeof fixture>) {
   return { id, nonce, workloadId, path };
 }
 
+test("supervisor closure waits for deletion while unrelated publication can finish", { timeout: 15_000 }, async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const candidate = await f.prepare();
+  const { id, nonce, path, workloadId } = supervisorLease(f);
+  const captured = withdrawnDirectory(path);
+  const entered = deferred(), resume = deferred();
+  const fs = (await import("node:fs/promises")).default, read = fs.readdir;
+  t.mock.method(fs, "readdir", async (...args: Parameters<typeof read>) => {
+    if (args[0] === captured) { entered.resolve(); await resume.promise; }
+    return read(...args);
+  });
+  const release = f.service.releaseLocalLease(id, nonce);
+  try {
+    await Promise.race([entered.promise, release.then(() => assert.fail("lease closed before removing its payload"))]);
+    const row = f.store.repositoryLocalOwner(workloadId)!;
+    assert.equal(row.lease_cleanup_claimed, 1);
+    assert.equal(row.lease_deleted, 0);
+    assert.ok(storage.hasCharge(path));
+    assert.ok(existsSync(join(captured, "objects", "blob")));
+    assert.ok(readdirSync(dirname(path)).some(name => name.startsWith(id + ".") && name.endsWith(".withdrawn")));
+    const other = await f.service.promote(candidate, f.submission());
+    f.activate(other);
+    assert.equal((await f.service.verify(other, signal)).digest, other.digest);
+    assert.equal(f.store.repositoryLocalOwner(workloadId)!.lease_deleted, 0);
+  } finally { resume.resolve(); await release; }
+  assert.equal(f.store.repositoryLocalOwner(workloadId)!.lease_deleted, 1);
+  assert.equal(storage.hasCharge(path), false);
+  assert.deepEqual(readdirSync(dirname(path)), []);
+  f.store.confirmLocalRepositoryCleanup(workloadId);
+});
+
 test("fresh supervisor release retains a missing unticketed lease and recognizes confirmed deletion", async t => {
   const { LocalRepositoryWorkloadOwnership } = await import("../src/server/workflows/persona-workload/local-ownership.ts");
   const storage = new RepositoryArtifactStorage(128_000, 160_000);

@@ -455,7 +455,9 @@ Startup also accounts for outstanding supervisor leases missing from the filesys
 Before issuing or replaying a removal ticket for a supervisor-owned lease, the
 daemon claims cleanup in the database while the provider group is empty. A
 provider can open its launch gate only while the lease is unclaimed. Startup resumes a claimed cleanup even if the daemon exited
-before creating the ticket.
+before creating the ticket. Once the ticket is durable, the supervisor waits for
+deletion outside the publication queue. Admission probes and individual native
+cleanup operations take turns using the shared filesystem lock.
 When verified cleanup completes, the daemon records deletion on the supervisor's
 lease record before unlinking the final ticket. Repeated closure can then recognize
 that deletion across restarts.

@@ -25,6 +25,7 @@ import {
 import type { InboxElements } from "./inbox-draw.ts";
 import { INBOX_PANE_ID, closeInbox, focusInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
 import { noticeText, type Notice } from "./notices.ts";
+import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
 import {
@@ -163,7 +164,10 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
   let inFlight: ReturnType<typeof registerOnce> | null = null;
   const register = () => {
     inFlight ??= registerOnce().then(async (answer) => {
-      if (answer.kind === "ok") await launcherRegistered($, answer.value);
+      if (answer.kind === "ok") {
+        announceTrust($, answer.value);
+        await launcherRegistered($, answer.value);
+      }
       return answer;
     }).finally(() => {
       inFlight = null;
@@ -202,6 +206,16 @@ async function openInboxFocused($: EngineInterface): Promise<void> {
 /** Opens the inbox when the launcher's Check in asked for it. */
 async function afterLauncher($: EngineInterface): Promise<void> {
   if (takeInboxRequest()) await openInboxFocused($).catch(() => undefined);
+}
+
+/** Whether this session already said Live delivery is off; every registration reports the same switch. */
+let liveOffShown = false;
+
+/** Toasts what the daemon's trust answer says: a repository it just trusted, or Live delivery off. */
+function announceTrust($: EngineInterface, answer: Parameters<typeof trustToasts>[0]): void {
+  const toasts = trustToasts(answer, liveOffShown);
+  liveOffShown = toasts.liveOffShown;
+  for (const text of toasts.texts) $.ui.toast(text);
 }
 
 /** One toast per kind of change, the one that wants the person first showing first. */

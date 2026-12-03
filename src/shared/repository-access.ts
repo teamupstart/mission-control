@@ -362,6 +362,8 @@ export const RepositoryQueryAuditMetadataSchema = z
     inputHash: sha,
     status: z.enum(["ok", "denied", "failed", "cancelled"]),
     code: z.enum(REPOSITORY_FAILURE_CODES).nullable(),
+    // Earlier audit records did not identify which signal cancelled a query.
+    cancellationScope: z.enum(["call", "workload"]).optional(),
     bytes: count,
     items: count.max(1000),
     durationMs: count,
@@ -370,6 +372,10 @@ export const RepositoryQueryAuditMetadataSchema = z
     handles: z.array(RepositoryEvidenceHandleSchema).max(1000),
   })
   .superRefine((audit, ctx) => {
+    if (audit.cancellationScope !== undefined && (
+      audit.status !== "cancelled" || audit.code !== "cancelled" ||
+      audit.bytes !== 0 || audit.items !== 0 || audit.truncated || audit.hasNextPage
+    )) ctx.addIssue({ code: "custom", message: "Cancellation scope requires an empty cancelled query" });
     if (audit.readLayer !== undefined && audit.operation !== "read")
       ctx.addIssue({ code: "custom", message: "Only a read query has a checkout layer" });
     if (audit.absentWorktreePath !== undefined && (

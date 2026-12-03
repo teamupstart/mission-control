@@ -550,6 +550,14 @@ page can have zero matches and a continuation cursor. Failed, denied, cancelled 
 Each admitted call uses one audit slot, including a call cancelled before it reads anything.
 Once the call budget is full, queued requests return `budget_exhausted` before admission.
 
+Cancelled query audits record `cancellationScope` as `call` or `workload`. For a call
+cancellation, Local Inspector can issue a replacement query under the same repository grant,
+deadline, and query budgets. The cancelled call contributes no evidence. The review still
+needs a successful query with usable results, and resolving an off-diff finding still needs
+a verified read or absence proof for its path. Workload cancellation ends the review.
+Older cancellation audits without a scope remain readable. An unscoped cancellation
+received during review ends the review.
+
 The reader assigns an unpredictable `evidenceHandleId` to each returned item that has both
 an approved repository path and a line, raw-byte, or diff range. For example, a verdict can
 cite a text hunk from `git_show` using its operation ID and handle ID. The commit message

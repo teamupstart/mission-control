@@ -1878,7 +1878,8 @@ Codex SDK cannot resume the thread or identifies a different thread before launc
 attempt blocks with its remaining call unspent. The runner also checks the reported thread
 ID after execution, before accepting the reply. Both direct providers record a completed
 correction's usage under the frozen session or thread's correction key, even if the reply
-fails its final identity check. Claude's returned session ID identifies its OpenTelemetry export.
+fails its final identity check. The ledger retains Claude's returned session ID. A correction
+excludes the session's OpenTelemetry spend only when the returned ID matches the requested ID.
 Older direct reviews without saved review
 input keep the conversation ID in memory for their automatic second call. With saved review
 input, the rejection record binds the ID to the review operation, runner, and frozen manifest for restart. Codex retains
@@ -1915,10 +1916,11 @@ and labels but omits a schema error or a line or quote repair, the engine tries 
 and the additional correction allowance before sending partial guidance.
 Repository corrections that cannot identify every rejected citation with its kind-specific
 allowed labels within the correction allowance block before spending the remaining call.
-Direct reviews report usage under `workflow:persona`. A resumed Claude correction uses the
-opening turn's per-model totals to record its additional tokens and cost. Historical reviews
-without those totals, and replies from a different session, use the per-turn token count
-when available and leave the correction cost unknown.
+Direct reviews report usage under `workflow:persona`. On a matching resume, Claude Code
+builds before 2.1.277 report each turn's own model usage and cost. Starting with 2.1.277,
+the correction uses the opening turn's per-model totals to calculate the difference.
+If cumulative totals lack a baseline, the CLI version is unknown, or the provider returns a
+different session, the ledger uses available per-turn tokens and leaves the correction cost unknown.
 These Persona inputs exist before any optional
 pull-request or Inspector stage. A Persona must judge the submission evidence it received, not
 require PR checks, remote CI, or Inspector evidence that can only exist later in the workflow.

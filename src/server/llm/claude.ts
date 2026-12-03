@@ -63,6 +63,7 @@ export function claudeSpendReport(
   requestedModel: string,
   ts: number,
   turn?: LlmRunOptions["reviewConversation"],
+  cliVersion?: string,
 ): LlmSpendReport | null {
   const envelope = typeof reply === "string" ? parseReplyObject(reply) : reply;
   if (!envelope) return null;
@@ -70,7 +71,7 @@ export function claudeSpendReport(
   const resumeId = turn?.resume;
   const otelSessionId = resumeId ? ReviewConversationIdSchema.safeParse(sessionId).data : undefined;
   const models = turn?.resume
-    ? claudeCorrectionModels(envelope, requestedModel, turn.resume === sessionId ? turn.openingUsage : undefined)
+    ? claudeCorrectionModels(envelope, requestedModel, turn.resume === sessionId, turn.openingUsage, cliVersion)
     : claudeEnvelopeModels(envelope, requestedModel);
   if (models.length === 0) return null;
   const report: LlmSpendReport = {
@@ -82,11 +83,18 @@ export function claudeSpendReport(
 }
 
 function claudeCorrectionModels(
-  envelope: Record<string, unknown>, requestedModel: string, opening?: LlmSpendModelUsage[],
+  envelope: Record<string, unknown>, requestedModel: string, matching: boolean,
+  opening: LlmSpendModelUsage[] | undefined, cliVersion: string | undefined,
 ): LlmSpendModelUsage[] {
-  if (!opening?.length) {
-    // Historical or wrong-session results have no matching starting totals.
-    // Claude's flat usage counts this turn. Its reported cost is session-wide.
+  const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(cliVersion ?? "");
+  if (matching && version) {
+    const [major, minor, patch] = version.slice(1).map(Number) as [number, number, number];
+    // Before 2.1.277 headless resumes started cost and modelUsage at zero.
+    if (major < 2 || (major === 2 && (minor < 1 || (minor === 1 && patch < 277))))
+      return claudeEnvelopeModels(envelope, requestedModel);
+  }
+  if (!matching || !version || !opening?.length) {
+    // Only flat per-turn tokens are attributable without a known cost baseline.
     return claudeEnvelopeModels({ usage: envelope.usage }, requestedModel);
   }
   const breakdown = claudeEnvelopeModels({ modelUsage: envelope.modelUsage }, requestedModel);
@@ -112,8 +120,8 @@ function claudeCorrectionModels(
   return flat;
 }
 
-function finishClaudeTurn(opts: LlmRunOptions, envelope: Record<string, unknown> | null, sessionId: unknown): void {
-  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation) : null;
+function finishClaudeTurn(opts: LlmRunOptions, envelope: Record<string, unknown> | null, sessionId: unknown, cliVersion?: string): void {
+  const report = opts.role ? claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation, cliVersion) : null;
   if (report) reportLlmSpend(report);
   const opening = opts.reviewConversation?.capture && report
     ? SpendReportSchema.shape.models.safeParse(report.models).data : undefined;
@@ -163,13 +171,13 @@ export const claudeRunner: LlmRunner = {
     const transport = resolveTransport();
     if (transport === "sdk") {
       const result = await runClaudeSdkOneShot(prompt, opts, sdkDeps);
-      finishClaudeTurn(opts, result.envelope, result.envelope.session_id);
+      finishClaudeTurn(opts, result.envelope, result.envelope.session_id, result.cliVersion);
       return result.text;
     }
     // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudePrint` applies
     // its own defaults: every tool disabled, and the temp dir above. That is the safe
     // shape for every caller that embeds untrusted text, which is all of them but one.
-    const { stdout, envelope } = await runClaudePrint(prompt, {
+    const { stdout, envelope, cliVersion } = await runClaudePrint(prompt, {
       reviewResumeId: opts.reviewConversation?.resume,
       model: opts.model,
       effort: opts.effort,
@@ -185,8 +193,9 @@ export const claudeRunner: LlmRunner = {
     });
     // Read for accounting BEFORE the envelope is discarded below - the usage lives in the
     // wrapper, not the text, so this is the only moment it exists.
-    finishClaudeTurn(opts, envelope, envelope?.type === "result" ? envelope.session_id : undefined);
-    return unwrapEnvelope(stdout, envelope);
+    finishClaudeTurn(opts, envelope, envelope?.type === "result" ? envelope.session_id : undefined, cliVersion);
+    // A resume's stdout also contains init and assistant events. Only its result is a reply.
+    return unwrapEnvelope(opts.reviewConversation?.resume ? "" : stdout, envelope);
   },
 
   /**

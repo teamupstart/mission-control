@@ -1,6 +1,7 @@
 import { bucketShifts, bucketStepBits } from "./fleet-bucket-hierarchy.ts";
 import { fleetRowContribution, sessionAmountFields, signedFleetAmounts } from "./fleet-ledger-contribution.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { REVIEW_CORRECTION_SPEND_SUFFIX } from "@shared/llm-spend.ts";
 
 const noteBucketColumns = `note, shift, bucket, included, ${sessionAmountFields.join(", ")}`;
 
@@ -9,9 +10,25 @@ export function automationTwinKey(row: string): string {
   return `COALESCE(${row}.otel_session_id, ${row}.window_end_ns)`;
 }
 
-export function sessionHasNoAutomationTwin(noteKeySql: string): string {
+/** A rejected resume can name an unrelated session. Its ID is provenance only. */
+function coversOtelSession(row: string): string {
+  return `(${row}.otel_session_id IS NULL OR ${row}.window_end_ns = ${row}.otel_session_id || '${REVIEW_CORRECTION_SPEND_SUFFIX}')`;
+}
+
+export function sessionHasNoAutomationTwin(noteKeySql: string, exceptId?: string): string {
   return `NOT EXISTS (SELECT 1 FROM usage_ledger AS automation INDEXED BY idx_ledger_automation_twin
-    WHERE automation.spend_kind='automation' AND ${automationTwinKey("automation")}=${noteKeySql})`;
+    WHERE automation.spend_kind='automation' AND ${automationTwinKey("automation")}=${noteKeySql}
+      AND ${coversOtelSession("automation")}${exceptId ? " AND automation.id<>" + exceptId : ""})`;
+}
+
+export function restoreMismatchedSessionSpend(db: DatabaseSync): void {
+  // Older triggers could exclude this session's retained buckets. Queue their
+  // normal reconciliation only when no other automation report covers them.
+  db.exec(`INSERT INTO fleet_attribution_pending(note,target)
+    SELECT DISTINCT r.otel_session_id,1 FROM usage_ledger r
+    WHERE r.spend_kind='automation' AND NOT ${coversOtelSession("r")}
+      AND ${sessionHasNoAutomationTwin("r.otel_session_id")}
+    ON CONFLICT(note) DO UPDATE SET target=1`);
 }
 
 // Each note bucket records whether its contribution is currently in the global

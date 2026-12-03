@@ -4373,7 +4373,7 @@ for (const [count, title, clipped = false] of [
   const json = JSON.stringify(artifactVerdict(paths));
   const raw = clipped ? json.replace('"approvalDetails"', " ".repeat(WORKFLOW_EXECUTION_LIMITS.personaRejectionBytes) + '"approvalDetails"') : json;
   assert.equal(Buffer.byteLength(raw) > WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes, count === 260);
-  if (clipped) delete input.citationManifest;
+  delete input.citationManifest;
   interruptPersonaReview(store, id, reviewer.persona, input, 1, { basis: "parse", raw });
   store.finishLlmCall(`call-${id}-1`, "failed", Buffer.byteLength(raw), "persona_parse", 6);
   const record = store.getAttempt(`attempt-${id}`)!.reviewRejections![0]!;
@@ -4381,15 +4381,13 @@ for (const [count, title, clipped = false] of [
     assert.equal(Buffer.byteLength(record.raw), WORKFLOW_EXECUTION_LIMITS.personaRejectionBytes);
     assert.ok(!record.raw.includes('"approvalDetails"'));
     assert.throws(() => JSON.parse(record.raw), SyntaxError);
-    const { execution, basis, raw: prefix } = record;
-    openDb().prepare("UPDATE workflow_node_attempts SET review_rejections_json=? WHERE id=?")
-      .run(JSON.stringify([{ execution, basis, raw: prefix }]), `attempt-${id}`);
-    assert.equal(store.getAttempt(`attempt-${id}`)!.reviewRejections![0]!.rawTruncated, undefined);
   } else {
     assert.equal(record.raw, raw);
-    assert.equal(record.rawTruncated, false);
   }
-  assert.equal(record.correction, undefined);
+  const { execution, basis, raw: prefix } = record;
+  openDb().prepare("UPDATE workflow_node_attempts SET review_rejections_json=? WHERE id=?")
+    .run(JSON.stringify([{ execution, basis, raw: prefix }]), `attempt-${id}`);
+  assert.equal(store.getAttempt(`attempt-${id}`)!.reviewRejections![0]!.rawTruncated, undefined);
   const requests: string[] = [];
   const engine = providerRetryEngine(store, providerRetryRunner(async (request, options) => {
     assert.equal(options?.reviewConversation?.resume, undefined);

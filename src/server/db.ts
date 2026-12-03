@@ -28,7 +28,7 @@ import {
 } from "@shared/app-config-entries.ts";
 import { DB_PATH, envVar } from "./config.ts";
 import { adoptedPrCount, automationRoles, automationWindow, installFleetUsageTotals, installPrAdoptionTotals, sessionWindow } from "./fleet-usage-totals.ts";
-import { sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
+import { restoreMismatchedSessionSpend, sessionHasNoAutomationTwin } from "./fleet-session-attribution.ts";
 import { installSessionUsageTotals } from "./session-usage-totals.ts";
 import { RESUMPTION_INDEX } from "./workflows/resumption-query.ts";
 import { createTelemetryTables, migrateTelemetry } from "./telemetry/schema.ts";
@@ -376,7 +376,8 @@ let db: DatabaseSync | undefined;
 // 87: retain the observed end of a work turn independently of its verified written final.
 // 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
 // 89: retain the OTel session identity for resumed Persona turns and refresh fleet attribution triggers.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 89;
+// 90: keep unrelated session spend visible when a Claude correction returns the wrong session.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 90;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -550,8 +551,9 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
   migrateTelemetry(d);
   migrate(d);
   installSessionUsageTotals(d);
-  installFleetUsageTotals(d, version < 89);
+  installFleetUsageTotals(d, version < 90);
   if (version < 89) d.exec("DROP INDEX IF EXISTS idx_ledger_automation_window");
+  if (version < 90) restoreMismatchedSessionSpend(d);
   installPrAdoptionTotals(d);
   migrateMockupsSkill(d);
   migrateCodeRabbitFollowUp(d);

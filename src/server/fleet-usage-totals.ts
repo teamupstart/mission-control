@@ -98,13 +98,12 @@ export function installFleetUsageTotals(db: DatabaseSync, refreshTriggers = fals
       const spendTiming = timing + (update ? ` OF ts, spend_kind, note_key, window_end_ns, ${fleetContributionColumns.join(", ")}` : "");
       const runTiming = timing + (update ? " OF ts, spend_kind, note_key, window_end_ns" : "");
       const twin = automationTwinKey(row);
-      const whenChanged = update ? ` AND (OLD.spend_kind<>NEW.spend_kind OR ${automationTwinKey("OLD")}<>${automationTwinKey("NEW")})` : "";
+      const whenChanged = update ? " AND (OLD.spend_kind<>NEW.spend_kind OR OLD.window_end_ns<>NEW.window_end_ns OR OLD.otel_session_id IS NOT NEW.otel_session_id)" : "";
       db.exec(`CREATE TRIGGER fleet_spend_${operation} ${spendTiming} ON usage_ledger BEGIN ${changeSpend(row, sign)} END;
         CREATE TRIGGER fleet_run_${operation} ${runTiming} ON usage_ledger WHEN ${row}.spend_kind='automation'
         BEGIN ${changeRunMaximum(row, sign)} END;
         CREATE TRIGGER fleet_twin_${operation} ${timing} ON usage_ledger WHEN ${row}.spend_kind='automation'${whenChanged}
-          AND NOT EXISTS (SELECT 1 FROM usage_ledger AS other INDEXED BY idx_ledger_automation_twin WHERE spend_kind='automation'
-            AND ${automationTwinKey("other")}=${twin} AND other.id<>${row}.id)
+          AND ${sessionHasNoAutomationTwin(twin, row + ".id")}
         BEGIN ${refreshTwinTarget(twin)} END;`);
     }
     db.exec("COMMIT");

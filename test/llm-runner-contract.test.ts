@@ -91,6 +91,9 @@ if [ "$RUN_CLAUDE_PROVIDER_FAIL" = "1" ]; then
   printf '%s\\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"prompt_too_long","errors":["prompt exceeds model token limit"]}'
   exit 1
 fi
+case " $* " in
+  *" --output-format stream-json "*) printf '{"type":"system","subtype":"init","claude_code_version":"%s"}\\n' "\${RUN_CLAUDE_VERSION:-2.1.277}" ;;
+esac
 if [ -n "$RUN_CLAUDE_PRINT_REPLY" ]; then
   printf '%s' "$RUN_CLAUDE_PRINT_REPLY"
   exit 0
@@ -252,6 +255,7 @@ function fakeClaudeSdk(result?: (options: ClaudeSdkOneShotQueryOptions) => Claud
         options = params.options;
         return {
           async *[Symbol.asyncIterator]() {
+            yield { type: "system", subtype: "init", claude_code_version: "2.1.277" };
             yield result?.(params.options) ?? {
               type: "result",
               subtype: "success",
@@ -912,11 +916,27 @@ test("the Claude SDK counts a rejected correction once when its returned session
   assert.deepEqual(total(), expected);
 });
 
+test("Claude print before 2.1.277 records a larger correction as turn-local usage", async t => {
+  t.after(configureClaudeRunnerTransport(() => "print"));
+  const reports: LlmSpendReport[] = [];
+  const previous = setLlmSpendSink(report => reports.push(report));
+  t.after(() => {
+    setLlmSpendSink(previous);
+    delete process.env.RUN_CLAUDE_VERSION;
+  });
+  process.env.RUN_CLAUDE_VERSION = "2.1.276";
+  const options = { model: "opus", role: "workflow:persona" } as const;
+  let openingUsage: LlmSpendReport["models"] | undefined;
+  await claudeRunner.run("frozen review", { ...options, reviewConversation: { capture(_id, models) { openingUsage = models; } } });
+  await claudeRunner.run("correction", { ...options, reviewConversation: { resume: claudeSessionId, openingUsage } });
+  assert.deepEqual(reports.map(report => [report.models[0]!.input, report.models[0]!.reportedCostUsd]), [[100, 0.25], [150, 0.375]]);
+});
+
 test("a flat Claude correction envelope has per-turn tokens and session-wide cost", () => {
   const { modelUsage: _breakdown, ...flat } = claudeReviewResult(claudeSessionId, true);
   const opening = claudeSpendReport(claudeReviewResult(claudeSessionId, false), "workflow:persona", "opus", 1)!;
   const correction = (openingUsage?: LlmSpendReport["models"]) =>
-    claudeSpendReport(flat, "workflow:persona", "opus", 2, { resume: claudeSessionId, openingUsage })?.models[0];
+    claudeSpendReport(flat, "workflow:persona", "opus", 2, { resume: claudeSessionId, openingUsage }, "2.1.277")?.models[0];
   assert.deepEqual(correction(opening.models), { modelId: "opus", input: 50, output: 5,
     cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd: 0.125 });
   assert.equal(correction()?.reportedCostUsd, null);

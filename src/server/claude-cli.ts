@@ -1,3 +1,4 @@
+import { claudeInitVersion } from "./harness/claude/envelope.ts";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { parseReplyObject, unwrapEnvelope } from "./llm/structured.ts";
@@ -190,7 +191,7 @@ async function runClaudeRaw(
   prompt: string,
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
-): Promise<{ stdout: string; envelope: Record<string, unknown> | null }> {
+): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
   const executable = await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
@@ -250,8 +251,8 @@ async function runClaudeRaw(
     // than an argument for this flag.)
     const args = ["-p", "--output-format", outputFormat];
     if (opts.reviewResumeId) args.push("--resume", opts.reviewResumeId);
-    // Claude Code requires verbose mode when stream-json is used with `-p`. The stream is
-    // selected only by callers that need raw tool events; ordinary text callers retain the
+    // Claude Code requires verbose mode when stream-json is used with `-p`. The stream provides tool events or
+    // the CLI version for review corrections. Ordinary text callers retain the
     // historical JSON envelope byte for byte.
     if (outputFormat === "stream-json") args.push("--verbose");
     if (images.length > 0) args.push("--input-format", "stream-json");
@@ -325,6 +326,7 @@ async function runClaudeRaw(
       if (!done()) return;
       const frames = outputFormat === "stream-json" ? out.trim().split("\n").reverse() : [out];
       let envelope: Record<string, unknown> | null = null;
+      let cliVersion: string | undefined;
       for (const frame of frames) {
         const parsed = parseReplyObject(frame);
         if (!parsed) continue;
@@ -333,9 +335,10 @@ async function runClaudeRaw(
           reject(failure);
           return;
         }
-        if (outputFormat === "json") envelope = parsed;
+        if (outputFormat === "json" || (!envelope && parsed.type === "result")) envelope = parsed;
+        cliVersion ??= claudeInitVersion(parsed);
       }
-      if (code === 0) resolve({ stdout: out, envelope });
+      if (code === 0) resolve({ stdout: out, envelope, cliVersion });
       else reject(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
     });
     // `child.on("error")` above is the ChildProcess's (spawn failures); stdin is a
@@ -368,7 +371,8 @@ async function runClaudeRaw(
 }
 
 export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}) {
-  return runClaudeRaw(prompt, opts, "json");
+  // The init frame identifies how this executable accounts for resumed usage.
+  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json");
 }
 
 export async function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {

@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { claudeInitVersion } from "../harness/claude/envelope.ts";
 import { grantRefusal, type LlmRunOptions } from "@shared/llm.ts";
 import { defaultClaudeSdkOneShotDeps } from "../harness/claude/sdk-deps.ts";
 import type {
@@ -21,6 +22,7 @@ export interface ClaudeSdkOneShotResult {
   text: string;
   /** The result frame retained for the shared Claude spend projection. */
   envelope: Record<string, unknown>;
+  cliVersion?: string;
 }
 
 interface LiveRun {
@@ -286,7 +288,9 @@ export async function runClaudeSdkOneShot(
       },
     });
 
+    let cliVersion: string | undefined;
     for await (const frame of query) {
+      cliVersion ??= claudeInitVersion(frame);
       if (frame.type !== "result") continue;
       if (frame.subtype !== "success" || frame.is_error === true) {
         throw resultFailure(frame);
@@ -294,6 +298,7 @@ export async function runClaudeSdkOneShot(
       return {
         text: resultText(frame, opts.schema !== undefined),
         envelope: frame,
+        cliVersion,
       };
     }
     throw new Error("Claude Agent SDK stream ended without a result");

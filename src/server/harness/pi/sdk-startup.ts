@@ -1,6 +1,6 @@
 import type { ThinkingLevel } from "@shared/types.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
-import type { SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../types.ts";
+import type { LaunchedSdkSession, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../types.ts";
 import { PiUIBridge } from "./sdk-ui.ts";
 import { classifyPiFailure } from "./sdk-errors.ts";
 
@@ -10,8 +10,8 @@ import { classifyPiFailure } from "./sdk-errors.ts";
  * failures after an operator-visible question go through the shared exit/eviction event.
  */
 export async function startPi(
-  initialize: (out: EventStream, ui: PiUIBridge, signal: AbortSignal, own: (handle: SdkSessionHandle) => void) => Promise<SdkSessionHandle>,
-): Promise<SdkSessionHandle> {
+  initialize: (out: EventStream, ui: PiUIBridge, signal: AbortSignal, own: (handle: SdkSessionHandle) => void) => Promise<LaunchedSdkSession>,
+): Promise<LaunchedSdkSession> {
   const out = new EventStream();
   const abort = new AbortController();
   let questionShown!: () => void;
@@ -36,7 +36,8 @@ export async function startPi(
     if (!driver || !initialized) throw new Error("Pi is still starting; answer its pending question first");
     return driver;
   };
-  const handle: SdkSessionHandle = {
+  const handle: LaunchedSdkSession = {
+    acceptedPromptFingerprint: ready.then(session => session.acceptedPromptFingerprint, () => null),
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,
     send: async (turn: SdkTurn) => requireReady().send(turn),

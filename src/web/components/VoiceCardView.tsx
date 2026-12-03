@@ -185,11 +185,15 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
   }
 
   const detailOnly = !!card.detail && DETAIL_REASONS.includes(card.reason);
-  // A delivered receipt has no controls of its own, so its whole body dismisses it. Every
-  // other state keeps its countdown, recipient choice or recovery actions until they settle.
-  const dismiss = card.state === "sent" && !detailOnly && actions.dismiss;
-  const receipt = card.parts.map(part => (part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to ")
-    + (part.target ? spokenNameLabel(part.target) : part.restoredSession?.name ?? "agent")).join(", ");
+  // A delivered or queued receipt has no controls of its own, so its whole body dismisses it.
+  // Every other state keeps its countdown, recipient choice or recovery actions until they settle.
+  const dismiss = (card.state === "sent" || card.state === "queued") && !detailOnly && actions.dismiss;
+  const receipt = card.parts.map(part => {
+    const name = part.target ? spokenNameLabel(part.target) : part.restoredSession?.name ?? "agent";
+    if (card.state === "queued") return (session => session?.state === "working" && !session.pause
+      ? "Queued behind " + name + "’s current turn" : "Queued for " + name)(sessionOf(part.target));
+    return (part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to ") + name;
+  }).join(", ");
   const simple = !split && !card.mentions?.length && !["voice-answer", "question-notice", "inbox-action"].includes(card.reason);
   const pill = surface === "pill" && simple;
   const seconds = voiceCountdownSeconds(remaining, card.windowMs);

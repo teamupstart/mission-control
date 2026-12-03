@@ -189,8 +189,15 @@ export function applyResidentInstructionChanges(
 }
 
 /** A passage set apart by indentation, which the plain-text question renders verbatim. */
-function indented(text: string): string {
-  return text.split("\n").map((line) => `    ${line}`).join("\n");
+/**
+ * A passage as a fenced code block, so the question's Markdown shows it verbatim, whitespace and
+ * all, and nothing in it can be read as markup. The fence is longer than any run of backticks in
+ * the passage, so the passage cannot close it.
+ */
+function fenced(text: string): string {
+  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
 }
 
 export interface ResidentInstructionQuestionInput {
@@ -212,8 +219,8 @@ export function residentInstructionTargetLabel(
  * The `request_input` question a proposal is asked as: every change in full, exactly as it would
  * be written, then one multi-select option per change and room for guidance in "Other".
  *
- * Plain text, because a `request_input` question is shown as written, whitespace kept: passages
- * are indented rather than fenced so nothing in them can be read as markup.
+ * The question renders as Markdown, so each passage is fenced (`fenced`): it reads exactly as
+ * written, and nothing in it can be read as markup.
  */
 export function residentInstructionQuestion(input: ResidentInstructionQuestionInput): RequestInputAsk & {
   options: Array<{ label: string; detail: string }>;
@@ -234,11 +241,11 @@ export function residentInstructionQuestion(input: ResidentInstructionQuestionIn
     lines.push("", `${index + 1}. ${change.title}`, `Where: ${residentInstructionTargetLabel(change.target, input.personaName)}`);
     if (change.rationale) lines.push(`Why: ${change.rationale}`);
     if (change.find === undefined) {
-      lines.push("Append:", indented(change.replace.trim()));
+      lines.push("Append:", fenced(change.replace.trim()));
     } else if (change.replace === "") {
-      lines.push("Remove:", indented(change.find));
+      lines.push("Remove:", fenced(change.find));
     } else {
-      lines.push("Replace:", indented(change.find), "With:", indented(change.replace));
+      lines.push("Replace:", fenced(change.find), "With:", fenced(change.replace));
     }
   });
   return {

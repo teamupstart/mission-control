@@ -29,7 +29,7 @@ import { TOPBAR_ITEMS } from "@shared/topbar-items-settings.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { BACKGROUND_REASONING_EFFORT_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { getCostConfig } from "./cost.ts";
@@ -51,7 +51,6 @@ import { InvalidSettingValue, type SettingDescriptor } from "./settings-dispatch
 import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 
 const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
-const effortEnabled = () => featureEnabled(BACKGROUND_REASONING_EFFORT_FLAG_ID);
 const residentCardNamesEnabled = () => featureEnabled(RESIDENT_CARD_NAMES_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
 
@@ -105,6 +104,7 @@ const uiFields = [
     patch: (config, value) => ({ lineDensity: value, lineHidden: config.lineHidden }),
   }),
   uiField("lineHidden", "line-density", { label: "Hide the Line" }),
+  uiField("idleBandHidden", "headless-idle-band", { label: "Hide the idle Mission Control row" }),
   uiField("groupBoardByRepo", "board-grouping"),
   uiField("boardSidebarAllSessions", "board-sidebar"),
   uiField("residentPlacement", "resident-placement", { choices: choices(ResidentPlacementSchema.options) }),
@@ -157,13 +157,11 @@ const uiFields = [
     uiField(`alerts.${id}`, "alert-preferences", {
       label: `Alerts: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, [id]: value } }),
-      available: id === "reportsInInbox" ? () => featureEnabled("inbox") : undefined,
     })),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
       label: `Notifications: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, notify: { ...config.alerts.notify, [id]: value } } }),
-      available: () => featureEnabled("inbox"),
     })),
 ];
 
@@ -208,7 +206,7 @@ export function typedSettings(
         !(id === "models" && spec.fixedModels) && !(id === "efforts" && spec.fixedThinking),
       ).map(id => field("llm", `${id}.${job}`, "llm-jobs", {
         label: `${job} ${id}`,
-        available: () => (!spec.previewFlag || featureEnabled(spec.previewFlag)) && (id !== "efforts" || effortEnabled()),
+        available: () => !spec.previewFlag || featureEnabled(spec.previewFlag),
       }));
     }),
   ]);
@@ -225,7 +223,7 @@ export function typedSettings(
     ...FOREMAN_MODEL_ROLES.flatMap(role => [
       field("foreman", `${role}Model`, "foreman-models", { label: `Foreman ${role} model` }),
       field("foreman", `${role}Runner`, "foreman-models", { label: `Foreman ${role} runner` }),
-      field("foreman", `efforts.${role}`, "foreman-models", { label: `Foreman ${role} effort`, available: effortEnabled }),
+      field("foreman", `efforts.${role}`, "foreman-models", { label: `Foreman ${role} effort` }),
     ]),
     ...AGENT_TYPES.map(agent => field("foreman", `backlogDefaultModel.${agent}`, "foreman-models", {
       label: `Foreman backlog dispatch model for ${AGENT_IDENTITY[agent].label}`,
@@ -260,13 +258,11 @@ export function typedSettings(
       access: "protected" as const, destination: "Settings > Foreman",
     })),
     ...bindTypedSettings({ schema: InspectorConfigPatchSchema, read: getInspectorConfig, apply: owners.inspector, changed }, [
-      ...["runner", "model", "effort"].map(id => field("inspector", id, "review-model", {
-        label: `Inspector ${id}`, available: id === "effort" ? effortEnabled : undefined,
-      })),
+      ...["runner", "model", "effort"].map(id => field("inspector", id, "review-model", { label: `Inspector ${id}` })),
       field("inspector", "maxCommentsPerRound", "inspector-tuning", { label: "Inspector maximum comments per round" }),
     ]),
     ...bindTypedSettings({ schema: ShippingConfigPatchSchema, read: getShippingConfig, apply: owners.shipping, changed }, [
-      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle", { label: "Close the session after merge" }),
+      field("shipping", "closeSessionAfterMerge", "shipping-lifecycle"),
       field("shipping", "soakMinutes", "soak"),
       field("shipping", "method", "merge-method", { choices: choices(ShippingConfigSchema.shape.method.unwrap().options) }),
       field("shipping", "stacking", "stacked-pull-requests"),
@@ -286,9 +282,19 @@ export function typedSettings(
     {
       key: "reports.guidance", control: "reports-guidance", label: "Report guidance",
       keywords: ["reports", "post_report"], access: "protected" as const,
-      destination: "Settings > Reports", available: () => featureEnabled("inbox"),
+      destination: "Settings > Reports",
     },
-    ...bindTypedSettings({ schema: WorkflowPolicyPatchSchema, read: getWorkflowPolicy, apply: owners.workflows, changed }, [
+    ...bindTypedSettings({
+      schema: WorkflowPolicyPatchSchema, read: getWorkflowPolicy, changed,
+      apply: patch => {
+        // Session callers may extend the saved floor, including while legacy cleanup is inactive.
+        const floor = patch.retention?.maxCompletedRuns;
+        if (floor !== undefined && floor < getWorkflowPolicy().retention.maxCompletedRuns) {
+          throw new InvalidSettingValue("Only the operator can reduce the saved newest-runs limit.");
+        }
+        return owners.workflows(patch);
+      },
+    }, [
       field("workflows", "skipPassedJudges", "workflow-judge-passes"),
       ...(["rawEvidenceDays", "completedRunDays", "maxCompletedRuns"] as const).map(id =>
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),

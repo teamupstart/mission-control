@@ -1,8 +1,8 @@
 /**
  * The read behind "what shipped", and the reason it is not the read the settings panel uses.
  *
- * The Line's Shipped count is `prsOpenedSince`: `COUNT(*) FROM inspector_prs WHERE
- * adopted_at >= ?`, uncapped, over the one column that means "a hook caught us running
+ * The Line's Shipped count is `prsOpenedSince`. It sums every adoption at or after
+ * the cutoff using buckets keyed by the one column that means "a hook caught us running
  * `gh pr create`". Clicking that number has to land on the rows it counted. The existing
  * ledger read cannot serve them - it orders by `COALESCE(last_reviewed_at, adopted_at)` and
  * the route caps it at 50 - so a surface built on it would disagree with the number the

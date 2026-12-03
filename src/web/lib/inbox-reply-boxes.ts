@@ -2,7 +2,7 @@ import { createContext } from "react";
 
 /**
  * The sessions whose Stuck row in the attention inbox is drawing a message box (or an
- * escalation's reply box) right now (`inbox` flag).
+ * escalation's reply box) right now.
  *
  * The same `onReplyBox` contract the transcript's reply box reports through: a session has one
  * compose box at a time and a reply box wins, so the session's `ActionBar` closes its own send

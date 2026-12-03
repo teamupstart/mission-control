@@ -33,10 +33,8 @@ const { createRuntime, defaultPiSdkDeps } = await import("../src/server/harness/
 const { prepareTerminalResume } = await import("../src/server/harness/resume.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { launchPreparedResume } = await import("../src/server/terminal/resume-launch.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { saveAgentEnvironment } = await import("../src/server/agent-environment.ts");
 
-applyFeatureFlagIntent({ kind: "flag", id: "agent-environment", enabled: true });
 saveAgentEnvironment([token, removable]);
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -172,20 +170,23 @@ test("terminal discovery survives warning read and bind failures and retries bot
   const discovery: DiscoveredSession = { syntheticId: "proc:ttys123:456:1000", agent: "claude", name: "claude", nameSource: "process",
     cwd, gitBranch: null, repoRoot: cwd, gitRoot: cwd, pid: 456, tty: "ttys123", terminals: [], startedAt: 1000,
     missionLaunched: true, missionLaunchHome: launchHome };
-  expectTerminalLaunchWorkUnit(launchHome, null, null, [token]);
-  rememberTerminalLaunchWarning(launchHome, [removable]);
+  expectTerminalLaunchWorkUnit(launchHome, null, null, [token], ["UNREAD_AT_HANDOFF"]);
+  rememberTerminalLaunchWarning(launchHome, [removable], ["UNREAD_AT_LAUNCH"]);
   const db = openDb();
   const registry = new Registry();
   db.exec("CREATE TEMP TRIGGER fail_warning_bind BEFORE UPDATE ON terminal_launch_warnings BEGIN SELECT RAISE(ABORT, 'fixture bind failure'); END");
   try {
     registry.applyDiscovery([discovery]);
     assert.deepEqual(registry.getSession(discovery.syntheticId)?.missingEnvironment, [token]);
+    assert.deepEqual(registry.getSession(discovery.syntheticId)?.unreadEnvironment, ["UNREAD_AT_HANDOFF"]);
     registry.applyDiscovery([{ ...discovery, gitBranch: "next-scan" }]);
     assert.equal(registry.getSession(discovery.syntheticId)?.gitBranch, "next-scan");
     assert.deepEqual(registry.getSession(discovery.syntheticId)?.missingEnvironment, [token]);
+    assert.deepEqual(registry.getSession(discovery.syntheticId)?.unreadEnvironment, ["UNREAD_AT_HANDOFF"]);
   } finally { db.exec("DROP TRIGGER fail_warning_bind"); }
   registry.applyDiscovery([discovery]);
   assert.deepEqual(registry.getSession(discovery.syntheticId)?.missingEnvironment, [removable]);
+  assert.deepEqual(registry.getSession(discovery.syntheticId)?.unreadEnvironment, ["UNREAD_AT_LAUNCH"]);
 
   const restarted = new Registry();
   const partial = { ...discovery, missionLaunchHome: null, missionLaunched: false };
@@ -196,6 +197,7 @@ test("terminal discovery survives warning read and bind failures and retries bot
   } finally { db.exec("ALTER TABLE unavailable_warnings RENAME TO terminal_launch_warnings"); }
   restarted.applyDiscovery([partial]);
   assert.deepEqual(restarted.getSession(discovery.syntheticId)?.missingEnvironment, [removable]);
+  assert.deepEqual(restarted.getSession(discovery.syntheticId)?.unreadEnvironment, ["UNREAD_AT_LAUNCH"]);
 });
 
 test("a restarted daemon restores the terminal launch warning only to its original process", async () => {

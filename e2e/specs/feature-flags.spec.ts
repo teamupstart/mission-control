@@ -29,46 +29,42 @@ test("shipped preview, live master and individual changes, reload, search, and a
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const tabs = await page.getByRole("tab").allTextContents();
   expect(tabs.findIndex(text => text.includes("Feature flags"))).toBe(tabs.findIndex(text => text.includes("Setup")) + 1);
-  const prOff = { name: "Automatic PR branch updates: off" };
-  await expect(page.getByRole("button", prOff)).toHaveAttribute("aria-pressed", "false");
-  // Resident active hours ships as a preview too, off until the operator chooses it.
-  const activeHours = page.getByRole("button", { name: /^Resident active hours:/ });
-  await expect(activeHours).toHaveAttribute("aria-pressed", "false");
-  // So does Task shaping. `task-shaping-flag.spec.ts` drives its row and the API gate itself.
-  await expect(page.getByRole("button", { name: "Task shaping: off" })).toBeVisible();
-  // And Session control requests. `session-control-requests.spec.ts` drives the card it gates.
-  await expect(page.getByRole("button", { name: "Session control requests: off" })).toBeVisible();
-  // And Awaiting background work. `session-awaiting.spec.ts` drives the card and band it gates.
-  await expect(page.getByRole("button", { name: "Awaiting background work: off" })).toBeVisible();
+  // Shipped previews are off until the operator chooses them. Task shaping's own spec,
+  // `task-shaping-flag.spec.ts`, drives its row and the API gate itself.
+  const shapingOff = { name: "Task shaping: off" };
+  await expect(page.getByRole("button", shapingOff)).toHaveAttribute("aria-pressed", "false");
+  const cardNames = page.getByRole("button", { name: /^Resident names on cards:/ });
+  await expect(cardNames).toHaveAttribute("aria-pressed", "false");
+  // A retired preview is no longer a row: its feature is simply on.
+  for (const retired of [/^Automatic PR branch updates:/, /^Resident active hours:/, /^Session control requests:/, /^Awaiting background work:/]) {
+    await expect(page.getByRole("button", { name: retired })).toHaveCount(0);
+  }
   await expect(page.getByRole("button", { name: /^Save/ })).toHaveCount(0);
   const peer = await context.newPage();
   await peer.goto(page.url());
   let peerNavigations = 0;
   peer.on("framenavigated", frame => { if (frame === peer.mainFrame()) peerNavigations++; });
-  const peerActiveHours = peer.getByRole("button", { name: /^Resident active hours:/ });
+  const peerCardNames = peer.getByRole("button", { name: /^Resident names on cards:/ });
   const master = page.getByRole("checkbox", { name: /Enable all feature flags/ });
   const peerMaster = peer.getByRole("checkbox", { name: /Enable all feature flags/ });
   await expect(peerMaster).toBeEnabled();
   await expect(master).not.toBeChecked();
   await master.check();
   await expect(peerMaster).toBeChecked();
-  await expect(peer.getByRole("button", { name: "Automatic PR branch updates: on" })).toBeVisible();
-  await expect(peerActiveHours).toHaveAttribute("aria-pressed", "true");
   await expect(peer.getByRole("button", { name: "Task shaping: on" })).toBeVisible();
-  await expect(peer.getByRole("button", { name: "Session control requests: on" })).toBeVisible();
-  await expect(peer.getByRole("button", { name: "Awaiting background work: on" })).toBeVisible();
+  await expect(peerCardNames).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.reload();
   await expect(master).toBeChecked();
   await master.uncheck();
   await expect(peerMaster).not.toBeChecked();
-  await expect(peer.getByRole("button", prOff)).toHaveAttribute("aria-pressed", "false");
-  // Toggling Resident active hours in one window changes the other without a reload.
-  await expect(peerActiveHours).toHaveAttribute("aria-pressed", "false");
-  await activeHours.click();
-  await expect(peerActiveHours).toHaveAttribute("aria-pressed", "true");
-  await activeHours.click();
-  await expect(peerActiveHours).toHaveAttribute("aria-pressed", "false");
+  await expect(peer.getByRole("button", shapingOff)).toHaveAttribute("aria-pressed", "false");
+  // Toggling Resident names on cards in one window changes the other without a reload.
+  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
+  await cardNames.click();
+  await expect(peerCardNames).toHaveAttribute("aria-pressed", "true");
+  await cardNames.click();
+  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
   expect(peerNavigations, "the peer window never reloaded").toBe(0);
   await page.getByRole("button", { name: "Search everything" }).click();
   await page.getByRole("combobox", { name: "Search everything" }).fill("Enable all feature flags");
@@ -79,7 +75,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
     await page.screenshot({ path: `${artifactsDir("feature-flags")}preview.png` });
   }
   // The alpha control belongs to the desktop bridge, not to the daemon. Opting in to alpha
-  // switches on Enable all and keeps the explicit off left on Resident active hours above.
+  // switches on Enable all and keeps the explicit off left on Resident names on cards above.
   await page.addInitScript(fakeAlphaBridge);
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await page.reload();
@@ -91,8 +87,8 @@ test("shipped preview, live master and individual changes, reload, search, and a
   await alpha.check();
   await expect(alpha).toBeChecked();
   await expect(peerMaster).toBeChecked();
-  await expect(peer.getByRole("button", { name: "Automatic PR branch updates: on" })).toBeVisible();
-  await expect(peerActiveHours).toHaveAttribute("aria-pressed", "false");
+  await expect(peer.getByRole("button", { name: "Task shaping: on" })).toBeVisible();
+  await expect(peerCardNames).toHaveAttribute("aria-pressed", "false");
   // Leaving alpha changes no flag.
   await alpha.uncheck();
   await expect(alpha).not.toBeChecked();
@@ -106,7 +102,7 @@ test("shipped preview, live master and individual changes, reload, search, and a
 test("Feature flags omits the retired Codex resident native MCP preview", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const flags = page.getByRole("region", { name: "Feature flags", exact: true });
-  await expect(flags.getByRole("button", { name: /^Resident active hours:/ })).toBeVisible();
+  await expect(flags.getByRole("button", { name: /^Resident names on cards:/ })).toBeVisible();
   await expect(flags.getByText("Codex resident native MCP", { exact: true })).toHaveCount(0);
 
   await flags.getByRole("textbox", { name: "Filter feature flags" }).fill("Codex resident native MCP");
@@ -348,26 +344,15 @@ test("opting in to alpha with Enable all already on sends no flag write", async 
   expect(intents).toEqual([{ kind: "master", enabled: false }]);
 });
 
-test("the seven-day cleanup flag controls daemon retention without a restart", async ({ dashboard: page, daemon }) => {
+test("worktree retention enforces cleanup with no flag to switch on", async ({ dashboard: page, daemon }) => {
   await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
-  const toggle = page.getByRole("button", { name: /^Seven-day worktree cleanup:/ });
-  const mode = async () => {
-    const response = await page.request.get(`${daemon.baseURL}/api/worktrees`);
-    expect(response.ok()).toBe(true);
-    return (await response.json()).retention.mode;
-  };
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  expect(await mode()).toBe("configured");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect.poll(mode).toBe("enforce");
-  if (process.env.MC_E2E_EVIDENCE) {
-    mkdirSync(artifactsDir("feature-flags"), { recursive: true });
-    await toggle.scrollIntoViewIfNeeded();
-    await page.mouse.move(0, 0);
-    await toggle.locator("..").screenshot({ path: `${artifactsDir("feature-flags")}seven-day-cleanup.png`, animations: "disabled" });
+  await expect(page.getByRole("button", { name: /^Task shaping:/ })).toBeVisible();
+  for (const retired of [/^Seven-day worktree cleanup:/, /^Reclaim orphaned task worktrees:/, /^Return worktree pool slots automatically:/]) {
+    await expect(page.getByRole("button", { name: retired })).toHaveCount(0);
   }
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect.poll(mode).toBe("configured");
+  const response = await page.request.get(`${daemon.baseURL}/api/worktrees`);
+  expect(response.ok()).toBe(true);
+  const { retention } = await response.json();
+  expect({ mode: retention.mode, orphanReclaim: retention.orphanReclaim, nativeLeaseReturn: retention.nativeLeaseReturn })
+    .toEqual({ mode: "enforce", orphanReclaim: "enforce", nativeLeaseReturn: "enforce" });
 });

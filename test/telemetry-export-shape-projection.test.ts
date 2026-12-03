@@ -55,9 +55,9 @@ after(() => {
 
 beforeEach(() => {
   const d = openDb();
-  const tables = d
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'telemetry_%'")
-    .all() as Array<{ name: string }>;
+  // Clear the source rows. Their triggers reset the derived totals in the same transaction as each deletion.
+  const tables = d.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'telemetry_%'
+    AND name NOT IN ('telemetry_byte_total','telemetry_delivery_totals')`).all() as Array<{ name: string }>;
   for (const { name } of tables) d.exec(`DELETE FROM ${name}`);
   d.exec("DELETE FROM app_config");
   resetUsedBytesCache();

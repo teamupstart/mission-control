@@ -264,7 +264,7 @@ test("the TERMINAL runtime refuses the same task rather than launching without t
       }),
     );
     // The default runtime, i.e. no `resolveRuntime` override at all.
-    const dispatcher = new Dispatcher(registry);
+    const dispatcher = new Dispatcher(registry, undefined, { piExtensionInstalled: () => true });
 
     await dispatcher.dispatch("terminalguard");
 
@@ -288,6 +288,7 @@ test("Pi dispatches both worktrees without directory grant flags", async () => {
   }));
   let argv: string[] = [];
   const dispatcher = new Dispatcher(registry, undefined, {
+    piExtensionInstalled: () => true,
     resolveRuntime: () => "terminal",
     resolveBases: localBases,
     missionMcpDescriptor: async () => null,
@@ -332,6 +333,7 @@ test("a single-repo task on a harness with no capability still dispatches normal
     // explicit null capability fixture now that Pi supports multi-repo dispatch.
     const launched: string[] = [];
     const dispatcher = new Dispatcher(registry, undefined, {
+      piExtensionInstalled: () => true,
       spawn: async (baseName) => {
         launched.push(baseName);
         return { homeName: baseName, homeBackend: "tmux", terminalResourceId: null };

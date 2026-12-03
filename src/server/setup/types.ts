@@ -81,8 +81,7 @@ export interface SetupDeps {
   conductorIntegration?(): boolean;
   /**
    * Whether a preview flag resolves on. Defaults to the daemon's flag store; a test may answer
-   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on,
-   * and the `voice-previews` probe reads the flags voice depends on through it.
+   * for itself. A family that follows a flag (Voice) is probed and listed only while it is on.
    */
   flagEnabled?(id: FeatureFlagId): boolean;
   /** The speech model's state, for the `voice-model` row. Defaults to the daemon's manager. */

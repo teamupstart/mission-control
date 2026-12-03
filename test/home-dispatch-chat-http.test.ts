@@ -1,0 +1,396 @@
+// Headless mode, round 2: the residents, transcript and send routes, gated by `headless-mode` alone
+// (spec 7.23, 7.24). Each resolves the caller under the home-session
+// rules, and reaches the existing session and resident handlers in process.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, beforeEach, test } from "node:test";
+import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Above the imports: `openDb` refuses a state dir this file did not name.
+const home = realpathSync(tempDir("mission-home-dispatch-chat-"));
+process.env.MISSION_HOME = home;
+
+const { buildApp } = await import("../src/server/routes.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { QueueManager } = await import("../src/server/queue.ts");
+const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+const { closeDb, openDb } = await import("../src/server/db.ts");
+const { ensureToken } = await import("../src/server/auth.ts");
+const flags = await import("../src/server/feature-flags/index.ts");
+const { HomeDispatchResidentsSchema, HomeDispatchTranscriptSchema } = await import("../src/shared/home-dispatch.ts");
+const { mkTask, mkMuxHandle } = await import("./helpers/session-fixture.ts");
+
+after(() => { closeDb(); rmSync(home, { recursive: true, force: true }); });
+
+const registry = new Registry();
+const reviews = new ReviewManager(registry);
+const app = buildApp({
+  registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
+  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+});
+const headers = { host: "127.0.0.1:7317", "x-harness-token": ensureToken(), "content-type": "application/json" };
+const cliHeaders = { ...headers, "x-harness-surface": "cli" };
+
+const setFlag = (id: string, enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id, enabled }).ok, true);
+beforeEach(() => setFlag("headless-mode", true));
+
+const discovered: DiscoveredSession[] = [];
+function liveSession(id: string): string {
+  if (!discovered.some((d) => d.syntheticId === id)) {
+    discovered.push({
+      syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: join(home, "worker", id), gitBranch: "feature",
+      pid: 1, tty: "ttys1", terminals: [mkMuxHandle({ session: id, windowName: "w", windowIndex: 0, paneId: `%${discovered.length + 1}` })],
+      startedAt: 0,
+    } as DiscoveredSession);
+    registry.applyDiscovery(discovered);
+  }
+  return id;
+}
+
+interface Home { dir: string; repo: string; sessionId: string }
+async function homeIn(name: string): Promise<Home> {
+  const dir = join(home, name);
+  mkdirSync(dir, { recursive: true });
+  execFileSync("git", ["init", "-q", dir]);
+  const sessionId = `home-${name}`;
+  const res = await app.request("/dispatch/sessions", {
+    method: "POST", headers,
+    body: JSON.stringify({ sessionId, harness: "claude", cwd: dir, clientVersion: "1.0.0", source: "startup", entrypoint: "cli", interactive: true, beforeFirstPrompt: true, launcherDisabled: false }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  return { dir, repo: realpathSync(dir), sessionId };
+}
+
+function addTask(over: Parameters<typeof mkTask>[0] & { id: string }, origin: { surface: "home-session" | "mctl" | null; repo: string | null } | null): void {
+  registry.upsertTask(mkTask({ title: over.id, createdAt: 1_000, updatedAt: 1_000, ...over }));
+  const o = origin ?? { surface: null, repo: null };
+  openDb().prepare(`UPDATE tasks SET origin_surface = ?, origin_repo = ?, origin_session_id = ? WHERE id = ?`).run(o.surface, o.repo, null, over.id);
+}
+
+const QUESTION = { id: "q", question: "Rotate keys?", options: [{ id: "y", label: "Yes" }] };
+
+function resident(id: string, repoRoot: string, over: object = {}, ask = false): void {
+  addTask({ id, status: "running", kind: "resident", repoRoot, sessionId: liveSession("w-" + id), ...over }, null);
+  registry.upsertResidentRun({
+    id: "run-" + id, profileId: "p", profileRevision: 1, taskId: id, launchState: "launched", personaName: "Res " + id,
+    loopState: "waiting", iteration: 2, lastSeq: 0, nextWakeAt: null, consumedGeneration: 0, pauseReason: null, wakeReason: null,
+    runRequestedAt: null, createdAt: 1, compaction: { betweenIterations: true, nativeBackstop: false }, settings: {} as never,
+  } as never);
+  if (ask) reviews.create("w-" + id, "input", "Res " + id, "Rotate keys?", [QUESTION]);
+}
+
+const get = (path: string, h: Record<string, string> = headers) => app.request(path, { headers: h });
+const post = (path: string, body: unknown, h: Record<string, string> = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+
+test("residents: the list is every resident, flagged inThisRepo for the caller, with a waiting request flagged, and the schema holds", async () => {
+  const h = await homeIn("res-list");
+  const other = await homeIn("res-list-other");
+  resident("rl-mine", h.repo, {}, true);
+  resident("rl-none", join(home, "workspaces", "rl-none"), { workspaceKind: "resident-workspace", extraRepos: [] });
+  resident("rl-other", other.repo);
+  const res = await get("/dispatch/residents?session=" + h.sessionId + "&repo=" + encodeURIComponent(h.repo));
+  assert.equal(res.status, 200, await res.clone().text());
+  const list = HomeDispatchResidentsSchema.parse(await res.json()).residents;
+  assert.deepEqual(list.map((r) => r.taskId).sort(), ["rl-mine", "rl-none", "rl-other"]);
+  const flags = Object.fromEntries(list.map((r) => [r.taskId, r.inThisRepo]));
+  assert.deepEqual(flags, { "rl-mine": true, "rl-none": true, "rl-other": false });
+  assert.equal(list.find((r) => r.taskId === "rl-other")?.repoRoot, other.repo);
+  assert.equal(list.find((r) => r.taskId === "rl-none")?.repoRoot, null);
+  assert.equal(list.find((r) => r.taskId === "rl-mine")?.needsYou, true);
+  assert.equal(list.find((r) => r.taskId === "rl-none")?.needsYou, false);
+  assert.equal(list.find((r) => r.taskId === "rl-none")?.repos, 0);
+  // The command line is not a home session: it lists none.
+  assert.equal((await get("/dispatch/residents?repo=" + encodeURIComponent(h.repo), cliHeaders)).status, 403);
+  // Without a session there is no caller.
+  assert.equal((await get("/dispatch/residents")).status, 400);
+});
+
+test("residents: an action reaches any resident run, and only run-now, pause and resume", async () => {
+  const h = await homeIn("res-act");
+  const other = await homeIn("res-act-other");
+  resident("ra-mine", h.repo);
+  resident("ra-other", other.repo);
+  const body = { sessionId: h.sessionId, cwd: h.dir };
+  assert.equal((await post("/dispatch/residents/run-no-such-run/pause", body)).status, 403, "no such run");
+  // The fixture's runs are not in the residents' own store, so past the gate its route answers 404 for
+  // any run. The same 404 for another repository's run and for this one's shows the gate refused neither.
+  const foreign = await post("/dispatch/residents/run-ra-other/pause", body);
+  const own = await post("/dispatch/residents/run-ra-mine/pause", body);
+  assert.equal(foreign.status, 404, "another repository's resident passes the gate and reaches the residents route");
+  assert.equal(own.status, foreign.status);
+  assert.equal((await post("/dispatch/residents/run-ra-mine/restart", body)).status, 400);
+  assert.equal((await post("/dispatch/residents/run-ra-mine/cancel-run-now", body)).status, 400);
+  assert.equal((await post("/dispatch/residents/run-ra-mine/pause", body, cliHeaders)).status, 403);
+  // A visible run reaches the residents' own route; whatever it answers, the visibility gate let it through.
+  const reached = await post("/dispatch/residents/run-ra-mine/pause", body);
+  assert.notEqual(reached.status, 403);
+  assert.notEqual(reached.status, 400);
+});
+
+test("transcript: a home session reads its repository's worker, in the documented shape, and nothing else", async () => {
+  const h = await homeIn("tr-read");
+  const other = await homeIn("tr-read-other");
+  addTask({ id: "tr-mine", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-mine") }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "tr-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-tr-theirs") }, { surface: "home-session", repo: other.repo });
+  addTask({ id: "tr-dash", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-tr-dash") }, null);
+  addTask({ id: "tr-gone", status: "running", kind: "ship", repoRoot: h.repo, sessionId: null as never }, { surface: "home-session", repo: h.repo });
+
+  const res = await get("/dispatch/tasks/tr-mine/transcript?session=" + h.sessionId + "&since=0");
+  assert.equal(res.status, 200, await res.clone().text());
+  const t = HomeDispatchTranscriptSchema.parse(await res.json());
+  assert.equal(t.sessionId, "w-tr-mine");
+  assert.equal(t.canMessage, true);
+  assert.deepEqual(t.messages, []);
+
+  assert.equal((await get("/dispatch/tasks/tr-theirs/transcript?session=" + h.sessionId)).status, 403);
+  assert.equal((await get("/dispatch/tasks/tr-dash/transcript?session=" + h.sessionId)).status, 403);
+  assert.equal((await get("/dispatch/tasks/tr-nope/transcript?session=" + h.sessionId)).status, 404);
+  const none = await get("/dispatch/tasks/tr-gone/transcript?session=" + h.sessionId);
+  assert.equal(none.status, 409);
+  assert.equal(await errorOf(none), "no live session for tr-gone");
+  assert.equal((await get("/dispatch/tasks/tr-mine/transcript")).status, 400);
+  // `mctl` reads a home-dispatched task of the repository it names, and cannot message.
+  const cli = await get("/dispatch/tasks/tr-mine/transcript?repo=" + encodeURIComponent(h.repo), cliHeaders);
+  assert.equal(cli.status, 200, await cli.clone().text());
+  assert.equal(HomeDispatchTranscriptSchema.parse(await cli.json()).canMessage, false);
+});
+
+test("send: only a home session, only its own tasks, only a worker that can take a message, and never over 8,000 characters", async () => {
+  const h = await homeIn("send");
+  const other = await homeIn("send-other");
+  addTask({ id: "sn-mine", status: "running", kind: "ship", repoRoot: h.repo, sessionId: liveSession("w-sn-mine") }, { surface: "home-session", repo: h.repo });
+  addTask({ id: "sn-theirs", status: "running", kind: "ship", repoRoot: other.repo, sessionId: liveSession("w-sn-theirs") }, { surface: "home-session", repo: other.repo });
+  addTask({ id: "sn-gone", status: "running", kind: "ship", repoRoot: h.repo, sessionId: null as never }, { surface: "home-session", repo: h.repo });
+  const body = (text: string) => ({ sessionId: h.sessionId, text });
+
+  const cli = await post("/dispatch/tasks/sn-mine/send", body("hi"), cliHeaders);
+  assert.equal(cli.status, 403);
+  assert.equal(await errorOf(cli), "mctl does not message sessions");
+  assert.equal((await post("/dispatch/tasks/sn-theirs/send", body("hi"))).status, 403);
+  assert.equal((await post("/dispatch/tasks/sn-nope/send", body("hi"))).status, 404);
+  const none = await post("/dispatch/tasks/sn-gone/send", body("hi"));
+  assert.equal(none.status, 409);
+  assert.equal(await errorOf(none), "no live session for sn-gone");
+  assert.equal((await post("/dispatch/tasks/sn-mine/send", body("x".repeat(8001)))).status, 400);
+  assert.equal((await post("/dispatch/tasks/sn-mine/send", body(""))).status, 400);
+  assert.equal((await post("/dispatch/tasks/sn-mine/send", { text: "hi" })).status, 400);
+});
+
+test("all of it is gated by headless mode: with it off every route answers 404 naming it", async () => {
+  setFlag("headless-mode", false);
+  for (const [method, path] of [
+    ["GET", "/dispatch/residents"], ["POST", "/dispatch/residents/r/pause"], ["GET", "/dispatch/tasks/t/transcript"],
+    ["GET", "/dispatch/tasks/t/transcript/stream"], ["POST", "/dispatch/tasks/t/send"],
+  ] as const) {
+    const res = await app.request(path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) });
+    assert.equal(res.status, 404, method + " " + path);
+    assert.deepEqual(await res.json(), { error: "This feature is disabled.", feature: "headless-mode" });
+  }
+});
+
+// ---- delivery and the stream, against an embedded (SDK) worker the daemon can really reach ----------
+
+type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
+const delivered: { id: string; text: string }[] = [];
+const supervisor = {
+  async send(id: string, turn: { text: string }) {
+    delivered.push({ id, text: turn.text });
+    return "queued" as const;
+  },
+} as unknown as SdkSupervisor;
+const sdkApp = buildApp({
+  registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
+  workflows: { runs: () => [], localPlanPublication: () => null } as never,
+  sdkSessions: supervisor,
+});
+const sdkPost = (path: string, body: unknown, h: Record<string, string> = headers) => sdkApp.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+
+function sdkWorker(taskId: string, repo: string, sessionId: string): void {
+  registry.registerSdkSession({ id: sessionId, agent: "claude", name: taskId, cwd: join(home, "sdk", taskId) });
+  addTask({ id: taskId, status: "running", kind: "ship", repoRoot: repo, sessionId }, { surface: "home-session", repo });
+}
+
+test("send: a message to a reachable worker is delivered word for word, and the answer says so", async () => {
+  const h = await homeIn("send-ok");
+  sdkWorker("so-mine", h.repo, "sdk:so-mine");
+  delivered.length = 0;
+  const typed = "  Keep it, but rename it.\n  ";
+  const res = await sdkPost("/dispatch/tasks/so-mine/send", { sessionId: h.sessionId, text: typed });
+  assert.equal(res.status, 200, await res.clone().text());
+  const answer = (await res.json()) as { ok: boolean; at: number };
+  assert.equal(answer.ok, true);
+  assert.equal(typeof answer.at, "number");
+  // The worker got exactly what was typed: not trimmed, not wrapped, not prefixed.
+  assert.deepEqual(delivered, [{ id: "sdk:so-mine", text: typed }]);
+  // The transcript read for the same worker now says it can take a message.
+  const read = await sdkApp.request("/dispatch/tasks/so-mine/transcript?session=" + h.sessionId, { headers });
+  assert.equal(read.status, 200, await read.clone().text());
+  assert.equal(HomeDispatchTranscriptSchema.parse(await read.json()).canMessage, true);
+});
+
+test("send: a driver that refuses is a 409 with its words, and nothing is claimed delivered", async () => {
+  const h = await homeIn("send-refused");
+  sdkWorker("sr-mine", h.repo, "sdk:sr-mine");
+  const refusing = buildApp({
+    registry, reviews, tasks: new TaskManager(registry), queues: new QueueManager(registry),
+    workflows: { runs: () => [], localPlanPublication: () => null } as never,
+    sdkSessions: { async send() { throw new Error("no live driver for session sdk:sr-mine"); } } as unknown as SdkSupervisor,
+  });
+  const res = await refusing.request("/dispatch/tasks/sr-mine/send", { method: "POST", headers, body: JSON.stringify({ sessionId: h.sessionId, text: "hello" }) });
+  assert.equal(res.status, 409);
+  assert.match(await errorOf(res), /./);
+});
+
+test("stream: an authorized caller gets the live event stream, and an unauthorized one never opens it", async () => {
+  const h = await homeIn("stream");
+  const other = await homeIn("stream-other");
+  sdkWorker("st-mine", h.repo, "sdk:st-mine");
+  sdkWorker("st-theirs", other.repo, "sdk:st-theirs");
+  // The command line follows a task of the repository it names (`mctl logs -f`).
+  const ok = await sdkApp.request("/dispatch/tasks/st-mine/transcript/stream?repo=" + encodeURIComponent(h.repo), { headers: cliHeaders });
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers.get("content-type") ?? "", /text\/event-stream/);
+  const frame = await ok.text();
+  // The existing handler's own frame arrives: this session has no transcript file, and it says so.
+  assert.match(frame, /"type":"unavailable"/);
+  // A home session follows its own repository's task too.
+  const mine = await sdkApp.request("/dispatch/tasks/st-mine/transcript/stream?session=" + h.sessionId, { headers });
+  assert.equal(mine.status, 200);
+  assert.match(mine.headers.get("content-type") ?? "", /text\/event-stream/);
+  await mine.body?.cancel();
+
+  for (const [name, res] of [
+    ["another repository's task, as the command line", await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?repo=" + encodeURIComponent(h.repo), { headers: cliHeaders })],
+    ["another repository's task, as a home session", await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?session=" + h.sessionId, { headers })],
+    ["a task that does not exist", await sdkApp.request("/dispatch/tasks/st-nope/transcript/stream?session=" + h.sessionId, { headers })],
+    ["no caller at all", await sdkApp.request("/dispatch/tasks/st-mine/transcript/stream", { headers })],
+  ] as const) {
+    assert.notEqual(res.status, 200, name);
+    assert.doesNotMatch(res.headers.get("content-type") ?? "", /event-stream/, name);
+  }
+  assert.equal((await sdkApp.request("/dispatch/tasks/st-theirs/transcript/stream?repo=" + encodeURIComponent(h.repo), { headers: cliHeaders })).status, 403);
+});
+
+// ---- a worker with a real transcript file: live frames and the offset boundary --------------------------
+
+const turnLine = (id: string, text: string): string =>
+  JSON.stringify({ type: "assistant", uuid: id, timestamp: new Date(1000).toISOString(), message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n";
+
+function transcribedWorker(taskId: string, repo: string, sessionId: string, initial: string): string {
+  sdkWorker(taskId, repo, sessionId);
+  const path = join(home, "tx-" + taskId + ".jsonl");
+  writeFileSync(path, initial);
+  const session = registry.getSession(sessionId)!;
+  session.transcriptPath = path;
+  return path;
+}
+
+/** Reads SSE text from a response until `needle` appears or the time is up, then hangs up. */
+async function readUntil(res: Response, needle: string, ms = 8000): Promise<string> {
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let seen = "";
+  const deadline = Date.now() + ms;
+  try {
+    let pending: ReturnType<typeof reader.read> | null = null;
+    while (!seen.includes(needle) && Date.now() < deadline) {
+      pending ??= reader.read();
+      const next = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 500))]);
+      if (next === null) continue;
+      pending = null;
+      if (next.done) break;
+      seen += decoder.decode(next.value);
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return seen;
+}
+
+test("stream: a live transcript frame reaches the authorized caller, and a turn written afterwards follows", async () => {
+  const h = await homeIn("stream-live");
+  const path = transcribedWorker("sl-mine", h.repo, "sdk:sl-mine", turnLine("a", "FIRST-TURN"));
+  const res = await sdkApp.request("/dispatch/tasks/sl-mine/transcript/stream?session=" + h.sessionId, { headers });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let seen = "";
+  // One read is kept pending across waits: a read abandoned by a timeout would swallow its chunk.
+  let pending: ReturnType<typeof reader.read> | null = null;
+  const until = async (needle: string): Promise<void> => {
+    const deadline = Date.now() + 8000;
+    while (!seen.includes(needle) && Date.now() < deadline) {
+      pending ??= reader.read();
+      const next = await Promise.race([pending, new Promise<null>((r) => setTimeout(() => r(null), 500))]);
+      if (next === null) continue;
+      pending = null;
+      if (next.done) break;
+      seen += decoder.decode(next.value);
+    }
+    assert.ok(seen.includes(needle), "the stream carried " + needle + ": " + seen.slice(0, 300));
+  };
+  try {
+    await until("FIRST-TURN");
+    assert.doesNotMatch(seen, /"type":"unavailable"/);
+    appendFileSync(path, turnLine("b", "LIVE-TURN"));
+    await until("LIVE-TURN");
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  // The same worker's stream is refused to a caller outside its repository.
+  const other = await homeIn("stream-live-other");
+  const refused = await sdkApp.request("/dispatch/tasks/sl-mine/transcript/stream?session=" + other.sessionId, { headers });
+  assert.equal(refused.status, 403);
+  assert.doesNotMatch(refused.headers.get("content-type") ?? "", /event-stream/);
+  await readUntil(refused, "never", 100);
+});
+
+test("transcript: a turn written between the offset read and the turns read is returned again by the next read, never lost", async () => {
+  const h = await homeIn("tr-boundary");
+  const path = transcribedWorker("tb-mine", h.repo, "sdk:tb-mine", turnLine("a", "TURN-A"));
+  const url = "/dispatch/tasks/tb-mine/transcript?session=" + h.sessionId;
+  const read = async (since?: number) => {
+    const res = await sdkApp.request(since === undefined ? url : url + "&since=" + since, { headers });
+    assert.equal(res.status, 200, await res.clone().text());
+    return HomeDispatchTranscriptSchema.parse(await res.json());
+  };
+  const texts = (t: { messages: { text: string }[] }) => t.messages.map((m) => m.text);
+
+  const first = await read();
+  assert.deepEqual(texts(first), ["TURN-A"]);
+  assert.equal(first.next, statSync(path).size, "next is the transcript size the turns were read up to");
+
+  // Make a turn land exactly between the handler's offset read and its turns read.
+  const original = sdkApp.request.bind(sdkApp);
+  let injected = false;
+  sdkApp.request = (async (input: Request | string | URL, init?: RequestInit) => {
+    const reply = await original(input as never, init);
+    if (!injected && String(input).endsWith("/transcript/size")) {
+      injected = true;
+      appendFileSync(path, turnLine("b", "TURN-B"));
+    }
+    return reply;
+  }) as typeof sdkApp.request;
+  let boundary;
+  try {
+    boundary = await read(first.next);
+  } finally {
+    sdkApp.request = original as typeof sdkApp.request;
+  }
+  assert.equal(injected, true);
+  // The offset was taken before the turn was written, so it points at where the read began...
+  assert.equal(boundary.next, first.next);
+  assert.ok(statSync(path).size > boundary.next, "the file grew past the offset this read returned");
+  // ...so the turn that raced it is read again from that offset: delivered at least once, never skipped.
+  const after = await read(boundary.next);
+  assert.deepEqual(texts(after), ["TURN-B"]);
+  // And once the offset has caught up, nothing repeats.
+  const caughtUp = await read(after.next);
+  assert.deepEqual(caughtUp.messages, []);
+});

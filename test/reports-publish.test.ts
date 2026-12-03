@@ -30,7 +30,6 @@ const { renderMarkdownPage, readStoredReportCompanions, linkedCompanionPaths } =
 const { ArchiveManager, reportArchiveId } = await import("../src/server/archives/manager.ts");
 const { ArchiveStore } = await import("../src/server/archives/store.ts");
 const { verifyArchiveBundle } = await import("../src/server/archives/bundle.ts");
-const flags = await import("../src/server/feature-flags/index.ts");
 
 type ReviewManager = import("../src/server/reviews.ts").ReviewManager;
 type TaskManager = import("../src/server/tasks.ts").TaskManager;
@@ -40,7 +39,6 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 const LOOPBACK = { host: "127.0.0.1:7317" };
 const PRODUCER = "00000000-0000-4000-8000-0000000000aa";
-flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
 
 const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
@@ -1864,16 +1862,4 @@ test("neither reading the document nor publishing it marks the report read", asy
   assert.equal(after.readAt, null);
   assert.equal(after.readBy, null);
   assert.equal(after.openedAt, null, "reading and publishing record no open; the dashboard posts that");
-});
-
-test("with the inbox flag off, publishing is refused", async () => {
-  const { post, publish, bundles } = setup();
-  const report = await post("findings.html", STATIC_HTML);
-  flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: false });
-  try {
-    assert.equal((await publish(report.id)).status, 404);
-  } finally {
-    flags.applyFeatureFlagIntent({ kind: "flag", id: "inbox", enabled: true });
-  }
-  assert.deepEqual(bundles(), []);
 });

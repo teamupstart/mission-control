@@ -9,14 +9,14 @@
 
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
-import { ASYNC_INPUT_FLAG, FILED_PLAN_DECISIONS_FLAG } from "./async-input.ts";
-import { INBOX_FLAG } from "./inbox.ts";
 import type { SpokenName } from "./voice-names.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
 /** The preview flag for voice addressing. */
 export const VOICE_FLAG = "voice" as const;
+
+export const VOICE_LOCAL_HOLDS_FLAG = "voice-local-holds" as const;
 
 /**
  * The preview flag for the Always-on first-preview hold: a phrase shows no live words until it
@@ -39,14 +39,6 @@ export const VOICE_PREFIX_RECOVERY_FLAG = "voice-prefix-recovery" as const;
  * most of the false previews gone, for no measured median latency to the first correct preview.
  */
 export const VOICE_FIRST_PREVIEW_VOICED_MS = 300;
-
-/**
- * The flags voice depends on. A flag cannot require another, so voice reads as unavailable
- * with the reason `flags` while any of these is off, and the Setup panel's `voice-previews`
- * row offers to turn them on.
- */
-export const VOICE_REQUIRED_FLAGS = [ASYNC_INPUT_FLAG, INBOX_FLAG, FILED_PLAN_DECISIONS_FLAG] as const;
-export type VoiceRequiredFlag = (typeof VOICE_REQUIRED_FLAGS)[number];
 
 // ---- contract A: the config ----
 
@@ -90,6 +82,35 @@ const ChordSchema = z.string().trim().min(1).max(VOICE_LIMITS.chordChars);
 const CancelWindowSchema = z.object({
   enabled: z.boolean().default(true),
   seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max).default(4),
+}).prefault({});
+
+/** Which operator messages may receive a spoken answer. */
+export const DIRECT_ANSWER_SCOPES = ["explicit", "addressed"] as const;
+export type DirectAnswerScope = (typeof DIRECT_ANSWER_SCOPES)[number];
+
+/** Within addressed spoken messages: genuine questions only, or anything inviting a reply. */
+export const DIRECT_ANSWER_INTENTS = ["questions", "invitations"] as const;
+export type DirectAnswerIntent = (typeof DIRECT_ANSWER_INTENTS)[number];
+
+const spokenReplyFields = {
+  workStarted: z.boolean(),
+  completionAcknowledgment: z.boolean(),
+  directAnswers: z.boolean(),
+  scope: z.enum(DIRECT_ANSWER_SCOPES),
+  intent: z.enum(DIRECT_ANSWER_INTENTS),
+  inboxQuestions: z.boolean(),
+  reports: z.boolean(),
+  privateAnnouncements: z.boolean(),
+};
+const SpokenRepliesSchema = z.object(spokenReplyFields).extend({
+  workStarted: spokenReplyFields.workStarted.default(false),
+  completionAcknowledgment: spokenReplyFields.completionAcknowledgment.default(false),
+  directAnswers: spokenReplyFields.directAnswers.default(true),
+  scope: spokenReplyFields.scope.default("addressed"),
+  intent: spokenReplyFields.intent.default("questions"),
+  inboxQuestions: spokenReplyFields.inboxQuestions.default(true),
+  reports: spokenReplyFields.reports.default(true),
+  privateAnnouncements: spokenReplyFields.privateAnnouncements.default(false),
 }).prefault({});
 
 const TranscriptStyle = z.enum(["card", "capsule"]);
@@ -137,6 +158,11 @@ export const VoiceConfigSchema = z.object({
     /** Whether a listener that can play speech may speak samples and questions aloud. */
     playback: z.boolean().default(true),
   }).prefault({}),
+  /**
+   * What sessions and residents may announce aloud while the `voice-spoken-replies` preview is on.
+   * Inbox questions and reports start on; private announcements say only that something arrived.
+   */
+  spokenReplies: SpokenRepliesSchema,
   whenUnsure: z.enum(VOICE_WHEN_UNSURE).default("show"),
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
@@ -170,6 +196,7 @@ export const VoiceConfigPatchSchema = z.object({
     seconds: z.number().int().min(VOICE_CANCEL_WINDOW_SECONDS.min).max(VOICE_CANCEL_WINDOW_SECONDS.max),
   }).partial().strict(),
   speech: z.object({ voice: SpeechVoiceSchema.nullable(), playback: z.boolean() }).partial().strict(),
+  spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
@@ -199,6 +226,7 @@ export function applyVoiceConfigPatch(config: VoiceConfig, patch: VoiceConfigPat
     ...config,
     ...patch,
     speech: { ...config.speech, ...patch.speech },
+    spokenReplies: { ...config.spokenReplies, ...patch.spokenReplies },
     cancelWindow: { ...config.cancelWindow, ...patch.cancelWindow },
   });
 }
@@ -265,6 +293,11 @@ export function voiceCaptures(mode: VoiceMode): boolean {
   return mode === "listening" || mode === "push-to-talk";
 }
 
+export function localHoldAllowed(state: Pick<VoiceState, "mode" | "localHoldPolicy">, callActive: boolean): boolean {
+  return !!state.localHoldPolicy && !(callActive && state.localHoldPolicy.autoMuteDuringCalls) &&
+    (state.mode === "waiting-for-key" || state.mode === "push-to-talk");
+}
+
 /**
  * Whether cards title agents by the names a person says to them: while Always-on listens, and in
  * Push-to-talk between holds as well as during one, since the next hold may address any of them.
@@ -278,20 +311,18 @@ export function voiceCardsShowSpokenNames(state: Pick<VoiceState, "mode" | "push
 }
 
 /**
- * How a session card shows its call sign while voice can hear it (`voiceCardsShowSpokenNames`):
- * `title` in the dedicated Push-to-talk mode, waiting for the shortcut or held, where the call
- * sign replaces the title because the next hold may address any card; `element` while
- * Always-on listens, where the card keeps the session's title and draws the call sign beside it
- * in the operator's `callSignCardStyle`; null otherwise. Resident cards are not affected.
+ * Whether a session card draws its call sign beside its title, in the operator's
+ * `callSignCardStyle`: while Always-on listens, and while the dedicated Push-to-talk shortcut is
+ * held. The card always keeps the session's own title. Between holds, and while muted, auto-muted
+ * (even while a call hold is down), unavailable or off, it draws no call sign. Resident cards are
+ * not affected.
  */
-export type VoiceCardCallSignMode = "title" | "element";
-
-export function voiceCardCallSignMode(state: Pick<VoiceState, "mode" | "pushToTalkSession"> | null | undefined): VoiceCardCallSignMode | null {
-  if (!voiceCardsShowSpokenNames(state)) return null;
-  return state?.mode === "listening" ? "element" : "title";
+export function voiceCardsShowCallSigns(state: Pick<VoiceState, "mode" | "pushToTalkSession"> | null | undefined): boolean {
+  return state?.mode === "listening" || (state?.mode === "push-to-talk" && !!state.pushToTalkSession);
 }
 
 export const VoiceListenerDirectiveSchema = z.object({
+  localHold: z.object({ session: z.uuid(), grant: z.uuid() }).optional(),
   speak: SpeakDirectiveSchema.nullable().default(null),
   capture: z.boolean(),
   roster: z.array(z.string()),
@@ -316,12 +347,11 @@ export type VoiceListenerDirective = z.infer<typeof VoiceListenerDirectiveSchema
 /**
  * Why voice is unavailable, in the order they are reported.
  *
- * - `flags`: a required flag is off;
  * - `listener`: no hello in the last `VOICE_HELLO_LAPSE_MS`;
  * - `model`: the listener's hello says no model is loaded;
  * - `microphone`: a hello or a shell report says access is denied.
  */
-export const VOICE_UNAVAILABLE_REASONS = ["flags", "listener", "model", "microphone", "shortcut"] as const;
+export const VOICE_UNAVAILABLE_REASONS = ["listener", "model", "microphone", "shortcut"] as const;
 export type VoiceUnavailableReason = (typeof VOICE_UNAVAILABLE_REASONS)[number];
 
 /** What the shell, or the daemon for `listener`, can say is or is not available. */
@@ -411,6 +441,7 @@ export interface VoiceHotkeyError {
 export interface VoiceState {
   transcript?: { style: VoiceConfig["transcriptStyle"]; corner: VoiceConfig["transcriptCorner"];
     phase: TranscriptSample["phase"]; text: string };
+  localHoldPolicy?: { autoMuteDuringCalls: boolean };
   /** Present only in dedicated push-to-talk. The desktop echoes this generation on each edge. */
   pushToTalkSession?: string;
   /** Saved manual mute for Always-on, including while unavailable. */
@@ -493,8 +524,6 @@ export function voiceMode(inputs: VoiceModeInputs): VoiceMode {
 
 /** What `voiceUnavailableReasons` decides from: only what is live, lapsed readings already dropped. */
 export interface VoiceReasonInputs {
-  /** Whether each required flag is on. */
-  requiredFlagsOn: boolean;
   /** An unresolved playback failure makes even a live listener unavailable. */
   listenerFailure?: boolean;
   /** The latest accepted hello, if it has not lapsed. */
@@ -506,7 +535,6 @@ export interface VoiceReasonInputs {
 /** Every reason that holds, in `VOICE_UNAVAILABLE_REASONS` order. */
 export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavailableReason[] {
   const reasons: VoiceUnavailableReason[] = [];
-  if (!inputs.requiredFlagsOn) reasons.push("flags");
   if (!inputs.hello || inputs.listenerFailure) reasons.push("listener");
   if (inputs.hello && !inputs.hello.modelLoaded) reasons.push("model");
   if (inputs.hello?.microphone === "denied" || inputs.shellMicrophone === "denied") reasons.push("microphone");
@@ -515,7 +543,6 @@ export function voiceUnavailableReasons(inputs: VoiceReasonInputs): VoiceUnavail
 
 /** One sentence per reason, for the mode line and any other place that says why. */
 export const VOICE_REASON_TEXT: Record<VoiceUnavailableReason, string> = {
-  flags: "a preview it needs is off",
   listener: "no listener is running",
   model: "no speech model is loaded",
   microphone: "microphone access is denied",
@@ -555,6 +582,7 @@ export function canonicalVoiceState(state: VoiceState): string {
     state.modeVersion?.source,
     state.modeVersion?.revision,
     state.muted ?? false,
+    state.localHoldPolicy?.autoMuteDuringCalls,
     state.pushToTalkSession,
     state.planFormsByVoice ?? true,
     state.reasons,
@@ -648,6 +676,7 @@ export const VoiceListenerHelloSchema = z.object({
   modelLoaded: z.boolean(),
   primingAvailable: z.boolean().optional(),
   reportsSpeechOnset: z.literal(true).optional(),
+  reconcilesDirectOnsets: z.literal(true).optional(),
   microphone: z.enum(VOICE_MICROPHONE_PERMISSIONS),
 });
 export type VoiceListenerHello = z.infer<typeof VoiceListenerHelloSchema>;

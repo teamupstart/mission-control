@@ -61,9 +61,7 @@ async function put(daemon: DaemonHandle, path: string, body: unknown): Promise<v
 }
 
 async function openVoiceSetup(page: Page, daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await put(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true });
-  }
+  await put(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true });
   await put(daemon, "/api/voice/config", { backend: "fluidaudio" });
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   await openSetupFamily(page, "voice");

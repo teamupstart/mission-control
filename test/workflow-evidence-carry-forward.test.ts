@@ -1292,6 +1292,7 @@ test("byte-identical evidence is frozen once and shared, and the shared body out
     store.setSubmissionState(first.submission.id, "completed", 6);
     store.setRunState(runId, "completed", "complete", {}, 6);
     store.runRetention({
+      mode: "legacy",
       rawEvidenceBefore: 0,
       completedRunsBefore: 7,
       maxCompletedRuns: 0,
@@ -1444,7 +1445,7 @@ test("a pruned row is not a reference that keeps a body alive", async () => {
     }, 4);
     store.setSubmissionState(first.submission.id, "completed", 5);
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
     assert.equal(store.listSubmissionImages(first.submission.id)[0]?.availability, "pruned");
     assert.equal(
       store.imageStoragePathIsReferenced(path),
@@ -2025,7 +2026,7 @@ test("evidence removed by retention cannot wedge the claims that outlived it", (
     // Retention drops a reserved row once the submission holding it is gone. The claim it was
     // registered against is still staged, so its link now names nothing.
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
     assert.deepEqual(
       openDb().prepare(
         `SELECT client_item_id FROM workflow_evidence_staging WHERE note_key = ?`,
@@ -3494,3 +3495,138 @@ test("registered evidence survives reservation once per item and stays conversat
     rmSync(checkout, { recursive: true, force: true });
   }
 });
+
+function reserveAction(store: InstanceType<typeof WorkflowStore>, reviewId: string, kind: "pull_request" | "session_turn") {
+  const attemptId = `${reviewId}-attempt`;
+  const actionId = `${reviewId}-action`;
+  store.insertAttempt({ id: attemptId, submissionId: reviewId, nodeId: "publish", attempt: 1,
+    state: "waiting", persona: null, inputFingerprint: "review", now: 4, sessionAction: {
+      sourceSessionActionId: "publish", sourceRevision: 1, name: "Pull Request", description: "",
+      promptMarkdown: "Publish the pull request", requiredSkillId: null, completion: { kind },
+    } });
+  const reserved = store.reserveSessionActionContinuation({ attemptId, submissionId: actionId, triggerKey: actionId, now: 5 });
+  assert.ok(reserved.ok);
+  return { action: reserved.submission, attemptId };
+}
+
+async function verifyPublicationRepair(actionCount: number) {
+  const checkout = realpathSync(tempDir("mission-carry-publication-"));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const canonicalCriteria = ["stable", "stale", "repaired"].map(id => ({
+    id, text: `Proof for ${id}`, material: true, suggestedProofClass: null,
+  }));
+  function stage(id: string, criterionId: string, now: number) {
+    const locator = `${id}.log`;
+    const body = `passed ${id}\n`;
+    writeFileSync(join(checkout, locator), body);
+    store.stageWorkflowEvidence(noteKey, [
+      logWrite({ id: `${runId}-${id}`, clientItemId: id, root: checkout, locator, caption: id, body }),
+    ], now, null, [{
+      id: `${runId}-claim-${id}`, clientCriterionId: `claim-${id}`, criterionId,
+      criterion: `Proof for ${criterionId}`, proofClass: "focused_execution",
+      repositoryScope: "all", sourceRoot: checkout, links: [{ clientItemId: id, role: "execution" }],
+    }]);
+  }
+
+  for (const { id } of canonicalCriteria) stage(`pub-${id}`, id, 2);
+  const { submission: review } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 3 },
+    { id: `${runId}-review`, triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 },
+  );
+  await captureSubmissionTextArtifacts(store, review.id, 3);
+  store.updateSubmissionCapture(review.id, { context: {}, evidence: {}, fingerprint: "review",
+    repositoryFingerprint: "review-tree", status: "running" }, 3);
+  let parent = review;
+  for (let segment = 1; segment <= actionCount; segment++) {
+    const { action, attemptId } = reserveAction(store, parent.id, "pull_request");
+    assert.equal(action.round, review.round);
+    assert.equal(action.segment, segment);
+    assert.equal(action.parentSubmissionId, parent.id);
+    assert.equal(await inheritSubmissionEvidence(store, action, 5), 0);
+    assert.deepEqual(store.listSubmissionCoverage(action.id), []);
+    assert.deepEqual(store.listSubmissionTextArtifacts(action.id), []);
+    store.updateSubmissionCapture(action.id, { context: {}, evidence: {}, fingerprint: "publication",
+      repositoryFingerprint: "review-tree", status: "running" }, 5);
+    assert.ok(store.completeSessionActionContinuation({ attemptId, submissionId: action.id, receipts: [], now: 5 }));
+    store.setSubmissionState(action.id, "completed", 6);
+    parent = action;
+  }
+
+  writeFileSync(join(checkout, "pub-stale.log"), "changed after publication\n");
+  stage("pub-fresh", "repaired", 7);
+  const { submission: repair } = store.createRepairSubmission({ id: `${runId}-repair`, runId, round: 2,
+    triggerSource: "manual", triggerKey: `${runId}-repair`, context: {}, evidence: {}, now: 8 });
+  await captureSubmissionTextArtifacts(store, repair.id, 8);
+  await inheritSubmissionEvidence(store, repair, 8);
+  store.updateSubmissionCapture(repair.id, { context: {}, evidence: {}, fingerprint: "repair",
+    repositoryFingerprint: "repair-tree", status: "running" }, 8);
+
+  const artifacts = store.listSubmissionTextArtifacts(repair.id);
+  assert.equal(artifacts.find(item => item.displayName === "pub-stable.log")?.inheritedFrom?.submissionId, review.id);
+  assert.ok(!artifacts.some(item => item.displayName === "pub-stale.log"));
+  const coverage = store.listSubmissionCoverage(repair.id);
+  const readiness = evaluateWorkflowEvidenceReadiness({ canonicalCriteria,
+    criterionMappings: reconcileWorkflowCriterionMappings(canonicalCriteria, coverage), coverage,
+    evidence: store.submissionFrozenEvidenceIdentities(repair.id) });
+  assert.deepEqual(readiness.criteria.map(row => [row.matchedClientCriterionId, row.gaps]), [
+    ["claim-pub-stable", []], ["claim-pub-stale", ["missing_execution"]], ["claim-pub-fresh", []],
+  ]);
+}
+
+test("a changed-checkout repair preflights review evidence behind a completed Pull Request action",
+  () => verifyPublicationRepair(1));
+
+test("a changed-checkout repair preflights review evidence behind two consecutive completed Pull Request actions",
+  () => verifyPublicationRepair(2));
+
+for (const boundary of ["incomplete PR action", "completed non-PR action", "missing parent",
+  "parent in another run", "parent in another round", "self-parent"] as const) {
+  test(`repair inheritance stops at the publication boundary for ${boundary}`, async () => {
+    const checkout = realpathSync(tempDir("mission-carry-boundary-"));
+    const { store, binding, noteKey, runId } = fixture(checkout);
+    const reviewId = `${runId}-review`;
+    const proof = `${reviewId}.log`;
+    const body = "review passed\n";
+    writeFileSync(join(checkout, proof), body);
+    store.stageWorkflowEvidence(noteKey, [logWrite({ id: proof, clientItemId: proof,
+      root: checkout, locator: proof, caption: "Review proof", body })], 2);
+    store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: reviewId, now: 3 },
+      { id: reviewId, triggerSource: "manual", triggerKey: reviewId, context: {}, evidence: {}, now: 3 },
+    );
+    await captureSubmissionTextArtifacts(store, reviewId, 3);
+    assert.equal(store.listSubmissionTextArtifacts(reviewId).length, 1);
+
+    const kind = boundary === "completed non-PR action" ? "session_turn" : "pull_request";
+    const { action, attemptId } = reserveAction(store, reviewId, kind);
+    if (boundary !== "incomplete PR action") {
+      assert.ok(store.completeSessionActionContinuation({ attemptId, submissionId: action.id, receipts: [], now: 6 }));
+      store.setSubmissionState(action.id, "completed", 6);
+    }
+    const { submission: repair } = store.createRepairSubmission({ id: `${runId}-repair`, runId, round: 2,
+      triggerSource: "manual", triggerKey: `${runId}-repair`, context: {}, evidence: {}, now: 7 });
+
+    // Malformed historical edges cannot be created through continuation reservation.
+    let invalidParent: string | undefined;
+    if (boundary === "parent in another run") {
+      const other = fixture(checkout, store);
+      const foreignId = `${other.runId}-review`;
+      store.createInitialSubmission(
+        { id: other.runId, binding: other.binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: foreignId, now: 3 },
+        { id: foreignId, triggerSource: "manual", triggerKey: foreignId, context: {}, evidence: {}, now: 3 },
+      );
+      invalidParent = foreignId;
+    }
+    if (boundary === "missing parent") invalidParent = "absent-submission";
+    if (boundary === "parent in another round") invalidParent = repair.id;
+    if (boundary === "self-parent") invalidParent = action.id;
+    if (invalidParent) {
+      openDb().prepare("UPDATE workflow_submissions SET parent_submission_id = ? WHERE id = ?").run(invalidParent, action.id);
+      assert.equal(store.evidenceInheritanceSource(repair), null);
+    } else {
+      assert.equal(store.evidenceInheritanceSource(repair)?.source.id, action.id);
+    }
+    assert.equal(await inheritSubmissionEvidence(store, repair, 8), 0);
+    assert.deepEqual(store.listSubmissionTextArtifacts(repair.id), []);
+  });
+}

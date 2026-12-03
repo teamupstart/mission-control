@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import {
   chmodSync,
@@ -264,6 +265,8 @@ export function seedRepo(workspace: string, name: string): string {
  * checkout without one, and `scripts/smoke-bundles.mjs` already draws that same line.
  * The terminal-boundary opt-in builds this same entry with scripted OS/terminal I/O;
  * dispatch, discovery correlation, Registry, routes and SSE stay production code.
+ * `MC_E2E_DAEMON_RUNTIME=electron` runs the bundle under Electron's Node, as the packaged app
+ * does, so helpers the daemon forks with its own runtime also run inside Electron.
  */
 export async function startDaemon(extraEnv: Record<string, string> = {}): Promise<DaemonHandle> {
   // `realpathSync` because macOS resolves /var -> /private/var, and the daemon reports the
@@ -663,9 +666,11 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
   /** Spawn the daemon bundle and wire its log and exit tracking to the shared state. */
   const spawnDaemon = (): ChildProcess => {
     exited = null;
-    const spawned = spawn(process.execPath, [daemonBundle], {
+    const electron = extraEnv.MC_E2E_DAEMON_RUNTIME === "electron";
+    const runtime = electron ? createRequire(import.meta.url)("electron") as string : process.execPath;
+    const spawned = spawn(runtime, [daemonBundle], {
       cwd: REPO_ROOT,
-      env: isolatedEnv,
+      env: electron ? { ...isolatedEnv, ELECTRON_RUN_AS_NODE: "1" } : isolatedEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     spawned.stdout?.on("data", (d: Buffer) => (log += d.toString()));

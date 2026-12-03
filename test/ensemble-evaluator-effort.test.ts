@@ -10,7 +10,6 @@ const deps: ComparativeExecutionDeps = {
   jobRunner: { id: "codex", source: "config", unknown: null },
   jobModel: () => "gpt-6-luna",
   jobEffort: "high",
-  effortEnabled: true,
 };
 const pins = { runner: null, model: null };
 const builtin = { kind: "builtin", rubricId: "comparison" } satisfies EnsembleEvaluatorGuidance;
@@ -32,6 +31,5 @@ test("ensemble effort uses the background job unless the pinned Persona supplied
   assert.deepEqual(resolveEvaluatorExecution(EnsembleEvaluatorGuidanceSchema.parse(persona), pins, deps), {
     runnerId: "codex", modelId: "gpt-6-sol", unknownRunner: null, effort: "low",
   });
-  assert.equal(resolveEvaluatorExecution(builtin, pins, { ...deps, effortEnabled: false }).effort, undefined);
   assert.equal(resolveEvaluatorExecution({ ...persona, effort: "max", model: "gpt-5.6-test" }, pins, deps).effort, undefined);
 });

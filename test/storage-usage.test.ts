@@ -26,7 +26,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { StorageHealthService } = await import("../src/server/storage-health.ts");
 const { getStorageLimitsConfig, setStorageLimitsConfig } = await import("../src/server/storage-limits.ts");
-const { measurementFrom, parseDiskUsage, remeasureGrowthFor, settleListing, StorageUsageMonitor } = await import("../src/server/storage-usage.ts");
+const { measurementFrom, parseDiskUsage, settleListing, StorageUsageMonitor, throttledDuCommand } = await import("../src/server/storage-usage.ts");
 
 const GIB = 1024 ** 3;
 const ROOT = "/state";
@@ -193,11 +193,12 @@ test("the volume reading moves only once free space has moved by 64 MiB", async 
   assert.equal(usage.volume()?.freeBytes, 40 * GIB - 110 * 1024 * 1024);
 });
 
-test("while a storage limit is set, a gigabyte of lost free space or an hour's age starts an early walk, at most every 15 minutes", async () => {
+test("lost free space and age never start a walk between the scheduled ones", async () => {
+  // A walk saturates the disk for minutes. Free space is volume-wide, so swap growth or any other
+  // program's writes would start one; and a walk on age alone is the schedule's job.
   let free = 40 * GIB;
   let clock = 0;
   let walks = 0;
-  let limitSet = true;
   const usage = new StorageUsageMonitor({
     root: ROOT,
     listDirectories: async () => {
@@ -205,9 +206,8 @@ test("while a storage limit is set, a gigabyte of lost free space or an hour's a
       return { directories: new Map([["", GIB]]), partial: null };
     },
     volume: async () => ({ totalBytes: 500 * GIB, freeBytes: free }),
+    volumeThresholds: () => [10 * GIB],
     now: () => clock,
-    // A fixed 1 GiB answer while "a limit is set", to pin the walk's own gating and spacing.
-    remeasureGrowthBytes: () => (limitSet ? GIB : null),
     onChange: () => {},
   });
   const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -215,96 +215,35 @@ test("while a storage limit is set, a gigabyte of lost free space or an hour's a
   await usage.measure();
   assert.equal(walks, 1);
 
-  // Half a gigabyte lost: not enough to walk again.
-  clock = 20 * 60 * 1_000;
-  free -= GIB / 2;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 1);
+  for (let minute = 1; minute <= 3 * 60; minute += 1) {
+    clock = minute * 60 * 1_000;
+    free -= GIB / 4;
+    await usage.checkVolume();
+    await settle();
+  }
+  assert.equal(walks, 1, "45 GiB lost over three hours, across the free-space floor, starts no walk");
+  assert.ok((usage.volume()?.freeBytes ?? Infinity) < 10 * GIB, "the free-space reading itself still moves");
 
-  // A gigabyte and a half lost since the walk began: walk again now, not in six hours.
-  free -= GIB;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 2);
-
-  // Another gigabyte, but only five minutes after that walk began: wait for the interval.
-  clock += 5 * 60 * 1_000;
-  free -= GIB;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 2);
-  clock += 15 * 60 * 1_000;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 3);
-
-  // Far from the threshold and with free space steady, the walk still runs once it is an hour old.
-  clock += 59 * 60 * 1_000;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 3, "under an hour since the last walk, with nothing lost");
-  clock += 60 * 1_000;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 4, "an hour on, it runs whatever free space did");
-
-  // With no storage limit set, neither lost free space nor age starts a walk.
-  limitSet = false;
-  clock += 3 * 60 * 60 * 1_000;
-  free -= 10 * GIB;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 4);
-});
-
-test("the early-walk trigger is the distance left to the next threshold, at most a GiB", () => {
-  const MIB = 1024 ** 2;
-  const limits = (limitBytes: number | null, warnAtPercent = 90) => ({ ...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes, warnAtPercent });
-  // No limit: lost free space never starts a walk.
-  assert.equal(remeasureGrowthFor(limits(null), 10 * GIB), null);
-  // A quarter-GiB limit warns at 230.4 MiB. Measured at 30 MiB, 200.4 MiB of growth crosses it.
-  assert.equal(remeasureGrowthFor(limits(GIB / 4), 30 * MIB), Math.floor(GIB / 4 * 0.9) - 30 * MIB);
-  // Far from a large limit: the 1 GiB cap.
-  assert.equal(remeasureGrowthFor(limits(60 * GIB), 10 * GIB), GIB);
-  // Past the warning but under the limit: the distance to the limit, where the message turns to "over".
-  assert.equal(remeasureGrowthFor(limits(60 * GIB), 59.5 * GIB), GIB / 2);
-  // Past both: the cap keeps the "over" figure current.
-  assert.equal(remeasureGrowthFor(limits(60 * GIB), 70 * GIB), GIB);
-});
-
-test("close to a threshold the walk runs every 15 minutes even while free space holds steady", async () => {
-  const MIB = 1024 ** 2;
-  const free = 40 * GIB;
-  let clock = 0;
-  let walks = 0;
-  const limit = { ...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: GIB / 4 };
-  const usage = new StorageUsageMonitor({
-    root: ROOT,
-    listDirectories: async () => {
-      walks += 1;
-      return { directories: new Map([["", 30 * MIB]]), partial: null };
-    },
-    // Steady: whatever the state directory writes, something else on the volume frees as much.
-    volume: async () => ({ totalBytes: 500 * GIB, freeBytes: free }),
-    now: () => clock,
-    remeasureGrowthBytes: (measured) => remeasureGrowthFor(limit, measured),
-    onChange: () => {},
-  });
-  const settle = () => new Promise((resolve) => setImmediate(resolve));
-  await usage.checkVolume();
   await usage.measure();
-  assert.equal(walks, 1);
+  assert.equal(walks, 2, "Measure now still walks on request");
+});
 
-  clock = 10 * 60 * 1_000;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 1, "within the 15-minute spacing nothing runs");
-  // 30 MiB measured against a 230.4 MiB warning is within a GiB of it: due again at 15 minutes.
-  clock = 15 * 60 * 1_000;
-  await usage.checkVolume();
-  await settle();
-  assert.equal(walks, 2, "growth hidden by space freed elsewhere is caught within a quarter hour");
+test("the walk runs du at background priority where the platform offers a launcher", () => {
+  const du = ["du", "-k", "-x", "-d", "3", ROOT];
+  const present = () => true;
+  const absent = () => false;
+  assert.deepEqual(throttledDuCommand("darwin", ROOT, present), {
+    bin: "/usr/sbin/taskpolicy",
+    args: ["-c", "background", ...du],
+  });
+  assert.deepEqual(throttledDuCommand("linux", ROOT, present), {
+    bin: "/usr/bin/ionice",
+    args: ["-c", "3", ...du],
+  });
+  // No launcher: plain du rather than no measurement at all.
+  assert.deepEqual(throttledDuCommand("darwin", ROOT, absent), { bin: "du", args: du.slice(1) });
+  assert.deepEqual(throttledDuCommand("linux", ROOT, absent), { bin: "du", args: du.slice(1) });
+  assert.deepEqual(throttledDuCommand("win32", ROOT, present), { bin: "du", args: du.slice(1) });
 });
 
 test("a reading that crosses the free-space floor is taken at once, however small the move", async () => {

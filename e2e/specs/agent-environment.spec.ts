@@ -18,9 +18,6 @@ async function expectVariables(panel: Locator, rows: [string, string][]) {
 test("named login-shell variables reach both SDK processes and a missing name warns on the session", async ({ daemon, dashboard: page }) => {
   test.setTimeout(150_000);
   const endpoint = daemon.baseURL + "/api/agent-environment";
-  expect((await page.request.get(endpoint)).status()).toBe(404);
-  await page.goto(daemon.baseURL + "/#/settings/feature-flags");
-  await page.getByRole("button", { name: "Agent environment: off" }).click();
   await page.goto(daemon.baseURL + "/#/settings/harnesses");
   const panel = page.getByRole("region", { name: "Agent environment" });
   const cards = page.locator(".harness-cards");
@@ -80,13 +77,43 @@ test("named login-shell variables reach both SDK processes and a missing name wa
   expect((await (await page.request.get(daemon.baseURL + "/api/sessions")).text()).includes("synthetic-profile-credential")).toBe(false);
 });
 
+for (const mode of ["slow", "fail"] as const) {
+  test(`a ${mode === "slow" ? "timed-out" : "failed"} login-shell read is retried before the session starts`, async ({ daemon, dashboard: page }) => {
+    const names = mode === "slow" ? ["E2E_LISTED_TOKEN"] : ["E2E_LISTED_TOKEN", "E2E_UNREAD_TOKEN"];
+    await expect(await page.request.put(daemon.baseURL + "/api/agent-environment", { data: { names } })).toBeOK();
+    writeFileSync(join(daemon.recordDir, `${mode}-agent-environment-probe`), "");
+    const title = `Launch after a ${mode} shell read`;
+    await expect(await page.request.post(daemon.baseURL + "/api/tasks", {
+      data: { agent: "codex", runtime: "sdk", repoRoot: daemon.repo, title, intent: title, kind: "ship", workflowId: null },
+    })).toBeOK();
+    await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: title }).first().click();
+
+    if (mode === "slow") {
+      expect(existsSync(join(daemon.recordDir, "agent-environment-probe-retried"))).toBe(true);
+      await expect.poll(() => daemon.readLog()).toContain("login shell timed out");
+      await expect(page.getByText("Could not read your login shell at launch", { exact: false })).toHaveCount(0);
+    } else {
+      const warning = page.getByText("Could not read your login shell at launch to resolve E2E_UNREAD_TOKEN.");
+      await expect(warning).toBeVisible();
+      await expect.poll(() => daemon.readLog()).toContain("attempt 2/2: login shell failed (exit code 17)");
+      if (process.env.MC_E2E_EVIDENCE) {
+        const dir = artifactsDir("agent-environment-list");
+        mkdirSync(dir, { recursive: true });
+        await page.locator(".console-detail").screenshot({ path: join(dir, "login-shell-read-failure.png") });
+      }
+    }
+    await expect(page.getByText("Missing agent environment variables at launch:", { exact: false })).toHaveCount(0);
+    await expect.poll(() => recordsIn<{ listedEnvironmentMatches: boolean; cwd: string }>(
+      join(daemon.recordDir, "codex"), (file) => file.startsWith("invocation-"),
+    ).some((record) => record.cwd.includes("worktree-pools") && record.listedEnvironmentMatches)).toBe(true);
+    expect(daemon.readLog()).not.toContain("synthetic-profile-credential");
+  });
+}
+
 test.describe("Agent environment Settings failures", () => {
   const savedName = "E2E_LISTED_TOKEN";
   const savedRow: [string, string] = [savedName, "Present (login shell)"];
   test.beforeEach(async ({ daemon, request }) => {
-    await expect(await request.put(daemon.baseURL + "/api/feature-flags", {
-      data: { kind: "flag", id: "agent-environment", enabled: true },
-    })).toBeOK();
     await expect(await request.put(daemon.baseURL + "/api/agent-environment", { data: { names: [savedName] } })).toBeOK();
   });
 

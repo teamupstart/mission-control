@@ -226,8 +226,7 @@ Archives must settle before teardown. Explicit cleanup and check-lease release r
 existing ownership paths. See the [retention policy](../worktrees-and-checks.md#task-worktree-retention)
 and [configuration reference](../configuration.md#task-worktree-retention).
 
-With `native-lease-auto-return`, a terminal task that holds only native pool leases may be
-claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
+A terminal task that holds only native pool leases may be claimed before its deadline (`RetentionClaimInput.early`, after a verified departure and a
 read-only proof that every slot is clean and published), and past its deadline
 `reclaimForRetention` archives each slot's uncommitted and untracked files before the provider
 resets it. Both go through the one reclaim core, so the retention module still imports no
@@ -393,9 +392,11 @@ which each table's owner imports, so the shared claim space never depends on imp
 either table, and an unbound row of the same words in the other table is a rival that contests
 both, exactly as two controllers do. Outbox rows the daemon writes about a review
 (`review-continuation:` ids) start with a marker line owned by
-`src/shared/review-message-envelope.ts`: a message-mode answer always, and a call-mode late answer
-or a snooze instruction only while `async-input` is enabled when the row is queued
-(`queueReviewPendingTurn`); with the flag off those two are written unmarked, exactly as before.
+`src/shared/review-message-envelope.ts`: a message-mode answer, a call-mode late answer and a
+snooze instruction alike (`queueReviewPendingTurn`), whenever the review id is review-shaped.
+`formatReviewEnvelope` writes no marker for an id that is not review-shaped, such as a synthetic
+or hand-built id, so that row is plain text, and it folds onto the conversation's queued answer row by plain
+concatenation, leaving the folded row unmarked. A marked answer never folds into an unmarked row.
 At delivery, `pending-turns.ts` reserves a `session_review_deliveries` row through
 `review-deliveries.ts` for such a row instead of noting another send, and only for a row with
 that id prefix, so an operator message that starts with the marker is noted like any other send.
@@ -648,7 +649,15 @@ The GitHub Inspector stays in the daemon so it is present in packaged Electron b
 
 The GitHub Inspector comment marker `mission-inspector:v1` is append-only because it already exists on GitHub. Parse a future version alongside it rather than replacing it.
 
-The GitHub Inspector's poll is also the only place a PR's remote state is READ. Its tick writes what it saw - `observed_head_sha`, `observed_state`, `head_ref_name` - onto the adoption ledger beside `head_sha`, which records only what the last completed review was about. That split matters: "has the branch reached the pull request yet" is a question the review head cannot answer, and it is the question a `pull_request` session action must answer before downstream stages read fresh evidence. Anything else that needs a PR's remote state reads those columns; adding a second poller would double the API cost of every open PR to answer a question this one already answers.
+The GitHub Inspector owns recurring PR observation. Its tick writes `observed_head_sha`,
+`observed_state` and `head_ref_name` onto the adoption ledger beside `head_sha`, which records
+the last completed review. The `pull_request` session action uses the observed columns to check
+whether the branch reached the PR before downstream stages read fresh evidence.
+
+The review allowance recovery preview does a narrow, read-only GitHub ref check when an
+operator requests a grant. The transaction records the receipt and releases any backoff
+earned by the cap. The regular sweep still owns PR observations and completed reviews. Before
+applying a recovered review, it confirms GitHub still reports the head and base it reviewed.
 
 
 ### CodeRabbit observation and delivery

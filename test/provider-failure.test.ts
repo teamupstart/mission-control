@@ -36,6 +36,10 @@ test("Claude result frames establish provider origin; local failures do not", ()
     result: "Not logged in", errors: ["Request rejected"] });
   assert.equal(authentication?.kind, "authentication");
   assert.match(authentication.message, /Not logged in; Request rejected/);
+  // An expired login closes the turn as an `api_error` whose text says it could not authenticate.
+  const expired = claudeProviderFailure({ type: "result", subtype: "success", is_error: true, terminal_reason: "api_error",
+    result: "Failed to authenticate: this login reached its time limit and cannot be renewed. Run `claude auth login` to sign in again" });
+  assert.equal(expired?.kind, "authentication");
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, errors: ["Usage limit reached for this account"] }), null);
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "tool_error" }), null);
   assert.equal(claudeProviderFailure({ type: "result", is_error: true, terminal_reason: "tool_error", errors: ["prompt exceeds model token limit"] }), null);

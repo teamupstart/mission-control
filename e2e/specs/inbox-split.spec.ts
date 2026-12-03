@@ -9,11 +9,10 @@ import type { ReportItem } from "../../src/shared/reports.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: with the `inbox-split` preview on, the attention inbox is one list and a detail
- * pane. Every question and report is its own row; the selected one is drawn in the pane by the
- * card the stacked inbox uses; settling it (an answer, Mark read) opens the next one on its own;
- * J steps down the list; the tabs filter it; and below 800 px the list and the pane stack with a
- * back button. With the flag off the stacked inbox is unchanged.
+ * What is at stake: the attention inbox is one list and a detail pane. Every question and report
+ * is its own row; the selected one is drawn in the pane by its card; settling it (an answer, Mark
+ * read) opens the next one on its own; J steps down the list; the tabs filter it; and below
+ * 800 px the list and the pane stack with a back button.
  *
  * Real daemon, real routes, real SSE and the built dashboard. Questions are filed and reports
  * posted on the exact channels the MCP tools use, and the agent is the suite's fake.
@@ -39,12 +38,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 /** File a question the way the MCP `request_input` tool does. */
@@ -79,7 +72,7 @@ async function openInbox(page: Page): Promise<Locator> {
   return inbox;
 }
 
-test("the split inbox selects, moves on after an answer and a Mark read, filters, and stacks when narrow", async ({ dashboard: page, daemon }) => {
+test("the inbox selects, moves on after an answer and a Mark read, filters, and stacks when narrow", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1400, height: 900 });
   const title = "Pick the linter";
@@ -92,8 +85,6 @@ test("the split inbox selects, moves on after an answer and a Mark read, filters
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
 
-  await setFlag(daemon, "inbox", true);
-  await setFlag(daemon, "inbox-split", true);
   await ask(daemon, session.cwd!, "Which linter should this repo use?");
   await ask(daemon, session.cwd!, "Should CI fail on warnings?");
   const audit = await report(daemon, session.cwd!, "Dependency audit done", "Three advisories, one at runtime.");
@@ -181,11 +172,6 @@ test("the split inbox selects, moves on after an answer and a Mark read, filters
   await expect(pane).toBeVisible();
   await expect(pane).toContainText("Should CI fail on warnings?");
   await capture(inbox, "03-narrow-detail", page);
-
-  await page.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(daemon, "inbox-split", false);
-  await expect(inbox.getByRole("listbox", { name: "Inbox items" })).toHaveCount(0);
-  await expect(inbox.locator("h4.inbox-section", { hasText: "Questions from agents" })).toBeVisible();
 });
 
 /** The fake Codex answers this by raising `request_user_input` and blocking on it: a parked menu. */
@@ -194,7 +180,6 @@ const ASK_TURN = "ask me which linter to use";
 test("a parked menu is answered from the split pane, and its row leaves once the session has its answer", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1400, height: 900 });
-  await setFlag(daemon, "inbox-split", true);
 
   // A real Codex SDK session (the suite's fake), asked the turn that raises its native form.
   await page.getByRole("button", { name: "Dispatch" }).click();
@@ -276,8 +261,6 @@ test("a notification's report that loads while a question is selected becomes th
   test.setTimeout(150_000);
   await captureToasts(page);
   await api(daemon, "/api/ui/config", { alerts: { notifications: true, sound: false } }, "PUT");
-  await setFlag(daemon, "inbox", true);
-  await setFlag(daemon, "inbox-split", true);
   await page.reload();
   await page.setViewportSize({ width: 1400, height: 900 });
   await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible({ timeout: 30_000 });

@@ -79,7 +79,12 @@ export const RECENT_TASKS_CAP = 20;
  * daemon ranks it, not because of anything this function does.
  */
 export function backlogTasks(tasks: Task[]): Task[] {
-  return tasks.filter((t) => t.status === "backlog").sort(byBacklogRank);
+  return tasks.filter(isBacklogTask).sort(byBacklogRank);
+}
+
+/** Backlog membership, usable without sorting when only the count is needed. */
+export function isBacklogTask(task: Task): boolean {
+  return task.status === "backlog";
 }
 
 /**
@@ -447,7 +452,7 @@ export function reportBucket(s: Session, _sessions: Session[] = [s]): ReportBuck
     if (s.state === "awaiting_input" || s.state === "awaiting_review") return "needs-you";
     if (s.state === "starting" || s.state === "working") return "working";
   }
-  // The idle clause (`async-input`): the agent filed a question and kept working, and has now
+  // The idle clause: the agent filed a question and kept working, and has now
   // stopped with it still pending. Below every working reading on purpose, so an agent still
   // running past its question is not amber. A resident is exempt; see `waitingOnOpenQuestion`.
   if (waitingOnOpenQuestion(s)) return "needs-you";

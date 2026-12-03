@@ -1,3 +1,4 @@
+import { editCommandDraft, type CommandDraft } from "./answer-command-draft.ts";
 import { useCallback, useState } from "react";
 
 /**
@@ -32,22 +33,30 @@ export type DraftKind =
   /** The ActionBar send box, which opens on a collapsed OR an session detail. */
   | "send";
 
-const drafts = new Map<string, string>();
+const drafts = new Map<string, { text: string; paste?: CommandDraft; checked?: boolean }>();
 
 const keyOf = (sessionId: string, kind: DraftKind): string => `${sessionId}:${kind}`;
 
 /** The text left in this box, or "" when there is none. */
 export function readDraft(sessionId: string, kind: DraftKind): string {
-  return drafts.get(keyOf(sessionId, kind)) ?? "";
+  return drafts.get(keyOf(sessionId, kind))?.text ?? "";
+}
+
+export function draftAnswerChecked(sessionId: string, kind: DraftKind): boolean {
+  return drafts.get(keyOf(sessionId, kind))?.checked === true;
+}
+
+/** Clipboard provenance belongs to the unsent message and follows its normal draft lifetime. */
+export function readDraftPaste(sessionId: string, kind: DraftKind): CommandDraft | undefined {
+  return drafts.get(keyOf(sessionId, kind))?.paste;
 }
 
 /**
- * Remember what's in this box. Emptying it forgets the draft rather than storing "":
- * a cleared box and a box never typed in are the same state, and only one of them
- * should survive to be re-hydrated.
+ * Remember the text and one-send choice. A checked box can precede the first
+ * keystroke. When both are empty there is nothing to restore.
  */
-export function writeDraft(sessionId: string, kind: DraftKind, text: string): void {
-  if (text) drafts.set(keyOf(sessionId, kind), text);
+export function writeDraft(sessionId: string, kind: DraftKind, text: string, paste: CommandDraft | null | undefined = editCommandDraft(readDraftPaste(sessionId, kind), text), checked = draftAnswerChecked(sessionId, kind)): void {
+  if (text || checked) drafts.set(keyOf(sessionId, kind), { text, paste: paste ?? undefined, checked });
   else drafts.delete(keyOf(sessionId, kind));
 }
 

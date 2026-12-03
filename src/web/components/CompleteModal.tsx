@@ -233,10 +233,11 @@ export function CompleteModal({
           {task ? (
             <>
               <p className="complete-task">
-                Marks <strong>{task.title}</strong> done, then closes this session.
+                Marks <strong>{task.title}</strong> done, then closes this session.{" "}
+                After verified departure, eligible quarantined pool slots and their local work are removed.
                 {taskDetails && taskHasWorktrees(taskDetails) && (
                   <>
-                    {" "}Task-owned worktrees and their local changes stay in place. The retention
+                    {" "}Other task-owned worktrees follow retention. The retention
                     window starts when the last tracked session using the worktrees leaves.
                     Automatic cleanup requires clean worktrees with commits published to origin.
                   </>

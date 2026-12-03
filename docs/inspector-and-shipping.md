@@ -8,6 +8,10 @@ completed after verified PR publication; versions 18 and 19 include the final In
 A published workflow keeps its own completion policy. Installing that gate does not enable
 Inspector globally or grant posting permission.
 
+Saving Inspector settings refreshes session summaries and wakes active workflow gates
+against the adopted PR ledger. Each gate keeps its pinned workflow version. A settings
+change supplies no fresh GitHub observation to a gate waiting for a push or a repair grant.
+
 The GitHub Inspector reviews the pull requests **Mission Control opened** - and only those -
 against the reviewed repo's [`INSPECTOR.md`](#inspectormd), leaves inline review comments for what it finds,
 answers replies in its own threads, re-reviews on every push, and resolves its own
@@ -64,6 +68,45 @@ Fresh installations start with the GitHub Inspector **enabled** in **Live** mode
 **Settings → GitHub Inspector** panel shows the grant count and lets you switch the reviewer off
 or select Dry run. Saved settings carry forward on upgrade. Existing installations that never
 saved Inspector settings keep the prior defaults: off and Dry run.
+
+### Recover an exhausted review allowance (preview)
+
+Inspector stops starting new full reviews after **100 completed reviews per pull request**.
+Enable **Inspector review recovery** in **Settings → Feature flags** to grant an exhausted PR
+**1–10 more completed reviews**, once in that PR's lifetime. Enable all leaves this preview off.
+The existing review count and finding history carry forward. Reply limits, finding adjudication,
+and workflow repair allowances are independent.
+
+Use the [local daemon API](configuration.md) from the operator's machine. Read the allowance
+using the adopted PR's exact `owner/repo#number` key. The response reports the completed count,
+limit, remaining reviews, last observed head and PR state, and any prior grant receipt.
+
+```sh
+curl --get --data-urlencode 'pr=owner/repo#123' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+Submit the exact key and observed head, a new UUID, an integer allowance, and a reason. Use
+the daemon's configured port if it differs from the example. The endpoint uses the local
+operator boundary and refuses agent credentials. Keep the request body so you can retry it
+unchanged if the response is lost.
+
+```sh
+curl --request POST --header 'Content-Type: application/json' \
+  --data '{"prKey":"owner/repo#123","expectedHeadSha":"1111111111111111111111111111111111111111","requestId":"6c42ecdd-c4dc-491b-9c15-e6a39ed9ccc2","additionalReviews":2,"reason":"Review the completed repair"}' \
+  http://127.0.0.1:7317/api/inspector/review-allowance
+```
+
+The daemon checks that the adopted PR is open on GitHub, its current head matches the request,
+and Inspector has Live consent for its repository. A changed head requires a fresh observation
+before granting. A successful response includes the durable receipt with the operator attribution
+and grant time. Repeating the same request returns that receipt with `idempotent: true`. Reusing
+its UUID for different details or requesting a second grant for the PR returns a conflict.
+
+The next eligible sweep reviews the head it observes then. New pushes can use the remaining
+allowance, and disabling the preview or withdrawing Live consent pauses those extra reviews.
+The grant itself records no review result. Inspector still evaluates head, base, and findings
+through its normal review path, and workflow and Shipping gates still apply.
 
 ### Only our pull requests
 
@@ -1099,8 +1142,8 @@ the daemon saves required archives before it resets or removes the worktrees.
 An agent that is still working, awaiting input or review, or carrying queued work is not
 completed from an intermediate merge. Its episode must first finish idle with an empty queue.
 
-**Settings > Shipping > Close assigned sessions after their pull requests merge** controls
-agents without task-owned worktrees:
+**Settings > Shipping > Auto-complete tasks** controls whether to close an assigned agent
+without task-owned worktrees when its merged task completes.
 
 | Setting | Assigned-session behavior |
 |---|---|
@@ -1111,12 +1154,11 @@ Provider or archive failures preserve the unreturned resource records. See
 [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for the grace period,
 automatic return requirements, and manual reconciliation.
 
-## Automatic PR branch updates (preview)
+## Automatic PR branch updates
 
-Enable **Automatic PR branch updates** in Settings > Feature flags. The daemon's PR
-poller then updates an open, non-draft PR only when GitHub reports `BEHIND` and its checks
-and required reviews are ready. This works with Inspector and automatic shipping disabled,
-including PRs you intend to merge by hand. Enabling it never grants merge permission.
+The daemon's PR poller updates an open, non-draft PR only when GitHub reports `BEHIND` and its
+checks and required reviews are ready. This works with Inspector and automatic shipping
+disabled, including PRs you intend to merge by hand. It never grants merge permission.
 
 The PR link shows **Updating branch** until GitHub reports a new head, then **Waiting for
 checks** or **Waiting for review** as that commit is evaluated. A refusal shows GitHub's
@@ -1126,8 +1168,7 @@ messages; that action asks the agent to resolve and push, explicitly without mer
 Each PR/head/target-commit pair is attempted at most once, including across daemon restarts
 and lost responses. A changed head or target commit is read again before
 another attempt. GitHub's expected-head guard protects the write. The update happens on
-GitHub, without editing the agent's local worktree. Disabling the preview stops new attempts
-and hides its status; an update GitHub already accepted may still finish. The poller follows
+GitHub, without editing the agent's local worktree. The poller follows
 PRs associated with live sessions and their attached repositories.
 
 ## Reading CI warnings

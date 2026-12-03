@@ -217,7 +217,7 @@ export function useWorkflowSettings(): WorkflowSettingsState {
    * must not leave the optimistic value on screen.
    */
   const update = useCallback(
-    async ({ retentionConfirmation, ...patch }: WorkflowSettingsPatch): Promise<boolean> => {
+    async ({ retentionConfirmation, retentionRepairFrom, ...patch }: WorkflowSettingsPatch): Promise<boolean> => {
       const before = configRef.current;
       if (!before) return false;
       // Marked in flight BEFORE the request goes out, which is the whole point: the window
@@ -227,7 +227,7 @@ export function useWorkflowSettings(): WorkflowSettingsState {
       try {
         const saved = await workflowRequest<WorkflowConfig>("/api/workflows/config", {
           method: "PATCH",
-          body: JSON.stringify({ ...patch, retentionConfirmation }),
+          body: JSON.stringify({ ...patch, retentionConfirmation, retentionRepairFrom }),
         });
         setConfig(saved);
         setError(null);

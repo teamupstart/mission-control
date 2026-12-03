@@ -1,4 +1,4 @@
-// How the dashboard tells a working agent's open questions from a stopped one's (`async-input`).
+// How the dashboard tells a working agent's open questions from a stopped one's.
 //
 // Rendering only: every value here is read from `ReviewItem` and `Session` through the predicates
 // `@shared/async-input.ts` already owns, so no surface grows a second opinion on who is waiting.
@@ -122,10 +122,9 @@ export function questionStatusLine(
 
 /**
  * Whether the agent behind a row of the inbox's "Questions from agents" has stopped on it: any
- * review it waits on inside a call (a gate, or a question asked with the flag off) or a filed plan
- * form always has, and a row of message-mode questions has when its agent is no longer working.
- * The inbox lists these rows first. With the flags off every review is call-mode, so every row is
- * stopped and the order is exactly what it was.
+ * review it waits on inside a call (a gate, or a question from a child that cannot take a
+ * receipt) or a filed plan form always has, and a row of message-mode questions has when its
+ * agent is no longer working. The inbox lists these rows first.
  */
 export function stoppedOnQuestions(
   session: QuestionAgent,

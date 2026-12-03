@@ -1,5 +1,6 @@
 import { useId } from "react";
 import { useGuidedDispatch } from "../lib/guided-dispatch.ts";
+import { useIdleBandHidden } from "../lib/idle-band.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
@@ -23,7 +24,9 @@ import { Tooltip } from "./Tooltip.tsx";
  */
 export function DispatchSettingsPanel(): React.JSX.Element {
   const [guided, setGuided] = useGuidedDispatch();
+  const [idleHidden, setIdleHidden] = useIdleBandHidden();
   const descId = useId();
+  const idleDescId = useId();
   return (
     <section className="settings-section">
       <p className="settings-hint settings-blurb">
@@ -62,6 +65,30 @@ export function DispatchSettingsPanel(): React.JSX.Element {
         without abandoning the dispatch you are in the middle of. There is one preference
         behind both, and it is per browser.
       </p>
+
+      <label
+        className={`settings-toggle${idleHidden ? " is-on" : ""}`}
+        data-anchor="dispatch/idle-band"
+      >
+        <Tooltip label="Hide the dim Mission Control row above the Claude Code prompt while nothing needs you">
+          <input
+            type="checkbox"
+            checked={idleHidden}
+            aria-label="Hide the idle Mission Control row"
+            aria-describedby={idleDescId}
+            onChange={(e) => setIdleHidden(e.target.checked)}
+          />
+        </Tooltip>
+        <span className="settings-toggle-text">
+          <span className="settings-toggle-label">Hide the idle Mission Control row</span>
+          <span className="settings-toggle-desc" id={idleDescId}>
+            With Headless mode on, the row above the Claude Code prompt shows what is in flight,
+            such as <code>Mission Control  3 running · 4/20 slots</code>, while nothing needs you.
+            Hide that row if your own statusline already shows the count (<code>mctl status --line</code>).
+            The row that says something is waiting or blocked, with its Open button, always shows.
+          </span>
+        </span>
+      </label>
     </section>
   );
 }

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, realpathSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
-import { openDb } from "../src/server/db.ts";
+import { afterEach, test, type TestContext } from "node:test";
+import { claimTaskWorktreeCleanup, getTaskWorktreeRetention, openDb, recordTaskWorktreeObservation, taskOwesWorktreeReturn } from "../src/server/db.ts";
 import {
   WorktreeManager,
   type NativeWorktreeLease,
@@ -19,6 +19,9 @@ import { WorktreeOperationsService } from "../src/server/worktrees/operations.ts
 import { LegacyTreehouseService } from "../src/server/worktrees/legacy-treehouse.ts";
 import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { taskResourceGeneration } from "../src/server/task-resource-generation.ts";
+import { prepareRun, run } from "../src/server/util/exec.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -782,3 +785,1184 @@ for (const recovery of ["operator", "automatic"] as const) {
     });
   }
 }
+
+function seedCheckoutWorkflow(id: string, path: string, status: "blocked" | "completed"): void {
+  db.prepare(`INSERT INTO workflow_bindings (id, workflow_version_id, note_key, session_cwd, trigger_mode,
+        delivery_mode, state, max_repair_rounds, created_at, updated_at)
+        VALUES (?, 'version', ?, ?, 'manual', 'preview', 'active', 1, 1, 1)`).run(id, id, path);
+  db.prepare(`INSERT INTO workflow_runs (id, binding_id, workflow_version_id, status, current_phase,
+        max_repair_rounds, trigger_source, trigger_key, started_at, updated_at)
+        VALUES (?, ?, 'version', ?, 'review', 1, 'manual', ?, 1, 1)`).run(id, id, status, id);
+}
+
+for (const scenario of [
+  "complete", "complete after release", "verified kill after delayed eviction", "verified kill after exact lease release",
+  "verified kill after release with cleared reference",
+  "verified kill after release with cleared reference and another native lease",
+  "restored session after accepted kill", "rejected kill followed by independent exit",
+  "new dispatch after accepted kill before eviction", "restart after accepted kill", "restart after exact release during accepted kill", "restored after restart following kill",
+  "failed SDK restore after accepted kill",
+  "resume during final occupancy",
+] as const) {
+  test(`terminal task quarantine: ${scenario}`, async (t) => {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+    const { mkTask } = await import("./helpers/session-fixture.ts");
+    const registry = new Registry();
+    const repository = repo("terminal-quarantine-");
+    const id = `terminal-${scenario}`;
+    let resumeAt = 0;
+    let unknown = false;
+    let archiveReady = true;
+    const empty = (paths: readonly string[]) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }]));
+    const { manager } = harness(1, { occupancy: async (paths) => {
+      if (--resumeAt === 0) registry.upsertTask({ ...registry.getTask(id)!, status: "running" });
+      if (unknown) return new Map(paths.map((path) => [path, { status: "unknown" as const, reason: "process read failed" }]));
+      return empty(paths);
+    } });
+    const tasks = new TaskManager(registry, undefined, undefined, undefined, {
+      ensureReady: async () => ({ ok: true }),
+      settleBeforeCleanup: async () => archiveReady ? { ok: true } : { ok: false, error: "archive pending" },
+    },
+      { occupancy: async (paths) => empty(paths) }, manager);
+    registry.applyDiscovery([]);
+    const lease = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
+      owner: { kind: "task", key: `${id}:0` } }));
+    const cleared = scenario === "complete after release" || scenario.startsWith("verified kill after release with cleared");
+    const released = cleared || scenario === "verified kill after exact lease release";
+    if (released) {
+      registry.upsertTask(mkTask({ id, status: "running", dispatchedAt: 1, repoRoot: repository.clone,
+        worktreePath: lease.path, provider: "mission", worktreeLeaseId: lease.leaseId }));
+      assert.equal((await manager.release(lease)).outcome, "released");
+    }
+    const slot = manager.store.slot(lease.slotId)!;
+    writeFileSync(join(slot.path, "local.txt"), "uncommitted");
+    manager.store.quarantine(slot.id, "state", "dirty", null, Date.now(), slot.version);
+    const extraRepos = [];
+    if (scenario === "verified kill after release with cleared reference and another native lease") {
+      const secondary = repo("quarantine-kill-secondary-");
+      const other = acquired(await manager.acquire({ repositoryPath: secondary.clone, baseSha: secondary.sha,
+        owner: { kind: "task", key: `${id}:1` } }));
+      extraRepos.push({ repoRoot: secondary.clone, worktreePath: other.path, worktreeLeaseId: other.leaseId,
+        provider: "mission" as const, baseSha: secondary.sha, branch: null, prUrl: null, prState: null, mergedAt: null });
+    }
+    const task = mkTask({ id, repoRoot: repository.clone, dispatchedAt: 1, completedAt: Date.now(), extraRepos,
+      status: "done", ...(!cleared && { worktreePath: slot.path, worktreeLeaseId: lease.leaseId,
+        provider: "mission" as const }) });
+    await tasks.destroyTerminalQuarantines();
+    assert.ok(manager.store.slot(slot.id), "missing history holds the slot");
+    registry.upsertTask({ ...task, status: "running" });
+    await tasks.destroyTerminalQuarantines();
+    assert.ok(manager.store.slot(slot.id), "running owner keeps the slot");
+    registry.upsertTask({ ...task, status: "cancelled" });
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(manager.store.slot(slot.id)?.state, "quarantined", "cancellation alone cannot authorize deletion");
+    assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+    registry.upsertTask({ ...task, status: "failed" });
+    await tasks.destroyTerminalQuarantines();
+    assert.ok(manager.store.slot(slot.id), "an unexplained departure holds the slot");
+    if (scenario === "complete after release") {
+      registry.upsertTask({ ...task, dispatchedAt: 2 });
+      await tasks.destroyTerminalQuarantines();
+      assert.ok(manager.store.slot(slot.id), "a different terminal dispatch cannot authorize the old release");
+      registry.upsertTask({ ...task, dispatchedAt: 2, worktreePath: lease.path, worktreeLeaseId: lease.leaseId, provider: "mission" });
+      await tasks.destroyTerminalQuarantines();
+      assert.equal(manager.store.slot(slot.id)?.state, "quarantined", "the newer dispatch still names the older released lease");
+      assert.equal(tasks.getDurable(id)?.worktreeLeaseId, lease.leaseId);
+      assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+    }
+    registry.upsertTask(task);
+    if (!released) {
+      for (const kind of ["manual", "check"]) {
+        db.prepare("UPDATE worktree_slots SET active_owner_kind = ? WHERE id = ?").run(kind, slot.id);
+        await tasks.destroyTerminalQuarantines();
+        assert.equal(manager.store.slot(slot.id)?.state, "quarantined", kind);
+      }
+      db.prepare("UPDATE worktree_slots SET active_owner_kind = 'task' WHERE id = ?").run(slot.id);
+    }
+    if (scenario.includes("kill")) {
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+      const session = registry.registerSdkSession({ id: "sdk:quarantine-kill", agent: "claude", name: "kill",
+        cwd: slot.path, initialState: "idle" });
+      const running = { ...task, status: "running" as const, sessionId: session.id, completedAt: null };
+      registry.upsertTask(running);
+      const { buildApp } = await import("../src/server/routes.ts");
+      const rejected = scenario === "rejected kill followed by independent exit";
+      const acceptedKills = t.mock.method(tasks.taskKills, "accept");
+      const app = buildApp({ registry, tasks, sdkSessions: { requestStop: () => {
+        if (rejected) return false;
+        registry.markSessionStopping(session.id);
+        return true;
+      } } as never, queues: {} as never, reviews: {} as never });
+      const result = await app.request(`/api/sessions/${session.id}/kill`, {
+        method: "POST", headers: { host: "127.0.0.1:7317" },
+      });
+      assert.equal(result.status, rejected ? 500 : 200);
+      assert.equal(acceptedKills.mock.callCount(), rejected ? 0 : 1);
+      if (rejected) assert.equal(registry.getSession(session.id)?.state, "idle");
+      await tasks.destroyTerminalQuarantines();
+      const beforeEviction = manager.store.slot(slot.id)!;
+      assert.equal(beforeEviction.state, "quarantined", "the stop request alone does not authorize removal");
+      assert.equal(beforeEviction.killedTaskAttempt, null);
+      assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+      if (released) {
+        assert.equal(beforeEviction.activeLeaseId, null);
+        assert.equal(beforeEviction.lastReleasedLeaseId, lease.leaseId);
+        assert.equal(beforeEviction.lastReleasedOwnerKey, `${id}:0`);
+        assert.equal(beforeEviction.releasedTaskDispatch, running.dispatchedAt);
+        assert.equal(tasks.getDurable(id)?.worktreeLeaseId, cleared ? null : lease.leaseId);
+        assert.equal(tasks.getDurable(id)?.worktreePath, cleared ? null : lease.path);
+        assert.deepEqual(tasks.getDurable(id)?.extraRepos, extraRepos);
+      }
+      if (scenario === "restart after exact release during accepted kill") {
+        const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
+        assert.equal((await manager.release({ ...lease, slotVersion: beforeEviction.version }, { ownerAuthorized: true })).outcome, "released");
+        registry.upsertTask({ ...running, ...releasedTaskResources(running, [lease.path]) });
+        const released = manager.store.slot(slot.id)!;
+        assert.equal(released.lastReleasedLeaseId, lease.leaseId);
+        assert.equal(released.releasedTaskDispatch, running.dispatchedAt);
+        writeFileSync(join(lease.path, "local.txt"), "work after release");
+        assert.ok(manager.store.quarantine(slot.id, "state", "dirty", null, Date.now(), released.version));
+      }
+      if (scenario === "restart after accepted kill" || scenario === "restart after exact release during accepted kill" ||
+          scenario === "restored after restart following kill" ||
+          scenario === "failed SDK restore after accepted kill") {
+        await tasks.stop();
+        const fresh = new Registry();
+        const restarted = new TaskManager(fresh, undefined, undefined, undefined, undefined, { occupancy: async paths => empty(paths) }, manager);
+        await restarted.destroyTerminalQuarantines();
+        assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt, null, "restart alone cannot verify departure");
+        if (scenario === "restored after restart following kill") {
+          fresh.registerSdkSession({ id: session.id, agent: "claude", name: "restored", cwd: slot.path, initialState: "idle" });
+          fresh.applyDiscovery([]);
+          fresh.applyDriverEvent(session.id, { kind: "exited", reason: "unexpected exit", resumable: false });
+          t.mock.timers.tick(8_000);
+          await restarted.destroyTerminalQuarantines();
+          assert.equal(fresh.getTask(id)?.status, "failed");
+          assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt, null);
+          assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+        } else {
+          if (scenario === "failed SDK restore after accepted kill") {
+            const { SdkSupervisor } = await import("../src/server/sdk/supervisor.ts");
+            const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
+            upsertSdkSession({ id: session.id, agent: session.agent, agentSessionId: null, cwd: slot.path,
+              taskId: id, model: null, effort: null, permissionMode: null, status: "running", turnInProgress: false });
+            await new SdkSupervisor(fresh).restore();
+            assert.equal(fresh.getSession(session.id)?.state, "exited");
+            assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt, null);
+          }
+          fresh.applyDiscovery([]);
+          t.mock.timers.tick(8_000);
+          assert.equal(fresh.getTask(id)?.status, "failed");
+          assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt, JSON.stringify([id, task.dispatchedAt, lease.leaseId]));
+          if (scenario === "restart after exact release during accepted kill") {
+            // Restart has proved the Kill. Retention still owns the old checkout generation
+            // until its startup pass settles the ledger for this now resource-free task.
+            const { createDaemonRetentionObserver } = await import("../src/server/task-worktree-retention.ts");
+            await createDaemonRetentionObserver(fresh, restarted).runPass();
+            assert.equal(getTaskWorktreeRetention(id), null);
+          } else {
+            await restarted.destroyTerminalQuarantines();
+          }
+          assert.equal(manager.store.slot(slot.id), null);
+          assert.equal(existsSync(slot.path), false);
+        }
+        return;
+      }
+      const restored = scenario === "restored session after accepted kill";
+      const redispatched = scenario === "new dispatch after accepted kill before eviction";
+      if (restored) {
+        registry.restoreSessionAfterStopFailure(session.id, session);
+        assert.equal(registry.getSession(session.id)?.state, "idle");
+      } else if (redispatched) {
+        registry.upsertTask({ ...registry.getTask(id)!, dispatchedAt: 2 });
+        const current = tasks.getDurable(id);
+        assert.equal(current?.sessionId, session.id);
+        assert.equal(current.worktreeLeaseId, lease.leaseId);
+        assert.equal(registry.getSession(session.id)?.state, "stopping");
+      } else {
+        t.mock.timers.tick(120_000);
+      }
+      registry.applyDriverEvent(session.id, { kind: "exited", reason: restored || rejected ? "unexpected exit" : "stop", resumable: false });
+      t.mock.timers.tick(8_000);
+      assert.equal(registry.getTask(id)?.status, "failed");
+      if (restored || rejected || redispatched) {
+        assert.equal(registry.getSession(session.id), undefined);
+        assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt, null);
+        await tasks.destroyTerminalQuarantines();
+        const held = manager.store.slot(slot.id);
+        assert.equal(held?.state, "quarantined");
+        assert.equal(held.activeLeaseId, lease.leaseId);
+        assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+        const durable = tasks.getDurable(id);
+        assert.equal(durable?.sessionId, null);
+        assert.equal(durable.dispatchedAt, redispatched ? 2 : task.dispatchedAt);
+        assert.equal(durable.worktreePath, slot.path);
+        assert.equal(durable.worktreeLeaseId, lease.leaseId);
+        return;
+      }
+      assert.equal(manager.store.slot(slot.id)?.killedTaskAttempt,
+        JSON.stringify([id, task.dispatchedAt, lease.leaseId]));
+    }
+    const preview = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+    try {
+      process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+      await tasks.destroyTerminalQuarantines();
+      assert.ok(manager.store.slot(slot.id), "report-only holds the slot");
+    } finally {
+      if (preview === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+      else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = preview;
+    }
+    unknown = true;
+    await tasks.destroyTerminalQuarantines();
+    assert.ok(manager.store.slot(slot.id), "unknown occupancy holds the slot");
+    unknown = false;
+    archiveReady = false;
+    await tasks.destroyTerminalQuarantines();
+    assert.ok(manager.store.slot(slot.id), "unsettled archive holds the slot");
+    archiveReady = true;
+    if (scenario === "complete") {
+      seedCheckoutWorkflow(id, slot.path, "blocked");
+      await tasks.destroyTerminalQuarantines();
+      assert.ok(manager.store.slot(slot.id), "an unresolved workflow holds its checkout");
+      db.prepare("UPDATE workflow_runs SET status = 'completed' WHERE id = ?").run(id);
+
+      db.prepare("INSERT INTO task_worktree_returns (task_id, dispatched_at, completed_at) VALUES (?, ?, ?)")
+        .run(id, task.dispatchedAt, task.completedAt);
+      await tasks.destroyTerminalQuarantines();
+      assert.ok(manager.store.slot(slot.id), "the completion still owes retention its handoff");
+      const { createDaemonRetentionObserver } = await import("../src/server/task-worktree-retention.ts");
+      await createDaemonRetentionObserver(registry, tasks).runPass();
+    } else {
+      if (scenario === "complete after release") {
+        const durable = tasks.getDurable(id)!;
+        assert.equal(durable.worktreePath, null);
+        assert.equal(durable.worktreeLeaseId, null);
+        assert.equal(slot.releasedTaskDispatch, durable.dispatchedAt);
+        // Releases predating dispatch capture have the exact lease history but a NULL dispatch.
+        const setDispatch = db.prepare("UPDATE worktree_slots SET released_task_dispatch = ? WHERE id = ?");
+        setDispatch.run(null, slot.id);
+        await tasks.destroyTerminalQuarantines();
+        const held = manager.store.slot(slot.id);
+        assert.equal(held?.state, "quarantined");
+        assert.equal(held.activeLeaseId, null);
+        assert.equal(held.lastReleasedLeaseId, lease.leaseId);
+        assert.equal(held.lastReleasedOwnerKey, lease.owner.key);
+        assert.equal(held.releasedTaskDispatch, null);
+        assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+        setDispatch.run(durable.dispatchedAt, slot.id);
+      }
+      if (scenario.startsWith("resume")) resumeAt = 2;
+      await tasks.destroyTerminalQuarantines();
+    }
+    if (scenario.startsWith("resume")) {
+      assert.equal(registry.getTask(id)?.status, "running");
+      assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+      assert.equal(readFileSync(join(slot.path, "local.txt"), "utf8"), "uncommitted");
+    } else {
+      assert.equal(manager.store.slot(slot.id), null);
+      assert.equal(existsSync(slot.path), false);
+      const next = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
+        owner: { kind: "manual", key: "fresh" } }));
+      assert.notEqual(next.path, slot.path);
+    }
+  });
+}
+
+for (const blocker of [
+  "different lease id", "new lease generation at prune", "conflicting durable owner", "different pool root", "missing registration", "replacement registration at prune",
+  "tracked session at prune", "claimed retention at prune", "workflow resumed at prune",
+  "known occupant", "unknown occupancy at the final check", "report-only during final occupancy", "failed task handoff",
+] as const) {
+  test(`terminal task quarantine holds on ${blocker}`, async (t) => {
+    const { Registry } = await import("../src/server/registry.ts");
+    const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+    const { mkTask } = await import("./helpers/session-fixture.ts");
+    const { getTask, upsertTask } = await import("../src/server/db.ts");
+    const registry = new Registry();
+    const repository = repo("terminal-quarantine-blocker-");
+    const git = new NativeWorktreeGit();
+    let checking = false;
+    let reads = 0;
+    const empty = (paths: readonly string[]) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }]));
+    const { manager } = harness(1, { git, occupancy: async (paths) => {
+      if (checking && ++reads === 2) {
+        if (blocker === "new lease generation at prune") {
+          const changed = db.prepare(`UPDATE worktree_slots SET active_lease_id = ?, version = version + 1
+            WHERE path = ? AND state = 'quarantined' AND active_lease_id = ?`)
+            .run("replacement-lease", paths[0]!, task.worktreeLeaseId);
+          assert.equal(changed.changes, 1);
+        }
+        if (blocker === "replacement registration at prune") {
+          const path = paths[0]!;
+          gitIn(repository.clone, "worktree", "remove", "--force", path);
+          gitIn(repository.clone, "worktree", "add", "--detach", path, repository.sha);
+          writeFileSync(join(path, "local.txt"), "replacement checkout");
+        }
+        if (blocker === "workflow resumed at prune") {
+          db.prepare("UPDATE workflow_runs SET status = 'running' WHERE id = ? AND status = 'completed'").run(id);
+        }
+        if (blocker === "tracked session at prune") {
+          registry.registerSdkSession({ id: "sdk:tracked-at-prune", agent: "claude", name: "Tracked session",
+            cwd: paths[0]!, initialState: "idle" });
+        }
+        if (blocker === "claimed retention at prune") {
+          claimTaskWorktreeCleanup({ taskId: id, generation: taskResourceGeneration(task), fingerprint: "quiet",
+            token: "concurrent-cleanup", now: Date.now(), early: true });
+        }
+        if (blocker === "report-only during final occupancy") {
+          const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+          process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+          t.after(() => {
+            if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+            else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+          });
+        }
+        if (blocker === "unknown occupancy at the final check") {
+          return new Map(paths.map((path) => [path, { status: "unknown" as const, reason: "final process read failed" }]));
+        }
+        if (blocker === "known occupant") return new Map(paths.map((cwd) => [cwd, { status: "known" as const,
+          occupants: [{ pid: 42, ppid: 1, startRaw: "fixture", startMs: 1, command: "editor", cwd, knownOwner: null }] }]));
+      }
+      return empty(paths);
+    } });
+    const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined,
+      { occupancy: async (paths) => empty(paths) }, manager);
+    registry.applyDiscovery([]);
+    const id = `quarantine-${blocker}`;
+    const lease = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
+      owner: { kind: "task", key: `${id}:0` } }));
+    const task = mkTask({ id, status: "done", repoRoot: repository.clone, provider: "mission",
+      worktreePath: lease.path, worktreeLeaseId: lease.leaseId, dispatchedAt: 1, completedAt: Date.now() });
+    registry.upsertTask(task);
+    const quarantined = manager.store.quarantine(lease.slotId, "state", "dirty", null, Date.now(), lease.slotVersion);
+    assert.ok(quarantined);
+    writeFileSync(join(lease.path, "local.txt"), "uncommitted");
+    if (blocker === "different lease id") registry.upsertTask({ ...task, worktreeLeaseId: "another-lease" });
+    if (blocker === "different pool root") registry.upsertTask({ ...task, repoRoot: repository.origin });
+    if (blocker === "conflicting durable owner") {
+      // Only SQLite sees this second owner. The session inventory cannot mask a missing durable check.
+      upsertTask({ ...task, id: `${id}-other`, worktreeLeaseId: "other-lease" });
+    }
+    if (blocker === "missing registration") t.mock.method(git, "list", async () => ({ ok: true, value: [] }));
+    if (blocker === "failed task handoff") {
+      db.exec(`CREATE TEMP TRIGGER fail_quarantined_task_handoff BEFORE UPDATE OF worktree_path ON tasks
+        WHEN NEW.worktree_path IS NULL AND EXISTS (
+          SELECT 1 FROM worktree_slots WHERE path = OLD.worktree_path AND state = 'pruning'
+        ) BEGIN SELECT RAISE(ABORT, 'fixture refused handoff after prune intent'); END`);
+      t.after(() => { db.exec("DROP TRIGGER fail_quarantined_task_handoff"); });
+    }
+    if (blocker === "claimed retention at prune") {
+      assert.equal(taskOwesWorktreeReturn(task), false);
+      const observation = recordTaskWorktreeObservation({ taskId: id, generation: taskResourceGeneration(task),
+        fingerprint: "quiet", now: Date.now(), retentionMs: 7 * 86_400_000, verifyDeparture: true });
+      assert.equal(observation.row?.cleanupState, "observing");
+    }
+    if (blocker === "workflow resumed at prune") seedCheckoutWorkflow(id, lease.path, "completed");
+    const removal = t.mock.method(manager, "removeTerminalTaskSlot");
+    checking = true;
+    await tasks.destroyTerminalQuarantines();
+    const slot = manager.store.slot(lease.slotId);
+    if (blocker === "new lease generation at prune") {
+      assert.equal(reads, 2);
+      assert.equal((await removal.mock.calls[0]?.result)?.outcome, "conflict");
+      assert.deepEqual(slot, { ...quarantined, activeLeaseId: "replacement-lease", version: quarantined.version + 1 });
+      assert.equal(getTask(id)?.worktreeLeaseId, lease.leaseId);
+    } else {
+      assert.deepEqual(slot, quarantined);
+    }
+    if (blocker === "replacement registration at prune") {
+      assert.equal(reads, 2);
+      assert.equal((await removal.mock.calls[0]?.result)?.outcome, "conflict");
+      await tasks.destroyTerminalQuarantines();
+      assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+      assert.equal(getTask(id)?.worktreeLeaseId, lease.leaseId);
+      assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "replacement checkout");
+      return;
+    }
+    assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+    if (blocker === "report-only during final occupancy" || blocker === "known occupant") assert.equal(reads, 2);
+    if (blocker === "unknown occupancy at the final check") {
+      assert.equal(reads, 2);
+      assert.deepEqual(await removal.mock.calls[0]?.result, { outcome: "refused", reason: "final process read failed" });
+      const durable = getTask(id)!;
+      assert.equal(durable.worktreePath, lease.path);
+      assert.equal(durable.worktreeLeaseId, lease.leaseId);
+    }
+    if (blocker === "tracked session at prune" || blocker === "claimed retention at prune" || blocker === "workflow resumed at prune") {
+      assert.equal(reads, 2);
+      assert.equal((await removal.mock.calls[0]?.result)?.outcome, "conflict");
+      const durable = getTask(id)!;
+      assert.equal(durable.status, "done");
+      assert.equal(taskResourceGeneration(durable), taskResourceGeneration(task));
+      assert.equal(durable.worktreePath, lease.path);
+      assert.equal(durable.worktreeLeaseId, lease.leaseId);
+      if (blocker === "tracked session at prune") {
+        assert.equal(registry.getSession("sdk:tracked-at-prune")?.cwd, lease.path);
+        assert.equal(tasks.backgroundWorktreeUseBlocker(durable), "a tracked session still uses a checkout");
+      } else if (blocker === "workflow resumed at prune") {
+        assert.equal(db.prepare("SELECT status FROM workflow_runs WHERE id = ?").get(id)?.status, "running");
+      } else {
+        assert.equal(getTaskWorktreeRetention(id)?.claimToken, "concurrent-cleanup");
+      }
+    }
+    if (blocker === "missing registration" || blocker === "failed task handoff") {
+      assert.equal(removal.mock.callCount(), 1);
+      const outcome = await removal.mock.calls[0]!.result;
+      if (blocker === "missing registration") {
+        assert.deepEqual(outcome, { outcome: "refused", reason: "terminal cleanup requires a registered checkout" });
+      } else {
+        assert.ok(outcome?.outcome === "outcomeUnknown");
+        assert.match(outcome.reason, /fixture refused handoff after prune intent/);
+        assert.equal(getTask(id)?.worktreePath, lease.path);
+        assert.equal(getTask(id)?.worktreeLeaseId, lease.leaseId);
+      }
+    }
+  });
+}
+
+async function quarantinedTaskLease(id: string, status: "failed" | "done" | "running",
+  completedAt: number | null, deps: Partial<WorktreeManagerDeps> = {}, dispatchedAt: number | null = 2) {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const registry = new Registry();
+  const { manager } = harness(1, deps);
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }])),
+  }, manager);
+  registry.applyDiscovery([]);
+  const repository = repo(`quarantine-${id}-`);
+  const request = { repositoryPath: repository.clone, baseSha: repository.sha };
+  const lease = acquired(await manager.acquire({ ...request, owner: { kind: "task", key: `${id}:0` } }));
+  const task = mkTask({ id, status, sessionId: null, dispatchedAt, completedAt,
+    repoRoot: repository.clone, provider: "mission", worktreePath: lease.path, worktreeLeaseId: lease.leaseId });
+  registry.upsertTask(task);
+  writeFileSync(join(lease.path, "local.txt"), "uncommitted");
+  assert.ok(manager.store.quarantine(lease.slotId, "state", "dirty", null, Date.now(), lease.slotVersion));
+  return { registry, manager, tasks, lease, task, request };
+}
+
+async function pendingTerminalKill(t: TestContext, fixture: Awaited<ReturnType<typeof quarantinedTaskLease>>, releaseBeforeRequest = false) {
+  const id = fixture.task.id;
+  const { registry, manager, tasks, lease, task } = fixture;
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { defaultTerminalDeps } = await import("../src/server/terminal/registry.ts");
+  const { mkMuxHandle } = await import("./helpers/session-fixture.ts");
+  const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
+  const sessionId = "terminal-pending-kill";
+  // No signalable PID: this stop can succeed only when the pane close acknowledges it.
+  const observe = (name: string, startedAt = 1) => registry.applyDiscovery([{ syntheticId: sessionId, agent: "claude", name, nameSource: "tmux",
+    cwd: lease.path, gitRoot: lease.path, repoRoot: task.repoRoot, gitBranch: null,
+    pid: 0, tty: null, terminals: [mkMuxHandle()], startedAt }]);
+  observe("pending kill");
+  registry.upsertTask({ ...task, sessionId });
+
+  const release = async (currentLease = lease) => {
+    const version = manager.store.slot(currentLease.slotId)!.version;
+    assert.equal((await manager.release({ ...currentLease, slotVersion: version }, { ownerAuthorized: true })).outcome, "released");
+    const current = registry.getTask(id)!;
+    registry.upsertTask({ ...current, ...releasedTaskResources(current, [currentLease.path]) });
+    const released = manager.store.slot(currentLease.slotId)!;
+    assert.equal(released.lastReleasedLeaseId, currentLease.leaseId);
+    assert.equal(released.releasedTaskDispatch, current.dispatchedAt);
+    return released;
+  };
+  if (releaseBeforeRequest) await release();
+  const original = registry.getTask(id)!;
+  const stopStarted = deferred();
+  const acknowledge = deferred();
+  const panes = defaultTerminalDeps.multiplexers.tmux.sessions;
+  assert.ok(panes?.closeIfOnlyPane);
+  const closeIfOnlyPane = panes.closeIfOnlyPane;
+  t.after(() => { panes.closeIfOnlyPane = closeIfOnlyPane; });
+  panes.closeIfOnlyPane = async () => {
+    stopStarted.resolve();
+    await acknowledge.promise;
+    return { ok: true, outcomeUnknown: false };
+  };
+  const accepted = t.mock.method(tasks.taskKills, "accept");
+  const app = buildApp({ registry, tasks, queues: {} as never, reviews: {} as never });
+  const response = app.request(`/api/sessions/${sessionId}/kill`, {
+    method: "POST", headers: { host: "127.0.0.1:7317" },
+  });
+  await stopStarted.promise;
+  assert.equal(accepted.mock.callCount(), 0);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const accept = async (expectReceipt = true) => {
+    acknowledge.resolve();
+    assert.equal((await response).status, 200);
+    assert.equal(accepted.mock.callCount(), expectReceipt ? 1 : 0);
+    if (expectReceipt) assert.equal(accepted.mock.calls[0]!.arguments[0].taskId, original.id);
+  };
+  const evict = () => {
+    registry.applyDiscovery([]);
+    t.mock.timers.tick(8_000);
+    assert.equal(registry.getSession(sessionId), undefined);
+    assert.equal(tasks.getDurable(id)?.status, "failed");
+  };
+  return { ...fixture, original, release, accept, evict, observe, sessionId };
+}
+
+for (const replacement of [false, true]) {
+  test(`terminal task quarantine: ${replacement ? "a replacement invalidates" : "routine terminal discovery preserves"} a pending Kill`, async t => {
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease("observed-" + replacement, "running", null));
+    f.observe("updated pane title", replacement ? 2 : 1);
+    await f.accept();
+    f.evict();
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(existsSync(f.lease.path), replacement);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.state ?? null, replacement ? "quarantined" : null);
+  });
+}
+
+for (const rediscovered of [false, true]) {
+  test(`terminal task quarantine: forced retirement waits for ${rediscovered ? "a rediscovered runtime to invalidate Kill" : "confirmed runtime departure"}`, async t => {
+    const { openTaskSessionClosure } = await import("../src/server/db.ts");
+    const f = await pendingTerminalKill(t, await quarantinedTaskLease("retired-" + rediscovered, "running", null));
+    await f.accept();
+    openTaskSessionClosure(f.task.id, f.sessionId, Date.now(), Date.now() + 240_000);
+    assert.ok(f.registry.retireConcludedMissionSession(f.task.id, f.sessionId));
+    t.mock.timers.tick(8_000);
+    assert.equal(f.registry.getSession(f.sessionId), undefined);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.killedTaskAttempt, null);
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+    if (rediscovered) f.observe("surviving process");
+    f.registry.applyDiscovery([]);
+    await f.tasks.destroyTerminalQuarantines();
+    assert.equal(existsSync(f.lease.path), rediscovered);
+    assert.equal(f.manager.store.slot(f.lease.slotId)?.state ?? null, rediscovered ? "quarantined" : null);
+  });
+}
+
+test("terminal task quarantine removes a clean checkout with an initialized submodule", async () => {
+  const f = await quarantinedTaskLease("initialized-submodule", "done", Date.now());
+  const sub = repo("submodule-source-");
+  rmSync(join(f.lease.path, "local.txt"));
+  gitIn(f.lease.path, "-c", "protocol.file.allow=always", "submodule", "add", sub.clone, "dep");
+  gitIn(f.lease.path, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add submodule");
+  assert.equal(gitIn(f.lease.path, "status", "--porcelain"), "");
+  assert.ok(existsSync(join(f.lease.path, "dep", ".git")));
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(f.lease.path), false);
+});
+
+test("terminal task quarantine frees an eligible slot after its remote is removed", async () => {
+  const f = await quarantinedTaskLease("missing-remote", "done", Date.now());
+  gitIn(f.task.repoRoot, "remote", "remove", "origin");
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(f.lease.path), false);
+});
+
+for (const race of ["redispatch", "eviction"] as const) {
+  test(`terminal task quarantine: ${race} while Kill is awaiting acknowledgement`, async (t) => {
+    const { registry, manager, tasks, lease, task, request, original, accept, evict } =
+      await pendingTerminalKill(t, await quarantinedTaskLease(`pending-kill-${race}`, "running", null));
+    const newer = { ...original, dispatchedAt: 3 };
+    if (race === "redispatch") registry.upsertTask(newer);
+    else {
+      evict();
+      assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
+      await tasks.destroyTerminalQuarantines();
+      assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+    }
+    await accept();
+    if (race === "eviction") {
+      assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, JSON.stringify([task.id, task.dispatchedAt, lease.leaseId]));
+      await tasks.destroyTerminalQuarantines();
+      assert.equal(manager.store.slot(lease.slotId), null);
+      assert.equal(existsSync(lease.path), false);
+      const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-eviction" } }));
+      assert.notEqual(next.slotId, lease.slotId);
+      return;
+    }
+    evict();
+    assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
+    await tasks.destroyTerminalQuarantines();
+    const held = manager.store.slot(lease.slotId);
+    assert.equal(held?.state, "quarantined");
+    assert.equal(held.activeLeaseId, lease.leaseId);
+    assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+    const durable = tasks.getDurable(task.id);
+    assert.equal(durable?.sessionId, null);
+    assert.equal(durable.dispatchedAt, newer.dispatchedAt);
+    assert.equal(durable.worktreePath, lease.path);
+    assert.equal(durable.worktreeLeaseId, lease.leaseId);
+  });
+}
+
+for (const timing of ["before acknowledgement", "after acknowledgement"] as const) {
+  test(`terminal task quarantine: verified Kill follows an exact release ${timing}`, async (t) => {
+    const fixture = await quarantinedTaskLease(`release-${timing}`, "running", null);
+    const { manager, tasks, lease, task, request, release, accept, evict } = await pendingTerminalKill(t, fixture);
+    if (timing === "after acknowledgement") await accept();
+    const released = await release();
+    writeFileSync(join(lease.path, "local.txt"), "work after release");
+    assert.ok(manager.store.quarantine(released.id, "state", "dirty", null, Date.now(), released.version));
+    if (timing === "before acknowledgement") await accept();
+    assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
+    assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, null);
+    evict();
+    assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, JSON.stringify([task.id, task.dispatchedAt, lease.leaseId]));
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(manager.store.slot(lease.slotId), null);
+    assert.equal(existsSync(lease.path), false);
+    const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-release" } }));
+    assert.notEqual(next.slotId, lease.slotId);
+  });
+}
+
+test("terminal task quarantine: acknowledged Kill cannot transfer to a later release with an identical task generation", async t => {
+  const { registry, manager, tasks, lease, task, original, request, release, accept, evict } =
+    await pendingTerminalKill(t, await quarantinedTaskLease("replacement-during-stop", "running", null), true);
+  await accept();
+  const replacement = acquired(await manager.acquire({ ...request, owner: lease.owner }));
+  assert.equal(replacement.slotId, lease.slotId);
+  assert.notEqual(replacement.leaseId, lease.leaseId);
+  registry.upsertTask({ ...original, provider: "mission", worktreePath: replacement.path, worktreeLeaseId: replacement.leaseId });
+  const released = await release(replacement);
+  assert.equal(taskResourceGeneration(registry.getTask(task.id)!), taskResourceGeneration(original));
+  writeFileSync(join(replacement.path, "local.txt"), "replacement checkout");
+  assert.ok(manager.store.quarantine(released.id, "state", "dirty", null, Date.now(), released.version));
+  evict();
+  assert.equal(manager.store.slot(released.id)?.killedTaskAttempt, null);
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(released.id)?.lastReleasedLeaseId, replacement.leaseId);
+  assert.equal(readFileSync(join(replacement.path, "local.txt"), "utf8"), "replacement checkout");
+});
+
+test("terminal task quarantine: verified Kill frees the unchanged sibling and preserves the re-granted checkout", async t => {
+  const fixture = await quarantinedTaskLease("sibling-at-kill", "running", null);
+  const { manager, tasks, task, lease } = fixture;
+  const secondary = repo("sibling-secondary-");
+  const request = { repositoryPath: secondary.clone, baseSha: secondary.sha };
+  const second = acquired(await manager.acquire({ ...request, owner: { kind: "task", key: `${task.id}:1` } }));
+  const multi = { ...task, extraRepos: [{ repoRoot: secondary.clone, worktreePath: second.path,
+    worktreeLeaseId: second.leaseId, provider: "mission" as const, branch: null, baseSha: secondary.sha,
+    prUrl: null, prState: null, mergedAt: null }] };
+  const { release, accept, evict } = await pendingTerminalKill(t, { ...fixture, task: multi });
+  await accept();
+  await release(second);
+  const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "replacement" } }));
+  assert.equal(next.slotId, second.slotId);
+  assert.notEqual(next.leaseId, second.leaseId);
+  writeFileSync(join(next.path, "keep.txt"), "new owner's work");
+  const held = manager.store.quarantine(next.slotId, "state", "dirty", null, Date.now(), next.slotVersion);
+  assert.ok(held);
+  evict();
+  assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, JSON.stringify([task.id, task.dispatchedAt, lease.leaseId]));
+  assert.equal(manager.store.slot(next.slotId)?.killedTaskAttempt, null);
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+  assert.deepEqual(manager.store.slot(next.slotId), held);
+  assert.equal(readFileSync(join(next.path, "keep.txt"), "utf8"), "new owner's work");
+});
+
+test("terminal task quarantine: receipt recovery cannot infer uncaptured leases from a task resource hash", async () => {
+  const { TaskKillReceipts } = await import("../src/server/task-kill-receipts.ts");
+  const { registry, manager, lease, task } = await quarantinedTaskLease("uncaptured-lease", "running", null);
+  const sessionId = "uncaptured-session";
+  const running = { ...task, sessionId };
+  registry.upsertTask(running);
+  // The live checkout still matches the hash, but this receipt names no lease.
+  db.prepare("INSERT INTO task_kill_receipts (id, task_id, session_id, generation) VALUES (?, ?, ?, ?)")
+    .run("uncaptured", task.id, sessionId, taskResourceGeneration(running));
+  const recovered = new TaskKillReceipts(() => assert.fail("recovery published unverified proof"));
+  recovered.recoverAfterDiscovery(id => id === sessionId);
+  assert.equal(db.prepare("SELECT id FROM task_kill_receipts WHERE id = 'uncaptured'").get(), undefined);
+  assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
+  assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+test("terminal task quarantine: receipt deletion failure still invalidates restored ownership", async t => {
+  const f = await pendingTerminalKill(t, await quarantinedTaskLease("cannot-delete-receipt", "running", null));
+  await f.accept();
+  db.exec(`CREATE TEMP TRIGGER refuse_receipt_delete BEFORE DELETE ON task_kill_receipts
+    BEGIN SELECT RAISE(ABORT, 'receipt delete failed'); END`);
+  t.after(() => { db.exec("DROP TRIGGER refuse_receipt_delete"); });
+  const warnings = t.mock.method(console, "warn", () => {});
+  f.observe("replacement runtime", 2);
+  assert.ok(warnings.mock.calls.some(call => call.arguments.map(String).join(" ").includes("receipt delete failed")));
+  assert.equal(db.prepare(`SELECT count(*) AS n FROM task_kill_receipt_leases l JOIN task_kill_receipts r
+    ON r.id = l.receipt_id WHERE r.task_id = ?`).get(f.task.id)?.n, 0);
+  f.evict();
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId)?.killedTaskAttempt, null);
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+for (const stage of ["lease lookup", "receipt write", "proof promotion"] as const) {
+  test(`terminal task quarantine: failed ${stage} preserves the accepted Kill, task settlement and checkout`, async t => {
+    const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
+    assert.ok(setTelemetryConfig({ enabled: true }).ok);
+    t.after(() => { setTelemetryConfig({ enabled: false }); });
+    const fixture = await quarantinedTaskLease(`kill-error-${stage}`, "running", null);
+    const diagnostic = t.mock.method(console, "warn", () => {});
+    if (stage === "lease lookup") {
+      // SQLite refuses the receipt's pool lookup until the runtime has received Kill.
+      db.exec("CREATE TEMP VIEW worktree_pools AS SELECT * FROM missing_kill_lookup_source");
+    }
+    let pending;
+    try {
+      pending = await pendingTerminalKill(t, fixture);
+    } finally {
+      if (stage === "lease lookup") db.exec("DROP VIEW temp.worktree_pools");
+    }
+    const { manager, tasks, lease, task, accept, evict } = pending;
+    if (stage !== "lease lookup") {
+      const operation = stage === "receipt write" ? "INSERT ON task_kill_receipt_leases" : "UPDATE OF killed_task_attempt ON worktree_slots";
+      db.exec(`CREATE TEMP TRIGGER refuse_kill_proof BEFORE ${operation}
+        BEGIN SELECT RAISE(ABORT, 'fixture refused Kill proof'); END`);
+      t.after(() => { db.exec("DROP TRIGGER refuse_kill_proof"); });
+    }
+    const receipt = () => db.prepare("SELECT id FROM task_kill_receipts WHERE task_id = ?").get(task.id);
+    await accept(stage !== "lease lookup");
+    assert.equal(Boolean(receipt()), stage === "proof promotion");
+    const intent = db.prepare(`SELECT json_extract(facts_json, '$.outcome') AS outcome FROM telemetry_journal
+      WHERE name = 'mission.session.kill.requested' AND json_extract(refs_json, '$.task_id') = ?`).get(task.id);
+    assert.equal(intent?.outcome, "accepted");
+    evict();
+    assert.ok(diagnostic.mock.calls.some(call => call.arguments.map(String).join(" ").includes(
+      stage === "lease lookup" ? "missing_kill_lookup_source" : "fixture refused Kill proof")));
+    await tasks.destroyTerminalQuarantines();
+    const settled = tasks.getDurable(task.id);
+    assert.equal(settled?.status, "failed");
+    assert.equal(settled.sessionId, null);
+    assert.equal(settled.worktreeLeaseId, lease.leaseId);
+    assert.equal(manager.store.slot(lease.slotId)?.killedTaskAttempt, null);
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+    assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+  });
+}
+
+for (const arrival of ["tracked session", "process"] as const) {
+  test(`terminal task quarantine preserves the checkout when a ${arrival} arrives during clean removal preflight`, async () => {
+    const statusStarted = deferred();
+    const resumeStatus = deferred();
+    let occupied = false;
+    let removeCommands = 0;
+    const git = new NativeWorktreeGit({
+      run: async (bin, args, options) => {
+        const result = await run(bin, args, options);
+        if (args.includes("status") && args.includes("--porcelain=v1")) {
+          statusStarted.resolve();
+          await resumeStatus.promise;
+        }
+        return result;
+      },
+      prepare: async (...args) => {
+        const start = await prepareRun(...args);
+        return start && (onSpawn => { removeCommands++; return start(onSpawn); });
+      },
+    });
+    const { registry, manager, tasks, lease, task } = await quarantinedTaskLease(`clean-${arrival}`, "done", Date.now(), {
+      git, occupancy: async paths => new Map(paths.map(cwd => [cwd, { status: "known", occupants: occupied ?
+        [{ pid: 42, ppid: 1, startRaw: "fixture", startMs: 1, command: "editor", cwd, knownOwner: null }] : [] }])),
+    });
+    gitIn(lease.path, "add", "local.txt");
+    gitIn(lease.path, "commit", "-qm", "work only in this checkout");
+    const before = manager.store.slot(lease.slotId);
+    const pending = tasks.destroyTerminalQuarantines();
+    try {
+      await Promise.race([statusStarted.promise, pending.then(() => assert.fail("expected clean removal preflight"))]);
+      assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, lease.leaseId);
+      if (arrival === "process") occupied = true;
+      else registry.registerSdkSession({ id: "sdk:resumed-in-clean-slot", agent: "claude", name: "resumed",
+        cwd: lease.path, initialState: "idle" });
+    } finally {
+      resumeStatus.resolve();
+      await pending;
+    }
+    assert.equal(removeCommands, 0);
+    assert.deepEqual(manager.store.slot(lease.slotId), before);
+    assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, lease.leaseId);
+    assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+  });
+}
+
+test("terminal task quarantine rechecks ownership after the injected executor prepares Git removal", async () => {
+  const preparing = deferred();
+  const resume = deferred();
+  let started = false;
+  const git = new NativeWorktreeGit({
+    run,
+    prepare: async (bin, args, options) => {
+      assert.equal(bin, "git");
+      assert.ok(args.includes("remove"));
+      const start = await prepareRun(bin, args, options);
+      assert.ok(start);
+      preparing.resolve();
+      await resume.promise;
+      return onSpawn => { started = true; return start(onSpawn); };
+    },
+  });
+  const { tasks, manager, registry, lease, task } = await quarantinedTaskLease("executor-prepare", "done", Date.now(), { git });
+  const pending = tasks.destroyTerminalQuarantines();
+  try {
+    await Promise.race([preparing.promise, pending.then(() => assert.fail("removal skipped preparation"))]);
+    registry.registerSdkSession({ id: "sdk:arrived-during-prepare", agent: "claude", name: "resumed",
+      cwd: lease.path, initialState: "idle" });
+  } finally {
+    resume.resolve();
+    await pending;
+  }
+  assert.equal(started, false);
+  assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+for (const scratch of [false, true]) {
+  test(`terminal task quarantine removes a ${scratch ? "scratch-only" : "clean"} checkout in one Git command after preflight`, async () => {
+    const mutations: string[][] = [];
+    const git = new NativeWorktreeGit({
+      run: (bin, args, options) => {
+        if (args.includes("clean") || args.includes("remove")) mutations.push(args);
+        return run(bin, args, options);
+      },
+      prepare: async (bin, args, options) => {
+        const start = await prepareRun(bin, args, options);
+        return start && (onSpawn => { mutations.push(args); return start(onSpawn); });
+      },
+    });
+    const { manager, tasks, lease } = await quarantinedTaskLease(`prepared-${scratch}`, "done", Date.now(), { git });
+    rmSync(join(lease.path, "local.txt"));
+    if (scratch) {
+      mkdirSync(join(lease.path, ".pipeline"));
+      writeFileSync(join(lease.path, ".pipeline", "DONE"), "done");
+    }
+    mutations.length = 0;
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(mutations.length, 1);
+    assert.ok(mutations[0]!.includes("remove"));
+    assert.equal(mutations[0]!.includes("--force"), scratch);
+    assert.equal(manager.store.slot(lease.slotId), null);
+    assert.equal(existsSync(lease.path), false);
+  });
+}
+
+test("terminal task quarantine holds a replacement registered before the first scan of a legacy lease", async () => {
+  const { manager, tasks, lease, task, request } = await quarantinedTaskLease("legacy-registration", "done", Date.now());
+  db.prepare("UPDATE worktree_slots SET terminal_registration = NULL WHERE id = ?").run(lease.slotId);
+  gitIn(task.repoRoot, "worktree", "remove", "--force", lease.path);
+  gitIn(task.repoRoot, "worktree", "add", "--detach", lease.path, request.baseSha);
+  writeFileSync(join(lease.path, "replacement.txt"), "replacement local work");
+
+  await tasks.destroyTerminalQuarantines();
+  await tasks.destroyTerminalQuarantines();
+  const held = manager.store.slot(lease.slotId);
+  assert.equal(held?.state, "quarantined");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(db.prepare("SELECT terminal_registration FROM worktree_slots WHERE id = ?")
+    .get(lease.slotId)?.terminal_registration, null);
+  assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(lease.path, "replacement.txt"), "utf8"), "replacement local work");
+});
+
+test("terminal task quarantine waits for a done task's completion timestamp", async () => {
+  const { registry, manager, tasks, lease, task } = await quarantinedTaskLease("missing-timestamp", "done", null);
+  await tasks.destroyTerminalQuarantines();
+  const held = manager.store.slot(lease.slotId);
+  assert.equal(held?.state, "quarantined");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+  const durable = tasks.getDurable(task.id);
+  assert.equal(durable?.status, "done");
+  assert.equal(durable.completedAt, null);
+  assert.equal(durable.worktreePath, lease.path);
+  assert.equal(durable.worktreeLeaseId, lease.leaseId);
+
+  registry.upsertTask({ ...durable, completedAt: Date.now() });
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+});
+
+test("terminal task quarantine records the operator recovery when Git unregisters a surviving checkout", async () => {
+  const git = new NativeWorktreeGit({ run, prepare: async (...args) => {
+    const start = await prepareRun(...args);
+    return start && (() => {
+      const checkout = args[1].at(-1)!;
+      const admin = gitIn(checkout, "rev-parse", "--absolute-git-dir");
+      renameSync(admin, join(tempDir("lost-registration-"), "admin"));
+      return Promise.resolve({ code: 1, stderr: "directory remained", stdout: "", outcomeUnknown: false, overflowed: false });
+    });
+  } });
+  const f = await quarantinedTaskLease("partial-git-removal", "done", Date.now(), { git });
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.tasks.getDurable(f.task.id)?.worktreeLeaseId, null);
+  assert.equal(f.manager.store.slot(f.lease.slotId)?.state, "pruning");
+  await f.manager.reconcile();
+  const held = f.manager.store.slot(f.lease.slotId);
+  assert.equal(held?.state, "quarantined");
+  assert.match(held.quarantineReason ?? "", /explicit Destroy/);
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(readFileSync(join(f.lease.path, "local.txt"), "utf8"), "uncommitted");
+});
+
+test("terminal task quarantine preserves a sibling deadline until its own files change", async () => {
+  const f = await quarantinedTaskLease("sibling-deadline", "done", Date.now());
+  const other = repo("retained-sibling-");
+  const lease = acquired(await f.manager.acquire({ repositoryPath: other.clone, baseSha: other.sha,
+    owner: { kind: "task", key: f.task.id + ":1" } }));
+  const multi = { ...f.task, extraRepos: [{ repoRoot: other.clone, provider: "mission" as const, worktreePath: lease.path,
+    worktreeLeaseId: lease.leaseId, branch: null, baseSha: other.sha, prUrl: null, prState: null, mergedAt: null }] };
+  f.registry.upsertTask(multi);
+  const observe = async (now: number) => {
+    const current = f.tasks.getDurable(f.task.id)!;
+    const activity = await f.tasks.backgroundWorktreeActivity(current);
+    assert.equal(activity.kind, "known");
+    return recordTaskWorktreeObservation({taskId: current.id, generation: taskResourceGeneration(current),
+      fingerprint: activity.digest, verifyDeparture: true, now, retentionMs: 7 * 86400_000});
+  };
+  const start = Date.now();
+  const seeded = await observe(start);
+  await f.tasks.destroyTerminalQuarantines();
+  assert.equal(f.manager.store.slot(f.lease.slotId), null);
+  assert.equal(existsSync(lease.path), true);
+  const unchanged = await observe(start + 1000);
+  assert.equal(unchanged.outcome, "unchanged");
+  assert.equal(unchanged.row?.cleanupDueAt, seeded.row?.cleanupDueAt);
+  writeFileSync(join(lease.path, "edit.txt"), "new work");
+  const edited = await observe(start + 2000);
+  assert.equal(edited.outcome, "changed");
+  assert.equal(edited.row?.lastChangedAt, start + 2000);
+  assert.ok(edited.row!.cleanupDueAt > unchanged.row!.cleanupDueAt);
+});
+
+test("terminal task quarantine recovers capacity after Git removal fails following the committed handoff", async () => {
+  let failRemove = true;
+  let failures = 0;
+  const git = new NativeWorktreeGit({ run, prepare: async (...args) => {
+    const start = await prepareRun(...args);
+    return start && (onSpawn => {
+      if (!failRemove) return start(onSpawn);
+      failures++;
+      return Promise.resolve({ code: 1, stderr: "fixture Git removal failure", stdout: "", outcomeUnknown: false, overflowed: false });
+    });
+  } });
+  const { registry, manager, tasks, lease, task, request } = await quarantinedTaskLease("prune-retry", "done", Date.now(), { git });
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(failures, 1);
+  const pending = manager.store.slot(lease.slotId);
+  assert.equal(pending?.state, "pruning");
+  assert.equal(pending.activeLeaseId, null);
+  assert.equal(pending.lastReleasedLeaseId, lease.leaseId);
+  assert.equal(pending.releasedTaskDispatch, task.dispatchedAt);
+  assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+  for (const settled of [tasks.getDurable(task.id), registry.getTask(task.id)]) {
+    assert.equal(settled?.status, "done");
+    assert.equal(settled.worktreePath, null);
+    assert.equal(settled.worktreeLeaseId, null);
+  }
+
+  failRemove = false;
+  await manager.reconcile();
+  assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+  const next = acquired(await manager.acquire({ ...request, owner: { kind: "manual", key: "after-retry" } }));
+  assert.equal(next.poolId, lease.poolId);
+  assert.notEqual(next.slotId, lease.slotId);
+});
+
+for (const claim of ["redispatch before release", "missing dispatch at claim"] as const) {
+  test(`terminal task quarantine: ${claim} cannot authorize the released lease`, async () => {
+    const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
+    const { manager, registry, tasks, lease, task } = await quarantinedTaskLease(claim, "running", null,
+      {}, claim === "missing dispatch at claim" ? null : 2);
+    const newer = { ...task, dispatchedAt: 3 };
+    registry.upsertTask(newer);
+    const current = manager.store.slot(lease.slotId)!;
+    assert.equal((await manager.release({ ...lease, slotVersion: current.version }, { ownerAuthorized: true })).outcome, "released");
+    const released = manager.store.slot(lease.slotId)!;
+    assert.equal(released.lastReleasedLeaseId, lease.leaseId);
+    assert.equal(released.releasedTaskDispatch, null);
+    writeFileSync(join(lease.path, "local.txt"), "local work after release");
+    assert.ok(manager.store.quarantine(released.id, "state", "dirty", null, Date.now(), released.version));
+    registry.upsertTask({ ...newer, ...releasedTaskResources(newer, [lease.path]), status: "done", completedAt: Date.now() });
+    assert.equal(tasks.getDurable(task.id)?.worktreeLeaseId, null);
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+    assert.equal(manager.store.slot(lease.slotId)?.lastReleasedLeaseId, lease.leaseId);
+    assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "local work after release");
+  });
+}
+
+test("terminal task quarantine holds a failed task's exact lease when Kill proof belongs to an earlier dispatch", async () => {
+  const id = "stale-kill";
+  const { manager, tasks, lease, task } = await quarantinedTaskLease(id, "failed", Date.now());
+  const setProof = db.prepare("UPDATE worktree_slots SET killed_task_attempt = ? WHERE id = ?");
+  const staleProof = JSON.stringify([id, 1, lease.leaseId]);
+  setProof.run(staleProof, lease.slotId);
+
+  await tasks.destroyTerminalQuarantines();
+  const held = manager.store.slot(lease.slotId);
+  assert.equal(held?.state, "quarantined");
+  assert.equal(held.activeLeaseId, lease.leaseId);
+  assert.equal(held.killedTaskAttempt, staleProof);
+  assert.equal(readFileSync(join(lease.path, "local.txt"), "utf8"), "uncommitted");
+  const durable = tasks.getDurable(id);
+  assert.equal(durable?.worktreePath, lease.path);
+  assert.equal(durable.worktreeLeaseId, lease.leaseId);
+
+  // Change only the dispatch in the proof to confirm every other prerequisite was satisfied.
+  setProof.run(JSON.stringify([id, task.dispatchedAt, lease.leaseId]), lease.slotId);
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+});
+
+test("terminal task quarantine: released checkout is removed by the worktrees_changed nudge before periodic observation", { timeout: 60_000 }, async (t) => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const { TaskWorktreeRetentionObserver, subscribeNativeLeaseReturns, defaultRetentionObserverDeps,
+    RETENTION_NUDGE_DELAY_MS } = await import("../src/server/task-worktree-retention.ts");
+  const registry = new Registry();
+  const { manager } = harness(1, { publishChanged: () => registry.emitWorktreesChanged() });
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }])),
+  }, manager);
+  registry.applyDiscovery([]);
+  const repository = repo("quarantine-released-nudge-");
+  const task = mkTask({ id: "released-nudge", status: "done", repoRoot: repository.clone,
+    dispatchedAt: 1, completedAt: Date.now() });
+  const request = { repositoryPath: repository.clone, baseSha: repository.sha };
+  const lease = acquired(await manager.acquire({ ...request, owner: { kind: "task", key: `${task.id}:0` } }));
+  registry.upsertTask({ ...task, worktreePath: lease.path, provider: "mission", worktreeLeaseId: lease.leaseId });
+  assert.equal((await manager.release(lease)).outcome, "released");
+  registry.upsertTask(task);
+
+  // Drive only the short timer. The initial pass must finish before quarantine so it
+  // cannot account for the removal, and the periodic callback stays pending throughout.
+  const scheduled = new Map<number, () => void>();
+  const periodicScheduled = deferred();
+  const targetedScan = deferred();
+  const observer = new TaskWorktreeRetentionObserver({
+    ...defaultRetentionObserverDeps,
+    listTasks: () => registry.listTasks(),
+    destroyTerminalQuarantines: async () => {
+      await tasks.destroyTerminalQuarantines();
+      if (scheduled.has(defaultRetentionObserverDeps.intervalMs)) targetedScan.resolve();
+    },
+    schedule: (fn, delay) => {
+      scheduled.set(delay, fn);
+      if (delay === defaultRetentionObserverDeps.intervalMs) periodicScheduled.resolve();
+      return () => { scheduled.delete(delay); };
+    },
+  });
+  t.after(() => observer.stop());
+  observer.start();
+  await periodicScheduled.promise;
+  t.after(subscribeNativeLeaseReturns(registry, observer));
+  assert.equal(scheduled.has(RETENTION_NUDGE_DELAY_MS), false);
+  writeFileSync(join(lease.path, "local.txt"), "work left after release");
+  const blocked = await manager.acquire({ ...request, owner: { kind: "manual", key: "next" } });
+  assert.equal(blocked.outcome, "notAcquired");
+  assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  const nudge = scheduled.get(RETENTION_NUDGE_DELAY_MS);
+  assert.ok(nudge, "the allocator's quarantine publication scheduled a targeted pass");
+  nudge();
+  await targetedScan.promise;
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+});
+
+test("terminal task quarantine removes an exact released secondary slot and preserves the primary checkout", async () => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
+  const { getTask } = await import("../src/server/db.ts");
+  const registry = new Registry();
+  const { manager } = harness(1);
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }])),
+  }, manager);
+  registry.applyDiscovery([]);
+  const id = "secondary-release";
+  const primary = repo("quarantine-primary-");
+  const secondary = repo("quarantine-secondary-");
+  const first = acquired(await manager.acquire({ repositoryPath: primary.clone, baseSha: primary.sha,
+    owner: { kind: "task", key: `${id}:0` } }));
+  const second = acquired(await manager.acquire({ repositoryPath: secondary.clone, baseSha: secondary.sha,
+    owner: { kind: "task", key: `${id}:1` } }));
+  const task = mkTask({ id, status: "done", dispatchedAt: 1, completedAt: Date.now(),
+    repoRoot: primary.clone, worktreePath: first.path, provider: "mission", worktreeLeaseId: first.leaseId,
+    extraRepos: [{ repoRoot: secondary.clone, worktreePath: second.path, provider: "mission",
+      worktreeLeaseId: second.leaseId, branch: null, baseSha: secondary.sha, prUrl: null, prState: null, mergedAt: null }] });
+  registry.upsertTask(task);
+  writeFileSync(join(first.path, "keep.txt"), "primary local work");
+  const primarySlot = manager.store.slot(first.slotId);
+  assert.equal((await manager.release(second)).outcome, "released");
+  registry.upsertTask({ ...task, ...releasedTaskResources(task, [second.path]) });
+  const released = manager.store.slot(second.slotId)!;
+  assert.equal(released.lastReleasedLeaseId, second.leaseId);
+  assert.equal(released.releasedTaskDispatch, task.dispatchedAt);
+  writeFileSync(join(second.path, "local.txt"), "work left after release");
+  assert.ok(manager.store.quarantine(second.slotId, "state", "dirty", null, Date.now(), released.version));
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(second.slotId), null);
+  assert.equal(existsSync(second.path), false);
+  assert.deepEqual(manager.store.slot(first.slotId), primarySlot);
+  assert.equal(readFileSync(join(first.path, "keep.txt"), "utf8"), "primary local work");
+  const durable = getTask(id)!;
+  assert.equal(durable.worktreePath, first.path);
+  assert.equal(durable.worktreeLeaseId, first.leaseId);
+  assert.equal(durable.extraRepos[0]?.worktreePath, null);
+  assert.equal(durable.extraRepos[0]?.worktreeLeaseId, null);
+});
+
+test("terminal task quarantine removes the exact released dispatch after an orphaned checkout regains registration", async () => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const { mkTask } = await import("./helpers/session-fixture.ts");
+  const { releasedTaskResources } = await import("../src/server/dispatcher.ts");
+  const registry = new Registry();
+  const { manager } = harness(1);
+  const tasks = new TaskManager(registry, undefined, undefined, undefined, undefined, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known" as const, occupants: [] }])),
+  }, manager);
+  registry.applyDiscovery([]);
+  const repository = repo("quarantine-orphan-release-");
+  const id = "orphan-release";
+  const lease = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
+    owner: { kind: "task", key: `${id}:0` } }));
+  const task = mkTask({ id, status: "done", dispatchedAt: 1, completedAt: Date.now(), repoRoot: repository.clone,
+    provider: "mission", worktreePath: lease.path, worktreeLeaseId: lease.leaseId });
+  registry.upsertTask(task);
+  const localFile = join(lease.path, "local.txt");
+  writeFileSync(localFile, "uncommitted");
+  // Move only this fixture's administrative directory. The checkout remains in place
+  // throughout release, and restoring the directory restores the very same registration.
+  const gitDir = gitIn(lease.path, "rev-parse", "--absolute-git-dir");
+  const saved = join(tempDir("held-registration-"), "registration");
+  renameSync(gitDir, saved);
+  try {
+    assert.equal(manager.store.slot(lease.slotId)?.state, "leased");
+    assert.equal((await manager.release(lease, { ownerAuthorized: true })).outcome, "released");
+    const slot = manager.store.slot(lease.slotId)!;
+    assert.equal(slot.state, "quarantined");
+    assert.equal(slot.activeLeaseId, null);
+    assert.equal(slot.lastReleasedLeaseId, lease.leaseId);
+    assert.equal(slot.lastReleasedOwnerKey, lease.owner.key);
+    assert.equal(slot.releasedTaskDispatch, task.dispatchedAt);
+    registry.upsertTask({ ...task, ...releasedTaskResources(task, [lease.path]) });
+    assert.equal(tasks.getDurable(id)?.worktreeLeaseId, null);
+    assert.equal(tasks.getDurable(id)?.worktreePath, null);
+    await tasks.destroyTerminalQuarantines();
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+    assert.equal(readFileSync(localFile, "utf8"), "uncommitted");
+  } finally {
+    renameSync(saved, gitDir);
+  }
+  await tasks.destroyTerminalQuarantines();
+  assert.equal(manager.store.slot(lease.slotId), null);
+  assert.equal(existsSync(lease.path), false);
+});

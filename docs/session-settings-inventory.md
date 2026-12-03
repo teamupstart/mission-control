@@ -33,6 +33,7 @@ follow the dashboard's feature and build gates.
 | `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
+| `headless-idle-band` | 2 | Read/write | UI config `idleBandHidden`; `mission_settings` key `ui.idleBandHidden` |
 | `keyboard-*` | 2 | Read/write | One UI config `keybindings` chord per `ACTIONS` entry. Reset one chord uses the same owner. |
 | `setup-checks` | 3 | Status and actions | Setup gathers executable and integration readiness. Recheck, install, repair and onboarding change machine state on operator intent. |
 | `multiplexer-terminal` | 2 | Read/write | `terminals.multiplexerTerminal` per multiplexer that uses an external terminal app, with platform-specific choices |
@@ -41,7 +42,6 @@ follow the dashboard's feature and build gates.
 | `auto-mode` | 3 | Protected | Harness config `autoModeOnDispatch` changes the default approval mode |
 | `harness-*` | 2 | Read/write | One per `AGENT_TYPES`. Harness config `defaultModel`, `defaultEffort`, `sessionRuntime`, `terminalBackend` per agent. Provider/model availability and setup link are read-only. |
 | `feature-flags-enable-all` | 3 | Protected | Feature flag master and clear-disabled-overrides intents can re-enable protected features |
-| `feature-flag-session-settings-mcp` | 1 | Protected | Feature flag owner `session-settings-mcp` controls rollout. Manage in Settings > Feature flags. |
 | `feature-flag-*` | 3 | Read/write or protected | Each flag declares its session policy at its registry entry. Ordinary flags use individual intents. Flags that grant authority or affect workstation capture require the operator. |
 | `task-kind-workflow-defaults` | 3 | Read/write | One effective after-work workflow per launchable task kind. Choose the built-in default, None, or an active published workflow. Execution still requires the existing grants. |
 | `task-shaping-shapers` | 3 | Protected configuration | Shaping owner. Order, enablement, choices, name, kind, endpoint or command, arguments and credential references determine what executes on dispatch. |
@@ -61,7 +61,7 @@ follow the dashboard's feature and build gates.
 | `voice-separator` | 3 | Read/write | `voice.separatorWord` sets the standalone word that splits an Always-on capture into separate messages. |
 | `voice-cancel-window` | 3 | Read/write | `voice.cancelWindow.enabled` and `voice.cancelWindow.seconds` update delivery timing. |
 | `voice-when-unsure` | 3 | Read/write | `voice.whenUnsure` selects routing behavior when confidence is low. |
-| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. Sample playback and the model download are operator actions. |
+| `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` preview flag is on. `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. Sample playback and the model download are operator actions. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
@@ -119,6 +119,7 @@ follow the dashboard's feature and build gates.
 | `review-model` | 2 | Read/write | Inspector `runner`, `model` and `effort` |
 | `inspector-enabled` | 3 | Read/write or protected | `inspector.enabled` uses Inspector reconciliation when configured for private operation. Live posting requires the operator. |
 | `inspector-mode` | 3 | Protected | Inspector `mode` can authorize live GitHub posting |
+| `shipping-lifecycle` | 2 | Read/write | Shipping `closeSessionAfterMerge` defaults off |
 | `yolo` | 3 | Protected | Shipping `autoMerge` authorizes GitHub merges for allowed repos |
 | `soak` | 2 | Read/write | Shipping `soakMinutes` |
 | `merge-method` | 2 | Read/write | Shipping `method` |
@@ -143,7 +144,7 @@ follow the dashboard's feature and build gates.
 | Local Inspector | 3 | Protected | Manage `localReview` in Inspector settings while the Local Inspector preview is enabled. |
 | Foreman automation | 2 | Protected | `wrapup`, `trackReviewFeedback`, `trackCiFailures`, `keepShipTasksMoving`, `autoBacklog` and `backlogRespectOpenPrs` can enable unattended actions. |
 | Repository worktree overrides | 3 | Read/write and protected | Per-repository enabled and slot limits are writable for registered pools and existing overrides. Resetting an entire override can remove setup argv and dependency claims, which are operator-controlled. |
-| Shipping | 3 | Read/write and protected | `shipping.closeSessionAfterMerge` sets lifecycle behavior after a completed merge. CodeRabbit follow-up and merge grants require the operator. |
+| Shipping | 3 | Read/write and protected | **Auto-complete tasks** (`shipping.closeSessionAfterMerge`) controls whether to close idle assigned sessions after their merged tasks complete. CodeRabbit follow-up and merge grants require the operator. |
 | Task shaping | 3 | Protected and operational | Per-shaper code, environment references, service and timeout policy, imports, selection, enablement and dry runs determine what executes at dispatch. |
 | Voice | 3 | Read/write and protected | The built-in recognition backend and speech voice are writable, subject to the launch override and available voice catalog. Microphone arming, hotkey registration, external decision provider, key management, model installation and audition remain operator controls. |
 | Voice live transcript | 3 | Read/write and protected | Transcript style, corner and word limit are presentation preferences. Turning the transcript on or off determines whether captured speech appears on screen and remains operator-only. |
@@ -153,7 +154,7 @@ follow the dashboard's feature and build gates.
 
 ## Implementation decisions
 
-- The stacked preview ships with explicit desktop Trust consent for new and upgraded installations. This phase preserves both gates and leaves the fixed tool definition untouched.
+- Session access ships with explicit desktop Trust consent for new and upgraded installations, which is its one gate. The fixed tool definition is untouched.
 - Individual flag writes use the same service and event as dashboard writes. The registry marks grants and indirect paths to microphone capture as protected.
 - Retention decreases, report muting and unmuting, live Inspector activation and desktop shortcut reservations retain their operator pathways. Tool reads project only the selected safe leaf.
 - Workflow defaults expose the effective selection. The built-in choice removes that kind’s stored override and reads back the effective workflow.

@@ -1797,6 +1797,7 @@ for (const boundary of [
   "transaction already-read source race", "transaction budget exhausted",
   "transaction tracked-file race", "transaction head race",
   "registration drift", "omitted existing claim", "documentation task", "multi-repository task",
+  "history expired before registration", "history expired before continuation",
   ...receiptExcludedCheckouts,
 ] as const) {
   test(`registered 18-item packet at the 1:3 to 1:4 continuation: ${boundary}`, async (t) => {
@@ -1905,8 +1906,29 @@ for (const boundary of [
     } satisfies Parameters<typeof d.workflows.stageAgentEvidence>[1];
     const register = (input = packet) => d.workflows.stageAgentEvidence(d.sessionId, input);
     const receipt = () => d.workflows.store.continuationReceipt(d.noteKey, "intent:1:3", realpathSync(repo));
+    const expireLastRun = () => {
+      // Seed finished history without reserving this packet. This isolates the
+      // binding's first-run guard from the separate proof-reservation guard.
+      const finishedAt = now - 31 * 86_400_000;
+      const runId = `previous-${d.bindingId}`;
+      openDb().prepare(`INSERT INTO workflow_runs (
+        id, binding_id, workflow_version_id, status, current_phase, max_repair_rounds,
+        trigger_source, trigger_key, started_at, updated_at, completed_at)
+        SELECT ?, id, workflow_version_id, 'cancelled', 'cancelled', max_repair_rounds,
+          'manual', ?, ?, ?, ? FROM workflow_bindings WHERE id = ?`)
+        .run(runId, runId, finishedAt, finishedAt, finishedAt, d.bindingId);
+      const store = d.workflows.store;
+      const result = store.runRetention({
+        mode: "age-only", rawEvidenceBefore: 0, completedRunsBefore: now - 30 * 86_400_000,
+        maxCompletedRuns: 1000, now,
+      });
+      assert.ok(result.deletedRunIds.includes(runId));
+      assert.equal(store.latestRunForBinding(d.bindingId), null);
+      assert.equal(store.activeBindingForNote(d.noteKey)?.id, d.bindingId);
+    };
+    if (boundary === "history expired before registration") expireLastRun();
     const receiptIneligible = excludedCheckout || boundary === "registration drift" || boundary === "documentation task" ||
-      boundary === "multi-repository task";
+      boundary === "multi-repository task" || boundary === "history expired before registration";
     let registered;
     if (boundary === "split registration") {
       const first = await register({
@@ -1956,6 +1978,11 @@ for (const boundary of [
       registered = await register();
     }
     if (receiptIneligible) assert.equal(receipt(), null);
+    if (boundary === "history expired before continuation") {
+      assert.ok(receipt(), "first-run staging issued a checkout receipt");
+      expireLastRun();
+      assert.ok(receipt(), "the old receipt still exists when continuation is evaluated");
+    }
     assert.equal(registered.artifacts.length, 10);
     assert.equal(registered.images.length, 8);
     assert.equal(registered.coverage?.length, 5);
@@ -2141,7 +2168,7 @@ for (const boundary of [
     assert.equal(await tick(), boundary !== "claim race" && !rejectsInTransaction);
     if (boundary === "historical packet" || boundary === "reserved packet" ||
         boundary === "stale proof" || boundary === "unreadable proof" || boundary === "split registration" ||
-        boundary === "omitted existing claim" || receiptIneligible) {
+        boundary === "omitted existing claim" || boundary === "history expired before continuation" || receiptIneligible) {
       assert.equal(prompts.length, 1);
       const prompt = prompts[0]!;
       assert.match(prompt, /18 registered items belong to another or unknown intent episode and are excluded/);

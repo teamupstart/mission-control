@@ -1,3 +1,5 @@
+import { ResumeDeferred } from "../harness/restore-deferred.ts";
+import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
@@ -26,7 +28,7 @@ import type {
   ThinkingLevel,
 } from "@shared/types.ts";
 import type { Registry, SdkSessionRegistration } from "../registry.ts";
-import type { ResidentMcpLaunch, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
+import type { ResidentMcpLaunch, LaunchedSdkSession, SdkLaunchReceipt, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../harness/types.ts";
 import { sdkFor } from "../harness/index.ts";
 import {
   missionMcpDescriptor,
@@ -185,7 +187,6 @@ function standingInstructionsForResume(noteKey: string): string {
  * A resume that could not be confirmed safe NOW, for a reason that can clear by itself. Restore
  * leaves such a row `suspended` for the next restore instead of failing it.
  */
-class ResumeDeferred extends Error {}
 
 /**
  * How many consecutive restores may defer a row before it is refused like any other failure.
@@ -563,7 +564,7 @@ export class SdkSupervisor {
     gitBranch?: string | null;
     gitRoot?: string | null;
     repoRoot?: string | null;
-  }): Promise<Session> {
+  }): Promise<Session & SdkLaunchReceipt> {
     const extraDirs = (input.extraDirs ?? []).map((path) => canonicalWorktreePath(resolve(input.cwd, path)));
     using reservation = reserveWorktreeUse([input.cwd, ...extraDirs]);
     if (!reservation) throw new Error("automatic cleanup currently owns this checkout");
@@ -585,7 +586,7 @@ export class SdkSupervisor {
       releaseOwnership();
       this.startOwnership.delete(ownership);
     };
-    let handle: SdkSessionHandle;
+    let handle: LaunchedSdkSession;
     let namedEnvironment: NamedAgentEnvironment | undefined;
     try {
       const residentStateDir = await residentStateForTask(input.taskId);
@@ -642,6 +643,7 @@ export class SdkSupervisor {
           id,
           agent: input.agent,
           missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: input.name,
           cwd: input.cwd,
           permissionMode: input.permissionMode,
@@ -693,7 +695,7 @@ export class SdkSupervisor {
           input.standingInstructions.repoTaskSkills ?? null,
         );
       }
-      return started;
+      return { ...started, acceptedPromptFingerprint: handle.acceptedPromptFingerprint };
     } finally {
       releaseStartOwnership();
     }
@@ -1734,24 +1736,22 @@ export class SdkSupervisor {
         );
       }
     }
-    // Every decision a resumed session asks goes through `request_input`, exactly as at
-    // dispatch (`withDecisionAskTool`): a harness that carries Mission tools through an MCP
-    // client resumes only with a registration whose bundle actually publishes it.
+    // A resumed MCP-client session needs both tools named by the launch guidance.
     //
     // Unlike a refused dispatch, a refused resume costs a conversation, so only a VERDICT is
-    // terminal: a bundle that answered the handshake without the tool. Everything short of
+    // terminal: a bundle that answered the handshake without a required tool. Everything short of
     // that - no server resolved, a bundle not built (yet), a handshake that threw or never
     // completed - says nothing about the bundle a rebuild or a calmer boot will find, so the
     // row is DEFERRED: left `suspended` for the next restore rather than failed and evicted.
     if (capabilitiesFor(row.agent).missionTools?.mechanism === "mcp-client") {
-      const ask = "this session asks its decisions through Mission Control's request_input tool, but";
+      const ask = "this session requires Mission Control's request_input and request_plan_decisions tools, but";
       if (!mcp) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be resolved for the resume - rebuild with: npm run build`);
       }
       let published: Awaited<ReturnType<typeof verifyMissionMcpTools>>;
       try {
-        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(["request_input"], mcp);
+        published = await (this.deps.verifyMissionMcpTools ?? verifyMissionMcpTools)(OPERATOR_INPUT_TOOLS, mcp);
       } catch (error) {
         cleanupDisposableAgentStateHome(stateHome);
         throw new ResumeDeferred(`${ask} its MCP server could not be checked: ${error instanceof Error ? error.message : String(error)}`);
@@ -1854,6 +1854,7 @@ export class SdkSupervisor {
           id: row.id,
           agent: row.agent,
           missingEnvironment: namedEnvironment?.missing,
+          unreadEnvironment: namedEnvironment?.unread,
           name: restoredName(row, task?.title ?? null),
           cwd: row.cwd,
           // An idle resume emits a binding but owes no assistant/result frame, so carry the

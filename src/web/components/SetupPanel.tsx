@@ -21,7 +21,6 @@ import type {
 } from "@shared/pipeline.ts";
 import { visibleSetupFamilyIds } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
-import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { formatBytes } from "@shared/format-bytes.ts";
 import { VoiceModelProgress } from "./VoiceModelProgress.tsx";
 import type { VoiceState } from "@shared/voice.ts";
@@ -37,7 +36,6 @@ import {
   type TerminalBackendId,
   type TerminalTargetView,
 } from "@shared/terminal.ts";
-import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import {
   api,
   fetchPipelineInstallers,
@@ -58,24 +56,7 @@ import {
   TerminalPreferencePicker,
 } from "./TerminalPreferencePicker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-
-function CopyCommand({ argv, note }: { argv: readonly string[]; note: string }): React.JSX.Element {
-  const text = argv.join(" ");
-  const copy = useCopyFeedback({ resetOn: text });
-  return (
-    <>
-      <div className="setup-command">
-        <code>{text}</code>
-        <Tooltip label={copy.copied ? COPY_FEEDBACK_LABEL : note}>
-          <button type="button" className="btn btn-ghost" onClick={() => void copy.copy(text)}>
-            {copy.copied ? COPY_FEEDBACK_LABEL : "Copy"}
-          </button>
-        </Tooltip>
-      </div>
-      {copy.error && <span className="settings-error">{copy.error}</span>}
-    </>
-  );
-}
+import { CopyCommand, RemedyNotice, SetupStatusPill } from "./SetupParts.tsx";
 
 function OwnedIntegrationRepair(): React.JSX.Element | null {
   const [busy, setBusy] = useState(false);
@@ -164,23 +145,6 @@ function TerminalPicker({
         </ul>
       )}
     </>
-  );
-}
-
-function RemedyNotice({
-  tone,
-  detail,
-  hint,
-}: {
-  tone: "attention" | "error";
-  detail: string;
-  hint?: string;
-}): React.JSX.Element {
-  return (
-    <div className={`setup-launch-notice is-${tone}`} role="status">
-      <strong>{detail}</strong>
-      {hint && <span>{hint}</span>}
-    </div>
   );
 }
 
@@ -571,55 +535,6 @@ function ProviderInstallerRemedy({
 }
 
 /**
- * Turn on the preview flags a row names, one `PUT /api/feature-flags` each, the way the Feature
- * flags panel switches them. Stops at the first refusal and says which flag it was.
- */
-function FeatureFlagsRemedy({
-  flags,
-  label,
-  note,
-  onRepaired,
-}: {
-  flags: readonly FeatureFlagId[];
-  label: string;
-  note: string;
-  onRepaired(): void;
-}): React.JSX.Element {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  async function turnOn(): Promise<void> {
-    setBusy(true);
-    setError(null);
-    try {
-      for (const id of flags) {
-        const result = await api.setFeatureFlags({ kind: "flag", id, enabled: true });
-        if (!result.ok) {
-          // Named by its label, the name Settings > Feature flags shows, so the hint below leads there.
-          const label = FEATURE_FLAGS.find((flag) => flag.id === id)?.label ?? id;
-          setError(`${label} could not be turned on${result.error ? `: ${result.error}` : "."}`);
-          return;
-        }
-      }
-    } finally {
-      setBusy(false);
-      onRepaired();
-    }
-  }
-  return (
-    <div className="setup-remedy-actions">
-      <div className="setup-run-controls">
-        <Tooltip label={note}>
-          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void turnOn()}>
-            {busy ? "Turning on..." : label}
-          </button>
-        </Tooltip>
-      </div>
-      {error && <RemedyNotice tone="error" detail={error} hint="Switch it in Settings > Feature flags, then press Re-check." />}
-    </div>
-  );
-}
-
-/**
  * The voice state from the event stream, so the speech model's row follows a download as it runs
  * instead of waiting for a Re-check. Null outside Settings or before the first snapshot.
  */
@@ -726,9 +641,6 @@ function liveStatusLabel(row: SetupRowView, voice: VoiceState | null): string | 
 
 function Remedy({ row, onRepaired }: { row: SetupRowView; onRepaired(): void }): React.JSX.Element | null {
   const remedy = row.remedy;
-  if (remedy.kind === "feature-flags") {
-    return <FeatureFlagsRemedy flags={remedy.flags} label={remedy.label} note={remedy.note} onRepaired={onRepaired} />;
-  }
   if (remedy.kind === "voice-model-download") {
     return <VoiceModelRemedy label={remedy.label} note={remedy.note} />;
   }
@@ -986,7 +898,7 @@ function SetupRow({
             worth repeating on a row that is already fine - "recommended" on ten healthy
             rows describes a decision made long ago and says nothing about now. */}
         {!satisfied && (
-          <span className={`setup-status setup-status-${status.state}`}>{liveLabel ?? STATUS_LABEL[status.state]}</span>
+          <SetupStatusPill state={status.state}>{liveLabel ?? STATUS_LABEL[status.state]}</SetupStatusPill>
         )}
         {(!satisfied || row.requirement === "required") && (
           <span className={`setup-requirement setup-requirement-${row.requirement}`}>{row.requirement}</span>

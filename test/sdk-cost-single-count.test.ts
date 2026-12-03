@@ -486,7 +486,7 @@ test("cumulative checkpoints commit atomically, reject old replay, and survive l
   closeDb();
   assert.equal(record("repriced", 20)[0]?.reportedCostUsd, 5, "last known price survives restart");
   assert.equal(sessionCostFor(key)?.input, 200);
-  pruneUsageLedger(101);
+  await pruneUsageLedger(101);
   assert.equal(sessionCostFor(key), null, "the old economic rows really were pruned");
   assert.equal(record("after-retention", 25)[0]?.reportedCostUsd, 5, "retention does not erase baseline");
   closeDb();
@@ -641,4 +641,32 @@ test("one model's reset clears only its pending legacy cost baseline while aggre
   assert.deepEqual(JSON.parse(String(openDb().prepare(
     "SELECT unpriced_baseline_models_json FROM driver_usage_snapshots WHERE note_key = ?",
   ).get(key)?.unpriced_baseline_models_json)), ["claude-haiku-5"]);
+});
+
+test("a driver event with an empty model list preserves the displayed cost without a session-cost lookup", t => {
+  const registry = new Registry();
+  const id = SDK_SESSION_ID_PREFIX + "f6301deb-da2c-4ce0-a3b8-b040bf67a28c";
+  registry.registerSdkSession({ id, agent: "claude", name: "embedded", cwd: "/repo" });
+  registry.applyDriverEvent(id, { kind: "bound", agentSessionId: "empty-models", transcriptPath: null,
+    modelId: "claude-opus-4-8", pid: null });
+  const db = openDb();
+  const prepare = db.prepare.bind(db);
+  let lookups = 0;
+  t.mock.method(db, "prepare", (sql: string) => {
+    if (sql.includes("FROM session_usage_totals")) lookups++;
+    return prepare(sql);
+  });
+  registry.applyDriverEvent(id, TURN_DONE);
+  const prior = registry.getSession(id)!.cost;
+  assert.equal(prior?.costUsd, 0.42);
+  assert.ok(lookups > 0, "the attributed event exercised the session-cost lookup");
+  lookups = 0;
+  assert.ok(TURN_DONE.kind === "turn_done" && TURN_DONE.usage);
+  registry.applyDriverEvent(id, { kind: "turn_done", usage: { ...TURN_DONE.usage, turnId: "empty", models: [] } });
+  assert.deepEqual(registry.getSession(id)!.cost, prior);
+  assert.equal(lookups, 0);
+  // A replay has models on the wire but commits no new model rows either.
+  registry.applyDriverEvent(id, TURN_DONE);
+  assert.deepEqual(registry.getSession(id)!.cost, prior);
+  assert.equal(lookups, 0);
 });

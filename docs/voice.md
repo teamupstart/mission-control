@@ -313,9 +313,13 @@ For each direct hold, set the `revision` query parameter on `POST /voice/utteran
 `<grant>:<pressUs>`, using the grant UUID and the physical key-down time in decimal
 monotonic host microseconds. Send the exact physical key-up time on that same clock in
 `x-voice-local-release-us`. The daemon can admit the utterance before it receives shell key-up.
-A press that predates grant issuance uses daemon-directed capture for that hold. If the
-grant is in transit, the listener remembers a still-held shortcut and opens the input
-when the matching grant arrives.
+
+The daemon issues the grant when it serves the directive. If key-down occurs before
+the listener receives it, the listener remembers the press and can open the microphone
+on receipt if the shortcut is still held and the session matches. For direct delivery,
+the daemon checks the original key-down timestamp. It rejects a press that predates
+issuance even if the listener later opened the microphone. Daemon-directed capture for
+that hold depends on the daemon processing the shell's key-down report while the hold is active.
 
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and

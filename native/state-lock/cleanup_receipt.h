@@ -131,45 +131,26 @@ napi_value ReadPublicationIntent(napi_env env, napi_callback_info info) {
   return ScheduleFilesystemWork(env, "read repository publication intent", job, ReadPublicationIntentExecute);
 }
 
-int RollbackPublication(const std::string& digest, int staging, const CleanupIdentity& source) {
-  // Before any rename, persist the identity to require at either end after a crash.
-  const std::string record = digest.substr(digest.rfind('/') + 1) + "/" + source.key();
-  if (symlinkat(record.c_str(), staging, "rollback-source") < 0 && errno != EEXIST) return errno;
-  char bytes[128];
-  const ssize_t size = readlinkat(staging, "rollback-source", bytes, sizeof(bytes));
-  if (size < 0) return errno;
-  if (static_cast<size_t>(size) != record.size() || record.compare(0, record.size(), bytes, size)) return ESTALE;
-  if (fsync(staging) < 0) return errno;
-  struct stat st;
-  if (lstat(digest.c_str(), &st) < 0) return errno;
-  if (!source.matches(st)) return ESTALE;
-  if (RenameEntriesAt(AT_FDCWD, digest, staging, "artifact", false) < 0) return errno;
-  if (fstatat(staging, "artifact", &st, AT_SYMLINK_NOFOLLOW) < 0) return ESTALE;
-  if (source.matches(st)) return 0;
-  // Return a raced entry only to a vacant name. If occupied, replay must keep both.
-  RenameEntriesAt(staging, "artifact", AT_FDCWD, digest, false);
-  return ESTALE;
-}
-
-// Both directions address staging through the same open directory. Compensation
-// can return a displaced digest through that descriptor even if staging moved.
+// The caller holds the checked source and records its identity before queueing the
+// move. Check the destination as well: the source name can change during rename.
 int MovePublicationEntry(const std::string& digest, const std::string& pending, int staging,
                          const CleanupIdentity& directory, const CleanupIdentity& owner,
                          const std::string& operation, const CleanupIdentity& source) {
   if (int error = CheckStagingOwner(staging, directory, owner)) return error;
-  if (operation != "restore") {
-    struct stat entry;
-    if (lstat(pending.c_str(), &entry) < 0) return errno;
-    if (!directory.matches(entry)) return ESTALE;
-  }
-  int result;
-  if (operation == "rollback") return RollbackPublication(digest, staging, source);
-  if (operation == "displace")
-    result = RenameEntriesAt(AT_FDCWD, digest, staging, "previous", false);
-  else if (operation == "install" || operation == "restore")
-    result = RenameEntriesAt(staging, operation == "install" ? "artifact" : "previous", AT_FDCWD, digest, false);
-  else return EINVAL;
-  return result < 0 ? errno : 0;
+  struct stat st;
+  if (lstat(pending.c_str(), &st) < 0) return errno;
+  if (!directory.matches(st)) return ESTALE;
+  const bool rollback = operation == "rollback";
+  if (!rollback && operation != "install") return EINVAL;
+  const int from = rollback ? AT_FDCWD : staging, to = rollback ? staging : AT_FDCWD;
+  const std::string before = rollback ? digest : "artifact", after = rollback ? "artifact" : digest;
+  if (fstatat(from, before.c_str(), &st, AT_SYMLINK_NOFOLLOW) < 0) return errno;
+  if (!source.matches(st)) return ESTALE;
+  if (RenameEntriesAt(from, before, to, after, false) < 0) return errno;
+  if (fstatat(to, after.c_str(), &st, AT_SYMLINK_NOFOLLOW) < 0) return ESTALE;
+  if (source.matches(st)) return 0;
+  RenameEntriesAt(to, after, from, before, false);
+  return ESTALE;
 }
 
 struct PublicationMoveWork : StagingWork {
@@ -191,14 +172,13 @@ napi_value MoveStagedPublicationAsync(napi_env env, napi_callback_info info) {
   int32_t staging;
   auto* job = new (std::nothrow) PublicationMoveWork{};
   if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate repository publication work");
-  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || (argc != 8 && argc != 10) ||
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 10 ||
       !ReadString(env, args[0], &job->digest) || job->digest.empty() || job->digest.find('\0') != std::string::npos ||
       !ReadString(env, args[1], &job->pending) || job->pending.empty() || job->pending.find('\0') != std::string::npos ||
       napi_get_value_int32(env, args[2], &staging) != napi_ok || staging < 0 || !ReadString(env, args[3], &job->operation) ||
       !ReadCleanupId(env, args[4], &job->directory.dev) || !ReadCleanupId(env, args[5], &job->directory.ino) ||
       !ReadCleanupId(env, args[6], &job->owner.dev) || !ReadCleanupId(env, args[7], &job->owner.ino) ||
-      (job->operation == "rollback" && (argc != 10 ||
-        !ReadCleanupId(env, args[8], &job->source.dev) || !ReadCleanupId(env, args[9], &job->source.ino)))) {
+      (!ReadCleanupId(env, args[8], &job->source.dev) || !ReadCleanupId(env, args[9], &job->source.ino))) {
     delete job;
     return ThrowTypeError(env, "invalid repository publication move arguments");
   }

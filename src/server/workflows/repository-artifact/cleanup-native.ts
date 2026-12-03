@@ -7,7 +7,7 @@ type FinishCleanupReceipt = (parent: string, base: string, originalDev: bigint, 
   receiptDev: bigint, receiptIno: bigint, phase: "prepared" | "deleted" | "confirmed" | "retired") => Promise<void>;
 
 export type AllocationIdentity = readonly [dev: bigint, ino: bigint, ownerDev: bigint, ownerIno: bigint];
-export type PublicationMove = "displace" | "install" | "restore" | "rollback";
+export type PublicationMove = "install" | "rollback";
 type DirectoryAndOwner = [directory: string, ...AllocationIdentity];
 type CleanupBinding = {
   openPublicationFile(directory: number, name: string): Promise<number>;
@@ -15,7 +15,7 @@ type CleanupBinding = {
     Promise<Array<{ name: Buffer; directory: boolean; ignored?: true }>>;
   readPublicationIntent(...args: DirectoryAndOwner): Promise<string | undefined>;
   moveStagedPublicationAsync(digestPath: string, pending: string, pendingFd: number, operation: PublicationMove,
-    ...identity: [...AllocationIdentity, sourceDev?: bigint, sourceIno?: bigint]): Promise<void>;
+    ...identity: [...AllocationIdentity, sourceDev: bigint, sourceIno: bigint]): Promise<void>;
   checkCleanupAccess(namespace: string): Promise<void>;
   bindCleanupJournal(...args: [...DirectoryAndOwner, create: boolean]): Promise<string>;
   sealCleanupInventory(...args: [...DirectoryAndOwner, journal: string, create: boolean, allowPayload: boolean]): Promise<string>;

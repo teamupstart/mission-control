@@ -1,3 +1,4 @@
+import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -5888,12 +5889,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const caller = sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER));
     const identity = caller && registry.operatorReplyIdentity(caller);
     if (!caller || !identity) return c.json({ error: "A live registered caller is required." }, 403);
+    if (!parsed.data.final && parsed.data.kind !== "work") return c.json({ error: "Only work can announce a start." }, 409);
     const session = registry.getSession(caller);
+    if (!parsed.data.final) {
+      const start = admitWorkStart(registry, caller, identity, parsed.data.requestId);
+      if (start === "pending") return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
+      if (start) return c.json({ instruction: "work-started", receipt: null });
+    }
     const proposal = stageWrittenReply(caller, identity, parsed.data, session && sessionMessages(session), session?.agentSessionId);
     if (proposal && "pending" in proposal) return c.json({ error: "Reading the delivered request from its native transcript." }, 425);
     if (proposal && "needsWrittenAnswer" in proposal) return c.json({ error: "Call spoken_reply again with writtenAnswer set to the exact full final you will write." }, 409);
     if (proposal) return c.json(proposal);
-    if (parsed.data.final && session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
+    if (session && operatorDeliveryPending(caller, registry.taskForSession(caller, session.cwd)?.id ?? null, parsed.data.requestId)) {
       return c.json({ error: "This request is awaiting delivery confirmation." }, 425);
     }
     return c.json({ error: "No matching delivered request awaiting a final." }, 409);

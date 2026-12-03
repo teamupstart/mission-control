@@ -1,11 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
+import { ANNOUNCEMENT_FRESH_MS } from "@shared/voice-announcements.ts";
+import { spokenFinalEligibility } from "./direct-answer-policy.ts";
 import { injectionFingerprint } from "../injections.ts";
 import { sessionMessages, type SessionMessages } from "../harness/index.ts";
 import type { ReplyEvidencePage } from "../harness/types.ts";
 import type { Registry } from "../registry.ts";
 import { openDb } from "../db.ts";
-import type { TranscriptMessage } from "@shared/types.ts";
-import { directAnswerEligible, directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
+import type { Session, TranscriptMessage } from "@shared/types.ts";
+import { directAnswerLine, parseRequestLine, writtenReplyReceipt, type DirectAnswerPolicy, type SpokenReplyKind, type SpokenReplyInput, type SpokenReplyOutcome } from "@shared/voice-direct-answers.ts";
 
 // A relaunched resident can retain a profile and a voice. Only the original run may settle its request.
 const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
@@ -13,9 +15,9 @@ const currentResidentRun = `(resident_run_id IS NULL OR EXISTS (
   WHERE r.id = resident_run_id AND r.ended_at IS NULL AND t.session_id = operator_request_deliveries.session_id))`;
 
 export function verifiedAnswerDelivery(sessionId: string, requestId: string) {
-  return openDb().prepare(`SELECT answer_policy, reply_kind, caller_identity, resident_run_id, staged_at FROM operator_request_deliveries
+  return openDb().prepare(`SELECT answer_policy, reply_kind, caller_identity, resident_run_id, staged_at, work_started_at FROM operator_request_deliveries
     WHERE session_id = ? AND request_id = ? AND final_record_id IS NOT NULL`).get(sessionId, requestId) as {
-      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind; caller_identity: string; resident_run_id: string | null; staged_at: number;
+      answer_policy: DirectAnswerPolicy | null; reply_kind: SpokenReplyKind; caller_identity: string; resident_run_id: string | null; staged_at: number; work_started_at: number | null;
     } | undefined;
 }
 
@@ -37,15 +39,67 @@ export function operatorDeliveryPending(sessionId: string, taskId: string | null
 }
 
 const pendingDelivery = `final_record_id IS NULL AND cancelled_at IS NULL AND ${currentResidentRun}`;
+const awaitingStart = `work_started_at IS NULL AND staged_at IS NULL AND work_turn_ended_at IS NULL AND ${pendingDelivery}`;
+/** Catch up one bounded transcript page. Only the periodic reader can publish a verified final. */
+function checkWorkStartTranscript(session: Session, delivery: Delivery): boolean | "pending" {
+  if (!delivery.request_fingerprints && !delivery.scan_file && !delivery.request_record_id) return true;
+  const transcript = sessionMessages(session);
+  const progress = transcript && scanDelivery(delivery, transcript, session.agentSessionId);
+  if (progress === "written-final") return false;
+  // Reaching EOF can precede the native echo. The scanner binds request_record_id
+  // only when the user record matches the delivered request and its fingerprint.
+  if (progress == null || progress === "more" || !delivery.request_record_id) return "pending";
+  // The user record stays bound after another input takes over its native turn.
+  return progress === true || progress === "single-input" || progress === "uptake";
+}
+
+/** Consume the first processing receipt even when playback is disabled, so retries stay silent. */
+export function recordWorkStart(session: Session, identity: string, requestId: string) {
+  const d = openDb();
+  const delivery = d.prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
+    WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND ${awaitingStart}`)
+    .get(requestId, session.id, identity) as unknown as Delivery | undefined;
+  if (delivery) {
+    const ready = checkWorkStartTranscript(session, delivery);
+    if (ready !== true) return ready === "pending" ? "pending" : null;
+    const row = d.prepare(`UPDATE operator_request_deliveries SET work_started_at = ?
+      WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND ${awaitingStart}
+      RETURNING resident_run_id, caller_identity`)
+      .get(Date.now(), requestId, session.id, identity) as { resident_run_id: string | null; caller_identity: string } | undefined;
+    if (row) return row;
+  }
+  const previous = d.prepare(`SELECT 1 FROM operator_request_deliveries WHERE request_id = ?
+    AND session_id = ? AND caller_identity = ? AND work_started_at IS NOT NULL AND ${currentResidentRun}`)
+    .get(requestId, session.id, identity);
+  return previous ? "duplicate" : null;
+}
+
+export function workStartCurrent(requestId: string, alreadyDelivered = false): boolean {
+  return !!openDb().prepare(`SELECT 1 FROM operator_request_deliveries WHERE request_id = ?
+    AND cancelled_at IS NULL AND ${currentResidentRun}
+    AND (? OR (work_turn_ended_at IS NULL AND final_record_id IS NULL))`).get(requestId, Number(alreadyDelivered));
+}
+
+/** The native turn can end while a start is queued or synthesizing, between periodic scans. */
+export function workStartHandoffReady(session: Session, identity: string, requestId: string): boolean | "pending" {
+  const row = openDb().prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
+    WHERE request_id = ? AND session_id = ? AND caller_identity = ? AND work_started_at IS NOT NULL
+      AND work_turn_ended_at IS NULL AND ${pendingDelivery}`).get(requestId, session.id, identity) as unknown as Delivery | undefined;
+  if (!row) return false;
+  const progress = checkWorkStartTranscript(session, row);
+  return workStartCurrent(requestId) && progress;
+}
+
 interface Delivery {
   answer_policy: DirectAnswerPolicy | null;
   request_id: string; session_id: string; caller_identity: string; receipt: string | null; staged_at: number | null;
   request_record_id: string | null; request_fingerprints: string | null; request_seen: number;
   proposed_final_hash: string | null; legacy_final_hash: string | null; native_turn_id: string | null; native_reply_cursor: string | null;
+  legacy_untagged_hash: string | null;
   scan_file: string | null; scan_offset: number | null;
 }
 const deliveryFields = `answer_policy, request_id, session_id, caller_identity, receipt, staged_at, request_record_id,
-  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset`;
+  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, legacy_untagged_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset`;
 
 /** Select final-writing instructions from the grant persisted for this delivery. */
 export function stageWrittenReply(sessionId: string, identity: string, input: SpokenReplyInput, transcript?: SessionMessages | null,
@@ -56,11 +110,13 @@ export function stageWrittenReply(sessionId: string, identity: string, input: Sp
     AND session_id = ? AND caller_identity = ? AND ${pendingDelivery}`).get(input.requestId, sessionId, identity) as unknown as Delivery | undefined;
   if (!delivery || (input.afterAdditionalInput && delivery.staged_at === null)) return null;
   // The MCP call can arrive before the periodic transcript reader sees the delivered prompt.
-  const native = !delivery.receipt && transcript && scanDelivery(delivery, transcript, threadId);
+  const progress = !delivery.receipt && transcript && scanDelivery(delivery, transcript, threadId);
+  // Reading a steer can authorize its start. Its written reply still needs independent evidence.
+  const native = progress === "uptake" ? false : progress;
   if (native === "more" || (input.afterAdditionalInput && native)) return { pending: true };
   // Bind the proposed prose while this is still the turn's only input. A later accepted
   // steer can precede the model's next read, so a plain-final grant must survive that race.
-  const needsProposal = native === "single-input" && directAnswerEligible(delivery.answer_policy, input.kind);
+  const needsProposal = native === "single-input" && Object.values(spokenFinalEligibility(delivery.answer_policy, input.kind)).some(Boolean);
   const digest = input.writtenAnswer?.trim() ? hashProse(input.writtenAnswer.trim()) : null;
   if (needsProposal && !digest && !delivery.proposed_final_hash) return { needsWrittenAnswer: true };
   if (delivery.proposed_final_hash && digest && digest !== delivery.proposed_final_hash && !input.afterAdditionalInput) return null;
@@ -130,9 +186,12 @@ function readReplyPage(requestId: string, transcript: SessionMessages, start: nu
   return "searching";
 }
 
+export type WrittenFinalEvidence = "receipt" | "exact-prose" | "parent-chain" | "turn-only";
+type OnWrittenFinal = (sessionId: string, requestId: string, evidence: WrittenFinalEvidence) => void;
+
 /** Read only the native transcript located by the registered recipient. A replaced file or episode cannot settle its predecessor. */
 export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getSession" | "operatorReplyIdentity">,
-  onFinal: (sessionId: string, requestId: string) => void): void {
+  onFinal: OnWrittenFinal): void {
   // A cancelled request or a retired session stops polling its continuation.
   for (const [id, search] of oversizedSearches) {
     if (Date.now() - search.lastRead < 30_000) continue;
@@ -144,8 +203,8 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
   if (!sessions.length) return;
   const staged = openDb().prepare(`SELECT ${deliveryFields} FROM operator_request_deliveries
     WHERE session_id IN (SELECT value FROM json_each(?))
-      AND (staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL))
-      AND ${pendingDelivery}`).all(JSON.stringify(sessions)) as unknown as Delivery[];
+      AND ((work_started_at >= ? AND work_turn_ended_at IS NULL) OR staged_at IS NOT NULL OR (request_fingerprints IS NOT NULL AND request_record_id IS NULL))
+      AND ${pendingDelivery}`).all(JSON.stringify(sessions), Date.now() - ANNOUNCEMENT_FRESH_MS) as unknown as Delivery[];
   for (const row of staged) {
     const session = registry.getSession(row.session_id);
     if (!session || registry.operatorReplyIdentity(session.id) !== row.caller_identity) continue;
@@ -154,34 +213,61 @@ export function scanWrittenReplies(registry: Pick<Registry, "sessionIds" | "getS
   }
 }
 
-/** Advance a bounded page. Only a proven chain caught up to the current EOF can waive a receipt at staging. */
+/** Advance a bounded page. Null means the transcript could not be checked through a stable boundary. */
 function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: string | null | undefined,
-  onFinal?: (sessionId: string, requestId: string) => void): boolean | "single-input" | "more" {
+  onFinal?: OnWrittenFinal): boolean | "single-input" | "uptake" | "more" | "written-final" | null {
   const d = openDb();
   const snapshot = transcript.read.snapshot?.(transcript.path);
-  if (!snapshot?.fileId || (row.scan_file && snapshot.fileId !== row.scan_file)) return false;
+  if (!snapshot?.fileId || (row.scan_file && snapshot.fileId !== row.scan_file)) return null;
   const offset = row.scan_offset ?? 0;
   let cursor = row.native_reply_cursor;
   // A start cursor has observed a Codex turn boundary but no input yet. A turn cursor
   // owns its only input. A shared turn can verify only its previously proposed prose.
-  // An entry cursor names the tip of a Claude or Pi parent chain.
+  // An entry cursor names the tip of a Claude or Pi parent chain. Uptake proves only a work start.
   const ownsRequest = () => !!cursor && (cursor.startsWith("turn:") || cursor.startsWith("entry:"));
-  const binding = () => cursor?.startsWith("turn:") ? "single-input" as const : ownsRequest();
-  const matchesProposal = (text: string) => !!cursor?.startsWith("shared:") && !!row.proposed_final_hash
-    && hashProse(text.trim()) === row.proposed_final_hash;
-  if (snapshot.size <= offset) return snapshot.size === offset && binding();
+  const binding = () => {
+    if (cursor === "uptake") return "uptake" as const;
+    return cursor?.startsWith("turn:") ? "single-input" as const : ownsRequest();
+  };
+  // An exact-prose grant binds even a single-input turn to the proposed words.
+  // A shared turn also needs that grant to identify which input the final answers.
+  const proseEvidence = (text: string): WrittenFinalEvidence | null => {
+    if (row.proposed_final_hash) {
+      return (ownsRequest() || cursor?.startsWith("shared:")) && hashProse(text.trim()) === row.proposed_final_hash
+        ? "exact-prose" : null;
+    }
+    if (cursor?.startsWith("entry:")) return "parent-chain";
+    return cursor?.startsWith("turn:") ? "turn-only" : null;
+  };
+  if (snapshot.size < offset) return null;
+  if (snapshot.size === offset) return binding();
   let page;
-  if (!transcript.read.replyEvidenceAfter) return false;
+  if (!transcript.read.replyEvidenceAfter) return null;
   try { page = readReplyPage(row.request_id, transcript, offset, snapshot); }
-  catch { return false; }
+  catch { return null; }
   if (page === "searching") return "more";
   const after = transcript.read.snapshot?.(transcript.path);
-  if (page.start !== offset || after?.fileId !== snapshot.fileId || (page.partialTailEnd ?? page.end) > after.size) return false;
+  if (page.start !== offset || after?.fileId !== snapshot.fileId || (page.partialTailEnd ?? page.end) > after.size) return null;
   if (page.skippedRecord) cursor = null;
   let seen = !!row.request_seen;
   let turnId = row.native_turn_id;
   let legacyHash = row.legacy_final_hash;
+  let untaggedHash = row.legacy_untagged_hash;
   let cancelled = false;
+  // Ending processing retires its start even when the final has no proposal or its prose differs.
+  // Keep settlement separate: only the verified final path below can admit final speech.
+  const endOwnedTurn = (recordTurnId?: string) => {
+    // A steer bound to a known turn needs a matching end. With no turn ID to match,
+    // its uptake lasts only until the first terminal boundary.
+    if (cursor === "uptake") {
+      if (turnId && recordTurnId !== turnId) return;
+    } else if (recordTurnId !== undefined && recordTurnId !== turnId) return;
+    if (cursor === "uptake" || ownsRequest() || (seen && row.request_record_id && turnId && recordTurnId === turnId) || cursor?.startsWith("shared:")) {
+      d.prepare(`UPDATE operator_request_deliveries SET work_turn_ended_at = ?
+        WHERE request_id = ? AND work_turn_ended_at IS NULL`).run(Date.now(), row.request_id);
+    }
+    cursor = null;
+  };
   for (const record of page.records) {
     if (record.threadId && record.threadId !== threadId) continue;
     if (record.kind === "start") {
@@ -189,6 +275,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       turnId = record.turnId;
       cursor = seen ? null : "start:" + turnId;
       legacyHash = null;
+      untaggedHash = null;
       continue;
     }
     // A handoff can begin between native turn boundaries. The verified user record
@@ -199,7 +286,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       cursor = null;
       continue;
     }
-    if (record.kind === "end") { cursor = null; continue; }
+    if (record.kind === "end") { endOwnedTurn(record.turnId); continue; }
     if (record.kind === "link") {
       if (cursor?.startsWith("entry:")) {
         cursor = record.parentId !== null && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
@@ -209,34 +296,42 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
 
     let recordId: string;
     let receipt: string | null;
-    let nativeFinal: boolean;
+    let evidence: WrittenFinalEvidence | null;
     if (record.kind === "complete") {
-      nativeFinal = (ownsRequest() || matchesProposal(record.text)) && record.turnId === turnId;
-      cursor = null;
+      evidence = record.turnId === turnId ? proseEvidence(record.text) : null;
+      endOwnedTurn(record.turnId);
       const [digest, proseId] = legacyHash?.split("/") ?? [];
-      if (!seen || !digest) continue;
+      if (!seen) continue;
       // Older staged legacy records used the exact, untrimmed native text.
       const trimmed = record.text.trim();
-      if (digest !== hashProse(trimmed) && (trimmed === record.text || digest !== hashProse(record.text))) continue;
+      const completedHash = hashProse(trimmed);
+      const untrimmedHash = trimmed === record.text ? completedHash : hashProse(record.text);
+      const matchesCandidate = digest === completedHash || digest === untrimmedHash;
+      const confirmsUntagged = evidence === "turn-only" && !row.receipt && (untaggedHash === completedHash || untaggedHash === untrimmedHash);
+      if (!matchesCandidate && !confirmsUntagged) continue;
       receipt = writtenReplyReceipt(record.text);
-      recordId = receipt && proseId ? proseId : `turn:${record.turnId}:final`;
+      recordId = matchesCandidate && receipt && proseId ? proseId : `turn:${record.turnId}:final`;
     } else {
       if (record.role === "user") {
         let ownsDelivery = false;
         if (parseRequestLine(record.text)?.requestId === row.request_id) {
-          if (row.request_record_id === null && deliveredPayloadMatches(row.request_fingerprints, record.text)) {
+          const matchesPayload = deliveredPayloadMatches(row.request_fingerprints, record.text);
+          // Some harnesses echo a taken steer twice. The second copy keeps the same start-only grant.
+          if (cursor === "uptake" && matchesPayload) continue;
+          if (row.request_record_id === null && matchesPayload) {
             d.prepare("UPDATE operator_request_deliveries SET request_record_id = ? WHERE request_id = ? AND request_record_id IS NULL")
               .run(record.id, row.request_id);
             row.request_record_id = record.id;
           }
           ownsDelivery = !seen && row.request_record_id === record.id;
-          if (!seen && (!row.request_record_id || ownsDelivery)) {
+          if (!seen && (ownsDelivery || (!row.request_record_id && !row.request_fingerprints))) {
             turnId = record.turnId ?? turnId;
             seen = true;
           }
         }
-        if (ownsDelivery && record.parentId !== undefined && !record.takenMidTurn) cursor = "entry:" + record.id;
+        if (ownsDelivery && record.parentId !== undefined && !record.confirmsUptake) cursor = "entry:" + record.id;
         else if (ownsDelivery && turnId && cursor === "start:" + turnId) cursor = "turn:" + turnId;
+        else if (ownsDelivery && record.confirmsUptake) cursor = "uptake";
         else if (turnId && row.proposed_final_hash && !row.receipt && (cursor === "turn:" + turnId || cursor === "shared:" + turnId)) {
           cursor = "shared:" + turnId;
         } else cursor = null;
@@ -246,36 +341,55 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (cursor?.startsWith("entry:")) {
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
-      if (record.awaitsCompletion) {
+      // The owning completion must confirm untagged Codex prose. A shared turn
+      // can contribute a candidate only if the prose matches its pre-steer proposal.
+      const turnBound = cursor?.startsWith("turn:") || cursor?.startsWith("shared:");
+      const awaitsCompletion = record.awaitsCompletion ||
+        (record.final && record.turnId === undefined && !row.receipt && turnBound);
+      if ((turnBound || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
+        // Untagged prose needs confirmation from the owning completion. It
+        // can supersede earlier untagged ordinary prose, but never an owned candidate.
+        if (!awaitsCompletion || record.turnId !== undefined) continue;
+        if (legacyHash !== null && row.proposed_final_hash) continue;
+      }
+      if (awaitsCompletion) {
         turnId ??= record.turnId ?? null;
-        legacyHash = ownsRequest() || matchesProposal(record.text) || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)
-          ? hashProse(record.text.trim()) + "/" + record.id : null;
+        const proof = proseEvidence(record.text);
+        if (proof || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)) {
+          const digest = hashProse(record.text.trim());
+          if (proof === "turn-only" && record.turnId === undefined && !row.receipt) untaggedHash = digest;
+          else legacyHash = digest + "/" + record.id;
+        } else legacyHash = null;
         continue;
       }
-      nativeFinal = !!record.final && (ownsRequest() || matchesProposal(record.text));
-      if (record.final) cursor = null;
+      evidence = record.final ? proseEvidence(record.text) : null;
+      if (record.final) endOwnedTurn(record.turnId);
       if (!record.final || !record.id) continue;
       recordId = record.id;
       receipt = writtenReplyReceipt(record.text);
     }
-    const signed = !!row.receipt && receipt === row.receipt;
-    if (!signed && !(nativeFinal && row.staged_at !== null && !row.receipt)) continue;
-    if (!signed && receipt && d.prepare(`SELECT 1 FROM operator_request_deliveries
+    if (row.receipt) {
+      if (receipt !== row.receipt) continue;
+      evidence = "receipt";
+    }
+    if (!evidence || row.staged_at === null) continue;
+    if (evidence !== "receipt" && receipt && d.prepare(`SELECT 1 FROM operator_request_deliveries
       WHERE caller_identity = ? AND receipt = ?`).get(row.caller_identity, receipt)) continue;
     // A tool retry can see the final before the periodic reader. Leave both settlement
     // and playback to that reader, which owns the notification.
-    if (!onFinal) return true;
+    if (!onFinal) return "written-final";
     const requestId = settleFinal(row.caller_identity, recordId, row.receipt, row.request_id);
-    if (requestId) onFinal(row.session_id, requestId);
+    if (requestId) onFinal(row.session_id, requestId, evidence);
     break;
   }
   d.prepare(`UPDATE operator_request_deliveries SET scan_file = ?, scan_offset = ?, request_seen = ?,
-    native_turn_id = ?, legacy_final_hash = ?, native_reply_cursor = ?, cancelled_at = ?
-    WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash,
+    native_turn_id = ?, legacy_final_hash = ?, legacy_untagged_hash = ?, native_reply_cursor = ?, cancelled_at = ?
+    WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash, untaggedHash,
       cursor, cancelled ? Date.now() : null, row.request_id);
   if (cancelled) takeaways.delete(row.request_id);
   if (!cancelled && page.end > offset && page.end < after.size && (!page.atEnd || after.size > snapshot.size)) return "more";
-  return !cancelled && page.end === after.size && binding();
+  if (page.end !== after.size) return null;
+  return !cancelled && binding();
 }
 
 function hashProse(text: string): string {

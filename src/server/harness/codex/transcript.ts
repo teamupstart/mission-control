@@ -259,7 +259,7 @@ function codexReplyEvidence(value: unknown, emit: EmitReplyRecord) {
       break;
     case "message":
       emit({ kind: "message", id: r.stableId ?? String(r.id ?? ""), role: r.role, text: r.text,
-        turnId, threadId, final: r.final, awaitsCompletion: r.awaitsCompletion });
+        turnId, threadId, confirmsUptake: r.role === "user", final: r.final, awaitsCompletion: r.awaitsCompletion });
       break;
   }
 }

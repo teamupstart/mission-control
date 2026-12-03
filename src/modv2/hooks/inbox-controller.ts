@@ -10,8 +10,19 @@ import type {
 import type { DaemonResult } from "../../mod/client.ts";
 import { refusalText } from "../../mod/pane/controller.ts";
 import { plain } from "../../mod/pane/text.ts";
-import { answerable, approvable, askKey, groupInbox, shortRevision, withoutAnswered, type InboxSections, type InboxTab } from "./inbox-model.ts";
-import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot, PlanTarget } from "./inbox-view.ts";
+import {
+  answerable,
+  approvable,
+  askKey,
+  groupInbox,
+  residentActions,
+  shortRevision,
+  withoutAnswered,
+  type InboxSections,
+  type InboxTab,
+  type ResidentAction,
+} from "./inbox-model.ts";
+import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 
 type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
 
@@ -35,6 +46,8 @@ export interface InboxControllerDeps {
   send: (taskId: string, text: string) => Promise<DaemonResult<{ ok: true; at: number }>>;
   /** `POST /dispatch/answers`: an answer, a plan approval or a request for changes. The pane adds the calling session. */
   answer: (request: InboxAnswerRequest) => Promise<DaemonResult<HomeDispatchReceipt>>;
+  /** `POST /dispatch/residents/{runId}/{action}`: run now, pause or resume. The pane adds the calling session. */
+  residentAction: (runId: string, action: ResidentAction) => Promise<DaemonResult<unknown>>;
   after: (ms: number, fn: () => void) => { cancel: () => void };
   /** The engine's clock, read once per list read so "waited 12m" is measured from what was read. */
   now: () => Promise<number>;
@@ -76,8 +89,17 @@ export interface InboxController {
   setChangesDraft: (plan: PlanTarget, text: string) => void;
   /** Sends what should change about the revision the person read. Blank feedback is refused. */
   requestChanges: (plan: PlanTarget, text: string) => Promise<void>;
+  /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
+  residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
   stop: () => void;
 }
+
+/** What a resident action did, in v1's words for its notice. */
+const RESIDENT_DONE: Readonly<Record<ResidentAction, string>> = {
+  "run-now": "run requested",
+  pause: "paused",
+  resume: "resumed",
+};
 
 type Failure = Exclude<DaemonResult<unknown>, { kind: "ok" }>;
 
@@ -122,6 +144,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   let changing: string | null = null;
   /** Change requests per plan revision (`askKey`): a revised plan starts with an empty field. */
   const changeDrafts = new Map<string, string>();
+  /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
+  let acting: string | null = null;
 
   const listLoop = loop(deps, () => listDelay(), readList);
   const chatLoop = loop(deps, () => POLL.chatMs, readChat);
@@ -272,6 +296,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       answerDrafts: new Map(answerDrafts),
       changing,
       changeDrafts: new Map(changeDrafts),
+      acting,
     }),
     selectTab: (next) => {
       if (tab === next) return;
@@ -397,6 +422,35 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         if (changing === key) changing = null;
         changeDrafts.delete(key);
       });
+    },
+    residentAction: async (target, action) => {
+      // One action in flight: a second press is not a second run.
+      if (acting !== null) return;
+      // The state the buttons were drawn for may have moved on; an action it no longer allows is not sent.
+      const live = read?.runs.find((candidate) => candidate.runId === target.runId);
+      if (!live || !residentActions(live).includes(action)) {
+        notice = { tone: "error", text: `${plain(target.name)} changed since it was read. Nothing was sent.` };
+        listLoop.now();
+        return deps.redraw();
+      }
+      acting = target.runId;
+      notice = null;
+      deps.redraw();
+      try {
+        const result = await deps.residentAction(target.runId, action);
+        if (result.kind === "ok") {
+          notice = { tone: "ok", text: `${plain(live.name)}: ${RESIDENT_DONE[action]}.` };
+          // Read the list now, so the resident's new state shows without waiting for the poll.
+          listLoop.now();
+        } else {
+          notice = { tone: "error", text: refusalText(result, [live.runId, live.taskId]) };
+          // A resident that moved on is read again, so its current state and actions are what show.
+          if (result.kind === "error" && (result.status === 409 || result.status === 404)) listLoop.now();
+        }
+      } finally {
+        acting = null;
+        deps.redraw();
+      }
     },
     stop: () => {
       stopped = true;

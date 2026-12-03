@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
-import { backlogCard, cardColumns, needsYouCard, residentCard, roundsLine, sessionCard, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
+import { backlogCard, cardColumns, needsYouCard, nextRunLabel, residentCard, residentStatus, roundsLine, sessionCard, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** A card as a person reads it: the heading, then each line. */
@@ -101,10 +101,44 @@ test("A Needs you card says how long it has waited, on what, and quotes the ques
   assert.equal(card.attention, true, "drawn in the warning colour");
 });
 
-test("A resident card reads loop state · model · context, then when it next wakes", () => {
+test("A resident card reads loop state · model · context, then when it runs next", () => {
   const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "waiting", model: "Haiku 4.5", contextPercent: 41.6, nextWakeAt: 10 * 60_000 }), 60, 0);
-  assert.deepEqual(read(card), ["◌ Librarian", "waiting · Haiku 4.5 · ctx 42%", "wakes in 10m"]);
+  assert.deepEqual(read(card), ["◌ Librarian", "waiting · Haiku 4.5 · ctx 42%", "next run in 10m"]);
   assert.equal(card.key, "resident:r1");
   assert.deepEqual(card.follow, { taskId: "task-r1", title: "Librarian" });
   assert.deepEqual(read(residentCard(resident({ runId: "r2", loopState: "paused", pauseReason: "budget" }), 60, 0)).at(-1), "paused · budget");
+});
+
+test("The next run reads due now, then seconds under a minute, then minutes and hours, and nothing when none is scheduled", () => {
+  const at = 1_000_000;
+  assert.equal(nextRunLabel(null, at), null);
+  assert.equal(nextRunLabel(at, at), "next run due now");
+  assert.equal(nextRunLabel(at - 5_000, at), "next run due now", "a wake already past is due, not negative");
+  assert.equal(nextRunLabel(at + 1, at), "next run in 1s", "under a second rounds up, never 0s");
+  assert.equal(nextRunLabel(at + 45_000, at), "next run in 45s");
+  assert.equal(nextRunLabel(at + 59_999, at), "next run in 60s");
+  assert.equal(nextRunLabel(at + 60_000, at), "next run in 1m");
+  assert.equal(nextRunLabel(at + 5 * 60_000 + 30_000, at), "next run in 5m");
+  assert.equal(nextRunLabel(at + 60 * 60_000, at), "next run in 1h");
+  assert.equal(nextRunLabel(at + 125 * 60_000, at), "next run in 2h 5m");
+});
+
+test("A resident's status names its state in a word, then why it is paused or when it runs next", () => {
+  const status = (overrides: Partial<Parameters<typeof resident>[0]>) => spansText(residentStatus(resident({ runId: "r", ...overrides }), 0));
+  assert.equal(status({ loopState: "working" }), "Running");
+  assert.equal(status({ loopState: "working", runRequestedAt: 1 }), "Running · run requested");
+  assert.equal(status({ loopState: "waiting", nextWakeAt: 5 * 60_000 }), "Waiting · next run in 5m");
+  assert.equal(status({ loopState: "waiting", nextWakeAt: null }), "Waiting");
+  assert.equal(status({ loopState: "compacting" }), "Compacting");
+  assert.equal(status({ loopState: "paused", pauseReason: "budget", nextWakeAt: 5 * 60_000 }), "Paused · budget", "a paused resident does not promise a run");
+  assert.equal(status({ loopState: "paused" }), "Paused");
+  assert.equal(status({ loopState: "ended" }), "Ended");
+  const long = residentStatus(resident({ runId: "r", loopState: "paused", pauseReason: "x".repeat(200) }), 0, 30);
+  assert.ok(spansText(long).length <= 30, "a long pause reason is cut to the line");
+});
+
+test("A resident's detail card leads with its status and says its state once", () => {
+  const card = residentCard(resident({ runId: "r1", name: "Librarian", loopState: "waiting", model: "Haiku 4.5", contextPercent: 41.6, nextWakeAt: 90_000 }), 60, 0, "detail");
+  assert.deepEqual(read(card), ["◌ Librarian", "Waiting · next run in 1m", "Haiku 4.5 · ctx 42%"]);
+  assert.deepEqual(read(residentCard(resident({ runId: "r2", name: "Gardener", loopState: "paused" }), 60, 0, "detail")), ["‖ Gardener", "Paused"]);
 });

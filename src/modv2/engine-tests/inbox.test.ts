@@ -219,6 +219,65 @@ test("a plan in Needs you opens its changes field and is approved in place, thro
   await ui.unmount();
 });
 
+test("a resident's detail view shows its status and next run, and pauses it through the same route v1's pane uses", async ($, on) => {
+  const asked: string[] = [];
+  const posted: { url: string; body: unknown }[] = [];
+  const opened: unknown[] = [];
+  let loopState = "waiting";
+  let t0 = 0;
+  const clock = world(on, asked, opened, (e) => {
+    if (e.url.includes("/dispatch/residents/run-1/")) {
+      posted.push({ url: e.url, body: JSON.parse(e.init.body) });
+      loopState = "paused";
+      return { ok: true };
+    }
+    if (e.url.includes("/dispatch/residents")) {
+      return { residents: RESIDENTS.residents.map((run) => ({ ...run, loopState, pauseReason: loopState === "paused" ? "operator pause" : null, nextWakeAt: loopState === "paused" ? null : t0 + 5 * 60_000 + 30_000 })) };
+    }
+    return answer(e.url);
+  });
+  // The next run is measured from the engine's clock, whatever it starts at.
+  t0 = clock.now();
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+
+  // Both surfaces draw the detail view; the terminal one pauses.
+  const desktop = await $.ui.mount(pane("desktop"));
+  await desktop.press({ key: "tab:residents" });
+  await desktop.press({ key: "resident:run-1" });
+  await clock.settle();
+  expect(await desktop.find({ type: "Text", text: /Waiting · next run in 5m/ })).toBeDefined();
+  expect(await desktop.find({ key: "act:run-1:run-now" })).toBeDefined();
+  await desktop.press({ key: "nav:back" });
+  await clock.settle();
+  await desktop.unmount();
+
+  const ui = await $.ui.mount(pane("terminal"));
+  await ui.press({ key: "tab:residents" });
+  await ui.press({ key: "resident:run-1" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Waiting · next run in 5m/ })).toBeDefined();
+  expect(await ui.find({ key: "act:run-1:run-now" })).toBeDefined();
+  expect(await ui.find({ key: "act:run-1:pause" })).toBeDefined();
+  expect(await ui.find({ key: "act:run-1:resume" })).toBeUndefined();
+  // The status moves with the list's poll: a minute on, the next run is a minute nearer.
+  await clock.advance(60_000);
+  expect(await ui.find({ type: "Text", text: /Waiting · next run in 4m/ })).toBeDefined();
+
+  await ui.press({ key: "act:run-1:pause" });
+  await clock.settle();
+  expect(posted.length).toBe(1);
+  expect(posted[0].url).toBe(`${DAEMON}/dispatch/residents/run-1/pause`);
+  expect(posted[0].body).toMatchObject({ sessionId: "s1", cwd: "/repo" });
+  expect(await ui.find({ type: "Text", text: /Librarian: paused\./ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Paused · operator pause/ })).toBeDefined();
+  expect(await ui.find({ key: "act:run-1:resume" })).toBeDefined();
+  expect(await ui.find({ key: "act:run-1:pause" })).toBeUndefined();
+  await ui.unmount();
+});
+
 test("the inbox stays shut until it is asked for", async ($, on) => {
   const opened: unknown[] = [];
   const clock = world(on, [], opened);

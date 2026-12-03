@@ -1,6 +1,6 @@
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postSend, type DaemonResult } from "../../mod/client.ts";
+import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
@@ -29,7 +29,7 @@ let controller: InboxController | null = null;
 export interface InboxSession {
   fetcher: DaemonFetcher;
   sessionId: string;
-  /** The session's working directory, sent with an answer as v1's pane sends it. */
+  /** The session's working directory, sent with an answer or a resident action as v1's pane sends them. */
   cwd: string;
   /** Registers this session with the daemon, which answers `/dispatch/*` only for a registered one. */
   register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
@@ -45,6 +45,7 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     transcript: (taskId, since) => fetchTranscript(fetcher, { taskId, sessionId, since }),
     send: (taskId, text) => postSend(fetcher, taskId, { sessionId, text }),
     answer: (request) => postAnswer(fetcher, { ...request, sessionId, cwd }),
+    residentAction: (runId, action) => postResidentAction(fetcher, runId, action, { sessionId, cwd }),
     after: (ms, fn) => $.clock.after(ms, fn),
     now: () => $.clock.now(),
     redraw: () => $.ui.invalidate("ui.render"),
@@ -134,6 +135,7 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     toggleChanges: (plan) => ctl.toggleChanges(plan),
     setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
     requestChanges: (plan, text) => ctl.requestChanges(plan, text),
+    residentAction: (run, action) => ctl.residentAction(run, action),
   };
 }
 

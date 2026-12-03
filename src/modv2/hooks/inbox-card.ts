@@ -230,39 +230,74 @@ export function needsYouCard(item: HomeDispatchInboxItem, paneColumns: number, n
   };
 }
 
-/** A resident's loop state as a glyph; the glyph carries the meaning on a monochrome terminal. */
-const RESIDENT_GLYPH: Readonly<Record<HomeDispatchResident["loopState"], { glyph: string; role: PaneRole }>> = {
-  working: { glyph: "●", role: "running" },
-  waiting: { glyph: "◌", role: "meta" },
-  compacting: { glyph: "↻", role: "running" },
-  paused: { glyph: "‖", role: "waiting" },
-  ended: { glyph: "○", role: "meta" },
+/**
+ * A resident's loop state as a glyph and a word, for its card and its status line. The glyph carries
+ * the meaning on a monochrome terminal. "Running" is a turn in progress (`working`) only: a resident
+ * between turns is "Waiting" for its next run, and one folding its context is "Compacting".
+ */
+export const RESIDENT_GLYPH: Readonly<Record<HomeDispatchResident["loopState"], { glyph: string; role: PaneRole; word: string }>> = {
+  working: { glyph: "●", role: "running", word: "Running" },
+  waiting: { glyph: "◌", role: "meta", word: "Waiting" },
+  compacting: { glyph: "↻", role: "running", word: "Compacting" },
+  paused: { glyph: "‖", role: "waiting", word: "Paused" },
+  ended: { glyph: "○", role: "meta", word: "Ended" },
 };
 
-/** When a resident wakes next, or why it is not looping, or nothing worth a line. */
-function residentNext(run: HomeDispatchResident, now: number): PaneSpan | null {
-  if (run.loopState === "paused") return span(run.pauseReason ? `paused · ${plain(run.pauseReason)}` : "paused", "waiting");
-  if (run.runRequestedAt !== null) return span("run requested", "running");
-  if (run.nextWakeAt !== null) return span(run.nextWakeAt > now ? `wakes in ${durationLabel(run.nextWakeAt - now)}` : "waking", "meta");
-  return null;
+/**
+ * When a resident runs next, measured from `now`: `next run in 45s` under a minute (rounded up, so it
+ * never reads 0s while still ahead), `next run in 5m` or `next run in 2h 5m` beyond, and
+ * `next run due now` once the time has come. Null when no run is scheduled.
+ */
+export function nextRunLabel(nextWakeAt: number | null, now: number): string | null {
+  if (nextWakeAt === null) return null;
+  const ms = nextWakeAt - now;
+  if (ms <= 0) return "next run due now";
+  if (ms < 60_000) return `next run in ${Math.ceil(ms / 1_000)}s`;
+  return `next run in ${durationLabel(ms)}`;
 }
 
-/** A resident: its loop state, model and context used, then when it next wakes. */
-export function residentCard(run: HomeDispatchResident, paneColumns: number, now: number): InboxCard {
+/** When a resident runs next, or why it is not looping, or nothing worth a line. */
+export function residentNext(run: HomeDispatchResident, now: number): PaneSpan | null {
+  if (run.loopState === "paused") return span(run.pauseReason ? `paused · ${plain(run.pauseReason)}` : "paused", "waiting");
+  if (run.runRequestedAt !== null) return span("run requested", "running");
+  const next = nextRunLabel(run.nextWakeAt, now);
+  return next ? span(next, "meta") : null;
+}
+
+/**
+ * A resident's status line for its detail view: its state in a word, then why it is paused or when
+ * it runs next: `Running · run requested`, `Waiting · next run in 5m`, `Paused · budget`. The card's
+ * heading already carries the glyph.
+ */
+export function residentStatus(run: HomeDispatchResident, now: number, columns: number = Infinity): PaneSpan[] {
+  const { role, word } = RESIDENT_GLYPH[run.loopState];
+  // A pause reason is the one long field: it is cut to what the line has left after the word.
+  const reason = run.pauseReason ? span(fit(plain(run.pauseReason), columns - word.length - 3), "waiting") : null;
+  const detail = run.loopState === "paused" ? reason : residentNext(run, now);
+  return [span(word, role === "meta" ? "strong" : role), ...(detail ? [span(" · ", "meta"), detail] : [])];
+}
+
+/**
+ * A resident: its loop state, model and context used, then when it runs next. Its detail view
+ * (`"detail"`) leads with the status line instead, so the state is read first and said once.
+ */
+export function residentCard(run: HomeDispatchResident, paneColumns: number, now: number, view: "list" | "detail" = "list"): InboxCard {
   const columns = cardColumns(paneColumns);
   const { glyph, role } = RESIDENT_GLYPH[run.loopState];
   const facts = dotted([
-    run.loopState,
+    view === "list" ? run.loopState : null,
     run.model ? plain(run.model) : null,
     typeof run.contextPercent === "number" ? `ctx ${Math.round(run.contextPercent)}%` : null,
     elsewhere(run),
   ]);
+  const factsLine = facts ? [[span(clip(facts, columns), "meta")]] : [];
   const next = residentNext(run, now);
+  const lines = view === "detail" ? [residentStatus(run, now, columns), ...factsLine] : [...factsLine, ...(next ? [[next]] : [])];
   return {
     key: `resident:${run.runId}`,
     label: plain(run.name),
     heading: heading(span(glyph, role), run.name, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...(next ? [[next]] : [])],
+    lines,
     attention: false,
     follow: { taskId: run.taskId, title: run.name },
   };

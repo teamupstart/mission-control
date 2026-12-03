@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { answerable, approvable, askKey, durationLabel, followedItem, groupInbox, tabCount, withoutAnswered } from "../src/modv2/hooks/inbox-model.ts";
+import { answerable, approvable, askKey, durationLabel, followedItem, groupInbox, residentActions, tabCount, withoutAnswered } from "../src/modv2/hooks/inbox-model.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 const ids = (rows: readonly { taskId: string }[]): string[] => rows.map((row) => row.taskId);
@@ -120,4 +120,15 @@ test("Only a plan the dashboard does not keep, at a revision it can name, is dec
   assert.equal(approvable(plan({ kind: "plan-review" })), false);
   assert.equal(approvable(plan({ kind: "question" })), false);
   assert.equal(answerable(plan({})), false, "a plan is decided, never answered");
+});
+
+test("A resident offers only the actions its state allows: Run now unless a turn is under way, Pause or Resume, nothing once ended", () => {
+  const offered = (loopState: Parameters<typeof resident>[0]["loopState"], runRequestedAt: number | null = null) => residentActions({ loopState: loopState!, runRequestedAt });
+  assert.deepEqual(offered("waiting"), ["run-now", "pause"]);
+  assert.deepEqual(offered("working"), ["pause"], "a resident at work is not run again");
+  assert.deepEqual(offered("compacting"), ["pause"]);
+  assert.deepEqual(offered("paused"), ["run-now", "resume"], "Run now on a paused resident resumes it first, as the daemon does");
+  assert.deepEqual(offered("ended"), []);
+  assert.deepEqual(offered("waiting", 5), ["pause"], "a run already requested is not requested twice");
+  assert.deepEqual(offered("paused", 5), ["resume"]);
 });

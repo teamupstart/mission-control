@@ -2,9 +2,21 @@ import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
-import type { HomeDispatchInboxItem } from "@shared/home-dispatch.ts";
+import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
 import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
-import { INBOX_TABS, answerable, approvable, askKey, followedItem, shortRevision, tabCount, type InboxSections, type InboxTab } from "./inbox-model.ts";
+import {
+  INBOX_TABS,
+  answerable,
+  approvable,
+  askKey,
+  followedItem,
+  residentActions,
+  shortRevision,
+  tabCount,
+  type InboxSections,
+  type InboxTab,
+  type ResidentAction,
+} from "./inbox-model.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 
 /**
@@ -59,6 +71,14 @@ export interface InboxSnapshot {
   changing: string | null;
   /** What the person has typed as changes to each plan, by `askKey`: feedback is for one revision. */
   changeDrafts: ReadonlyMap<string, string>;
+  /** The resident (`runId`) whose run now, pause or resume is on its way, if any. */
+  acting: string | null;
+}
+
+/** A resident an action is for, by its run, and its name for the notice. */
+export interface ResidentTarget {
+  runId: string;
+  name: string;
 }
 
 /** The ask an answer is for: the task and the review, so a question replaced since it was read is refused. */
@@ -85,6 +105,7 @@ export interface InboxActions {
   toggleChanges: (plan: PlanTarget) => void;
   setChangesDraft: (plan: PlanTarget, text: string) => void;
   requestChanges: (plan: PlanTarget, text: string) => void | Promise<void>;
+  residentAction: (run: ResidentTarget, action: ResidentAction) => void | Promise<void>;
 }
 
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
@@ -276,12 +297,46 @@ function planNodes(snapshot: InboxSnapshot, item: HomeDispatchInboxItem, actions
 
 // ── One followed session ────────────────────────────────────────────────────
 
-/** The card the followed session has in the list, as the conversation's header. */
+/** The resident the followed task is, while it is on the Residents tab (looping, and not waiting on the person). */
+function followedResident(snapshot: InboxSnapshot, chat: ChatSnapshot): HomeDispatchResident | null {
+  return snapshot.sections?.residents.find((run) => run.taskId === chat.taskId) ?? null;
+}
+
+/**
+ * The card the followed session has in the list, as the conversation's header. A resident's task is
+ * in the inbox too, so the resident is looked for first: its card is the one the person pressed.
+ */
 function headerCard(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number): InboxCard | null {
   const found = followedItem(snapshot.sections, chat.taskId);
-  if (found) return found.needsYou ? needsYouCard(found.item, columns, snapshot.now) : sessionCard(found.item, columns);
-  const resident = snapshot.sections?.residents.find((run) => run.taskId === chat.taskId);
-  return resident ? residentCard(resident, columns, snapshot.now) : null;
+  if (found?.needsYou) return needsYouCard(found.item, columns, snapshot.now);
+  const resident = followedResident(snapshot, chat);
+  if (resident) return residentCard(resident, columns, snapshot.now, "detail");
+  return found ? sessionCard(found.item, columns) : null;
+}
+
+const RESIDENT_ACTION_LABEL: Readonly<Record<ResidentAction, string>> = {
+  "run-now": "Run now",
+  pause: "Pause",
+  resume: "Resume",
+};
+
+/**
+ * A resident's actions under its detail card (whose first line is its status), only those its state
+ * allows, as v1's Residents tab opens one. No hotkeys: the composer below takes letters, so an action
+ * is reached by focus and Enter.
+ */
+function residentNodes(snapshot: InboxSnapshot, run: HomeDispatchResident, actions: InboxActions): PaneNode[] {
+  const target: ResidentTarget = { runId: run.runId, name: run.name };
+  const sending = snapshot.acting === run.runId;
+  return residentActions(run).map((action) =>
+    button({
+      key: `act:${run.runId}:${action}`,
+      label: RESIDENT_ACTION_LABEL[action],
+      group: "action",
+      ...(sending ? { dim: true } : {}),
+      press: () => actions.residentAction(target, action),
+    }),
+  );
 }
 
 function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: number, actions: InboxActions): InboxNode[] {
@@ -293,6 +348,8 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
 
   const card = headerCard(snapshot, chat, columns);
   out.push(card ? { kind: "card", card, press: null } : text([span(clip(plain(chat.title), columns), "strong")]));
+  const resident = found?.needsYou ? null : followedResident(snapshot, chat);
+  if (resident) out.push(...residentNodes(snapshot, resident, actions));
 
   // Waiting on the person: say so and send them to the attention inbox. The decision itself is never
   // made here; decision controls stay out of a conversation window.

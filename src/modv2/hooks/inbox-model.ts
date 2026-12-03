@@ -1,4 +1,4 @@
-import type { HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
+import type { HOME_DISPATCH_RESIDENT_ACTIONS, HomeDispatchInbox, HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
 import { isQuestionLike } from "../../mod/pane/needs-you.ts";
 import { plain } from "../../mod/pane/text.ts";
 
@@ -151,6 +151,29 @@ export function askKey(pending: Pick<Pending, "reviewId" | "revisionHash">): str
 export function withoutAnswered(sections: InboxSections, answered: ReadonlySet<string>): InboxSections {
   if (answered.size === 0) return sections;
   return { ...sections, needsYou: sections.needsYou.filter((item) => !(item.pending && answered.has(askKey(item.pending)))) };
+}
+
+/** What the pane may ask of a resident: the daemon's list, never a second one. */
+export type ResidentAction = (typeof HOME_DISPATCH_RESIDENT_ACTIONS)[number];
+
+/**
+ * The actions a resident's state allows, in the order they are drawn, mirroring v1's pane and the
+ * daemon's loop: Run now unless a turn is already under way (working or compacting) or a run is
+ * already requested, Pause while it loops, Resume while it is paused, and nothing once it has ended.
+ * Run now on a paused resident resumes it first, as the daemon does.
+ */
+export function residentActions(run: Pick<HomeDispatchResident, "loopState" | "runRequestedAt">): ResidentAction[] {
+  switch (run.loopState) {
+    case "ended":
+      return [];
+    case "paused":
+      return run.runRequestedAt === null ? ["run-now", "resume"] : ["resume"];
+    case "waiting":
+      return run.runRequestedAt === null ? ["run-now", "pause"] : ["pause"];
+    case "working":
+    case "compacting":
+      return ["pause"];
+  }
 }
 
 /** Joins non-empty parts with ` · `, the separator every card line uses. */

@@ -19,6 +19,7 @@ const actions: InboxActions = {
   toggleChanges: (plan) => void answers.push({ toggle: plan }),
   setChangesDraft: (plan, text) => void answers.push({ draft: plan, text }),
   requestChanges: (plan, text) => void answers.push({ changes: plan, text }),
+  residentAction: (run, action) => void answers.push({ resident: run, action }),
 };
 
 /** The pane as a person reads it: a card as its heading in brackets and its lines, every other node as one line. */
@@ -73,6 +74,7 @@ function snapshot(overrides: Partial<InboxSnapshot> = {}): InboxSnapshot {
     answerDrafts: new Map(),
     changing: null,
     changeDrafts: new Map(),
+    acting: null,
     ...overrides,
   };
 }
@@ -286,4 +288,58 @@ test("A plan the dashboard keeps, or one with no revision to name, draws no deci
     { reviewId: "p2", kind: "plan", summary: "No revision yet", allowsText: false, dashboardOnly: false },
   ]);
   assert.deepEqual(controls(inboxNodes(snapshot({ tab: "needs-you", sections }), 48, actions)), []);
+});
+
+/** A resident followed from the Residents tab; its task is in the inbox too, as the daemon lists it. */
+function residentDetail(overrides: Partial<Parameters<typeof resident>[0]> = {}, extra: Partial<InboxSnapshot> = {}) {
+  const sections = groupInbox(inbox([item({ taskId: "task-r1", title: "Librarian", resident: { runId: "r1", name: "Librarian" } })]), [
+    resident({ runId: "r1", name: "Librarian", loopState: "waiting", nextWakeAt: 8 * 60_000, ...overrides }),
+  ]);
+  return inboxNodes(snapshot({ sections, chat: chat({ taskId: "task-r1", title: "Librarian" }), ...extra }), 48, actions);
+}
+
+const actionButtons = (nodes: readonly InboxNode[]) => nodes.flatMap((node) => (node.kind === "button" && node.button.group === "action" ? [node.button] : []));
+
+test("A resident's detail view leads with its status and next run, then the actions its state allows", () => {
+  const nodes = residentDetail();
+  const lines = read(nodes);
+  assert.deepEqual(lines.slice(0, 4), ["[← Back to inbox]", "◌ Librarian", "  Waiting · next run in 5m", "[Run now]"], lines.join("\n"));
+  assert.equal(lines[4], "[Pause]");
+  const buttons = actionButtons(nodes);
+  assert.deepEqual(
+    buttons.map((b) => b.key),
+    ["act:r1:run-now", "act:r1:pause"],
+  );
+  assert.ok(
+    buttons.every((b) => b.hotkey === undefined),
+    "the composer below takes letters, so no action has a hotkey",
+  );
+  buttons[1]?.press();
+  assert.deepEqual(answers.splice(0), [{ resident: { runId: "r1", name: "Librarian" }, action: "pause" }]);
+});
+
+test("A paused resident offers Run now and Resume; one at work offers only Pause; the status moves with the clock", () => {
+  const paused = residentDetail({ loopState: "paused", pauseReason: "operator pause", nextWakeAt: null });
+  assert.ok(read(paused).includes("  Paused · operator pause"));
+  assert.deepEqual(
+    actionButtons(paused).map((b) => b.label),
+    ["Run now", "Resume"],
+  );
+  const working = residentDetail({ loopState: "working", nextWakeAt: null });
+  assert.ok(read(working).includes("  Running"));
+  assert.deepEqual(
+    actionButtons(working).map((b) => b.label),
+    ["Pause"],
+  );
+  assert.ok(read(residentDetail({}, { now: 8 * 60_000 - 20_000 })).includes("  Waiting · next run in 20s"));
+});
+
+test("While a resident's action is on its way its buttons dim", () => {
+  assert.ok(actionButtons(residentDetail({}, { acting: "r1" })).every((b) => b.dim === true));
+  assert.ok(actionButtons(residentDetail()).every((b) => b.dim === undefined));
+});
+
+test("Resident actions are drawn only in its detail view, never on the Residents list or under another session", () => {
+  assert.deepEqual(actionButtons(inboxNodes(snapshot({ tab: "residents" }), 48, actions)), []);
+  assert.deepEqual(actionButtons(inboxNodes(snapshot({ chat: chat({ taskId: "fix", title: "fix-auth-bug" }) }), 48, actions)), []);
 });

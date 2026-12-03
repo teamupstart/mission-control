@@ -3,7 +3,7 @@ import test from "node:test";
 import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchTranscript } from "../src/shared/home-dispatch.ts";
 import { POLL, createInboxController, type InboxControllerDeps } from "../src/modv2/hooks/inbox-controller.ts";
-import { inbox, item } from "./helpers/modv2-inbox-fixtures.ts";
+import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** Lets every promise the controller started settle. */
 const settle = async (): Promise<void> => {
@@ -55,6 +55,10 @@ function harness(overrides: Partial<InboxControllerDeps> = {}) {
       calls.push(`answer:${JSON.stringify(request)}`);
       const sent = request.action === "approve_plan" ? "Approved" : (("option" in request ? request.option : undefined) ?? request.text ?? "");
       return ok({ taskId: request.taskId, reviewId: request.reviewId, sent, at: 1 });
+    },
+    residentAction: async (runId, action) => {
+      calls.push(`resident:${runId}:${action}`);
+      return ok({ ok: true });
     },
     after: (ms, fn) => {
       const timer = { ms, fn, cancelled: false };
@@ -424,4 +428,85 @@ test("A second approval while a decision is on its way is not a second decision"
   release();
   await first;
   assert.equal(answers(calls).length, 1);
+});
+
+/** A daemon with one resident, whose state a test changes between reads. */
+function residing(overrides: Partial<InboxControllerDeps> = {}) {
+  const state = { loopState: "waiting" as "waiting" | "paused" | "working", reads: 0 };
+  const h = harness({
+    residents: async () => (state.reads++, ok({ residents: [resident({ runId: "r1", taskId: "task-librarian", name: "Librarian", loopState: state.loopState })] })),
+    ...overrides,
+  });
+  return { ...h, state };
+}
+
+const LIBRARIAN = { runId: "r1", name: "Librarian" };
+
+test("Pausing a resident sends the action, says so in v1's words, and reads the list again", async () => {
+  const { ctl, calls, state } = residing();
+  ctl.setShown(true);
+  await settle();
+  const before = state.reads;
+  state.loopState = "paused";
+  await ctl.residentAction(LIBRARIAN, "pause");
+  await settle();
+  assert.ok(calls.includes("resident:r1:pause"));
+  assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: "Librarian: paused." });
+  assert.ok(state.reads > before, "the list is read again at once");
+  assert.equal(ctl.snapshot().sections?.residents[0]?.loopState, "paused");
+  assert.equal(ctl.snapshot().acting, null);
+
+  await ctl.residentAction(LIBRARIAN, "resume");
+  assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: "Librarian: resumed." });
+  await ctl.residentAction(LIBRARIAN, "run-now");
+  assert.deepEqual(ctl.snapshot().notice, { tone: "ok", text: "Librarian: run requested." });
+});
+
+test("An action the resident's state no longer allows is not sent", async () => {
+  const { ctl, calls, state } = residing();
+  state.loopState = "working";
+  ctl.setShown(true);
+  await settle();
+  await ctl.residentAction(LIBRARIAN, "run-now");
+  await ctl.residentAction(LIBRARIAN, "resume");
+  await ctl.residentAction({ runId: "gone", name: "Gardener" }, "pause");
+  assert.ok(!calls.some((c) => c.startsWith("resident:")));
+  assert.deepEqual(ctl.snapshot().notice, { tone: "error", text: "Gardener changed since it was read. Nothing was sent." });
+});
+
+test("A refused resident action says why in v1's words, and a 409 reads the list again", async () => {
+  const { ctl, state } = residing({ residentAction: async () => ({ kind: "error", status: 409, message: "The resident session is unavailable." }) });
+  ctl.setShown(true);
+  await settle();
+  const before = state.reads;
+  await ctl.residentAction(LIBRARIAN, "pause");
+  await settle();
+  assert.deepEqual(ctl.snapshot().notice, { tone: "error", text: "The resident session is unavailable. Nothing was sent." });
+  assert.ok(state.reads > before);
+
+  const down = residing({ residentAction: async () => ({ kind: "down" }) });
+  down.ctl.setShown(true);
+  await settle();
+  await down.ctl.residentAction(LIBRARIAN, "run-now");
+  assert.equal(down.ctl.snapshot().notice?.text, "Mission Control is not running, so nothing was sent.");
+});
+
+test("A second press while a resident action is on its way is not a second action", async () => {
+  let release: () => void = () => undefined;
+  const sent: string[] = [];
+  const { ctl } = residing({
+    residentAction: (runId, action) => {
+      sent.push(runId + ":" + action);
+      return new Promise((resolve) => (release = () => resolve(ok({ ok: true }))));
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  const first = ctl.residentAction(LIBRARIAN, "run-now");
+  assert.equal(ctl.snapshot().acting, "r1");
+  await ctl.residentAction(LIBRARIAN, "pause");
+  release();
+  await first;
+  assert.deepEqual(sent, ["r1:run-now"]);
+  assert.equal(ctl.snapshot().acting, null);
 });

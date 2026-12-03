@@ -6,6 +6,7 @@ import { bannerModel, bannerTree } from "./banner.ts";
 import { createDaemonFetcher } from "./daemon.ts";
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
+import { LAUNCHER_COMMAND, parseLauncherCommand } from "./launcher-command.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import {
   LAUNCHER_TOOL_ID,
@@ -19,6 +20,7 @@ import {
   renderLauncherBand,
   renderLauncherPicker,
   startLauncher,
+  summonLauncher,
   stopLauncher,
   takeInboxRequest,
 } from "./launcher.ts";
@@ -175,7 +177,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     return inFlight;
   };
   const session = { sessionId, cwd };
-  await startLauncher($, { fetcher, session }, fresh && turns === 0);
+  await startLauncher($, { fetcher, session, register }, fresh && turns === 0);
   // The menu needs the daemon's answer even when neither the banner nor the inbox polls.
   if (fresh && turns === 0) void register();
   startInbox($, { fetcher, sessionId, cwd, register });
@@ -201,6 +203,30 @@ async function openInboxFocused($: EngineInterface): Promise<void> {
     await applyOverrides($, overrides, true);
   }
   await focusInbox($);
+}
+
+/** Shows or hides one component for this and every later session, as its own command does. */
+async function toggleComponent($: EngineInterface, name: Component): Promise<{ text: string; exitCode?: number }> {
+  if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
+  const shown = (await currentVisibility($))[name];
+  const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name]: !shown };
+  return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
+}
+
+/** Puts the keyboard on the inbox pane, opening it first when it is hidden. */
+async function focusInboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
+  if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
+  return saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
+}
+
+/** `/mission-dispatch`: the launcher at any point in the session, or the inbox (`launcher-command.ts`). */
+async function dispatchCommand($: EngineInterface, args: string): Promise<{ text?: string; exitCode?: number }> {
+  const command = parseLauncherCommand(args);
+  if (command.type === "inbox") return focusInboxCommand($);
+  if (command.type === "pane") return toggleComponent($, "inbox");
+  const refused = await summonLauncher($, command);
+  // An opened launcher answers nothing: the menu or the chip above the prompt is the answer.
+  return refused === null ? {} : { text: refused, exitCode: 1 };
 }
 
 /** Opens the inbox when the launcher's Check in asked for it. */
@@ -241,7 +267,7 @@ export function register(on: On, options: PluginOptions): void {
 
   on("session.start", async ($, e, next) => {
     await Promise.all(
-      [ALL_COMMAND, FOCUS_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
+      [ALL_COMMAND, FOCUS_COMMAND, LAUNCHER_COMMAND, ...COMPONENT_NAMES.map((name) => ({ name: COMPONENTS[name].command, description: COMPONENTS[name].description }))]
         .map((command) => $.command.register(command)),
     );
     launch = { cwd: e.cwd, isInteractive: e.isInteractive };
@@ -269,8 +295,8 @@ export function register(on: On, options: PluginOptions): void {
   on("prompt.submit", async ($, e, next) => {
     promptSeen = true;
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
-    // A task chip from the menu takes the prompt as the task's description.
-    const taken = await launcherSubmit($, e.text);
+    // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
+    const taken = e.command ? null : await launcherSubmit($, e.text);
     if (taken) return taken;
     // Words that ask for Mission Control nudge Claude to its tool, once it is registered.
     const intent = dispatchIntentFor(e.text);
@@ -325,20 +351,14 @@ export function register(on: On, options: PluginOptions): void {
 
   // Puts the keyboard on the inbox pane, opening it first when it is hidden. Bind it to a key with
   // Claude Code's own keybindings; the mod engine delivers no chords to a mod.
-  on("command.run", { command: FOCUS_COMMAND.name }, async ($) => {
-    if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
-    const outcome = await saved(openInboxFocused($), "Mission Control inbox focused. Esc returns to the prompt.");
-    return outcome;
-  });
+  on("command.run", { command: FOCUS_COMMAND.name }, async ($) => focusInboxCommand($));
 
   for (const name of COMPONENT_NAMES) {
-    on("command.run", { command: COMPONENTS[name].command }, async ($) => {
-      if (name === "inbox" && !inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
-      const shown = (await currentVisibility($))[name];
-      const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name satisfies Component]: !shown };
-      return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
-    });
+    on("command.run", { command: COMPONENTS[name].command }, async ($) => toggleComponent($, name));
   }
+
+  // The launcher at any point in the session, behind the same `modv2-launcher` flag as the first menu.
+  on("command.run", { command: LAUNCHER_COMMAND.name }, async ($, e) => dispatchCommand($, typeof e.args === "string" ? e.args : ""));
 
   on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
     if (e.props.hasSurvey) return next(e);

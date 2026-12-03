@@ -112,7 +112,7 @@ A followed resident is its detail view. Its card leads with a status line: `Runn
 
 ## The v2 mod's launcher (preview)
 
-The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. It needs Headless mode as well. With the flag off the mod draws no menu and registers no tool.
+The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Control work that needs no command and no task vocabulary. It needs Headless mode as well. With the flag off the mod draws no menu, registers no tool, and `/mission-dispatch` says the preview is off instead of opening the launcher.
 
 **The first menu.** A brand-new interactive session (never a resume, a `/clear` or a reload) shows one menu under the banner once the daemon answers its registration:
 
@@ -132,7 +132,20 @@ The task rows are the kinds a home session can dispatch, in their usual order, a
 
 **Asking Claude.** With the flag on, the mod registers `start_dispatch`. Claude calls it only when you ask for Mission Control work in your own words, and the call opens the same chip with Claude's short title, your words as you typed them and a count of the context Claude added (the details pane shows it). The worker receives your words and Claude's context as separate parts. Enter files it and Claude is told the receipt; Esc tells Claude `cancelled`. A prompt that asks for Mission Control also carries the existing one-line nudge to the tool. This confirmation stays on the chip because you asked for the task and are at the terminal; it is not a session-initiated request for an absent operator, which belongs in the attention inbox.
 
-The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus the flag for a client that sends `launcherMenu: true`, and answers `launcherMenu` with the flag's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip and the tool path in the engine.
+**Dispatching at any time.** `/mission-dispatch` opens the same launcher at any point in the session, including a resume or after `/clear`, where the first menu never shows by itself. It keeps v1's name and arguments but draws v2's menu and chip instead of v1's dialogs:
+
+| Arguments | Does |
+| --- | --- |
+| none | Opens the menu |
+| `{kind}` | Opens that kind's chip; the prompt is the description |
+| `{kind} {text}` | Opens that kind's chip with the text in the prompt, for you to send with Enter |
+| any other text | Opens the chip for the kind the text suggests, with the text in the prompt |
+| `inbox`, `check` | Opens and focuses the inbox pane |
+| `pane` | Shows or hides the inbox pane, as `/mission-control-inbox` does |
+
+A pane word counts only when it is the whole argument, so `check the flaky logs` is a brief. Nothing is filed until you press Enter on the chip. The menu and the chip belong to the `modv2-launcher` flag, so before drawing anything the command registers the session again and reads the flag from the daemon's answer, as it stands now. With the flag off it draws nothing and answers `The Mission Control launcher is a preview that is turned off. Turn on Claude Code launcher in Mission Control under Settings > Feature flags, then run /mission-dispatch again.` A daemon that is down, has Headless mode off or refuses the token is told in v1's words. The inbox words are not part of the launcher and work with the flag off. While a chip or a filing is open the command leaves it alone and says to press Enter or Esc first. The command is terminal only. Unlike v1, it does not open a task by its id, and `check` does not choose a tab. The parsing and its lines are in `src/modv2/hooks/launcher-command.ts`, covered by `test/modv2-launcher-command.test.ts`.
+
+The daemon decides whether to offer the menu (`offerLauncher`) with the same rule as v1's launcher, plus the flag for a client that sends `launcherMenu: true`, and answers `launcherMenu` with the flag's state so the mod knows whether to register the tool. The state machine is `src/modv2/hooks/launcher-model.ts`. `test/modv2-launcher-model.test.ts`, `test/modv2-launcher-draw.test.ts` and `test/modv2-launcher-tool.test.ts` cover it, the trees and the tool, and `src/modv2/engine-tests/launcher.test.ts` runs the menu, the chip, the tool path and `/mission-dispatch` (mid-session, with a kind and words, with the flag off, and over an open chip) in the engine.
 
 ## The packaged app
 

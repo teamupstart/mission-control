@@ -42,18 +42,26 @@ const OPTIONS = {
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
 
 /** The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast. */
-function world(on: On, registration = REGISTRATION, prompt = { text: "" }) {
+function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
-  const seen = { posts: [] as { path: string; body: unknown }[], toasts: [] as string[], tools: [] as string[], opened: [] as string[] };
-  on("command.register", (_, e) => ({ value: { command: e.name } }));
+  const seen = { posts: [] as { path: string; body: unknown }[], toasts: [] as string[], tools: [] as string[], opened: [] as string[], commands: [] as string[], fills: [] as string[] };
+  on("command.register", (_, e) => {
+    seen.commands.push(e.name);
+    return { value: { command: e.name } };
+  });
+  on("prompt.fill", (_, e) => {
+    seen.fills.push(e.text);
+    prompt.text = e.text;
+    return { isFilled: true };
+  });
   on("tool.register", (_, e) => {
     seen.tools.push(e.name);
     return { value: { tool: `mcp__mission-controller__${e.name}` } };
   });
   on("session.id", () => ({ value: "s1" }));
-  on("session.turns", () => ({ value: 0 }));
+  on("session.turns", () => ({ value: turns }));
   on("ui.panes", () => ({ value: [] }));
   on("ui.open", (_, e) => {
     seen.opened.push(e.id);
@@ -146,4 +154,77 @@ test("without the flag the daemon answers launcherMenu false and Claude gets no 
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(seen.tools).toEqual([]);
+});
+
+const DISPATCH = (args: string) => ({ command: "mission-dispatch", args, origin: { kind: "composer" }, presentation: { isFullscreen: false, columns: 100 } });
+/** A session already under way: a resume, so the first menu never shows by itself. */
+const MID_SESSION = 3;
+
+test("/mission-dispatch opens the menu mid-session, where the first menu never shows", async ($, on) => {
+  const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  expect(seen.commands).toContain("mission-dispatch");
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+
+  const answer = await $.command.run(DISPATCH(""));
+  await clock.settle();
+  expect(answer.text).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug/ })).toBeDefined();
+  // The command asked the daemon first, so the flag it read is the one on now.
+  expect(seen.posts.some((post) => post.path === "/dispatch/sessions")).toBe(true);
+
+  await ui.press({ key: "launcher:kind:scout" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /Scout it out · mission-control/ })).toBeDefined();
+  await ui.unmount();
+});
+
+test("/mission-dispatch with a kind and words opens that chip with the words in the prompt, and Enter files them", async ($, on) => {
+  const { clock, seen } = world(on, REGISTRATION, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run(DISPATCH("bugfix the retry test flakes on CI"));
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
+  expect(seen.fills).toContain("the retry test flakes on CI");
+
+  await $.prompt.submit({ text: "the retry test flakes on CI" });
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI" });
+  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  await ui.unmount();
+});
+
+test("/mission-dispatch with the flag off says so and draws nothing", async ($, on) => {
+  const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false, launcherMenu: false }, { text: "" }, MID_SESSION);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const answer = await $.command.run(DISPATCH("ship tidy the logging"));
+  await clock.settle();
+  expect(answer.text).toMatch(/launcher is a preview that is turned off/);
+  expect(answer.text).toMatch(/Settings > Feature flags/);
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /Ship a change · / })).toBeUndefined();
+  expect(seen.fills).toEqual([]);
+  expect(seen.tools).toEqual([]);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+  await ui.unmount();
+});
+
+test("/mission-dispatch over an open chip leaves it and says how to finish it", async ($, on) => {
+  const { clock } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:plan" });
+  await clock.settle();
+  const answer = await $.command.run(DISPATCH("ship something else"));
+  expect(answer.text).toMatch(/already open above the prompt/);
+  expect(await ui.find({ type: "Text", text: /Make a plan · mission-control/ })).toBeDefined();
+  await ui.unmount();
 });

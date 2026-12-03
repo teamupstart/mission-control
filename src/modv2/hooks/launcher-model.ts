@@ -8,9 +8,10 @@ import type { TaskKind } from "@shared/types.ts";
  * with the effects the wiring (`launcher.ts`) must carry out, so every rule is tested here without
  * either. See docs/plans/modv2-launcher/plan.md.
  *
- * Both ways in end in the same chip: a menu row (`origin: "menu"`, the prompt is the description)
- * and Claude's `start_dispatch` call (`origin: "tool"`, the description is the person's words the
- * tool carried). Free text only ever becomes the description; every other field is picked.
+ * Every way in ends in the same chip: a menu row or `/mission-dispatch {kind}` (`origin: "menu"`,
+ * the prompt is the description) and Claude's `start_dispatch` call (`origin: "tool"`, the
+ * description is the person's words the tool carried). `/mission-dispatch` alone opens the menu at
+ * any point in the session. Free text only ever becomes the description; every other field is picked.
  */
 
 /** What the task will be, as far as the person or Claude has chosen. */
@@ -56,6 +57,11 @@ export type LauncherEvent =
   | { type: "pick"; row: LauncherMenuRow }
   /** Claude's `start_dispatch` call. */
   | { type: "propose"; task: TaskProposal }
+  /**
+   * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's menu chip.
+   * `words` (with a kind) goes into the prompt as the description, for the person to send.
+   */
+  | { type: "summon"; kind?: TaskKind; words?: string }
   /** A field changed in the picker card. */
   | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
   | { type: "openPicker" }
@@ -140,6 +146,15 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       // One task at a time: a chip or a filing in progress keeps the keyboard.
       if (state.phase === "chip" || state.phase === "filing") return { state, effects: [{ type: "answerTool", line: TOOL_BUSY }] };
       return stay({ phase: "chip", origin: "tool", task: event.task, picker: false });
+
+    case "summon": {
+      // One task at a time: the wiring tells the person a chip or a filing already holds the keys.
+      if (chipOwnsKeys(state)) return stay(state);
+      if (event.kind === undefined) return stay({ phase: "menu", highlight: 0 });
+      const chip: LauncherState = { phase: "chip", origin: "menu", task: { kind: event.kind, repo: null, afterWork: null, when: "now" }, picker: false };
+      const words = event.words?.trim() ?? "";
+      return { state: chip, effects: words === "" ? [] : [{ type: "fillPrompt", text: words }] };
+    }
 
     case "edit": {
       if (state.phase !== "chip") return stay(state);

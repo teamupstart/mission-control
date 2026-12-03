@@ -9,7 +9,7 @@ test("the tool promises the person confirms first, and is called only when asked
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never offer it unprompted/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /words about the task unchanged as `brief`/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never put secrets in `context`/);
-  assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "modv2 has no slash command to fall back on");
+  assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "Claude never sends the person to a command; the tool is its own way in");
 });
 
 test("the schema offers exactly the kinds the launcher can file", () => {

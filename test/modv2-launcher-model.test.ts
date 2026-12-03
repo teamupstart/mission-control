@@ -113,6 +113,34 @@ test("a tool proposal over the menu replaces it, and over a chip is refused", ()
   assert.deepEqual(busy.effects, [{ type: "answerTool", line: TOOL_BUSY }]);
 });
 
+test("/mission-dispatch opens the menu at any point in the session, not only on a fresh start", () => {
+  assert.deepEqual(run(HIDDEN, { type: "summon" }), { state: MENU, effects: [] });
+  assert.deepEqual(run(initialState(true), { type: "summon" }).state, MENU, "a summon before the daemon answers draws the menu");
+  assert.deepEqual(run({ phase: "menu", highlight: 3 }, { type: "summon" }).state, MENU, "a second summon starts the menu over");
+  assert.deepEqual(run(HIDDEN, { type: "summon" }, { type: "registered", offered: false }, { type: "timedOut" }).state, MENU, "a late answer or the wait running out leaves a summoned menu up");
+  assert.deepEqual(run(HIDDEN, { type: "summon" }, { type: "typed" }).state, HIDDEN, "the first character typed is Just chat, as on the first menu");
+});
+
+test("/mission-dispatch with a kind opens its menu chip, and its words go into the prompt to send", () => {
+  const chip = { phase: "chip", origin: "menu", task: { kind: "bugfix", repo: null, afterWork: null, when: "now" }, picker: false };
+  assert.deepEqual(run(HIDDEN, { type: "summon", kind: "bugfix" }), { state: chip, effects: [] });
+  assert.deepEqual(run(MENU, { type: "summon", kind: "bugfix", words: " the retry test flakes " }), {
+    state: chip,
+    effects: [{ type: "fillPrompt", text: "the retry test flakes" }],
+  });
+  // The chip is a menu chip: Enter files what the prompt holds, as a picked row does.
+  const filed = run(HIDDEN, { type: "summon", kind: "bugfix", words: "the retry test flakes" }, { type: "submit", words: "the retry test flakes" });
+  assert.equal(filed.state.phase, "filing");
+});
+
+test("/mission-dispatch never replaces a chip or a filing in progress", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "plan") }).state;
+  assert.deepEqual(run(chip, { type: "summon" }), { state: chip, effects: [] });
+  assert.deepEqual(run(chip, { type: "summon", kind: "ship", words: "x" }), { state: chip, effects: [] });
+  const filing = run(chip, { type: "submit", words: "plan it" }).state;
+  assert.deepEqual(run(filing, { type: "summon" }), { state: filing, effects: [] });
+});
+
 test("the picker edits fields; a new kind resets After work; Esc closes the picker before the chip", () => {
   const chip = run(MENU, { type: "pick", row: row("kind", "bugfix") }, { type: "openPicker" }, { type: "edit", change: { afterWork: "wf-1" } }).state;
   assert.equal(chip.phase === "chip" && chip.task.afterWork, "wf-1");

@@ -40,8 +40,11 @@ export const NEEDS_BRIEF = "start_dispatch needs a brief: the person's words abo
 
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() !== "" ? value.trim() : undefined);
 
-/** The kind proposed: the one named when the launcher offers it, else the recommendation, else the default. */
-function kindFor(named: unknown, words: string): TaskKind {
+/**
+ * The kind proposed: the one named when the launcher offers it, else the recommendation, else the
+ * default. `/mission-dispatch` with a brief and no kind picks its chip the same way.
+ */
+export function kindFor(named: unknown, words: string): TaskKind {
   const offered = HOME_DISPATCH_OFFERED_KINDS.find((kind) => kind === named);
   if (offered) return offered;
   const recommended = recommendKind(words);

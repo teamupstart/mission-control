@@ -2,8 +2,11 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { launcherMenuRows, type CheckInCounts, type LauncherMenuRow } from "@shared/launcher-menu.ts";
+import type { TaskKind } from "@shared/types.ts";
+import type { DaemonResult } from "../../mod/client.ts";
 import type { FlowSession } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
+import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_FILING, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, type LauncherElements, type PickerField } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
 import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts } from "./launcher-routes.ts";
@@ -29,6 +32,8 @@ export const TOOL_UNAVAILABLE = "Mission Control is not connected in this sessio
 export interface LauncherWiring {
   fetcher: DaemonFetcher;
   session: FlowSession;
+  /** Registers the session with the daemon (shared with the poller and the inbox); its answer carries the flag. */
+  register: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
 }
 
 let wiring: LauncherWiring | null = null;
@@ -254,6 +259,25 @@ export async function launcherSubmit($: EngineInterface, text: string): Promise<
   }
   if (state.phase === "filing") return { drop: CHIP_FILING };
   if (state.phase === "menu" || state.phase === "waiting") await launcherEvent($, { type: "typed" });
+  return null;
+}
+
+/**
+ * `/mission-dispatch` opening the menu, or a kind's chip, at any point in the session. The flag is
+ * read fresh from a registration first, because flags apply live: with `modv2-launcher` off the
+ * person is told so and nothing is drawn. Returns the line to show, or `null` once the launcher is up.
+ */
+export async function summonLauncher($: EngineInterface, request: { kind?: TaskKind; words?: string }): Promise<string | null> {
+  if (!wiring) return LAUNCHER_UNAVAILABLE;
+  if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
+  const mine = generation;
+  const answer = await wiring.register();
+  if (mine !== generation) return LAUNCHER_UNAVAILABLE;
+  if (answer.kind !== "ok") return registrationFailedLine(answer);
+  if (answer.value.launcherMenu !== true) return LAUNCHER_FLAG_OFF;
+  // The registration took a moment: Claude may have opened a chip meanwhile.
+  if (chipOwnsKeys(state)) return LAUNCHER_BUSY;
+  await launcherEvent($, { type: "summon", kind: request.kind, words: request.words });
   return null;
 }
 

@@ -13,11 +13,11 @@ const failed: PatchPrefix = { prefix: Buffer.alloc(0), truncated: false, code: n
 export async function readPatchPrefix(
   cwd: string, args: string[], limit: number, onChunk?: (chunk: Buffer) => void,
 ): Promise<PatchPrefix> {
-  const git = await locateExecutable("git");
-  if (!git) return failed;
+  const executable = await locateExecutable("git");
+  if (!executable) return failed;
   return new Promise<PatchPrefix>((resolve) => {
-    const child = spawn(git.path, ["-C", cwd, "diff", ...args], {
-      env: git.env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+    const child = spawn(executable.path, ["-C", cwd, "diff", ...args], {
+      env: executable.env, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
       detached: process.platform !== "win32",
     });
     const chunks: Buffer[] = [];

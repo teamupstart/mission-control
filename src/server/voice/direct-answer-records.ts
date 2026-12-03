@@ -95,10 +95,11 @@ interface Delivery {
   request_id: string; session_id: string; caller_identity: string; receipt: string | null; staged_at: number | null;
   request_record_id: string | null; request_fingerprints: string | null; request_seen: number;
   proposed_final_hash: string | null; legacy_final_hash: string | null; native_turn_id: string | null; native_reply_cursor: string | null;
+  legacy_untagged_hash: string | null;
   scan_file: string | null; scan_offset: number | null;
 }
 const deliveryFields = `answer_policy, request_id, session_id, caller_identity, receipt, staged_at, request_record_id,
-  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset`;
+  request_fingerprints, request_seen, proposed_final_hash, legacy_final_hash, legacy_untagged_hash, native_turn_id, native_reply_cursor, scan_file, scan_offset`;
 
 /** Select final-writing instructions from the grant persisted for this delivery. */
 export function stageWrittenReply(sessionId: string, identity: string, input: SpokenReplyInput, transcript?: SessionMessages | null,
@@ -251,6 +252,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
   let seen = !!row.request_seen;
   let turnId = row.native_turn_id;
   let legacyHash = row.legacy_final_hash;
+  let untaggedHash = row.legacy_untagged_hash;
   let cancelled = false;
   // Ending processing retires its start even when the final has no proposal or its prose differs.
   // Keep settlement separate: only the verified final path below can admit final speech.
@@ -270,6 +272,7 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       turnId = record.turnId;
       cursor = seen ? null : "start:" + turnId;
       legacyHash = null;
+      untaggedHash = null;
       continue;
     }
     // A handoff can begin between native turn boundaries. The verified user record
@@ -295,12 +298,16 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       evidence = record.turnId === turnId ? proseEvidence(record.text) : null;
       endOwnedTurn(record.turnId);
       const [digest, proseId] = legacyHash?.split("/") ?? [];
-      if (!seen || !digest) continue;
+      if (!seen) continue;
       // Older staged legacy records used the exact, untrimmed native text.
       const trimmed = record.text.trim();
-      if (digest !== hashProse(trimmed) && (trimmed === record.text || digest !== hashProse(record.text))) continue;
+      const completedHash = hashProse(trimmed);
+      const untrimmedHash = trimmed === record.text ? completedHash : hashProse(record.text);
+      const matchesCandidate = digest === completedHash || digest === untrimmedHash;
+      const confirmsUntagged = evidence === "turn-only" && !row.receipt && (untaggedHash === completedHash || untaggedHash === untrimmedHash);
+      if (!matchesCandidate && !confirmsUntagged) continue;
       receipt = writtenReplyReceipt(record.text);
-      recordId = receipt && proseId ? proseId : `turn:${record.turnId}:final`;
+      recordId = matchesCandidate && receipt && proseId ? proseId : `turn:${record.turnId}:final`;
     } else {
       if (record.role === "user") {
         let ownsDelivery = false;
@@ -335,16 +342,15 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
         // Untagged legacy prose needs confirmation from the owning completion. It
         // can supersede earlier untagged ordinary prose, but never an owned candidate.
         if (!record.awaitsCompletion || record.turnId !== undefined) continue;
-        if (legacyHash !== null && (row.proposed_final_hash || legacyHash.includes("/"))) continue;
+        if (legacyHash !== null && row.proposed_final_hash) continue;
       }
       if (record.awaitsCompletion) {
         turnId ??= record.turnId ?? null;
         const proof = proseEvidence(record.text);
         if (proof || (row.receipt && writtenReplyReceipt(record.text) === row.receipt)) {
           const digest = hashProse(record.text.trim());
-          // A bare digest records provisional, untagged ordinary prose. Its final ID
-          // comes from task_complete. Keep the existing digest/id form for other grants.
-          legacyHash = proof === "turn-only" && record.turnId === undefined && !row.receipt ? digest : digest + "/" + record.id;
+          if (proof === "turn-only" && record.turnId === undefined && !row.receipt) untaggedHash = digest;
+          else legacyHash = digest + "/" + record.id;
         } else legacyHash = null;
         continue;
       }
@@ -369,8 +375,8 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
     break;
   }
   d.prepare(`UPDATE operator_request_deliveries SET scan_file = ?, scan_offset = ?, request_seen = ?,
-    native_turn_id = ?, legacy_final_hash = ?, native_reply_cursor = ?, cancelled_at = ?
-    WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash,
+    native_turn_id = ?, legacy_final_hash = ?, legacy_untagged_hash = ?, native_reply_cursor = ?, cancelled_at = ?
+    WHERE request_id = ? AND final_record_id IS NULL`).run(snapshot.fileId, page.end, Number(seen), turnId, legacyHash, untaggedHash,
       cursor, cancelled ? Date.now() : null, row.request_id);
   if (cancelled) takeaways.delete(row.request_id);
   if (!cancelled && page.end > offset && page.end < after.size && (!page.atEnd || after.size > snapshot.size)) return "more";

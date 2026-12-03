@@ -583,13 +583,13 @@ test("an ordinary Codex work reply keeps its start queued until the owning turn'
   assert.equal(jobs.length, 1, "only the start was enqueued");
 });
 
-for (const tagged of [true, false]) {
-  test(`ordinary legacy Codex work settles once with ${tagged ? "owned" : "untagged"} assistant prose and no final audio`, async t => {
+for (const source of ["owned", "untagged", "tagged progress then untagged final"] as const) {
+  test(`ordinary legacy Codex work settles once with ${source} assistant prose and no final audio`, async t => {
     const { admitWorkStart, admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
     const { openDb } = await import("../src/server/db.ts");
     const { registry, jobs, setVoiceConfig, append, scan, deliver, stage, session, identity, observed } = await nativeWorkPlayback(t);
     setVoiceConfig({ spokenReplies: { workStarted: true, directAnswers: false, completionAcknowledgment: false } });
-    const id = tagged ? "ordinary-legacy-owned" : "ordinary-legacy-untagged";
+    const id = "ordinary-legacy-" + source.replaceAll(" ", "-");
     const owner = "turn-" + id;
     const prompt = deliver(id, null, "Fix CI");
     const event = (payload: object) => append({ type: "event_msg", payload: { thread_id: session.agentSessionId, ...payload } });
@@ -598,24 +598,32 @@ for (const tagged of [true, false]) {
     assert.equal(admitWorkStart(registry, session.id, identity, id), true);
     assert.deepEqual(stage(id, undefined, undefined, "work"), { instruction: "ordinary", receipt: null });
     const onFinal = admitWrittenAnswer.bind(null, registry);
-    const delivery = () => openDb().prepare("SELECT legacy_final_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
-    if (!tagged) event({ type: "agent_message", message: "Checking CI." });
+    const delivery = () => openDb().prepare("SELECT legacy_final_hash, legacy_untagged_hash, final_record_id FROM operator_request_deliveries WHERE request_id = ?").get(id)!;
+    if (source !== "owned") {
+      event({ type: "agent_message", turn_id: source === "untagged" ? undefined : owner, message: "Checking CI." });
+      scan(onFinal);
+    }
     const prose = "CI is still running.";
-    event({ type: "agent_message", turn_id: tagged ? owner : undefined, message: prose });
+    event({ type: "agent_message", turn_id: source === "owned" ? owner : undefined, message: prose });
     scan(onFinal);
-    const candidate = delivery().legacy_final_hash;
-    assert.ok(candidate);
+    const candidates = delivery();
+    assert.equal(candidates.legacy_final_hash !== null, source !== "untagged");
+    assert.equal(candidates.legacy_untagged_hash !== null, source !== "owned");
     event({ type: "agent_message", turn_id: "another-turn", message: "An unrelated reply." });
     scan(onFinal);
-    assert.equal(delivery().legacy_final_hash, candidate);
-    if (tagged) {
+    assert.deepEqual(delivery(), candidates);
+    if (source === "owned") {
       event({ type: "agent_message", message: "Unattributed progress." });
       scan(onFinal);
-      assert.equal(delivery().legacy_final_hash, candidate);
+      assert.equal(delivery().legacy_final_hash, candidates.legacy_final_hash);
     }
     assert.equal(delivery().final_record_id, null);
     assert.deepEqual(observed, []);
     assert.equal(jobs[0]!.valid(), true);
+    closeDb();
+    event({ type: "task_complete", turn_id: "another-turn", last_agent_message: prose });
+    scan(onFinal);
+    assert.equal(delivery().final_record_id, null);
     event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
     scan(onFinal);
     scan(onFinal);

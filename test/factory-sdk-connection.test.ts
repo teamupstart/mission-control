@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { listFactoryModels, probeFactorySession } from "../src/server/factory-sdk.ts";
+import { listFactoryModels, probeFactorySession, withFactorySession } from "../src/server/factory-sdk.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const testKey = "synthetic-factory-key";
@@ -145,11 +145,37 @@ test("reports a vendor failure without including its potentially sensitive detai
 
 test("rejects a resumed session in another directory and closes its child", async () => {
   const { options, calls } = await fixture("wrong-cwd");
-  await assert.rejects(probeFactorySession(options), /Factory session resume failed or restored a different directory/);
+  await assert.rejects(
+    withFactorySession({ ...options, resumeId: "factory-fixture-session" }, async () => {
+      assert.fail("A mismatched session must never reach the caller");
+    }),
+    /Factory session resume failed or restored a different directory/,
+  );
   const requests = await calls();
   const resumed = requests.find(({ method }) => method === "droid.load_session");
   assert.ok(resumed);
   assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
+});
+
+test("keeps the verified session alive inside the callback and closes it on failure", async () => {
+  const { options, calls } = await fixture("success");
+  let observed = false;
+  await assert.rejects(
+    withFactorySession(options, async ({ id, cwd }) => {
+      assert.equal(id, "factory-fixture-session");
+      assert.equal(cwd, options.cwd);
+      const [opened] = await calls();
+      assert.ok(opened);
+      assert.doesNotThrow(() => process.kill(opened.pid, 0));
+      observed = true;
+      throw new Error("callback failed");
+    }),
+    /Factory session creation or operation failed/,
+  );
+  assert.ok(observed);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), ["droid.initialize_session", "droid.close_session"]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 for (const mode of framingFailures) {

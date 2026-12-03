@@ -134,6 +134,7 @@ import {
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
+  workflowResubmitRerunsWithheldChecks,
   workflowRoundLimitParkedPhase,
   workflowRunPhaseRecognized,
   type WorkflowRunPhase,
@@ -483,6 +484,8 @@ export interface WorkflowManagerOptions {
    * other would be a runtime that leases trees nothing gates a second lease against.
    */
   unresolvedCheckLease?: (submissionId: string, nodeId: string) => boolean;
+  /** Forwarded with it: what a person must do before that lease can settle, if anything. */
+  checkCleanupAttention?: (submissionId: string, nodeId: string) => string | null;
   /**
    * Whether an external orchestrator may claim this session right now.
    *
@@ -1004,6 +1007,9 @@ export class WorkflowManager {
         ...(options.checkDeps ? { checkDeps: options.checkDeps } : {}),
         ...(options.unresolvedCheckLease
           ? { unresolvedCheckLease: options.unresolvedCheckLease }
+          : {}),
+        ...(options.checkCleanupAttention
+          ? { checkCleanupAttention: options.checkCleanupAttention }
           : {}),
         onSubmissionWaiting: (submissionId) => {
           this.scheduleWaitingDelivery(submissionId);
@@ -2722,7 +2728,8 @@ export class WorkflowManager {
     // The latest snapshot is packaging evidence, not a semantic review of this tree.
     // An explicit fresh-review request must not demand another code change first.
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
-    if (!input.resubmitUnchanged && !needsFreshReview) {
+    const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
+    if (!input.resubmitUnchanged && !reviewUnchanged) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
@@ -2773,7 +2780,7 @@ export class WorkflowManager {
       created.run,
       created.submission,
       latest.evidenceFingerprint,
-      input.resubmitUnchanged || needsFreshReview,
+      input.resubmitUnchanged || reviewUnchanged,
     );
   }
 

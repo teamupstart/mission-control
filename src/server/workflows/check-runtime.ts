@@ -218,6 +218,11 @@ export class CheckRuntime {
     return this.leases.unresolvedLeaseForNode(submissionId, nodeId);
   }
 
+  /** Contract R's companion: what a person must do before that lease can settle, if anything. */
+  cleanupAttentionForNode(submissionId: string, nodeId: string): string | null {
+    return this.leases.cleanupAttentionForNode(submissionId, nodeId);
+  }
+
   private async execute(
     attempt: CheckAttemptRef,
     request: CheckExecutionRequest,

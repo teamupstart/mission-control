@@ -1974,6 +1974,43 @@ test("a manual round refuses work that has not moved, and spends nothing", async
 });
 
 /**
+ * A run blocked because a check's worktree could not be handed back never asked for a repair:
+ * the check passed and its result was withheld. Resubmitting the same repository is the whole
+ * recovery, and refusing it as unchanged left the operator a manual trigger as the only route.
+ */
+test("a resubmission of a run blocked on check cleanup is accepted for an unchanged repository", async () => {
+  const h = await personaFeedbackRun("cleanup-unchanged", "v-cleanup-unchanged", "auto");
+  h.store.setRunState(h.runId, "blocked", "check_cleanup_unresolved", {
+    nodeId: "persona",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+  });
+
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "cleanup-1", evidence: [] });
+  assert.equal(accepted.ok, true, accepted.ok === false ? accepted.message : "");
+  assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
+  assert.equal(
+    h.store.listEvents(h.runId).some((event) => event.kind === "resubmit_refused_unchanged_repository"),
+    false,
+    "the unchanged-repository refusal still fired for a withheld check",
+  );
+  assert.notEqual(h.store.getRun(h.runId)?.currentPhase, "unchanged_repository");
+  // Capture finished on the byte-identical repository, and the round went on to review it
+  // rather than stopping at the capture-time unchanged guard.
+  const [first, second] = h.store.listSubmissions(h.runId);
+  assert.equal(second?.round, 2);
+  assert.ok(first?.repositoryFingerprint, "round 1 stored no repository fingerprint");
+  assert.equal(second?.repositoryFingerprint, first?.repositoryFingerprint);
+  assert.deepEqual(
+    h.store.listAttempts(second!.id).filter((a) => a.nodeId === "persona").map((a) => a.state),
+    ["completed"],
+    "round 2 never reached its persona review",
+  );
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
+  await h.manager.stop();
+});
+
+/**
  * The guard that had fired twice in the system's entire history.
  *
  * `evidenceFingerprint` is the submission's IDENTITY and includes the transcript anchor, so

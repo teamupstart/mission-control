@@ -2598,7 +2598,68 @@ The same phase covers a failed hand-back after the check process has exited. If
 default branch, the attempt reports a network probe timeout.
 
 The pool's reclamation pass checks for remaining processes when their exit is uncertain and
-retries failed hand-backs with backoff. Once the lease is accounted for, the next workflow
+retries failed hand-backs with backoff.
+
+A one-attempt Git check worktree is removed by Mission Control itself, not by
+`git worktree remove`. Git removes by path. A Git removal killed part-way, after it deleted the
+tree's `.git` file, could never be finished by Git again, and whatever came to stand at the path
+would be what Git removed. The lease records the tree's identity when it is created.
+The lease also records the tree's registration, by name and identity. Every hand-back requires
+that the directory at the path still has its identity. The registration at the recorded name must
+be the one Git made, unlocked and still naming the tree back. A registration put in its place, even
+a copy that names the same tree, is left whole and the run asks a person to move it out. The next
+pass then deletes the tree, still identified by its recorded identity, without a registration. A
+tree whose registration is gone, for example after `git worktree prune`, is likewise finished, not
+left on disk. So is a recorded registration that an interrupted pass emptied to its name after its
+tree was gone, even though Git no longer lists it. The recorded registration is found by its
+identity even if it was moved to another name within the worktrees directory, before or during a
+pass, and is removed after the same checks. A pass reports it removed only once no directory with
+that identity remains, whether it emptied the registration itself or an earlier pass did. The
+lease settles only once Git itself no longer lists the path. A registration the check did not
+make that still names the path is left intact, and the run asks a person to move it out. A
+locked registration stays locked. The run names it and the `git worktree unlock` command that
+lifts the lock, with its paths quoted so it can be pasted as shown, alongside any other step
+still outstanding. Searching for a registration by identity never opens unrelated registrations,
+so one this user cannot read does not hold up a hand-back. A registration whose whole check worktree directory is gone is still removed. An unrelated, malformed registration elsewhere in the repository
+cannot hold it up, on the first pass or on a retry after an interrupted one. It
+deletes the contents of the tree and of that one registration through the directories it opened
+and checked, without following a symlink. It then removes each name only if it is empty, the
+way `git worktree prune` drops a stale entry. A replacement put at either path is left whole,
+on every later pass and after a restart, even one whose `.git` names the same registration. No
+other worktree registration in the repository changes, and a pass interrupted part-way is
+finished by the next.
+
+A lease recorded before Mission Control kept tree identities has no record of the directory, so
+its registration is found by reading all of them. Every registration must be readable and exactly
+one, unlocked, must name the path. The registration found that way is recorded on the lease
+before anything is removed. That directory, and never another put at its name, is the one a
+later pass removes. A copy put in its place is left whole on every pass, and the run asks a
+person to move it out. When the unverified leftover still stands as well, the run gives both
+steps. Once one is done, it shows only the step that remains, until the lease settles. Its intact tree is still handed to `git worktree remove`, with
+a 60-second limit. Only the directory a pass saw at the path before its first Git read takes that
+route. One that replaced it during the pass is kept, and a person is asked. Git records only
+the files it checked out, not the directory around them, so a leftover whose `.git` is gone is
+finished only when it is empty or already gone. If its path was empty when a pass began, a
+directory that appears there during the pass is never handed to Git; it is kept and a person is
+asked. While the path stays empty, its registration is still finished. This holds even when Git
+no longer lists it,
+for example because its registration was pruned before any retry: a non-empty one then asks a
+person rather than being forgotten. An empty leftover is removed only while it is
+still empty. A non-empty leftover is never deleted. Once a person has been asked about it, it is
+never handed to Git either, even if a `.git` naming its registration appears in it. Until it is
+gone it is removed only while it is empty. That request stays in force through every other
+refusal until the lease settles. It is recorded on the lease as soon as a pass sees a leftover
+without its `.git`, empty or not, before the pass's first Git read. An empty leftover still
+settles in that pass, removed only while it is empty. It holds even if the pass then cannot read the
+repository or its registrations, or the daemon stops partway through. The refusal says whether it holds, at that
+moment, files Git checked out for the attempt. Listing Git's index for that comparison stays
+within a small budget and happens once per index. On a checkout too large for the budget, the
+refusal gives the same instruction without it.
+
+When a cleanup cannot finish on its own like this, the blocked run stops reading **No action
+needed**. It reads **Worktree cleanup needs you**, followed by what to do: delete the directory if
+it is the check's leftover, or move it out of the way. The next reclamation pass then settles the
+lease, and the run retries the check in the same round. Once the lease is accounted for, the next workflow
 sweep schedules the retry against the same evidence and round, and the timeline records
 **Check cleanup resolved**. A CodeRabbit attempt withheld for worktree cleanup reports the
 hand-back diagnostic and returns its execution allowance before the retry. A node that
@@ -2608,7 +2669,9 @@ is the phase **Retry provider call** belongs to.
 Blocked is also no longer a dead end in the header. A resubmission is offered for a blocked
 run, not only a parked one, because the daemon has always accepted one for both - so a run
 blocked on a fault that has since cleared, `check_cleanup_unresolved` once its pooled worktree
-came back, is recoverable from the page rather than reading as terminal.
+came back, is recoverable from the page rather than reading as terminal. A resubmission of a
+run blocked at `check_cleanup_unresolved` is not refused when the repository is unchanged: its
+checks were withheld, not failed, so it reviews the same repository again in a new round.
 
 **`blocked` is deliberately not a terminal status**, and the reason is written down beside
 `WORKFLOW_RUN_TERMINAL_STATUSES` in `src/shared/workflow.ts` because it looks like an

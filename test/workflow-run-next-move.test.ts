@@ -1118,6 +1118,22 @@ test("posture: unresolved check cleanup waits for automatic reclamation", () => 
   assert.match(posture?.sentence ?? "", /retries worktree cleanup automatically/);
 });
 
+test("posture: a cleanup that needs a person says so, and says what to do", () => {
+  const posture = runPosture(detailFor({
+    status: "blocked",
+    phase: "check_cleanup_unresolved",
+    gateState: {
+      nodeId: "check",
+      attempts: 1,
+      error: "the worktree could not be handed back",
+      attention: "Move it out of /tmp/check-1; the next reclamation pass then settles the lease.",
+    },
+  }));
+  assert.equal(posture?.tone, "yours");
+  assert.match(posture?.sentence ?? "", /^Worktree cleanup needs you\. Move it out of \/tmp\/check-1;/);
+  assert.doesNotMatch(posture?.sentence ?? "", /retries worktree cleanup automatically/);
+});
+
 test("posture: an operator block is yours, and a terminal run has no posture at all", () => {
   assert.equal(runPosture(detailFor({ status: "blocked" }))?.tone, "yours");
   for (const status of WORKFLOW_RUN_STATUSES) {

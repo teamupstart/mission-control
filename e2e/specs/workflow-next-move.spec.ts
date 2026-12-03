@@ -297,3 +297,102 @@ test("the header offers one derived move, and it becomes the recovery for its ow
   expect(after.run.status).toBe("waiting_for_session");
   await expect(dashboard.locator(".wf-run-scrubber")).toContainText("Round 2");
 });
+
+test("a run blocked on check cleanup restarts from the header with an unchanged repository", async ({
+  dashboard,
+  daemon,
+}) => {
+  const runId = await seedFailedRun(dashboard, daemon);
+  /*
+   * The block a killed worktree hand-back leaves: the check passed, its result was withheld, and
+   * nothing about the repository needs to change. Written behind the daemon because producing it
+   * for real needs a `git worktree remove` killed by its timeout on a loaded machine.
+   */
+  withDaemonDb(daemon, (db) => db.prepare(
+    `UPDATE workflow_runs SET status = 'blocked', current_phase = 'check_cleanup_unresolved',
+            gate_state_json = ? WHERE id = ?`,
+  ).run(JSON.stringify({
+    nodeId: "reviewer",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+  }), runId));
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+
+  const header = dashboard.locator("header.wf-run-head");
+  // Reclamation clears this block on its own, so the page says no action is needed and offers
+  // the resubmission as an override. That override is the operator's route the issue reported.
+  await expect(header.getByText("Mission Control retries worktree cleanup automatically.")).toBeVisible();
+  const resubmit = header.getByRole("button", { name: /^Preview fresh evidence/ });
+  await expect(resubmit).toHaveCount(1);
+
+  await resubmit.click();
+  const confirm = dashboard.getByRole("dialog", { name: "Preview fresh evidence" });
+  await expect(confirm).toContainText(
+    "The checks withheld for worktree cleanup run again even if the repository has not moved.",
+  );
+  await expect(confirm).not.toContainText("it will say so instead of spending one");
+  await confirm.getByRole("button", { name: "Preview fresh evidence" }).click();
+
+  // The repository is byte-identical to round 1, and the resubmission still opens round 2
+  // instead of parking the run in `unchanged_repository`.
+  await expect
+    .poll(async () => (await probe(daemon, runId)).summary.round, {
+      message: "the resubmission of a cleanup-blocked run should open round 2",
+      timeout: 40_000,
+    })
+    .toBe(2);
+  // Past evidence capture too: round 2 reviews the unchanged repository and comes back to the
+  // session on the scripted verdict, never parking at either unchanged guard.
+  await expect
+    .poll(async () => {
+      const state = await probe(daemon, runId);
+      return `${state.run.status}/${state.run.currentPhase}`;
+    }, {
+      message: "round 2 should finish its review instead of parking as unchanged",
+      timeout: 60_000,
+    })
+    .toBe("waiting_for_session/persona_feedback");
+  expect((await probe(daemon, runId)).summary.round).toBe(2);
+  await expect(dashboard.locator(".wf-run-scrubber")).toContainText("Round 2", { timeout: 40_000 });
+  if (process.env.MC_E2E_EVIDENCE) {
+    const destination = artifactsDir("workflow-check-cleanup-resubmit");
+    mkdirSync(destination, { recursive: true });
+    await dashboard.mouse.move(0, 0);
+    await header.screenshot({ path: `${destination}round-2.png` });
+    console.log("CAPTURED e2e/.artifacts/workflow-check-cleanup-resubmit/round-2.png");
+  }
+});
+
+test("a check cleanup that needs a person says so and names what to do", async ({ dashboard, daemon }) => {
+  const runId = await seedFailedRun(dashboard, daemon);
+  const leftover = "/state/check-worktrees/attempt-1";
+  const attention = `${leftover} was leased before Mission Control recorded check tree identities, and it holds`
+    + " files Git checked out for this attempt, but the directory itself cannot be proven to be this check's"
+    + ` tree. It was left intact. If it is the check's leftover, delete ${leftover}; otherwise move it out of`
+    + ` ${leftover}. The next reclamation pass then settles the lease.`;
+  // Written behind the daemon, as the reclamation pass writes it once it refuses to delete a
+  // directory it cannot prove is the check's.
+  withDaemonDb(daemon, (db) => db.prepare(
+    `UPDATE workflow_runs SET status = 'blocked', current_phase = 'check_cleanup_unresolved',
+            gate_state_json = ? WHERE id = ?`,
+  ).run(JSON.stringify({
+    nodeId: "reviewer",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+    attention,
+  }), runId));
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+
+  const main = dashboard.getByRole("main");
+  await expect(main.getByText(`Worktree cleanup needs you. ${attention}`, { exact: false })).toBeVisible();
+  await expect(main).toContainText(`delete ${leftover}; otherwise move it out of ${leftover}`);
+  // It no longer claims the block clears itself.
+  await expect(main.getByText("Mission Control retries worktree cleanup automatically.")).toHaveCount(0);
+  if (process.env.MC_E2E_EVIDENCE) {
+    const destination = artifactsDir("workflow-check-cleanup-attention");
+    mkdirSync(destination, { recursive: true });
+    await dashboard.mouse.move(0, 0);
+    await dashboard.locator("header.wf-run-head").screenshot({ path: `${destination}needs-you.png` });
+    console.log("CAPTURED e2e/.artifacts/workflow-check-cleanup-attention/needs-you.png");
+  }
+});

@@ -43,6 +43,7 @@ const initializedSchema = z.object({
   worktree: z.object({ path: z.string().min(1) }).optional(),
 });
 const resumedSchema = z.object({ cwd: z.string().min(1) });
+const directorySchema = z.object({ resolvedPath: z.string().min(1) });
 const sessionOptions = { autoRejectPermissionRequests: true, disableBuiltinSkills: true };
 
 /** One probe process, with serial JSON-RPC calls and no model turns. */
@@ -161,7 +162,7 @@ export async function withFactorySession<T>(
     : "Factory session creation or operation failed.";
   return withFactoryTransport({ ...options, cwd }, failure, async (request) => {
     let id: string;
-    let reportedCwd: string;
+    let reportedCwd: string | undefined;
     if (resumeId) {
       const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
       id = resumeId;
@@ -170,9 +171,14 @@ export async function withFactorySession<T>(
       const result = await request("droid.initialize_session", { machineId: "default", cwd, ...sessionOptions });
       const session = initializedSchema.parse(result);
       id = session.sessionId;
-      reportedCwd = session.worktree?.path ?? cwd;
+      reportedCwd = session.worktree?.path;
     }
     try {
+      if (reportedCwd === undefined) {
+        // Droid only reports a path at initialization when it created a worktree.
+        const result = await request("droid.change_working_directory", { workingDirectory: cwd });
+        reportedCwd = directorySchema.parse(result).resolvedPath;
+      }
       if (await realpath(reportedCwd) !== cwd) {
         throw new Error("Factory session opened in an unexpected directory.");
       }

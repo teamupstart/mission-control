@@ -6,6 +6,7 @@ import type { EvidenceRef, WorkflowRetentionMode } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
+import { deferredCriterionForRun } from "./deferred-criterion.ts";
 import {
   WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
@@ -3376,6 +3377,10 @@ export class WorkflowStore {
       Pick<SessionActionCompletionCapability, "available" | "unavailableReason">
     > = SESSION_ACTION_COMPLETION_CAPABILITIES,
   ) {}
+
+  deferredCriterion(runId: string) {
+    return deferredCriterionForRun(runId, this.db);
+  }
 
   /**
    * The one draft validation, so the library card, the diagnostics route and Publish cannot
@@ -11852,7 +11857,12 @@ export class WorkflowStore {
         binding.noteKey,
         binding.sessionCwd || "",
       );
-      if (generation <= (parent.stagedImageGeneration ?? 0)) {
+      // A new operator contract is a change even if it does not stage repository evidence.
+      const validatedParent = this.mustSubmission(parent.id);
+      const deferral = input.manualRetry ? this.deferredCriterion(run.id) : null;
+      const priorContext = deferral ? WorkflowContextSnapshotSchema.safeParse(validatedParent.context) : null;
+      const deferralPending = priorContext?.success && !priorContext.data.deferredCriterion;
+      if (generation <= (parent.stagedImageGeneration ?? 0) && !deferralPending) {
         return { ok: false, reason: "no_change" };
       }
       // Replays recover existing reservations, but exhaustion never buys another segment.
@@ -11867,7 +11877,6 @@ export class WorkflowStore {
             AND state IN ('sending', 'uncertain') LIMIT 1`,
       ).get(run.id, parent.id);
       if (inFlight) return { ok: false, reason: "delivery_in_flight" };
-      const validatedParent = this.mustSubmission(parent.id);
       this.db.prepare(
         `UPDATE workflow_deliveries
             SET state = 'cancelled', error = 'superseded_by_evidence', updated_at = ?

@@ -3389,6 +3389,66 @@ output bytes, retry, and classified error. The local runner returns text but no 
 price, so the monetary field remains `null` and the UI says **Cost unavailable from this runner**.
 It is never displayed as zero, inferred from the fleet ledger, or estimated.
 
+### Move post-deployment alert proof to a follow-up
+
+The **Deferred workflow criterion** preview is opt-in. It moves one frozen material criterion
+from an attached, waiting implementation run. It does not change the original goal, edit old
+submissions, or waive the proof. Use it for a criterion that cannot be verified until a later
+deployment, not for implementation tests, substantive review, or Pull Request publication.
+
+Use the local operator API to make the decision. Create or select two distinct existing tasks:
+the named proof producer (for example, **Deploy monitor and verify alert delivery**) and the
+unstarted backlog task that consumes proof (for example, **Post-deployment rollout sign-off**).
+Choose the exact criterion ID from the implementation run's frozen criteria. Send the following
+as JSON to `POST /api/workflow-runs/:id/deferred-criterion`:
+
+```json
+{
+  "criterionId": "the-frozen-criterion-id",
+  "followUpTaskId": "the-monitor-deployment-task-id",
+  "downstreamTaskId": "the-rollout-sign-off-task-id",
+  "owner": "Monitoring on-call",
+  "actor": "Release operator",
+  "requirement": {
+    "monitor": "replicas",
+    "alert": "replica unavailable",
+    "environment": "production",
+    "deployment": "release-42",
+    "destination": "operations",
+    "source": "monitoring"
+  }
+}
+```
+
+If the operator has approved an equivalent evidence source, include an `amendment` object with
+its `source` and approval `reason`. The record preserves the original requirement, the alternate
+source, and who approved it and when. An alternate source must still prove delivery of the same
+alert, in the same deployment and environment, at the same destination.
+
+Read the full record through `GET /api/workflow-runs/:id/deferred-criterion` or
+`GET /api/tasks/:id/deferred-criteria` on either task. The downstream backlog card shows the
+pending gate in its dependency tooltip; the proof-producing task does not inherit that gate.
+Retry evidence readiness on a held submission, or resubmit a waiting review (confirm an
+unchanged resubmission if prompted), to apply the
+decision to a fresh snapshot. All other readiness, review, check, and publication rules still
+apply. Normal retry and round budgets still apply.
+
+After deployment, the operator opens the authoritative receipt or monitoring run and verifies
+its source and contents. Submit its retained JSON record with `actor`, `verifiedSource: true`,
+and `artifact` (the JSON **string** containing the receipt) to
+`POST /api/workflow-runs/:id/deferred-criterion/proof`. The receipt uses the requirement's six
+fields plus `kind` (`notification_receipt`, `monitoring_run`, or `approved_equivalent`),
+`receiptId`, `outcome: "delivered"`, `deployedAt`, and `deliveredAt` (Unix milliseconds).
+The daemon checks the exact target and acceptable source, requires delivery after deployment,
+and retains the validated receipt and operator approval. The operator verifies provenance;
+the daemon does not perform a live lookup in the monitoring provider. If the receipt cannot be
+retrieved or its source cannot be verified, do not approve it. PR links, CI results, deployment
+logs without delivery, and receipts for another destination do not qualify.
+
+Approval releases only this proof gate, not other dependencies or launch holds. Turning off
+the preview stops new moves; it does not erase existing decisions or prevent their proof from
+being approved.
+
 ### Test evidence readiness
 
 **Settings → Workflows → Test evidence readiness** reads two separate, newest-first windows across

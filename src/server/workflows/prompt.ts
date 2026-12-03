@@ -170,6 +170,10 @@ function renderPersonaPrompt(
     "A manifest entry carrying capturedInRound and capturedAtRepositoryFingerprint was captured for an earlier submission of this run and carried forward rather than re-collected, so it proves the tree it names and not necessarily this one. Its bytes are the exact original bytes. Judge its staleness yourself"
       + explanation(": evidence captured against a fingerprint other than this submission's may still be sufficient when the change it demonstrates is untouched, and is worth questioning when the requested fix is in what it shows") + ".",
     "Judge the evidence available at this Persona stage. Pull-request checks, remote CI, and Inspector findings may be later workflow stages, so their absence is not a failure unless the original human intent, operator directive, or published Persona guidance explicitly requires them now.",
+    ...(context.deferredCriterion ? [
+      "The daemon recorded an operator decision moving exactly the canonical criterion below to a named post-deployment follow-up. It remains owed there, not satisfied or waived. Do not require its deployment proof in this implementation submission, including when the original goal or earlier findings requested it. All other criteria, implementation checks, and publication requirements still apply.",
+      JSON.stringify({ ...context.deferredCriterion, text: context.canonicalCriteria?.find((row) => row.id === context.deferredCriterion?.criterionId)?.text }),
+    ] : []),
     "A criterion marked deferredToAction=pull_request in the daemon result remains owed by the workflow publication action. Do not require its PR URL or publication proof before that action. Implementation and verification evidence are still required now."
       + explanation(" This deferral is not satisfaction or permission to skip publication."),
     "Before the Pull Request action, review the work and locally inspectable deliverables. Review draft PR title and body content, including required deviation notes, against the human requirements."

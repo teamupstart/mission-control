@@ -2917,7 +2917,9 @@ export class WorkflowManager {
     const run = this.store.getRun(runId);
     const binding = run ? this.store.getBinding(run.bindingId) : null;
     if (!run || !binding) return { ok: false, reason: "not_found", message: "No such workflow run" };
-    if (this.continueExhaustedEvidenceReadiness(runId, submissionId, binding, now)) {
+    const parentContext = WorkflowContextSnapshotSchema.safeParse(this.store.getSubmission(submissionId)?.context);
+    const unappliedDeferral = parentContext.success && !parentContext.data.deferredCriterion && this.store.deferredCriterion(runId);
+    if (!unappliedDeferral && this.continueExhaustedEvidenceReadiness(runId, submissionId, binding, now)) {
       return { ok: true, value: {
         run: this.store.getRun(runId)!, submission: this.store.getSubmission(submissionId)!,
       } };
@@ -9036,8 +9038,17 @@ export class WorkflowManager {
         };
       }
       const selectionSource = previousEvidenceSubmission(this.store, submission);
+      const deferral = this.store.deferredCriterion(run.id);
+      const { deferredCriterion: _previousDeferral, ...undecoratedContext } = context;
       context = WorkflowContextSnapshotSchema.parse({
-        ...context,
+        ...undecoratedContext,
+        ...(deferral && context.canonicalCriteria?.some((row) => row.material && row.fulfilledByAction === null
+          && row.id === deferral.criterion.id && row.text === deferral.criterion.text) ? {
+          deferredCriterion: {
+            criterionId: deferral.criterion.id, followUpTaskId: deferral.followUp.id,
+            followUpTitle: deferral.followUp.title, owner: deferral.owner,
+          },
+        } : {}),
         coverageSelection: selectWorkflowCoverageClaims({
           canonicalCriteria: context.canonicalCriteria ?? [],
           criterionMappings: context.criterionMappings ?? [],
@@ -9074,6 +9085,7 @@ export class WorkflowManager {
               ? context.compaction.error ?? "Workflow context compaction was unavailable"
               : null,
             enforceCoverage: enforcingReadiness,
+            deferredCriterionId: context.deferredCriterion?.criterionId,
             pendingPullRequestAction: version != null
               && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId),
             });

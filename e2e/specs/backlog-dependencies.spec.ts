@@ -66,6 +66,42 @@ async function savedPlan(daemon: DaemonHandle, local = false, slug = "dependency
   return { source, session, input };
 }
 
+test("a retained deployment proof gate disables only the selected card until its receipt is approved", async ({ dashboard, daemon }) => {
+  const followUp = await create(daemon, "Deploy monitor and verify alert delivery");
+  const consumer = await create(daemon, "Post-deployment rollout sign-off");
+  const runId = randomUUID();
+  const now = Date.now();
+  const requirement = { monitor: "replicas", alert: "replica unavailable", environment: "production",
+    deployment: "release-42", destination: "operations", source: "monitoring" };
+  const decision = { runId, criterion: { id: "alert", text: "Produce the post-deployment alert receipt" },
+    followUp: { id: followUp.id, title: followUp.title }, downstream: { id: consumer.id, title: consumer.title },
+    owner: "SRE on call", movedBy: "Release operator", movedAt: now, amendment: null, requirement };
+  await daemon.crash();
+  withDaemonDb(daemon, (db) => db.prepare(`INSERT INTO workflow_deferred_criteria
+    (run_id, follow_up_task_id, downstream_task_id, decision_json) VALUES (?, ?, ?, ?)`)
+    .run(runId, followUp.id, consumer.id, JSON.stringify(decision)));
+  await daemon.restart();
+  const layout = await fetch(`${daemon.baseURL}/api/ui/config`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ layout: "board" }) });
+  expect(layout.ok).toBe(true);
+  await dashboard.reload();
+  const card = (title: string) => dashboard.locator(".bl-card", { hasText: title });
+  const blocked = card(consumer.title).getByRole("button", { name: "waiting for dependencies" });
+  await expect(blocked).toBeDisabled();
+  await expect(card(followUp.title).getByRole("button", { name: "launch anyway" })).toBeEnabled();
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("backlog-dependencies");
+    mkdirSync(dir, { recursive: true });
+    await card(consumer.title).screenshot({ path: join(dir, "deployment-proof-blocked.png") });
+  }
+  await post(daemon, `/api/workflow-runs/${runId}/deferred-criterion/proof`, {
+    actor: "Release operator", verifiedSource: true,
+    artifact: JSON.stringify({ ...requirement, kind: "notification_receipt", receiptId: "receipt-142", outcome: "delivered",
+      deployedAt: now - 2000, deliveredAt: now - 1000 }),
+  });
+  await expect(blocked).toHaveCount(0);
+  await expect(card(consumer.title).getByRole("button", { name: "launch anyway" })).toBeEnabled();
+});
+
 test("saved merge status survives missing task and session sources, while unresolved sources stay unavailable", async ({ dashboard, daemon }) => {
   const task = await create(daemon, "Review dependency status");
   const dependencies = [edge("Completed session", 10), edge("Completed task", 10, "task"), edge("Missing session", null)];

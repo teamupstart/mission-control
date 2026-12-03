@@ -1,5 +1,6 @@
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
+import { pendingDeploymentProofs } from "./workflows/deferred-criterion.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
@@ -1464,6 +1465,7 @@ export class Registry extends EventEmitter {
     // whose pull request has yet to be seen merged. Past the cap it would not be loaded, so
     // nothing would poll that pull request and the merge would never be observed.
     for (const t of loadPrPendingTerminalTasks()) this.tasks.set(t.id, t);
+    this.refreshDeploymentProofs(false);
     for (const row of loadInspectorInspections()) this.inspections.set(row.key, row);
     // Seed the live catalog so a reconnect snapshot is truthful before the scheduler's first
     // tick. Empty on every machine that has never saved a schedule.
@@ -8329,6 +8331,19 @@ export class Registry extends EventEmitter {
     return [...this.tasks.values()];
   }
 
+  /** Refresh from the authoritative store after a move or approval commits. */
+  refreshDeploymentProofs(announce = true): void {
+    const pending = pendingDeploymentProofs();
+    for (const [id, task] of this.tasks) {
+      const nextProofs = pending.get(id);
+      if (JSON.stringify(nextProofs) === JSON.stringify(task.pendingDeploymentProofs)) continue;
+      const { pendingDeploymentProofs: _old, ...rest } = task;
+      const next = nextProofs ? { ...rest, pendingDeploymentProofs: nextProofs } : rest;
+      this.tasks.set(id, next);
+      if (announce) this.emitEvent({ type: "task_upsert", task: next });
+    }
+  }
+
   /**
    * True when a terminal task's resources passed to the session's CURRENT work rather
    * than being stranded by an outcome the session predates.
@@ -8712,7 +8727,11 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "task_upsert", task: next });
   }
 
-  private publishTask(written: Task, displaced: readonly string[], deferDependencyCleanup: boolean): void {
+  private publishTask(input: Task, displaced: readonly string[], deferDependencyCleanup: boolean): void {
+    const pending = this.tasks.get(input.id)?.pendingDeploymentProofs;
+    const { pendingDeploymentProofs: _untrusted, ...base } = input;
+    const written = pending === input.pendingDeploymentProofs ? input
+      : pending ? { ...base, pendingDeploymentProofs: pending } : base;
     // Re-derived on every resident write rather than trusted from the caller. A writer that
     // built its row from a copy taken before Restart ended the run would otherwise broadcast it
     // without the record, and the replaced session would silently lose its Complete offer.

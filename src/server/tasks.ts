@@ -3273,9 +3273,14 @@ export class TaskManager {
 
   /** Explicit blockers are enforced on every path that can start a task. */
   dependencyBlockers(task: Task): BacklogBlocker[] {
-    const declared = declaredBlockers(task, this.registry.listTasks());
+    const declared = declaredBlockers(this.registry.getTask(task.id) ?? task, this.registry.listTasks());
     const problem = taskPlanInputProblem(task);
     return problem ? [...declared, { taskId: task.id, title: problem, state: "stopped", source: "declared" }] : declared;
+  }
+
+  canAddDeferredProofGate(taskId: string): boolean {
+    const task = this.registry.getTask(taskId);
+    return !!task && taskAllowsBacklog(task) && !this.assigningTasks.has(taskId) && !this.stackDispatching.has(taskId);
   }
 
   private observedPrFor(session: Session, taskId?: string): string | null {
@@ -6648,6 +6653,9 @@ export class TaskManager {
     }
     const t = this.registry.getTask(id);
     if (!t) return;
+    if (t.pendingDeploymentProofs?.length) {
+      throw new TaskStatusConflictError("task has pending deployment proof");
+    }
     if (t.kind === "pipeline" && t.pipelineCommissionId) {
       const commission = this.registry.pipelineCommission(t.pipelineCommissionId);
       const linkedKey = t.pipelineRun ? pipelineRunKeyOf(t.pipelineRun) : null;

@@ -2621,6 +2621,8 @@ export interface Task {
   labels: string[];
   /** Operator-declared prerequisites. Unmet entries force this task to stay backlogged. */
   dependencies: TaskDependency[];
+  /** Daemon projection of unmet deployment proof gates. Never accepted on task updates. */
+  pendingDeploymentProofs?: string[];
   /** Exact immutable Markdown inputs. Missing on old wire snapshots means empty. */
   planInputs?: TaskPlanInput[];
   /** Pinned with plan-task creation, before workflow selection. */

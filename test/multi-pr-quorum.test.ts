@@ -174,12 +174,11 @@ function discovered(id: string, cwd: string): DiscoveredSession {
  * A dispatched multi-repo task whose agent has since gone away - the state in which the
  * reconciler, rather than either session-shaped path, is what decides.
  */
-function fixture(id: string, over: Partial<Task> = {}) {
+function fixture(id: string, over: Partial<Task> = {}, cwd = `/wt/${id}-0`) {
   const registry = new Registry();
   const tasks = new TaskManager(registry, {kill: async () => ({ok: true})});
   managers.push(tasks);
   const taskId = `task-${id}`;
-  const cwd = `/wt/${id}-0`;
   const extraCwd = `/wt/${id}-1`;
   registry.applyDiscovery([discovered(id, cwd)]);
   registry.applyHook({
@@ -805,6 +804,48 @@ test("history follows closed and reopened PR observations by URL after the live 
     assert.equal(history.deliveryOutcome, null);
     assert.equal(history.state, "recoverable");
   }
+});
+
+test("a working history successor reopens its provisional task after daemon restart", async t => {
+  const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+  const {adoptManagedReceipt, managedDeparture, managedEpisode, claimEpisodeLaunch, authorizeEpisodeSubmission} =
+    await import("../src/server/managed-episodes.ts");
+  const {createResumeLease, beginResumeLaunch, claimResumeLease} = await import("../src/server/terminal/resume-lease.ts");
+  const {managedResumeRoot} = await import("../src/server/harness/resume.ts");
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+  const f = fixture("resume-provisional", {provider: null, worktreePath: null, extraRepos: []}, tempDir("provisional-"));
+  primaryPr(f, PR_A);
+  primaryPr(f, PR_A, Date.now());
+  const source = f.registry.getSession(f.id)!;
+  const id = source.managedEpisode!.id;
+  const done = f.registry.getTask(f.taskId)!;
+  assert.equal(done.status, "done");
+  assert.ok(done.completedAt);
+  assert.equal(managedEpisode(id)?.provisionalCompletedAt, done.completedAt);
+  managedDeparture(f.id);
+  await f.tasks.stop();
+  closeDb();
+  const registry = new Registry();
+  const manager = new TaskManager(registry);
+  t.after(() => manager.stop());
+  const lease = createResumeLease(managedResumeRoot(), "claude:" + source.agentSessionId, new Set(), source.id);
+  assert.ok(claimEpisodeLaunch(id, lease.id));
+  assert.ok(authorizeEpisodeSubmission(id, lease.id));
+  beginResumeLaunch(lease);
+  assert.ok(claimResumeLease(lease, 123, 1000));
+  const successor = {...source, id: "resumed-provisional"};
+  const adopted = adoptManagedReceipt(successor, lease.home, {pid: 123, startMs: 1000});
+  assert.ok(adopted);
+  for (const change of adopted.changes) registry.publishPersistedTask(change.updated, change.displaced);
+  assert.equal(registry.getTask(f.taskId)?.status, "done");
+  registry.applyDiscovery([{...discovered(successor.id, f.cwd), agentSessionId: source.agentSessionId}]);
+  registry.applyHook({agent: source.agent, event: "UserPromptSubmit", sessionId: source.agentSessionId!,
+    cwd: f.cwd, transcriptPath: null, env: {}});
+  assert.equal(registry.getTask(f.taskId)?.sessionId, successor.id);
+  assert.equal(registry.getTask(f.taskId)?.status, "running");
+  assert.equal(registry.getTask(f.taskId)?.completedAt, null);
+  assert.equal(openDb().prepare("SELECT provisional_completed_at FROM managed_episodes WHERE id=?").get(id)?.provisional_completed_at, null);
 });
 
 test("first Complete after an observed PR merge presents and preserves the delivered outcome", async t => {

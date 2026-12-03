@@ -300,9 +300,7 @@ shutdown pending until the child exits. For an older session with no recorded ch
 or close receipt, Resume and Retry shutdown check the host process inventory. The daemon
 can confirm departure on the same boot while unrelated services keep running. On macOS it
 checks the kernel's original parent identity. On Linux it checks possible adoptive parents
-and direct systemd service launches. A Linux service reparented to PID 1 can keep running
-when its POSIX session proves it came from a different launcher. For a shared session or
-an older lock, recovery can also use a retained kernel syscall audit record in the local
+and direct systemd service launches. For an orphan under PID 1, recovery requires independent launch evidence even when its POSIX session differs. It can use a retained kernel syscall audit record in the local
 system journal. The record must identify that same process lifetime under PID 1 while the
 former daemon was still writing SDK state. A recorded launch by another SDK driver can also
 identify an unrelated process. An incomplete inventory or a survivor whose origin is

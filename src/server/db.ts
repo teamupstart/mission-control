@@ -378,7 +378,7 @@ let db: DatabaseSync | undefined;
 // 87: retain the observed end of a work turn independently of its verified written final.
 // 88: keep untagged legacy reply evidence until its owning Codex turn confirms the final.
 // 89: persist managed episode enrollment, delivery, launch and verified shutdown.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 89;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 90;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4983,6 +4983,7 @@ function migrate(d: DatabaseSync): void {
         FROM sdk_child_lifetimes c WHERE c.session_id=s.id AND c.driver_instance=s.driver_instance;
         DELETE FROM sdk_child_lifetimes WHERE closed=1`);
     }
+    addColumn(d, "managed_episodes", "provisional_completed_at", "INTEGER");
     addColumn(d, "managed_episodes", "observed_pr_url", "TEXT");
     if (addColumn(d, "managed_episodes", "observed_pr_state", "TEXT")) {
       // Older bindings attest the URL and merge time, but cannot distinguish open from closed.
@@ -8824,10 +8825,8 @@ export function rebindWorkEpisodeSession(episodeId: string, sourceSessionId: str
   }
   const changes: {updated: Task; displaced: string[]}[] = [];
   const now = Date.now();
-  const candidates = db.prepare("SELECT id FROM tasks WHERE instr(dependencies,?)>0").all(episodeId);
-  for (const row of candidates) {
-    const dependent = getTask(String(row.id));
-    if (!dependent) continue;
+  const candidates = db.prepare("SELECT * FROM tasks WHERE instr(dependencies,?)>0").all(episodeId) as unknown as TaskRow[];
+  for (const dependent of rowsToTasks(candidates)) {
     const belongs = (edge: Task["dependencies"][number]): edge is WorkDependency => isWorkDependency(edge) && edge.satisfiedAt === null &&
       edge.sessionId === sourceSessionId && edge.episodeId === episodeId && edge.agentSessionId === nativeId &&
       (edge.type === "session" || edge.taskId === taskId);

@@ -29,6 +29,7 @@ export interface ManagedEpisode extends ManagedEpisodeView {
   source: ResumeSource & { pid?: number; startedAt?: number | null };
   grants: DirectoryGrant[];
   receipt: string | null;
+  provisionalCompletedAt: number | null;
   claimState: string | null;
   launcher: string | null;
   joined: number;
@@ -36,7 +37,7 @@ export interface ManagedEpisode extends ManagedEpisodeView {
 // Only the process that entered the backend call can report that the submitter has joined.
 const launcherIncarnation = randomUUID();
 const select = `SELECT id, session_id AS sessionId, task_id AS taskId, name, refusal,
-  state, disposition, hold_reason AS holdReason, delivery_outcome AS deliveryOutcome, observed_pr_state AS observedPrState, source, grants, attachments, receipt, claim_state AS claimState, launcher, launcher_joined AS joined FROM managed_episodes`;
+  provisional_completed_at AS provisionalCompletedAt, state, disposition, hold_reason AS holdReason, delivery_outcome AS deliveryOutcome, observed_pr_state AS observedPrState, source, grants, attachments, receipt, claim_state AS claimState, launcher, launcher_joined AS joined FROM managed_episodes`;
 function decodeEpisode(row: Record<string, unknown>): ManagedEpisode {
   return {
     ...row, source: JSON.parse(String(row.source)), grants: JSON.parse(String(row.grants)),
@@ -189,23 +190,26 @@ export function confirmManagedShutdown(id: string, sessionId: string): void {
   });
 }
 export function endManagedEpisode(id: string) {
-  return inTransaction(() => {
-    const e = managedEpisode(id);
-    if (!e || e.refusal) throw new Error("Episode is unavailable");
-    if (e.disposition) return null;
-    if (sessionWorkEpisodeFor(e.sessionId)?.episodeId !== id) throw new Error("Episode incarnation changed");
-    const task = e.taskId ? getTask(e.taskId) : null;
-    if (e.taskId && (!task || episodeForTask(task)?.id !== id)) throw new Error("The task binding changed");
-    const disposition = managedEndDisposition(e);
-    const now = Date.now();
-    openDb().prepare(`UPDATE managed_episodes SET disposition=?,ended_at=?,end_session_id=session_id,state='ending',
-      receipt=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE receipt END,
-      claim_state=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE claim_state END WHERE id=?`).run(disposition, now, id);
-    openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
-    if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
-    const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
-    return { updated, displaced: upsertTask(updated) };
-  });
+  return inTransaction(() => endManagedEpisodeInTransaction(id));
+}
+
+export function endManagedEpisodeInTransaction(id: string) {
+  if (!openDb().isTransaction) throw new Error("Ending a managed episode requires a transaction");
+  const e = managedEpisode(id);
+  if (!e || e.refusal) throw new Error("Episode is unavailable");
+  if (e.disposition) return null;
+  if (sessionWorkEpisodeFor(e.sessionId)?.episodeId !== id) throw new Error("Episode incarnation changed");
+  const task = e.taskId ? getTask(e.taskId) : null;
+  if (e.taskId && (!task || episodeForTask(task)?.id !== id)) throw new Error("The task binding changed");
+  const disposition = managedEndDisposition(e);
+  const now = Date.now();
+  openDb().prepare(`UPDATE managed_episodes SET disposition=?,ended_at=?,end_session_id=session_id,state='ending',
+    receipt=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE receipt END,
+    claim_state=CASE WHEN claim_state='unsubmitted' THEN NULL ELSE claim_state END WHERE id=?`).run(disposition, now, id);
+  openDb().prepare("UPDATE managed_episode_checkouts SET end_requested_at=?,end_session_id=? WHERE episode_id=?").run(now, e.sessionId, id);
+  if (!task || (task.status === "done" && e.deliveryOutcome) || providerOwnsTaskCompletion(task.kind)) return null;
+  const updated: Task = { ...task, status: "done", outcome: disposition, error: null, completedAt: now, updatedAt: now };
+  return { updated, displaced: upsertTask(updated) };
 }
 
 export function validateEpisodeResume(e: ManagedEpisode): void {
@@ -362,8 +366,25 @@ export function adoptManagedTransfer(transfer: SessionTransfer, successor: Sessi
   return changes;
 }
 
+export function recordProvisionalCompletion(id: string, completedAt: number | null): void {
+  openDb().prepare("UPDATE managed_episodes SET provisional_completed_at=? WHERE id=?").run(completedAt, id);
+}
+
+export function managedTransferRefusal(sourceId: string, taskId: string | null): string | null {
+  const binding = sessionWorkEpisodeFor(sourceId);
+  const episode = binding && managedEpisode(binding.episodeId);
+  if (!episode || episode.sessionId !== sourceId || episode.refusal) return null;
+  if (episode.disposition || episode.receipt) return "The managed episode is already ending or resuming";
+  if (episode.taskId !== taskId) {
+    const settled = episode.taskId && getTask(episode.taskId);
+    if (taskId || !settled || settled.status !== "done" || !ownedGenerationsMatch(episode))
+      return "The managed task binding is unavailable for terminal handoff";
+  }
+  return null;
+}
+
 export function recordEpisodeDelivery(id: string, task: Task): void {
-  const changed = openDb().prepare(`UPDATE managed_episodes SET delivery_at=?,delivery_outcome=?
+  const changed = openDb().prepare(`UPDATE managed_episodes SET provisional_completed_at=NULL,delivery_at=?,delivery_outcome=?
     WHERE id=? AND session_id=? AND task_id=? AND refusal IS NULL AND state <> 'superseded'`)
     .run(task.completedAt, task.outcome, id, task.sessionId, task.id);
   if (!changed.changes) throw new Error("Episode changed before delivery could be recorded");

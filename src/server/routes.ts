@@ -2,8 +2,8 @@ import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { episodeForTask, managedEpisode, episodeHistory, validateEpisodeResume,
-  claimEpisodeLaunch, authorizeEpisodeSubmission } from "./managed-episodes.ts";
+import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
+import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
 import { disposableWorktreeCensus } from "./worktrees/disposable-census.ts";
@@ -7253,40 +7253,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/managed-episodes/:id/resume", async (c) => {
     const parsed = await parseBody(c, LaunchSessionTerminalSchema);
     if (!parsed.ok) return parsed.res;
-    const e = managedEpisode(c.req.param("id"));
-    if (!e || e.refusal) return c.json({ok:false,error:"Unknown managed episode"},404);
-    const unavailable = () => !registry.sessionsObserved() || registry.sessionList().some(s =>
-      s.id === e.sessionId || (s.agent === e.source.agent && s.agentSessionId === e.source.agentSessionId)) ||
-      !!transferForSource(e.sessionId) || !!sdkSessions?.handleFor(e.sessionId);
-    try {
-      validateEpisodeResume(e);
-      if (parsed.data.payload !== "agent") throw new Error("History resume requires an agent terminal");
-      const reason = "Original runtime departure is unconfirmed";
-      const blocker = unavailable() ? reason : await tasks.managedRuntimeDepartureBlocker(e, reason);
-      if (blocker) throw new Error(blocker);
-      const task = e.taskId ? getDurableTaskRow(e.taskId) ?? null : null;
-      const context = resumeContext(e.source, task, workflows?.resumeNeedsEvidence(e.source) ?? false,
-        !!(task && ensembles?.store.memberForTask(task.id)), true);
-      context.directoryGrants = e.grants;
-      context.extraDirs = e.grants.filter(grant => grant.path !== e.source.cwd).map(grant => grant.path);
-      const prepared = await prepareTerminalResume(e.source,context);
-      const receipt = prepared.lease.id;
-      try {
-        const current = managedEpisode(e.id);
-        if (!current || unavailable()) throw new Error("The conversation is already active");
-        if (e.taskId !== current.taskId || !isDeepStrictEqual(e.source, current.source) || !isDeepStrictEqual(e.grants, current.grants))
-          throw new Error("The resume source, task binding or directory grants changed during preparation. Retry from history.");
-        validateEpisodeResume(current);
-        if (!claimEpisodeLaunch(e.id,receipt)) throw new Error("Another action owns the episode");
-      } catch (error) { prepared.dispose(); throw error; }
-      try {
-        const result = await launchManagedAgentTerminal(parsed.data.backend, { mode:"guarded-episode", name:e.name, prepared,
-          authorizeSubmission:() => !unavailable() && authorizeEpisodeSubmission(e.id,receipt) },terminalLauncher);
-        return c.json(result,result.ok ? 200 : 409);
-      } finally {
-        await tasks.finishManagedEpisodeLaunch(e.id, receipt);
-      }
-    } catch (error) { return c.json({ok:false,error:String(error)},409); }
+    const result = await resumeManagedEpisode(c.req.param("id"), parsed.data,
+      {registry, tasks, terminalLauncher, workflows, ensembles, sdkSessions});
+    return c.json(result, result.ok ? 200 : "missing" in result ? 404 : 409);
   });
 
   app.post("/api/sessions/:id/kill", async (c) => {

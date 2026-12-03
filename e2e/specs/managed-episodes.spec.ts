@@ -476,14 +476,24 @@ test.describe("guarded history resume", () => {
     await daemon.restart();
     await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
     await page.goto(daemon.baseURL + "/#/fleet");
+    let failRead = true;
+    await page.route("**/api/managed-episodes", route => failRead
+      ? route.fulfill({status: 503, body: "unavailable"}) : route.continue());
     await page.reload();
     const history = page.getByRole("region", { name: "Managed session history" });
     const discoveryBlock = join(daemon.recordDir, "discovery-block");
     const forward = Promise.withResolvers<void>();
     try {
+      await expect(history.getByRole("alert")).toContainText("Could not load session history");
+      failRead = false;
       await expect(history.getByText("Resume my conversation")).toBeVisible();
       mkdirSync(daemon.recordDir, {recursive: true});
       writeFileSync(discoveryBlock, "hold successor discovery");
+      await page.route("**/api/terminal-targets", route => route.fulfill({status: 503}));
+      await history.getByRole("button", { name: "Resume", exact: true }).click();
+      await expect(history.getByRole("alert")).toContainText("Retry Resume");
+      await expect(history.getByRole("button", { name: /Ghostty/ })).toHaveCount(0);
+      await page.unroute("**/api/terminal-targets");
       await history.getByRole("button", { name: "Resume", exact: true }).click();
       const launched = page.waitForResponse(r => r.url().endsWith("/resume") && r.request().method() === "POST");
       await history.getByRole("button", { name: /Ghostty/ }).click();
@@ -637,24 +647,43 @@ test.describe("in-process Pi recovery", () => {
 async function startRolloverService() {
   const server = `
     const http = require("node:http").createServer((_req, res) => res.end(String(process.pid)));
-    http.listen(0, "127.0.0.1", () => console.log(JSON.stringify({pid: process.pid, port: http.address().port})));
+    http.listen(0, "127.0.0.1", () => process.send({pid: process.pid, port: http.address().port}));
     setTimeout(() => process.exit(0), 120000).unref();
   `;
   const launcher = spawn(process.execPath, ["-e", `
-    const child = require("node:child_process").spawn(process.execPath, ["-e", process.argv[1]], {stdio: ["ignore", "inherit", "inherit"]});
-    child.unref();
-    process.stdin.resume();
-  `, server], {stdio: ["pipe", "pipe", "inherit"]});
+    const child = require("node:child_process").spawn(process.execPath, ["-e", process.argv[1]],
+      {stdio: ["ignore", "ignore", "inherit", "ipc"]});
+    process.once("disconnect", () => child.kill());
+    child.once("error", () => process.exit(1));
+    child.once("exit", code => process.exit(code || 1));
+    child.once("message", ready => process.send(ready));
+    process.once("message", () => process.exit(0));
+  `, server], {stdio: ["ignore", "ignore", "inherit", "ipc"]});
   const exited = once(launcher, "exit");
-  const [ready] = await once(launcher.stdout, "data");
-  const {pid, port} = JSON.parse(String(ready)) as {pid: number; port: number};
+  const controller = new AbortController();
+  const ready = once(launcher, "message", {signal: controller.signal});
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+  let message;
+  try {
+    [message] = await Promise.race([ready, exited.then(([code, signal]) => {
+      throw new Error(`Rollover service exited before readiness (${signal ?? code})`);
+    })]);
+  } catch (error) {
+    if (launcher.connected) launcher.disconnect();
+    await exited;
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
+  }
+  const {pid, port} = message as {pid: number; port: number};
   const birth = processBirth(pid);
   const retire = () => {
-    launcher.stdin.end();
+    if (launcher.connected) launcher.disconnect();
     if (!processGone(pid, birth)) process.kill(pid, "SIGTERM");
   };
   return {pid, birth, url: `http://127.0.0.1:${port}/`, retire,
-    orphan: async () => { launcher.stdin.end(); await exited; }};
+    orphan: async () => { launcher.send("orphan"); await exited; }};
 }
 
 test.describe("child-process SDK recovery", () => {

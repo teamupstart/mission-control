@@ -64,11 +64,7 @@ export async function independentLinuxOrphans(candidates: readonly Proc[], owner
   for (const p of candidates) {
     if (p.ppid !== 1 || p.startMs <= 0) continue;
     const session = sessionIdentity(p.pid);
-    const former = owner.linuxSession;
-    if (former && session && former.namespace === session.namespace && former.boot === session.boot &&
-        session.sid !== former.sid && session.sid !== owner.pid && session.sid !== p.pid) {
-      independent.add(p.pid);
-    } else if (session && independentFork(p, session, owner)) {
+    if (session && independentFork(p, session, owner)) {
       independent.add(p.pid);
     } else if (owner.lastWriteAt && p.startMs + 1000 < owner.lastWriteAt) {
       remaining.set(p.pid, p.startMs);

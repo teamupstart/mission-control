@@ -1513,6 +1513,11 @@ for (const proof of ["distinct POSIX session", "concurrent kernel audit observat
     assert.equal(managedEpisode(episode.id)?.state, "ending");
     evidenceAvailable = true;
     await sweep();
+    if (proof === "distinct POSIX session") {
+      assert.equal(managedEpisode(episode.id)?.state, "ending");
+      assert.equal(sdkRuntimeClosed(session.id), false);
+      return;
+    }
     assert.equal(managedEpisode(episode.id)?.state, "ended");
     assert.equal(sdkRuntimeClosed(session.id), true);
     assert.equal(openDb().prepare("SELECT shutdown_session_id FROM managed_episodes WHERE id=?").get(episode.id)?.shutdown_session_id, session.id);

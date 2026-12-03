@@ -7,6 +7,7 @@ import { api, fetchTerminalTargets } from "../lib/api.ts";
 
 export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [episodes, setEpisodes] = useState<ManagedEpisodeView[]>([]);
+  const [readError, setReadError] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
   const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending");
   useEffect(() => {
@@ -16,6 +17,7 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     const read = async () => {
       const rows = await api.managedHistory();
       if (!current) return;
+      setReadError(rows ? null : "Could not load session history. Retrying…");
       if (rows) setEpisodes(rows);
       else if (!waiting) retry = window.setTimeout(read, 5000);
     };
@@ -23,11 +25,12 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     const timer = waiting ? window.setInterval(read, 5000) : null;
     return () => { current = false; window.clearTimeout(retry); if (timer !== null) clearInterval(timer); };
   }, [enabled, liveIds, revision, waiting]);
-  return { episodes, refresh: () => refresh(n => n + 1) };
+  return { episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 
-export function ManagedEpisodeHistory({ tasks, episodes, refresh }: {
+export function ManagedEpisodeHistory({ tasks, episodes, readError, refresh }: {
   tasks: Task[];
+  readError: string | null;
   episodes: ManagedEpisodeView[];
   refresh: () => void;
 }) {
@@ -35,7 +38,7 @@ export function ManagedEpisodeHistory({ tasks, episodes, refresh }: {
   const [selection, setSelection] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<ManagedEpisodeView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  if (!episodes.length) return null;
+  if (!episodes.length && !readError) return null;
   async function act(episode: ManagedEpisodeView, backend?: string) {
     const result = backend ? await api.resumeEpisode(episode.id, backend) : await api.endEpisode(episode);
     setError(result.ok ? null : result.error ?? "Episode action failed");
@@ -45,6 +48,7 @@ export function ManagedEpisodeHistory({ tasks, episodes, refresh }: {
   }
   return <section className="board-col" aria-label="Managed session history">
     <header className="board-col-head"><h2>Session history</h2></header>
+    {readError && <p role="alert">{readError}</p>}
     {error && <p role="alert">{error}</p>}
     <div className="board-col-body">{episodes.map(e => {
       const task = tasks.find(t => t.id === e.taskId);

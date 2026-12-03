@@ -1,4 +1,4 @@
-import { type ManagedEpisode, endManagedEpisode, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordEpisodeDelivery } from "./managed-episodes.ts";
+import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
 import { CheckLeaseStore } from "./workflows/check-lease.ts";
@@ -2255,6 +2255,8 @@ export class TaskManager {
     // this daemon has not observed yet is not an absent one - that judgement belongs to the
     // sweep, behind the discovery gate.
     try {
+      const episode = episodeForTask(t);
+      if (episode?.state === "ending" && this.registry.getSession(sessionId)) await this.sweepManagedEpisode(episode);
       const owed = getTaskSessionClosure(t.id);
       if (owed && this.registry.getSession(sessionId)) {
         await this.settleMissionSessionClosure(owed);
@@ -2661,11 +2663,8 @@ export class TaskManager {
    * once the agent contradicts it. The evidence is unambiguous and it is the agent's
    * own: it is working again on the very task we called finished.
    *
-   * Only tasks THIS class auto-completed are eligible, tracked in `autoCompleted`. An
-   * outcome a human recorded is a statement about the work, not an inference from
-   * idleness, and nothing here may overwrite one. The set is in memory on purpose: after
-   * a restart nothing is reopened, which is the conservative direction - a task that
-   * stays `done` is the state the whole feature exists to reach.
+   * Only inferred completions are reversible. Managed episodes retain the inferred completion
+   * timestamp through restart and adoption. Other sessions use the in-memory marker.
    *
    * It has to be the agent working on THAT task, not merely the same agent - and it is,
    * without a clause of its own. A session runs tasks serially, so once it has taken
@@ -2680,22 +2679,21 @@ export class TaskManager {
    */
   private reopenIfWorkResumed(s: Session): void {
     if (s.state !== "working") return;
-    const t = this.registry.listTasks().find(
-      (task) =>
-        task.sessionId === s.id &&
-        task.status === "done" &&
-        this.autoCompleted.get(task.id) === s.id,
-    );
-    if (!t) return;
-    this.autoCompleted.delete(t.id);
-    this.registry.upsertTask({
-      ...t,
-      status: "running",
-      outcome: null,
-      outcomeUrl: null,
-      completedAt: null,
-      updatedAt: Date.now(),
-    });
+    const task = this.registry.listTasks().find(task => task.sessionId === s.id && task.status === "done");
+    if (!task) return;
+    const episode = episodeForTask(task);
+    if (episode) {
+      if (episode.disposition || episode.deliveryOutcome || !task.completedAt || episode.provisionalCompletedAt !== task.completedAt) return;
+    } else if (this.autoCompleted.get(task.id) !== s.id) return;
+    const updated: Task = {...task, status: "running", outcome: null, outcomeUrl: null, completedAt: null, updatedAt: Date.now()};
+    this.autoCompleted.delete(task.id);
+    if (episode) {
+      const displaced = inTransaction(() => {
+        recordProvisionalCompletion(episode.id, null);
+        return dbUpsertTask(updated);
+      });
+      this.registry.publishPersistedTask(updated, displaced);
+    } else this.registry.upsertTask(updated);
   }
 
   /**
@@ -6720,11 +6718,17 @@ export class TaskManager {
       this.scheduleMissionSessionClosureSweep(0);
     } else if (episode || join) {
       const displaced = inTransaction(() => {
-        if (episode && !input.inferredFrom) recordEpisodeDelivery(episode.id, updated);
+        if (episode) {
+          if (input.inferredFrom) recordProvisionalCompletion(episode.id, updated.completedAt);
+          else recordEpisodeDelivery(episode.id, updated);
+        }
         join?.persist();
-        return dbUpsertTask(updated);
+        const displaced = dbUpsertTask(updated);
+        if (episode && input.closeSessionId === episode.sessionId) endManagedEpisodeInTransaction(episode.id);
+        return displaced;
       });
       this.registry.publishPersistedTask(updated, displaced);
+      if (episode && input.closeSessionId === episode.sessionId) this.scheduleMissionSessionClosureSweep(0);
     } else {
       this.registry.upsertTask(updated);
     }

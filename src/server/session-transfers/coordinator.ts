@@ -1,4 +1,4 @@
-import { adoptManagedTransfer } from "../managed-episodes.ts";
+import { adoptManagedTransfer, managedTransferRefusal } from "../managed-episodes.ts";
 import { speakerStore } from "../voice/speakers.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { Session, Task, ReviewItem } from "@shared/types.ts";
@@ -166,6 +166,8 @@ export class SessionTransferCoordinator {
     if (!reservation) return { ok: false, error: "Automatic cleanup currently owns this checkout" };
     if (this.registry.sessionResetInProgress(source.id)) return { ok: false, error: "This session is being reset" };
     const task = this.registry.listTasks().find((t) => t.sessionId === source.id && isActiveTask(t.status)) ?? null;
+    const managedRefusal = managedTransferRefusal(source.id, task?.id ?? null);
+    if (managedRefusal) return {ok: false, error: managedRefusal};
     if (task && (transferForTask(task.id) || this.options.taskBlocked?.(task.id))) return { ok: false, error: "This task already has an ownership operation in progress" };
     // The kind of the task this conversation belongs to, active or not: a resident whose agent
     // went away has a settled task with no session pointer, and its embedded row still names it.
@@ -189,6 +191,8 @@ export class SessionTransferCoordinator {
     let transfer: SessionTransfer;
     try {
       transfer = inTransaction(() => {
+        const refusal = managedTransferRefusal(source.id, task?.id ?? null);
+        if (refusal) throw new Error(refusal);
         const current = this.registry.getSession(source.id);
         if (!current || current.agentSessionId !== source.agentSessionId || current.cwd !== source.cwd
           || this.registry.sessionResetInProgress(source.id)

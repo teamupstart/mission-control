@@ -23,25 +23,26 @@ async function orphan(t: TestContext, detached: boolean, childLeadsSession = fal
     });
   `], {detached, stdio: ["pipe", "pipe", "inherit"]});
   const closed = once(parent, "close");
-  const reported = once(parent.stdout, "data");
+  parent.stdout.setEncoding("utf8");
+  let data = "";
+  parent.stdout.on("data", chunk => { data += chunk; });
   const session = linuxSessionIdentity(parent.pid!)!;
   assert.ok(session);
   parent.stdin.end("fork");
-  const [data] = await reported;
+  assert.deepEqual(await closed, [0, null], "launcher must exit successfully before parsing its receipt");
   const receipt = JSON.parse(String(data)) as {pid: number; parentPid: number; birth: string; namespace: string; source: string};
   const pid = receipt.pid;
   assert.ok(pid > 1);
   const birth = processBirth(pid);
   const stop = () => { if (!processGone(pid, birth)) process.kill(pid, "SIGTERM"); };
   t.after(stop);
-  assert.equal((await closed)[0], 0);
   const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
   const ppid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
   return {receipt, parent: parent.pid!, session, birth, stop, row: {pid, ppid, startMs: Date.now(), startRaw: "",
     command: "", agent: null, agentNative: false, tty: null}};
 }
 
-test("Linux distinguishes two real PPID 1 orphans and leaves the independent service running after the SDK child exits",
+test("Linux keeps a real orphan with a different session ambiguous without launch evidence",
   {skip: process.platform !== "linux"}, async t => {
     const sdk = await orphan(t, false);
     const service = await orphan(t, true);
@@ -50,11 +51,11 @@ test("Linux distinguishes two real PPID 1 orphans and leaves the independent ser
       return;
     }
     const owner = {pid: sdk.parent, linuxSession: sdk.session, acquiredBy: 1};
-    assert.deepEqual(await independentLinuxOrphans([sdk.row, service.row], owner), new Set([service.row.pid]));
+    assert.deepEqual(await independentLinuxOrphans([sdk.row, service.row], owner), new Set());
     sdk.stop();
     await t.waitFor(() => assert.ok(processGone(sdk.row.pid, sdk.birth)));
     assert.equal(processBirth(service.row.pid), service.birth);
-    assert.deepEqual(await independentLinuxOrphans([service.row], owner), new Set([service.row.pid]));
+    assert.deepEqual(await independentLinuxOrphans([service.row], owner), new Set());
   });
 
 test("a verified independent fork resolves a shared-session Linux orphan while a surviving session-leading SDK child stays held",

@@ -143,6 +143,34 @@ test("the inbox opens on Running as cards, switches tabs, and follows a session 
   for (const url of asked) expect(/\/dispatch\/|\/api\/health/.test(url)).toBe(true);
 });
 
+test("a session card with a pull request and a failed reviewer draws its fifth line", async ($, on) => {
+  const asked: string[] = [];
+  const opened: unknown[] = [];
+  const failing = {
+    ...INBOX,
+    items: INBOX.items.map((row) =>
+      row.taskId === "fix"
+        ? {
+            ...row,
+            pr: { number: 482, url: "https://example.test/pr/482", checks: "failing" },
+            run: { ...row.run, reviewers: [{ name: "security-review", runner: "claude", model: null, state: "failed", attempt: 1, startedAt: null, endedAt: null, failure: null }] },
+          }
+        : row,
+    ),
+  };
+  const clock = world(on, asked, opened, (e) => (e.url.includes("/dispatch/inbox") ? failing : answer(e.url)));
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await clock.settle();
+  for (const surface of ["terminal", "desktop"] as const) {
+    const ui = await $.ui.mount(pane(surface));
+    expect(await ui.find({ type: "Text", text: /#482 · checks failing/ })).toBeDefined();
+    expect(await ui.find({ type: "Text", text: /╳ security$/ })).toBeDefined();
+    await ui.unmount();
+  }
+});
+
 test("a question in Needs you is answered in place, through the same route v1's pane uses", async ($, on) => {
   const asked: string[] = [];
   const posted: { url: string; body: unknown }[] = [];

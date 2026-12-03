@@ -109,6 +109,8 @@ The pane has four tabs, in this order, on keys 1 to 4:
   3. The workflow, a segmented bar with one segment per stage, and the stage it is on, as `Review 2/3`.
   4. The repair rounds spent against the most allowed, as `rounds ●●○ R2/3`.
 
+  A fifth line appears only when the task has a pull request or a reviewer or check has failed, as `#482 · checks failing · ╳ security, lint`. The pull request's number comes first, with its checks as `checks passing`, `checks failing` or `checks pending` (nothing while there are none yet), coloured ready, blocked or running to match. After `╳`, in the blocked colour, come the short names of the reviewers and checks that failed. A name keeps the part after its last slash and drops a trailing `review` word, so `ci / lint` reads `lint` and `security-review` reads `security`. Passing ones are not named, because the stage bar shows progress. A line too long for the card is cut at its end with `…`. A followed session's header card carries the same line. The number is plain text: pressing the card still follows the session. The line is `prFailuresLine` in `src/modv2/hooks/inbox-card.ts`.
+
   Stage segments use the dashboard's tones, and each tone has its own glyph so the bar reads without colour:
   - █ passed
   - ▓ running

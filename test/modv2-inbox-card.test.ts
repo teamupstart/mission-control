@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { spansText } from "../src/mod/pane/roles.ts";
 import type { HomeDispatchStage } from "../src/shared/home-dispatch.ts";
-import { backlogCard, cardColumns, needsYouCard, nextRunLabel, residentCard, residentStatus, roundsLine, sessionCard, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
+import { backlogCard, cardColumns, needsYouCard, nextRunLabel, prFailuresLine, residentCard, residentStatus, roundsLine, sessionCard, shortFailureName, stageBar, type InboxCard } from "../src/modv2/hooks/inbox-card.ts";
 import { item, resident, run } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** A card as a person reads it: the heading, then each line. */
@@ -88,6 +88,80 @@ test("Without a stage list a card names its workflow and where it is, and a bloc
   const workflow = card.lines[1]!;
   assert.equal(spansText(workflow), "ship · round_limit");
   assert.equal(workflow[0]?.role, "blocked");
+});
+
+const reviewer = (name: string, state: "passed" | "failed" | "running") =>
+  ({ name, runner: "claude", model: null, state, attempt: 1, startedAt: null, endedAt: null, failure: null }) as const;
+
+test("A session card with no pull request and nothing failed keeps four lines", () => {
+  const card = sessionCard(
+    item({ taskId: "t", run: run({ step: 1, of: 3, stages: STAGES, stageIndex: 1, reviewers: [reviewer("security-review", "passed")], checks: [{ name: "ci / lint", state: "passed" }] }) }),
+    60,
+  );
+  assert.equal(read(card).length, 4, "heading, facts, stages, rounds");
+  assert.equal(prFailuresLine({}, 60), null);
+});
+
+test("A session card's fifth line names its pull request and colours it by its checks", () => {
+  const cases = [
+    ["passing", "#482 · checks passing", "ready"],
+    ["failing", "#482 · checks failing", "blocked"],
+    ["pending", "#482 · checks pending", "running"],
+    [null, "#482", "meta"],
+  ] as const;
+  for (const [checks, text, role] of cases) {
+    const card = sessionCard(item({ taskId: "t", pr: { number: 482, url: "https://example.test/pr/482", checks }, run: run({ step: 1, of: 3, stages: STAGES, stageIndex: 1 }) }), 60);
+    const lines = read(card);
+    assert.equal(lines.length, 5);
+    assert.equal(lines.at(-1), text);
+    assert.deepEqual(card.lines.at(-1)?.map((part) => part.role), [role]);
+  }
+});
+
+test("A pull request with no run is said once, on its own line", () => {
+  const card = sessionCard(item({ taskId: "t", pr: { number: 7, url: "u", checks: "passing" } }), 60);
+  assert.deepEqual(read(card).slice(1), ["ship · Claude Code", "#7 · checks passing"]);
+});
+
+test("Failed reviewers and checks are named short after a blocked cross, and passing ones are not", () => {
+  const failures = run({
+    reviewers: [reviewer("security-review", "failed"), reviewer("general-review", "passed"), reviewer("docs reviewer", "running")],
+    checks: [{ name: "ci / lint", state: "failed" }, { name: "ci / test", state: "passed" }],
+  });
+  const only = prFailuresLine({ run: failures }, 60)!;
+  assert.equal(spansText(only), "╳ security, lint");
+  assert.ok(only.every((part) => part.role === "blocked"));
+
+  const both = prFailuresLine({ pr: { number: 482, url: "u", checks: "failing" }, run: failures }, 60)!;
+  assert.equal(spansText(both), "#482 · checks failing · ╳ security, lint");
+  assert.deepEqual(both.map((part) => part.role), ["blocked", "meta", "blocked"]);
+  assert.equal(read(sessionCard(item({ taskId: "t", run: failures }), 60)).at(-1), "╳ security, lint");
+});
+
+test("A pull request and failures line too long for the card is cut at the end with …", () => {
+  const many = run({ reviewers: ["security", "performance", "accessibility", "architecture"].map((name) => reviewer(`${name}-review`, "failed")) });
+  const line = prFailuresLine({ pr: { number: 482, url: "u", checks: "failing" }, run: many }, 30)!;
+  assert.equal(spansText(line), "#482 · checks failing · ╳ sec…");
+  assert.equal(spansText(line).length, 30);
+  assert.equal(line.at(-1)?.role, "blocked", "the cut part keeps its colour");
+  const prCut = prFailuresLine({ pr: { number: 482, url: "u", checks: "pending" }, run: many }, 10)!;
+  assert.equal(spansText(prCut), "#482 · ch…");
+  for (const columns of [30, 40]) {
+    for (const text of read(sessionCard(item({ taskId: "t", pr: { number: 482, url: "u", checks: "failing" }, run: many }), columns))) {
+      assert.ok(text.length <= cardColumns(columns), `${columns}: "${text}" is ${text.length} wide`);
+    }
+  }
+});
+
+test("A failed reviewer's or check's name is shortened to the part a person recognises", () => {
+  assert.equal(shortFailureName("security-review"), "security");
+  assert.equal(shortFailureName("Docs Reviewer"), "Docs");
+  assert.equal(shortFailureName("style_review"), "style");
+  assert.equal(shortFailureName("ci / lint"), "lint");
+  assert.equal(shortFailureName("CI/build-and-test"), "build-and-test");
+  assert.equal(shortFailureName("review"), "review", "a name that is only the word stays");
+  assert.equal(shortFailureName("preview"), "preview", "a word ending in review is not cut");
+  assert.equal(shortFailureName("ci /"), "ci /", "a name with nothing after its slash stays whole");
 });
 
 test("A Needs you card says how long it has waited, on what, and quotes the question", () => {

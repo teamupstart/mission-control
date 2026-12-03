@@ -10,12 +10,13 @@ import { PENDING_LABEL, autopilotOn, dotted, durationLabel } from "./inbox-model
  * facts. Pure data in v1's colour model (a span carries a role, never a colour), so a test reads a
  * card as text and `inbox-draw.ts` is the one place it becomes elements.
  *
- * A session card, four lines:
+ * A session card, four lines, and a fifth when it has a pull request or a failed reviewer or check:
  *
  *   ● fix-auth-bug
  *   ship · Opus 4.8 · 12m
- *   general-review  ████ ▓▓▓▓ ░░░░  Review 2/3
+ *   general-review  ████ ▓▓▓▓ ╳░░░  Review 2/3
  *   rounds ●●○ R2/3
+ *   #482 · checks failing · ╳ security, lint
  */
 export interface InboxCard {
   /** The heading's press key, `session:{taskId}` and the like; tests and the engine press it. */
@@ -142,11 +143,66 @@ function workflowLine(item: HomeDispatchInboxItem, columns: number): PaneSpan[] 
     const name = fit(plain(run.slug), Math.max(6, Math.floor(columns / 4)));
     return [span(name, "workflow"), span("  "), ...stageBar(run.stages, run.stageIndex ?? null, columns - name.length - 2)];
   }
-  if (item.pr) {
-    const checks = item.pr.checks ? `checks ${item.pr.checks}` : null;
-    return [span(clip(dotted([`PR #${item.pr.number}`, checks]), columns), item.pr.checks === "failing" ? "blocked" : "meta")];
-  }
   return null;
+}
+
+// ── The pull request and failures line ──────────────────────────────────────
+
+type PrChecks = NonNullable<NonNullable<HomeDispatchInboxItem["pr"]>["checks"]>;
+
+/** A pull request's checks in the colour of what they mean. */
+const PR_CHECKS_ROLE: Readonly<Record<PrChecks, PaneRole>> = {
+  passing: "ready",
+  failing: "blocked",
+  pending: "running",
+};
+
+/**
+ * A reviewer's or check's name as short as a card line can carry it: the last part of a slash path
+ * (`ci / lint` is `lint`), less a trailing `review` or `reviewer` word (`security-review` is
+ * `security`). A name that is only that word is kept as it is.
+ */
+export function shortFailureName(name: string): string {
+  const leaf = (name.split("/").pop() ?? "").trim();
+  const bare = leaf.replace(/[\s_-]+review(?:er)?$/i, "");
+  return bare || leaf || name.trim();
+}
+
+/** `spans` cut to `columns` or fewer, the span at the edge ending in `…`, as `fit` cuts one string. */
+function fitSpans(spans: readonly PaneSpan[], columns: number): PaneSpan[] {
+  if (spansText(spans).length <= columns) return [...spans];
+  const out: PaneSpan[] = [];
+  let left = columns;
+  for (const part of spans) {
+    if (part.text.length < left) {
+      out.push(part);
+      left -= part.text.length;
+      continue;
+    }
+    // The line is longer than the card and this span reaches the edge: `…` takes the last column.
+    if (left > 0) out.push(span(part.text.slice(0, left - 1) + "…", part.role));
+    break;
+  }
+  return out;
+}
+
+/**
+ * A session's pull request and what failed, only when there is something to say: `#482` and its
+ * checks in their colour, then after `╳` the short names of the reviewers and checks that failed.
+ * Passing ones are not named, because the stage bar already shows progress. Null when there is no
+ * pull request and nothing has failed, so the card keeps four lines.
+ */
+export function prFailuresLine(item: Pick<HomeDispatchInboxItem, "pr" | "run">, columns: number): PaneSpan[] | null {
+  const { pr, run } = item;
+  const failed = [
+    ...(run?.reviewers ?? []).filter((reviewer) => reviewer.state === "failed"),
+    ...(run?.checks ?? []).filter((check) => check.state === "failed"),
+  ].map((row) => shortFailureName(plain(row.name)));
+  const prPart = pr ? [span(dotted([`#${pr.number}`, pr.checks ? `checks ${pr.checks}` : null]), pr.checks ? PR_CHECKS_ROLE[pr.checks] : "meta")] : [];
+  const failedPart = failed.length > 0 ? [span(`╳ ${failed.join(", ")}`, "blocked")] : [];
+  if (prPart.length === 0 && failedPart.length === 0) return null;
+  const joint = prPart.length > 0 && failedPart.length > 0 ? [span(" · ", "meta")] : [];
+  return fitSpans([...prPart, ...joint, ...failedPart], columns);
 }
 
 // ── Cards ───────────────────────────────────────────────────────────────────
@@ -165,7 +221,10 @@ function heading(glyph: PaneSpan, name: string, columns: number): PaneSpan[] {
 const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): string | null =>
   row.inThisRepo === false && row.repoName ? plain(row.repoName) : null;
 
-/** An active session: task type, model and time running, then its workflow's stages and rounds. */
+/**
+ * An active session: task type, model and time running, then its workflow's stages and rounds, then
+ * its pull request and what failed.
+ */
 export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): InboxCard {
   const columns = cardColumns(paneColumns);
   const facts = dotted([
@@ -176,11 +235,12 @@ export function sessionCard(item: HomeDispatchInboxItem, paneColumns: number): I
   ]);
   const workflow = workflowLine(item, columns);
   const rounds = item.run ? roundsLine(item.run) : null;
+  const prFailures = prFailuresLine(item, columns);
   return {
     key: `session:${item.taskId}`,
     label: plain(item.title),
     heading: heading(glyphFor(item.state), item.title, columns),
-    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : [])],
+    lines: [[span(clip(facts, columns), "meta")], ...(workflow ? [workflow] : []), ...(rounds ? [rounds] : []), ...(prFailures ? [prFailures] : [])],
     attention: false,
     follow: { taskId: item.taskId, title: item.title },
   };

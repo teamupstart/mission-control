@@ -509,6 +509,8 @@ test.describe("repository capture capacity", () => {
         const header = dashboard.locator("header.wf-run-head");
         const retry = header.getByRole("button", { name: "Retry repository capture" });
         await expect(retry).toBeEnabled();
+        await expect(header.locator("p.wf-run-refused")).toHaveText(
+          "The filesystem ran out of space while writing the repository snapshot. Free space on the Mission Control data volume, then retry capture.");
         await shoot(header, recovery === "parked retry" ? "session-ENOSPC-after-round-limit" : "session-ENOSPC-at-repair-limit");
         const response = dashboard.waitForResponse(r => r.url() === daemon.baseURL + path + "/resubmit" && r.request().method() === "POST");
         await retry.click();

@@ -2658,7 +2658,7 @@ function captureRefusedSentence(detail: WorkflowRunDetail): string | null {
     gateState: detail.run.gateState ?? null,
   });
   if (!failure) return null;
-  if (detail.run.currentPhase === "capture_error" && isRepositoryCaptureSpaceCode(failure.code)) {
+  if (isRepositoryCaptureSpaceCode(failure.code) && (detail.run.currentPhase === "capture_error" || detail.run.currentPhase === "round_limit")) {
     return failure.error;
   }
   const item = captureFailureItem(failure);

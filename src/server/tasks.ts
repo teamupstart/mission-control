@@ -7194,8 +7194,12 @@ export class TaskManager {
     conflict: T,
     fn: () => Promise<T>,
   ): Promise<T> {
+    if (this.cleanupReservations.has(id) || transferForTask(id)) return conflict;
     const task = this.registry.getTask(id);
-    if (this.cleanupReservations.has(id) || transferForTask(id) || (task && (episodeForTask(task) || managedCheckoutHeld(task)))) return conflict;
+    if (task) {
+      const episode = episodeForTask(task);
+      if ((episode && episode.state !== "ended") || managedCheckoutHeld(task)) return conflict;
+    }
     this.cleanupReservations.add(id);
     try {
       return this.archives?.withCleanup ? await this.archives.withCleanup(id, fn) : await fn();

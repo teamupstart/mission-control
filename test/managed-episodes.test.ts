@@ -149,6 +149,35 @@ test("verified scout delivery retains its owned generation through restart until
   assert.equal(closed.shutdown_session_id, successor.id);
   assert.ok(closed.end_requested_at);
   assert.ok(Number(closed.shutdown_at) >= Number(closed.end_requested_at));
+  const cleanupRegistry = new Registry();
+  cleanupRegistry.publishPersistedTask(getTask(task.id)!, []);
+  const cleanup = new TaskManager(cleanupRegistry);
+  assert.deepEqual(await cleanup.reclaim(task.id), {ok: false, error: "this task's resources are already being cleaned up"});
+  assert.equal(checkout().generation, reservation.generation);
+});
+
+test("an access-only task can reclaim its resources once managed shutdown is verified", async () => {
+  applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+  const {session, cwd, id} = terminal("access-only-reclaim");
+  const task = mkTask({id: "access-only-reclaim-task", status: "running", sessionId: session.id, repoRoot: cwd});
+  upsertTask(task);
+  bindTaskWorkEpisode({...sessionWorkEpisodeFor(session.id)!, taskId: task.id, boundAt: Date.now()});
+  assert.equal(observeManagedEpisode(session, task)?.taskId, task.id);
+  const registry = new Registry();
+  const manager = new TaskManager(registry);
+  const ended = endManagedEpisode(id)!;
+  registry.publishPersistedTask(ended.updated, ended.displaced);
+  assert.equal(ended.updated.status, "done");
+  assert.equal(managedEpisode(id)?.state, "ending");
+  assert.equal((await manager.reclaim(task.id)).ok, false);
+  const sentinel = join(cwd, "operator-file");
+  writeFileSync(sentinel, "keep");
+  confirmManagedShutdown(id, session.id);
+  assert.equal(managedEpisode(id)?.state, "ended");
+  assert.deepEqual(await manager.reclaim(task.id), {ok: true});
+  assert.equal(registry.getTask(task.id)?.sessionId, null);
+  assert.equal(registry.getTask(task.id)?.outcome, "Ended without shipping");
+  assert.equal(readFileSync(sentinel, "utf8"), "keep");
 });
 
 import { reserveWorktreeCleanup, worktreeUseReserved } from "../src/server/worktrees/use-reservation.ts";

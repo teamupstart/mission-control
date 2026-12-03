@@ -1412,7 +1412,8 @@ test("an older SDK episode completes on the same boot only after a complete inve
     processes: [observedProcess(1, earliest - 60_000), observedProcess(process.pid, earliest), observedProcess(28, earliest - 2000),
       observedProcess(29, Number(fence.retired_child_latest) + 2000),
       {...observedProcess(31, earliest + 5000), zombie: true},
-      ...(candidate ? [observedProcess(30, Math.floor(earliest / 1000) * 1000)] : [])]
+      // Linux ps can report the preceding second for a child born after lock acquisition.
+      ...(candidate ? [observedProcess(30, Math.floor(earliest / 1000) * 1000 - (process.platform === "linux" ? 1000 : 0))] : [])]
   })});
   registry.applyDiscovery([]);
   await tasks.sweepMissionSessionClosures();

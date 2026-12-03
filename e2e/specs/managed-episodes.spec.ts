@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
-import { processBirth, processGone } from "../../src/server/util/process-birth.ts";
+import { processBirth, processGone, psStartUpperBound } from "../../src/server/util/process-birth.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { ManagedEpisodeView, Session, Task } from "../../src/shared/types.ts";
 
@@ -712,8 +712,18 @@ test.describe("child-process SDK recovery", () => {
       `], {stdio:["ignore", "ignore", "ignore", "ipc"]}) : null;
       let servicePid = 0;
       let serviceBirth: string | undefined;
+      let serviceRequestedAt = 0;
+      let serviceReadyAt = 0;
       try {
-        if (!legacy) {
+        if (launcher) {
+          // Even the latest birth compatible with the launcher's whole-second ps
+          // timestamp must predate the daemon whose children recovery will inspect.
+          const start = execFileSync("ps", ["-p", String(launcher.pid), "-o", "lstart="], {
+            encoding: "utf8", env: {...process.env, TZ: "UTC0", LC_ALL: "C"}
+          });
+          const latestBirth = psStartUpperBound(Date.parse(start.trim() + " UTC"));
+          await expect.poll(Date.now).toBeGreaterThanOrEqual(latestBirth);
+        } else {
           withDaemonDb(daemon, db => {
             db.prepare(`INSERT INTO sdk_sessions(id,agent,agent_session_id,cwd,extra_dirs_json,status,created_at,updated_at,display_name)
               VALUES(?,?,?,?,'[]','suspended',?,?,?)`).run(id, agent, nativeId, daemon.repo, Date.now(), Date.now(), name);
@@ -723,8 +733,10 @@ test.describe("child-process SDK recovery", () => {
         let task: Task | undefined;
         if (launcher) {
           const started = once(launcher, "message");
+          serviceRequestedAt = Date.now();
           launcher.send("start");
           [servicePid] = await started;
+          serviceReadyAt = Date.now();
           expect(servicePid).toBeGreaterThan(1);
           serviceBirth = processBirth(servicePid);
           await api(daemon, "/api/harnesses/config", {sessionRuntime: {[agent]: "sdk"}}, "PUT");
@@ -758,12 +770,10 @@ test.describe("child-process SDK recovery", () => {
           await daemon.restart();
           if (launcher) {
             const fence = withDaemonDb(daemon, db => db.prepare("SELECT retired_child_earliest,retired_child_latest FROM sdk_sessions WHERE id=?").get(id))!;
-            const birth = execFileSync("ps", ["-p", String(servicePid), "-o", "lstart="], {
-              encoding: "utf8", env: {...process.env, TZ: "UTC0", LC_ALL: "C"}
-            });
-            const birthSecond = Date.parse(birth.trim() + " UTC");
-            expect(birthSecond + 1000).toBeGreaterThan(Number(fence.retired_child_earliest));
-            expect(birthSecond).toBeLessThanOrEqual(Number(fence.retired_child_latest));
+            // The launch request and the acknowledgement bracket the real fork on the
+            // same wall clock as the fence, independently of ps timestamp precision.
+            expect(serviceRequestedAt).toBeGreaterThanOrEqual(Number(fence.retired_child_earliest));
+            expect(serviceReadyAt).toBeLessThanOrEqual(Number(fence.retired_child_latest));
           }
           await api(daemon, "/api/ui/config", {layout: "board"}, "PUT");
           await page.goto(daemon.baseURL + "/#/fleet");
@@ -875,7 +885,10 @@ test.describe("child-process SDK recovery", () => {
         await history.screenshot({path: join(evidenceDir, "pending.png")});
       }
 
-      await expect.poll(() => Math.floor(Date.now() / 1000) * 1000).toBeGreaterThan(Number(fence.retired_child_latest));
+      // Wait until a new process is observably beyond takeover in the inventory's clock.
+      await expect.poll(() => Date.parse(execFileSync("sh", ["-c", 'exec ps -p "$$" -o lstart='], {
+        encoding: "utf8", env: {...process.env, TZ: "UTC0", LC_ALL: "C"}
+      }).trim() + " UTC")).toBeGreaterThan(Number(fence.retired_child_latest));
       replacement = await startRolloverService();
       expect(await (await page.request.get(old.url)).text()).toBe(String(old.pid));
       expect(await (await page.request.get(replacement.url)).text()).toBe(String(replacement.pid));

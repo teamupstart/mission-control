@@ -2,6 +2,12 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { nativeStateLockAddonPath } from "../state-ownership-native.ts";
 
+// Linux ps adds whole-second boot time to whole seconds since boot (start ticks / HZ).
+// Both terms can round down. BSD ps formats one absolute timestamp to whole seconds.
+export function psStartUpperBound(startMs: number, platform: NodeJS.Platform = process.platform): number {
+  return startMs + (platform === "linux" ? 2000 : 1000);
+}
+
 /** Stable through exec. A different boot or birth at this PID proves the old process exited. */
 export function processBirth(pid: number): string {
   if (process.platform === "darwin") {

@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import type { RetiredOwner } from "../state-ownership.ts";
-import { linuxSessionIdentity } from "../util/process-birth.ts";
+import { linuxSessionIdentity, psStartUpperBound } from "../util/process-birth.ts";
 import type { Proc } from "./processes.ts";
 import { verifiedIndependentFork } from "./linux-fork-record.ts";
 import { nativeStateLockAddonPath } from "../state-ownership-native.ts";
@@ -66,7 +66,7 @@ export async function independentLinuxOrphans(candidates: readonly Proc[], owner
     const session = sessionIdentity(p.pid);
     if (session && independentFork(p, session, owner)) {
       independent.add(p.pid);
-    } else if (owner.lastWriteAt && p.startMs + 1000 < owner.lastWriteAt) {
+    } else if (owner.lastWriteAt && psStartUpperBound(p.startMs, "linux") < owner.lastWriteAt) {
       remaining.set(p.pid, p.startMs);
     }
   }
@@ -98,7 +98,7 @@ export async function independentLinuxOrphans(candidates: readonly Proc[], owner
     // journal receipt must precede the old writer's subsequent SQLite write.
     if (birth !== undefined && typeof event._SOURCE_REALTIME_TIMESTAMP === "string" &&
         typeof event.__REALTIME_TIMESTAMP === "string" && Number.isSafeInteger(source) && Number.isSafeInteger(received) &&
-        source >= (birth + 1000) * 1000 && source > owner.acquiredBy * 1000 &&
+        source >= psStartUpperBound(birth, "linux") * 1000 && source > owner.acquiredBy * 1000 &&
         received >= source && received < lastWrite * 1000) independent.add(pid);
   }
   return independent;

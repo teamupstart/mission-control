@@ -112,7 +112,7 @@ test("Linux audit proof requires a complete read on the same boot and an observa
     () => ({...host, namespace}), async () => ({stdout: JSON.stringify({...record, ...fields}), stderr: "", code: 0,
       outcomeUnknown: false, overflowed: false, ...result}), () => false);
   assert.deepEqual(await collect({}), new Set([45]));
-  for (const fields of [{_SOURCE_REALTIME_TIMESTAMP: "3999999"}, {__REALTIME_TIMESTAMP: "8000000"},
+  for (const fields of [{_SOURCE_REALTIME_TIMESTAMP: "4999999"}, {__REALTIME_TIMESTAMP: "8000000"},
     {_BOOT_ID: "cd".repeat(16)}, {_AUDIT_TYPE: "1100"}, {_PID: "47"}, {_PPID: "151"}, {_TRANSPORT: "stdout"}]) {
     assert.deepEqual(await collect(fields), new Set());
   }

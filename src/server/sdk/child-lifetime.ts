@@ -5,7 +5,7 @@ import type { RetiredOwner } from "../state-ownership.ts";
 import type { Proc, listProcessesSnapshot } from "../discovery/processes.ts";
 import { lastSdkWriteDuringOwnership, noteTrackedSdkDriver, confirmFencedSdkDriverClosed, confirmRetiredTrackedDriverClosed } from "./store.ts";
 import { inTransaction, openDb } from "../db.ts";
-import { processBirth, processGone } from "../util/process-birth.ts";
+import { processBirth, processGone, psStartUpperBound } from "../util/process-birth.ts";
 
 const daemonInstance = randomUUID();
 
@@ -65,11 +65,10 @@ export async function retiredSdkChildrenDeparted(id: string, processSnapshot: ty
 
 async function observeRetiredSdkProcesses(earliest: number, latest: number, owner: RetiredOwner | null,
   processSnapshot: typeof listProcessesSnapshot, readOrigins: typeof processLaunchOrigins) {
-  // lstart is rounded down to seconds. Include both boundary seconds. A name,
-  // argv, cwd or empty registry cannot rule out a still-running custom wrapper.
+  // Keep any reported lifetime whose possible birth overlaps the owner's window.
   if (earliest > latest || Date.now() < latest) return null;
   const possibleBirth = (p: Proc) => p.pid > 1 && p.pid !== process.pid && !p.zombie &&
-    (!Number.isFinite(p.startMs) || p.startMs <= 0 || (p.startMs + 1000 > earliest && p.startMs <= latest));
+    (!Number.isFinite(p.startMs) || p.startMs <= 0 || (psStartUpperBound(p.startMs) > earliest && p.startMs <= latest));
   const snapshot = await processSnapshot(undefined, {utcStart: true});
   if (snapshot.unknownReason || snapshot.incompleteLifetimes) return null;
   const parents = new Map(snapshot.processes.map(p => [p.pid, p]));

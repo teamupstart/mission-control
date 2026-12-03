@@ -931,6 +931,11 @@ else {
   } finally { await rm(env.MISSION_HOME, {recursive:true,force:true}); }
 }
 await smokePiSdkBundle();
+try {
+  await (await import("./smoke-factory-sdk.mjs")).smokeFactorySdk();
+} catch (error) {
+  fail(`Factory Droid SDK: ${error instanceof Error ? error.message : String(error)}`);
+}
 await smokeMermaidRenderer();
 // This server is a separate capability boundary from the Mission MCP smoke above.
 try {

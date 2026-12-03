@@ -30,6 +30,8 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: ENTERPRISE_PACKAGES_FLAG,
@@ -46,6 +48,15 @@ export const FEATURE_FLAGS = [
     stage: "preview", optIn: true,
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: FACTORY_DROID_PREVIEW_FLAG_ID,
+    label: "Factory Droid preview",
+    description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable Factory Droid readiness checks.",
+    keywords: ["factory", "droid", "setup", "api key"],
   },
   {
     id: WORKFLOW_HISTORY_RETENTION_FLAG,

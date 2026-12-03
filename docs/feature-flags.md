@@ -26,6 +26,33 @@ by hand. See [Local Inspector Command](workflows.md#local-inspector-command-prev
 **Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
 agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
 
+## Factory Droid readiness preview
+
+On **Settings > Feature flags**, turn on **Factory Droid preview** (`factory-droid-preview`),
+then open **Settings > Setup > Factory Droid**. The flag is off by default; neither Enable all
+nor Alpha updates turns it on. Turning it off hides the family without a restart. Dispatch,
+models, and background jobs are unchanged, even when the flag is on.
+
+- **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
+  the Mission Control daemon and make `droid` available on that daemon's PATH.
+- **API key:** On the daemon host, use your secret manager or a private editor to put only the
+  Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
+  directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user
+  must own it, with mode `0600`; symbolic links are not accepted. Do not add it to Agent
+  environment, shell profiles, settings JSON or command arguments. For remote installs, use
+  the remote daemon's account and state directory, not those of the machine with the browser.
+
+Press **Re-check** after changing the prerequisites. Setup resolves the executable without
+running it and checks only for a readable key, not whether Factory accepts it. No SDK load,
+Droid process, or Factory network request happens from Setup. Remove the key file to clear the
+reading, and revoke the key at Factory if it was exposed.
+
+The offline SDK smoke uses the bundled Node entry point from `@factory/droid-sdk` 0.11.0 against
+an executable fixture, without sending a prompt. Use `node scripts/smoke-factory-sdk.mjs
+"/path/to/Agent Mission Control.app"` to repeat it with a staged macOS app and that app's Electron
+runtime. It does not verify a real Droid CLI (target 1.21.0), Factory account, or shell-tool and
+MCP child credential inheritance. Verify those with the real CLI before enabling dispatch.
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one

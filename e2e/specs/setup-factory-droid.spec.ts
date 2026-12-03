@@ -1,0 +1,43 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { expect, test } from "../fixtures/test.ts";
+import { expectRowStatus } from "../fixtures/setup-panel.ts";
+
+test("Factory Droid readiness follows its own switch in an open Setup panel", async ({ dashboard: page, daemon }) => {
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  const rail = page.getByRole("navigation", { name: "Setup families" });
+  await expect(rail).toBeVisible();
+  const family = rail.getByRole("button", { name: /^Factory Droid(:|$)/ });
+  const set = async (body: object) => {
+    const result = await page.request.put(`${daemon.baseURL}/api/feature-flags`, { data: body });
+    expect(result.ok()).toBe(true);
+  };
+  // Factory must remain outside the dispatch request contract in both flag states.
+  const checkDispatchRefused = async () => {
+    const response = await page.request.post(`${daemon.baseURL}/api/tasks`, { data: {
+      repoRoot: daemon.repo, title: "Factory preview must not dispatch", intent: "Fixture only", agent: "factory",
+    } });
+    expect(response.status()).toBe(400);
+    expect(await response.text()).toContain("agent");
+  };
+  await expect(family).toHaveCount(0);
+  await checkDispatchRefused();
+  await set({ kind: "master", enabled: true });
+  await expect(family).toHaveCount(0);
+  await set({ kind: "flag", id: "factory-droid-preview", enabled: true });
+  await family.click();
+  await expect(page.getByText("Factory Droid CLI", { exact: true })).toBeVisible();
+  await expectRowStatus(page, "dependency-factory-droid-key", "Missing");
+  await expect(page.getByText("Factory Droid API key", { exact: true })).toBeVisible();
+  await checkDispatchRefused();
+  const key = "factory-setup-fixture-not-a-credential";
+  await writeFile(join(daemon.home, "FACTORY_API_KEY"), key, { mode: 0o600 });
+  await page.getByRole("button", { name: "Re-check", exact: true }).click();
+  await expectRowStatus(page, "dependency-factory-droid-key", "Ready");
+  const checks = await page.request.get(`${daemon.baseURL}/api/setup/checks`);
+  expect(checks.ok()).toBe(true);
+  expect(await checks.text()).not.toContain(key);
+  await set({ kind: "flag", id: "factory-droid-preview", enabled: false });
+  await expect(family).toHaveCount(0);
+  await expect(page.getByText("Factory Droid API key", { exact: true })).toHaveCount(0);
+});

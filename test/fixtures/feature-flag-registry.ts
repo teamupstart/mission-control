@@ -9,6 +9,7 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 // Replaces only the registry module in reader tests.

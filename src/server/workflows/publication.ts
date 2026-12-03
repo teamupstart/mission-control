@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { posix } from "node:path";
 import { WORKFLOW_TEXT_EVIDENCE_LIMITS, type WorkflowContextSnapshot,
@@ -7,7 +6,7 @@ import { scoutReportDirectory } from "@shared/scouts.ts";
 import { validateStaticReportHtml } from "../archives/html.ts";
 import { captureWorktreeTree, isolatedGitEnvironment, LocalArtifactChangedError, type CaptureWorktreeTreeOptions } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { inspectCheckoutTextArtifact } from "./images.ts";
+import { inspectCheckoutTextArtifact, localReportStagingId } from "./images.ts";
 
 /**
  * Reports have an explicit local-artifact convention. A suffix alone grants no exemption:
@@ -44,6 +43,7 @@ export async function captureWorkflowPublication(
   // The submission's frozen reservation has first claim on the shared text budget.
   // A report group that cannot fit stays in the publication tree, including its companions.
   let bytes = reservedTextEvidence.reduce((total, item) => total + item.bytes, 0);
+  let repository: string | undefined;
   for (const reportPath of untracked) {
     const directory = scoutReportDirectory(reportPath);
     if (!directory) continue;
@@ -61,10 +61,15 @@ export async function captureWorkflowPublication(
     }
     const group: WorkflowEvidenceTextArtifact[] = [];
     try {
+      if (!repository) {
+        const common = await run("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], { env });
+        if (common.code !== 0) throw new Error("Could not identify the local report repository");
+        repository = realpathSync(common.stdout.trimEnd());
+      }
       for (const path of paths) {
         const inspected = await inspectCheckoutTextArtifact(root, path);
         group.push({
-          id: `local-report-${createHash("sha256").update(path).digest("hex")}`,
+          id: localReportStagingId(path, repository),
           ordinal: artifacts.length + group.length,
           displayName: path,
           caption: `Local report artifact retained outside Git: ${path}`,

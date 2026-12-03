@@ -388,7 +388,8 @@ let db: DatabaseSync | undefined;
 // 97: persist supervisor lease cleanup claims and confirmed lease deletion.
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 99;
+// 100: persist the published citation on every frozen text artifact, including historical rows.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 100;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -473,6 +474,32 @@ let ranMigrationOnOpen = false;
 export function databaseMigratedOnOpen(): boolean {
   return ranMigrationOnOpen;
 }
+
+const CREATE_SUBMISSION_TEXT_ARTIFACTS = `
+  CREATE TABLE IF NOT EXISTS workflow_submission_text_artifacts (
+    id                    TEXT PRIMARY KEY,
+    citation_id           TEXT NOT NULL,
+    submission_id         TEXT NOT NULL,
+    staging_id            TEXT NOT NULL,
+    ordinal               INTEGER NOT NULL,
+    display_name          TEXT NOT NULL,
+    caption               TEXT NOT NULL,
+    repository_scope      TEXT NOT NULL,
+    mime_type             TEXT NOT NULL,
+    bytes                 INTEGER NOT NULL,
+    sha256                TEXT NOT NULL,
+    content               TEXT NOT NULL,
+    availability          TEXT NOT NULL,
+    pruned_at             INTEGER,
+    -- Carry-forward provenance. NULL on every row this submission captured itself.
+    inherited_from_submission_id TEXT,
+    origin_round                 INTEGER,
+    origin_repository_fingerprint TEXT,
+    created_at            INTEGER NOT NULL,
+    UNIQUE(submission_id, ordinal),
+    UNIQUE(submission_id, staging_id)
+  );
+`;
 
 const CREATE_APP_CONFIG = `
   CREATE TABLE IF NOT EXISTS app_config (
@@ -1888,32 +1915,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_workflow_submission_evidence_coverage_staging
       ON workflow_submission_evidence_coverage(staging_id);
 
-    CREATE TABLE IF NOT EXISTS workflow_submission_text_artifacts (
-      id                    TEXT PRIMARY KEY,
-      submission_id         TEXT NOT NULL,
-      staging_id            TEXT NOT NULL,
-      ordinal               INTEGER NOT NULL,
-      display_name          TEXT NOT NULL,
-      caption               TEXT NOT NULL,
-      repository_scope      TEXT NOT NULL,
-      mime_type             TEXT NOT NULL,
-      bytes                 INTEGER NOT NULL,
-      sha256                TEXT NOT NULL,
-      content               TEXT NOT NULL,
-      availability          TEXT NOT NULL,
-      pruned_at             INTEGER,
-      -- Carry-forward provenance. NULL on every row this submission captured itself.
-      inherited_from_submission_id TEXT,
-      origin_round                 INTEGER,
-      origin_repository_fingerprint TEXT,
-      created_at            INTEGER NOT NULL,
-      UNIQUE(submission_id, ordinal),
-      UNIQUE(submission_id, staging_id)
-    );
-    CREATE INDEX IF NOT EXISTS idx_workflow_submission_text_artifacts_submission
-      ON workflow_submission_text_artifacts(submission_id, ordinal);
-    CREATE INDEX IF NOT EXISTS idx_workflow_submission_text_artifacts_availability
-      ON workflow_submission_text_artifacts(availability, created_at, id);
+    ${CREATE_SUBMISSION_TEXT_ARTIFACTS}
 
     -- A database-first cleanup ledger makes every body deletion retryable after a crash.
     CREATE TABLE IF NOT EXISTS workflow_image_cleanup (
@@ -4217,6 +4219,44 @@ function migrateOperatorDeliveries(d: DatabaseSync): void {
   }
 }
 
+/** Freeze the historical public ID once, before any reader uses the new schema. */
+function migrateTextArtifactCitations(d: DatabaseSync): void {
+  const citation = d.prepare(
+    `SELECT "notnull" AS required FROM pragma_table_info('workflow_submission_text_artifacts') WHERE name = 'citation_id'`,
+  ).get();
+  const indexes = `
+    CREATE INDEX IF NOT EXISTS idx_workflow_submission_text_artifacts_submission
+      ON workflow_submission_text_artifacts(submission_id, ordinal);
+    CREATE INDEX IF NOT EXISTS idx_workflow_submission_text_artifacts_availability
+      ON workflow_submission_text_artifacts(availability, created_at, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_submission_text_citation
+      ON workflow_submission_text_artifacts(submission_id, citation_id);
+  `;
+  if (citation?.required) {
+    d.exec(indexes);
+    return;
+  }
+  // SQLite cannot add a required column with a row-dependent default. Rebuild so
+  // upgraded and fresh databases enforce the same constraint on subsequent writes.
+  const publishedId = citation ? "COALESCE(citation_id, id)" : "id";
+  const fields = `submission_id, staging_id, ordinal, display_name, caption, repository_scope,
+    mime_type, bytes, sha256, content, availability, pruned_at, inherited_from_submission_id,
+    origin_round, origin_repository_fingerprint, created_at`;
+  d.exec("BEGIN IMMEDIATE");
+  try {
+    d.exec(`ALTER TABLE workflow_submission_text_artifacts RENAME TO workflow_text_artifacts_before_citations;
+      ${CREATE_SUBMISSION_TEXT_ARTIFACTS}
+      INSERT INTO workflow_submission_text_artifacts (id, citation_id, ${fields})
+        SELECT id, ${publishedId}, ${fields} FROM workflow_text_artifacts_before_citations;
+      DROP TABLE workflow_text_artifacts_before_citations;`);
+    d.exec(indexes);
+    d.exec("COMMIT");
+  } catch (error) {
+    d.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 /**
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
@@ -4724,6 +4764,7 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, table, "origin_round", "INTEGER");
     addColumn(d, table, "origin_repository_fingerprint", "TEXT");
   }
+  migrateTextArtifactCitations(d);
   // Coverage carries the same provenance for a different reason. A carried claim is retained
   // in full, and this column is what lets readiness tell a claim the author declared HERE from
   // the ancestry standing behind it, rather than reading the two as competing declarations.

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -1423,6 +1424,17 @@ test("failed mapping is infrastructure and explicit recovery freezes a same-roun
   assert.equal(h.store.listDeliveries(run.id).length, 0);
   const prior = h.store.getSubmission(submission.id)!;
   const beforeCaptures = captures;
+  // Reservation normally copies all parent rows. Exercise the capture step with
+  // the report still owed, so the reservation's eager copy cannot mask a dropped report.
+  const reserve = h.store.reserveEvidenceRecovery.bind(h.store);
+  t.mock.method(h.store, "reserveEvidenceRecovery", (input: Parameters<typeof reserve>[0]) => {
+    const child = reserve(input);
+    assert.ok(child);
+    const removed = openDb().prepare("DELETE FROM workflow_submission_text_artifacts WHERE submission_id = ? AND display_name = ?")
+      .run(child.submission.id, report);
+    assert.equal(removed.changes, 1);
+    return child;
+  });
   recovered = true;
   const [retry, replay] = await Promise.all([
     h.manager.recoverEvidence(run.id, submission.id, "mapping-retry"),
@@ -1447,8 +1459,14 @@ test("failed mapping is infrastructure and explicit recovery freezes a same-roun
     "recovery must inherit the retained report bytes before the engine selects a check tree");
   assert.equal(workflowPublicationTree(childEvidence), git("rev-parse", "HEAD^{tree}"));
   assert.notEqual(workflowPublicationTree(childEvidence), childEvidence.contentTreeOid);
-  assert.equal(childEvidence.artifacts!.find(item => item.displayName === report)?.content,
-    parentEvidence.artifacts!.find(item => item.displayName === report)?.content);
+  const originalReport = parentEvidence.artifacts!.find(item => item.displayName === report);
+  assert.ok(originalReport);
+  const restored = childEvidence.artifacts!.find(item => item.displayName === report);
+  assert.ok(restored);
+  assert.equal(restored.content, originalReport.content);
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(childEvidence).artifact.paths.get(originalReport.id), restored.id);
+  assert.equal(restored.id, originalReport.id);
 });
 
 test("each explicit mapping recovery gets a fresh bounded operation without spending author repairs", async (t) => {
@@ -1640,6 +1658,122 @@ for (const action of ["resubmit", "grant"] as const) {
     }
   });
 }
+
+async function interruptReportRepair(t: TestContext, id: string) {
+  const repo = join(realpathSync(home), id);
+  seedGitRepo(repo, { files: { README: "base" } });
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot, repo] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] }));
+  let calls = 0;
+  let release!: () => void;
+  const interrupted = new Promise<void>(resolve => { release = resolve; });
+  t.after(() => release());
+  const h = await harness(t, id, undefined, {
+    cwd: repo, readContextRaw: readWorkflowContextRaw,
+    compactContext: async raw => compactWorkflowContext(raw, {
+      deferReconciliation: true, execute: async () => ({ kind: "ok", value: { constraints: [],
+        acceptanceCriteria: ["Rendered workflow state is inspectable"],
+        canonicalCriteria: [{ text: "Rendered workflow state is inspectable", material: true, suggestedProofClass: null }] } }),
+    }),
+    reconcileContext: async () => {
+      calls++;
+      if (calls < 3) return { kind: "failed", cause: "transport", reason: "mapping unavailable" };
+      if (calls === 3) await interrupted;
+      return { kind: "ok", value: { criterionMappings: [{ canonicalCriterionOrdinal: 1, matchedClientCriterionIds: ["repair-claim"] }] } };
+    },
+  });
+  await stageRecoveryProof(h, id, "The user can inspect the rendered result");
+  const source = await h.manager.submit(h.binding.id, { requestId: "initial" });
+  assert.ok(source.ok);
+  const runId = source.value.run.id;
+  const path = "docs/reports/result/report.html";
+  mkdirSync(join(repo, "docs/reports/result"), { recursive: true });
+  writeFileSync(join(repo, path), "<!doctype html><title>Original</title>");
+  const repair = h.manager.resubmit(runId, { requestId: "repair", resubmitUnchanged: true });
+  await waitFor(() => calls === 3, "repair did not reach reconciliation");
+  const checkpoint = h.store.latestSubmission(runId)!;
+  const frozen = WorkflowContextSnapshotSchema.parse(checkpoint.context).evidence;
+  const report = frozen.artifacts!.find(item => item.displayName === path);
+  assert.ok(report);
+  assert.ok(frozen.publication);
+  await h.manager.stop();
+  async function resume() {
+    h.manager.start();
+    assert.equal(h.store.getRun(runId)?.currentPhase, "capture_interrupted");
+    release();
+    await repair;
+    await h.manager.sweepResumptions(Date.now() + 120_000);
+    return calls;
+  }
+  return { store: h.store, manager: h.manager, repo, path, runId, checkpoint, frozen, report, resume };
+}
+
+test("an interrupted repair resumes the same submission and report citation when publication is unchanged", async (t) => {
+  const { store, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "unchanged-report");
+  assert.equal(await resume(), 4, "reconciliation ran its remaining attempt");
+  await waitFor(() => store.getRun(runId)?.status === "completed", "resumed reconciliation did not reach review completion");
+  const resumed = store.latestSubmission(runId)!;
+  assert.equal(resumed.id, checkpoint.id);
+  const context = WorkflowContextSnapshotSchema.parse(resumed.context);
+  assert.equal(context.reconciliation?.status, "complete");
+  assert.deepEqual(context.evidence.publication, frozen.publication);
+  assert.deepEqual(context.evidence.artifacts?.find(item => item.id === report.id), report);
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(context.evidence).artifact.paths.get(report.id), report.id);
+});
+
+test("an interrupted repair stops before reconciliation when a tracked edit changes the tree at the same HEAD", async (t) => {
+  const { store, repo, runId, checkpoint, frozen, resume } = await interruptReportRepair(t, "interrupted-tracked-edit");
+  const head = gitIn(repo, "rev-parse", "HEAD");
+  writeFileSync(join(repo, "README"), "uncommitted update\n");
+
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const current = await captureWorkflowPublication(repo);
+  assert.equal(current.headOid, head);
+  assert.ok(frozen.contentTreeOid);
+  assert.notEqual(current.contentTreeOid, frozen.contentTreeOid);
+  assert.deepEqual(current.publication.localArtifacts, frozen.publication!.localArtifacts);
+
+  assert.equal(await resume(), 3, "the changed tree must stop the remaining reconciliation attempt");
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+});
+
+test("an interrupted repair stops before reconciliation after an empty commit changes only HEAD", async (t) => {
+  const { store, repo, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-empty-commit");
+  assert.ok(frozen.headSha);
+  const originalHead = gitIn(repo, "rev-parse", frozen.headSha);
+  gitIn(repo, "commit", "--allow-empty", "-qm", "Advance HEAD");
+
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const current = await captureWorkflowPublication(repo);
+  assert.equal(current.headOid, gitIn(repo, "rev-parse", "HEAD"));
+  assert.notEqual(current.headOid, originalHead);
+  assert.equal(current.contentTreeOid, frozen.contentTreeOid);
+  assert.equal(current.publication.treeOid, frozen.publication!.treeOid);
+  assert.equal(current.artifacts.find(item => item.displayName === report.displayName)?.sha256, report.sha256);
+
+  assert.equal(await resume(), 3, "the changed HEAD must stop the remaining reconciliation attempt");
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+});
+
+test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
+  const { store, manager, repo, path, runId, checkpoint, frozen, report, resume } = await interruptReportRepair(t, "interrupted-report");
+  writeFileSync(join(repo, path), "<!doctype html><title>Replacement</title>");
+  gitIn(repo, "add", "--", path);
+  gitIn(repo, "commit", "-qm", "Publish replacement");
+  assert.equal(await resume(), 3);
+  assert.equal(store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+  const fresh = await manager.resubmit(runId, { requestId: "fresh", resubmitUnchanged: true });
+  assert.ok(fresh.ok);
+  const evidence = WorkflowContextSnapshotSchema.parse(store.getSubmission(fresh.value.submission.id)!.context).evidence;
+  assert.notEqual(fresh.value.submission.id, checkpoint.id);
+  assert.equal(evidence.publication!.treeOid, gitIn(repo, "rev-parse", "HEAD^{tree}"));
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(evidence).artifact.paths.has(report.id), false);
+});
 
 test("manual resubmission keeps a successful no-match mapping cached", async (t) => {
   let calls = 0;

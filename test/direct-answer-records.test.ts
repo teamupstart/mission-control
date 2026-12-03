@@ -585,6 +585,49 @@ test("enabling completion after an ordinary Codex work reply was staged keeps it
   assert.equal(jobs.length, 0, "turn ownership alone cannot authorize a completion cue");
 });
 
+test("a delivered work start finishes normally after its native turn ends during playback", async t => {
+  const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");
+  const { announcementClaims } = await import("../src/server/voice/announcement-claims.ts");
+  const { voiceStateStore } = await import("../src/server/voice/state.ts");
+  const { admitWorkStart } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { workStartCurrent } = await import("../src/server/voice/direct-answer-records.ts");
+  const { fixtureVoiceSupervisor } = await import("./helpers/voice-supervisor.ts");
+  const { append, scan, deliver, session, identity, registry, setVoiceConfig } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { workStarted: true } });
+  const { instance } = fixtureVoiceSupervisor("dev");
+  const wav = new Uint8Array([1]);
+  const manager = new VoiceSpeechManager({ directory: join(session.cwd!, "voice"), now: Date.now, changed() {},
+    claims: announcementClaims, target: (_purpose, voice) => voice ? { instance, voice } : null,
+    synthesizer: { warm() {}, stop() {}, async synthesize() { return { wav, durationMs: 1000 }; } } });
+  manager.announced.add(instance);
+  t.after(() => manager.dispose());
+  t.mock.getter(voiceStateStore, "speech", () => manager);
+
+  const id = "work-ending-during-playback";
+  const prompt = deliver(id, null, "Fix CI");
+  const event = (payload: object) => append({ type: "event_msg", payload: { ...payload, turn_id: id } });
+  event({ type: "task_started" });
+  event({ type: "user_message", message: prompt });
+  assert.equal(admitWorkStart(registry, session.id, identity, id), true);
+  await nextTick();
+  const start = manager.live;
+  assert.ok(start);
+  assert.equal(start.text, "I’m on it.");
+  assert.equal(manager.speak(instance)?.id, start.id);
+  assert.deepEqual(manager.audio(start.id, instance), wav);
+  assert.equal(manager.event(start.id, instance, "started"), "accepted");
+
+  event({ type: "task_complete" });
+  scan();
+  assert.equal(workStartCurrent(id), false, "the scanner retired this turn for unplayed starts");
+  manager.revalidate();
+  assert.equal(manager.live, start);
+  assert.equal(start.state, "speaking");
+  assert.equal(manager.event(start.id, instance, "ended", "finished"), "accepted");
+  assert.equal(start.state, "finished");
+  assert.equal(manager.live, null);
+});
+
 for (const terminal of ["final answer", "legacy completion", "turn end"] as const) {
   test(`a held start survives foreign end and complete records until its own unstaged ${terminal}`, async t => {
     const { VoiceSpeechManager } = await import("../src/server/voice/speech.ts");

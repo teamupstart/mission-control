@@ -120,8 +120,8 @@ test("The Backlog tab draws each waiting task as a card with its autopilot state
     "◌ parked-idea",
     "  ship · Claude Code",
     "  autopilot off",
-    "Open Mission Control ↗ -> http://127.0.0.1:7317/",
   ]);
+  assert.ok(!nodes.some((node) => node.kind === "link"), "the list links nowhere: the banner shows where Mission Control is");
   assert.ok(!lines.some((line) => line.includes("fix-auth-bug")), "running work lives in its own tab");
   assert.ok(nodes.filter((node) => node.kind === "card").every((node) => node.kind === "card" && node.press === null));
 });

@@ -209,7 +209,7 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   }
   const more = tabCount(sections, snapshot.tab) - cards.length;
   if (more > 0) out.push(text([span(`… ${more} more in Mission Control`, "meta")]));
-  if (snapshot.dashboardUrl) out.push({ kind: "link", href: snapshot.dashboardUrl, label: "Open Mission Control ↗" });
+  // No link to the dashboard here: the banner already shows where Mission Control is.
   return out;
 }
 

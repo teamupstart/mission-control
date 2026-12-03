@@ -697,6 +697,35 @@ test("an untagged single-input Codex final waits for the owning completion befor
   assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${id}`, "My reply is ready."]]);
 });
 
+test("a late steer preserves the confirmed untagged Codex answer for the original request", async t => {
+  const { stageWrittenReply } = await import("../src/server/voice/direct-answer-records.ts");
+  const { admitWrittenAnswer } = await import("../src/server/voice/direct-answer-playback.ts");
+  const { append, deliver, scan, session, identity, transcript, registry, setVoiceConfig, observed, jobs } = await nativeWorkPlayback(t);
+  setVoiceConfig({ spokenReplies: { directAnswers: true } });
+  const original = "original-question";
+  const owner = "busy-turn";
+  const prompt = deliver(original);
+  const event = (payload: object) => append({ type: "event_msg", payload });
+  event({ type: "task_started", turn_id: owner });
+  event({ type: "user_message", turn_id: owner, message: prompt });
+  const prose = "The CI build passed.";
+  assert.deepEqual(stageWrittenReply(session.id, identity, { requestId: original, final: true, kind: "information",
+    writtenAnswer: prose, takeaway: prose }, transcript, session.agentSessionId), { instruction: "exact-prose", receipt: null });
+  event({ type: "user_message", turn_id: owner, message: deliver("subsequent-steer", null, "Check deployment too.") });
+  event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });
+  const onFinal = admitWrittenAnswer.bind(null, registry);
+  scan(onFinal);
+  event({ type: "task_complete", turn_id: "other-turn", last_agent_message: prose });
+  scan(onFinal);
+  assert.deepEqual(observed, []);
+  assert.equal(jobs.length, 0);
+  event({ type: "task_complete", turn_id: owner, last_agent_message: prose });
+  scan(onFinal);
+  scan(onFinal);
+  assert.deepEqual(observed, [original]);
+  assert.deepEqual(jobs.map(job => [job.eventKey, job.render()]), [[`final:session:${session.id}:${original}`, prose]]);
+});
+
 test("an owning completion with different prose cannot confirm an untagged Codex final", async t => {
   const { owner, event, prose, scan, jobs, observed } = await stagedCodexWork(t, "untagged-final-mismatch");
   event({ type: "item_completed", item: { type: "AgentMessage", id: "untagged", phase: "final_answer", content: [{ text: prose }] } });

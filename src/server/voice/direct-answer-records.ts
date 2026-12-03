@@ -341,11 +341,12 @@ function scanDelivery(row: Delivery, transcript: SessionMessages, threadId: stri
       if (cursor?.startsWith("entry:")) {
         cursor = typeof record.parentId === "string" && cursor === "entry:" + record.parentId ? "entry:" + record.id : null;
       }
-      // Without a turn ID, even final-tagged prose from a single-input turn is
-      // provisional until the owning completion repeats it.
+      // The owning completion must confirm untagged Codex prose. A shared turn
+      // can contribute a candidate only if the prose matches its pre-steer proposal.
+      const turnBound = cursor?.startsWith("turn:") || cursor?.startsWith("shared:");
       const awaitsCompletion = record.awaitsCompletion ||
-        (record.final && record.turnId === undefined && !row.receipt && cursor?.startsWith("turn:"));
-      if ((cursor?.startsWith("turn:") || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
+        (record.final && record.turnId === undefined && !row.receipt && turnBound);
+      if ((turnBound || row.proposed_final_hash) && !row.receipt && record.turnId !== turnId) {
         // Untagged prose needs confirmation from the owning completion. It
         // can supersede earlier untagged ordinary prose, but never an owned candidate.
         if (!awaitsCompletion || record.turnId !== undefined) continue;

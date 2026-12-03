@@ -312,6 +312,15 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
   assert.equal(store.getRun("run")?.currentPhase, "persona_feedback");
 });
 
+/** Restore a stored row for an already pinned historical review manifest. */
+function seedPinnedTextArtifact(store: InstanceType<typeof WorkflowStore>, submissionId: string,
+  { id, ...artifact }: NonNullable<WorkflowContextSnapshot["evidence"]["artifacts"]>[number]) {
+  const stagingId = "stage-" + id;
+  store.finalizeSubmissionTextArtifacts(submissionId, [{ ...artifact, stagingId }]);
+  openDb().prepare("UPDATE workflow_submission_text_artifacts SET citation_id = ? WHERE submission_id = ? AND staging_id = ?")
+    .run(id, submissionId, stagingId);
+}
+
 function retainedTestImage(store: InstanceType<typeof WorkflowStore>, submissionId: string, imageId: string) {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -3120,8 +3129,7 @@ test(`restart retains Persona input and ${scenario ?? "transport"} correction wi
   }
   const changedCapture = (scenario === "parse" || missing) && priorCalls === 1;
   if (changedCapture) later.evidence.artifacts = artifacts.map(item => ({ ...item, id: "txt_later" }));
-  if (changedCapture && !missing) store.finalizeSubmissionTextArtifacts(`submission-${id}`,
-    artifacts.map(item => ({ ...item, stagingId: `stage-${id}` })));
+  if (changedCapture && !missing) seedPinnedTextArtifact(store, submissionId, artifacts[0]!);
   const input = personaReviewInput(store.getSubmission(`submission-${id}`)!, store.getWorkflowVersionById(`version-${id}`)!);
   if (missingImage) {
     assert.deepEqual(input.citationManifest?.images, ["img_missing_storage"]);
@@ -3217,7 +3225,7 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
 
   const { images } = retainedTestImage(store, submissionId, "img_after_pin");
   const artifacts = store.finalizeSubmissionTextArtifacts(submissionId, [{
-    id: "txt_after_pin", stagingId: "stage-after-pin", ordinal: 0, displayName: "later.txt", caption: "Later output",
+    stagingId: "stage-after-pin", ordinal: 0, displayName: "later.txt", caption: "Later output",
     repositoryScope: "repo-01", mimeType: "text/plain", bytes: 2, content: "ok",
     sha256: createHash("sha256").update("ok").digest("hex"), createdAt: 7,
   }]);
@@ -3230,7 +3238,7 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
     deliveredImages.push((options?.images ?? []).map(image => image.id));
     return JSON.stringify({ verdict: "pass", summary: "Reviewed", confidence: 1, approvalDetails: {
       reason: "Observed", evidence: [{ kind: "image", path: "img_after_pin", quote: "Pixels" },
-        { kind: "artifact", path: "txt_after_pin", quote: "ok" }],
+        { kind: "artifact", path: artifacts[0]!.id, quote: "ok" }],
     } });
   });
   const engine = providerRetryEngine(store, runner, Date.now);
@@ -3238,13 +3246,14 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
   try { await waitFor(() => ["completed", "blocked"].includes(store.getRun(`run-${id}`)?.status ?? "")); }
   finally { await engine.stop(); }
   assert.equal(prompts.length, 1);
-  assert.doesNotMatch(prompts[0]!, /"citationLabel"\s*:|img_after_pin|txt_after_pin/);
+  assert.doesNotMatch(prompts[0]!, /"citationLabel"\s*:|img_after_pin/);
+  assert.ok(!prompts[0]!.includes(artifacts[0]!.id));
   assert.deepEqual(deliveredImages, [[]]);
   assert.equal(store.personaOperationCalls(input.operationId), 2);
   assert.equal(store.getRun(`run-${id}`)?.status, "blocked");
   const attempt = store.latestAttemptForNode(submissionId, "p")!;
   assert.match(attempt.error ?? "", /Invalid image citation "img_after_pin"\. Allowed image labels: \(none\)/);
-  assert.match(attempt.error ?? "", /Invalid artifact citation "txt_after_pin"\. Allowed artifact labels: \(none\)/);
+  assert.ok(attempt.error?.includes(`Invalid artifact citation "${artifacts[0]!.id}". Allowed artifact labels: (none)`));
   assert.equal(attempt.verdict, null);
 });
 
@@ -3595,7 +3604,7 @@ for (const legacy of [true, false]) test(`a ${legacy ? "legacy" : "pinned"} repo
     interruptPersonaReview(store, id, reviewer.persona, input, 0, null);
     const pinned = snapshot.evidence.artifacts?.[0];
     assert.ok(pinned);
-    store.finalizeSubmissionTextArtifacts(submissionId, [{ ...pinned, stagingId: "stage-" + id }]);
+    seedPinnedTextArtifact(store, submissionId, pinned);
     const later = { ...snapshot, evidence: { ...snapshot.evidence, artifacts: [{ ...pinned, id: "txt_later_capture" }] } };
     store.updateSubmissionCapture(submissionId, { context: workflowJson(later), evidence: workflowJson(later.evidence) }, 5);
   }

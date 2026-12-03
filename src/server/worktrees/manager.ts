@@ -718,7 +718,12 @@ export class WorktreeManager {
   private sweepSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string, policy: SweepPolicy,
     attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
     return sweepIgnored({ path: slot.path, pool: pool.poolPath, commonDirectory: pool.gitCommonDirectory, sha, preservePaths: policy.preservePaths,
-      beforeReset: phase === "beforeReset", reportOnly: policy.mode === "report-only", beforeMove,
+      beforeReset: phase === "beforeReset", reportOnly: policy.mode === "report-only", installedProof: slot.depsInstalledRoots,
+      beforeMove: async (installChanged) => {
+        const blocker = await beforeMove();
+        if (!blocker && installChanged && slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version);
+        return blocker;
+      },
       log: (manifest) => this.logSlot(slot, "ignored_sweep", JSON.stringify(attribution), manifest),
     }, this.deps.sweepObservation);
   }
@@ -1454,7 +1459,7 @@ export class WorktreeManager {
     const settled = this.store.finishClaim(
       reservation.id,
       reservation.version,
-      { state: "current", fingerprint: preservePaths && !installedRoots ? null : fingerprint, installedRoots, sha },
+      { state: "current", fingerprint, installedRoots, sha },
       this.deps.now(),
     );
     if (!settled) return { kind: "unrecorded", reason: "the dependency claim outcome could not be recorded" };

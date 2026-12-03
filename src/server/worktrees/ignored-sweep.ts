@@ -82,7 +82,15 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     sourceDirectories.set(entry, source);
     return source;
   }
-  return { roots, trackedLinks, directories, gitlinks, files, venvConfigs, committedTarget, isSourceDirectory };
+  // A target leaf replaces any local entry at or below it. A target directory
+  // can merge with a local directory, but replaces a local file or link.
+  function resetEntry(entry: string) {
+    for (let part = entry; part !== "."; part = dirname(part)) {
+      if (files.has(part) || trackedLinks.has(part) || gitlinks.has(part)) return part === entry ? "leaf" : "blocked";
+    }
+    return directories.has(entry) ? "directory" : undefined;
+  }
+  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory, resetEntry };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -122,7 +130,8 @@ interface SweepRequest {
   preservePaths: readonly string[];
   reportOnly: boolean;
   beforeReset: boolean;
-  beforeMove: () => Promise<string | null>;
+  beforeMove: (displacesInstall: boolean) => Promise<string | null>;
+  installedProof: string | null;
   log: (manifest: string) => void;
 }
 
@@ -186,7 +195,7 @@ async function verifyBatchLink(path: string, entry: string, batch: MoveBatch) {
 const pythonInterpreter = /^(?:python(?:3(?:\.\d+)?t?)?|𝜋thon)$/u;
 const maxVenvConfig = 16 * 1024;
 
-function sweepInventory(path: string, { roots, trackedLinks, directories, gitlinks, files, venvConfigs, committedTarget, isSourceDirectory }: Awaited<ReturnType<typeof dependencyTree>>,
+function sweepInventory(path: string, { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory, resetEntry }: Awaited<ReturnType<typeof dependencyTree>>,
   preservePaths: readonly string[], device: number, budget: () => void, outgoingTree?: () => ReturnType<typeof dependencyTree>, archive = false) {
   const ancestors = new Set<string>();
   for (const root of roots) {
@@ -426,12 +435,15 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     const backing = relative(path, physical) || ".";
     const supplied = files.has(backing) || await isSourceDirectory(backing);
     let retiring = false;
-    if (!supplied && outgoingTree && !directories.has(backing) && !trackedLinks.has(backing)) {
+    if (outgoingTree) {
       const outgoing = await outgoingTree();
       // A link created by the install can outlive the tracked workspace it uses.
       // Archive it and let its other untracked hops be classified independently.
-      retiring = !outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry) &&
-        await outgoing.isSourceDirectory(backing);
+      if (!outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry)) {
+        const incoming = resetEntry(backing);
+        retiring = incoming === "blocked" || (incoming === "leaf" && (await lstat(physical)).isDirectory()) ||
+          (!incoming && !supplied && await outgoing.isSourceDirectory(backing));
+      }
     }
     const installedHops = new Set<string>();
     if (await traceLink(entry, retiring ? "retiring" : "installed", 0, installedHops) !== backing) {
@@ -472,10 +484,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     if (await isHostInterpreter(link, true)) return;
     if (archive) {
       // A tracked replacement can remove this installed link or its containing directory.
-      if (files.has(link) || directories.has(link) || gitlinks.has(link)) return;
-      for (let dir = dirname(link); dir !== "."; dir = dirname(dir)) {
-        if (files.has(dir) || trackedLinks.has(dir) || gitlinks.has(dir)) return;
-      }
+      if (!trackedLinks.has(link) && resetEntry(link)) return;
     }
     const hops = archive ? new Set<string>() : linkedRoots;
     const backing = await traceLink(link, "target", 0, hops).catch(error => {
@@ -483,6 +492,10 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       throw error;
     });
     if (backing === null) return;
+    if (outgoingTree && resetEntry(backing) === "blocked") {
+      if (archive && !trackedLinks.has(link)) return;
+      throw new UnsafeEntry(link, `Incoming dependency link ${link} needs ${backing} below a tracked replacement`);
+    }
     const source = files.has(backing) || await isSourceDirectory(backing);
     if (archive) {
       // Only publish hops from a complete, surviving chain. A retired install alias
@@ -568,9 +581,9 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     }
     const neededDirectory = keepLinkTargets && linkDirectories.has(entry);
     if ((declared.length || ancestors.has(entry) || neededDirectory) && (await lstat(absolute)).isDirectory()) {
-      const before = selectedPaths.size;
+      const names = await children(entry);
       let retainedChild = false;
-      for (const name of await children(entry)) {
+      for (const name of names) {
         const child = join(entry, name);
         if (name.toLowerCase() === ".git") {
           // This child came from readdir inside an ignored directory. Preserve nested
@@ -582,7 +595,8 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       }
       if (retainedChild || neededDirectory) return true;
       // An unmatched deeper glob does not preserve an empty parent directory.
-      for (const child of Array.from(selectedPaths.keys()).slice(before)) selectedPaths.delete(child);
+      // Each fully swept child has already collapsed its own descendants.
+      for (const name of names) selectedPaths.delete(join(entry, name));
     }
     selectedPaths.set(entry, 0);
     return false;
@@ -592,12 +606,9 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
   async function findResetCollisions(entry: string, collisions: Set<string>) {
     if (selectedPaths.has(entry)) return;
     budget();
-    let ancestor = entry;
-    while (ancestor !== "." && !files.has(ancestor) && !trackedLinks.has(ancestor) && !gitlinks.has(ancestor)) {
-      ancestor = dirname(ancestor);
-    }
-    if (ancestor === ".") {
-      if (!directories.has(entry)) return;
+    const incoming = resetEntry(entry);
+    if (!incoming) return;
+    if (incoming === "directory") {
       const absolute = join(path, entry);
       if (await realpath(dirname(absolute)) !== dirname(absolute)) throw new UnsafeEntry(entry, `Indirect parent of ${entry}`);
       const item = await lstat(absolute);
@@ -618,6 +629,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     });
   }
   async function inventory(listings: { ignored: string[]; ordinary: string[] }, select: "ignored" | "ordinary", measure = true) {
+    let displacesInstall = false;
     keptRoots.clear();
     retainedEntries.clear();
     retiredLinks.clear();
@@ -649,12 +661,14 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       let parent = dirname(link);
       while (parent !== "." && !selectedPaths.has(parent)) parent = dirname(parent);
       if (parent === ".") selectedPaths.set(link, 0);
+      displacesInstall = true;
     }
     if (select === "ignored" && measure) {
       if (outgoingTree) {
         const collisions = new Set<string>();
         for (const entry of topLevel) await findResetCollisions(entry, collisions);
         if (collisions.size) {
+          displacesInstall = true;
           // A directory replaced as a unit supersedes any previously selected children.
           for (const selected of selectedPaths.keys()) {
             for (let dir = dirname(selected); dir !== "."; dir = dirname(dir)) {
@@ -666,8 +680,20 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       }
       for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
     }
+    return displacesInstall;
   }
   return { selectedPaths, keptRoots, linkedRoots, seen, inventory, inspectMoveTree };
+}
+
+async function fingerprintRoots(path: string, preservePaths: readonly string[],
+  { keptRoots, linkedRoots }: { keptRoots: Set<string>; linkedRoots: Set<string> }, budget: () => void) {
+  const hash = createHash("sha256").update(JSON.stringify([...new Set(preservePaths)].sort()));
+  for (const entry of [...new Set([...keptRoots, ...linkedRoots])].sort()) {
+    budget();
+    const root = await lstat(join(path, entry), { bigint: true });
+    hash.update(JSON.stringify([entry, String(root.dev), String(root.ino)]));
+  }
+  return hash.digest("hex");
 }
 
 /** Verify that a completed install can survive cleanup. Only root identities are
@@ -683,13 +709,7 @@ export async function installedRootFingerprint(path: string, sha: string, preser
       await scan.inventory(listings, selection, false);
       if (scan.selectedPaths.size) return null;
     }
-    const hash = createHash("sha256").update(JSON.stringify([...new Set(preservePaths)].sort()));
-    for (const entry of [...new Set([...scan.keptRoots, ...scan.linkedRoots])].sort()) {
-      budget();
-      const root = await lstat(join(path, entry), { bigint: true });
-      hash.update(JSON.stringify([entry, String(root.dev), String(root.ino)]));
-    }
-    return hash.digest("hex");
+    return await fingerprintRoots(path, preservePaths, scan, budget);
   } catch {
     // Incomplete observations can never authorize a subsequent warm skip.
     return null;
@@ -716,13 +736,23 @@ export async function retainedArchiveDependencies(path: string, sha: string, pre
     // Only omit it if the entire directory survives.
     if (entry.endsWith("/") && cleanable.some(name => name.startsWith(entry))) continue;
     let part = entry.replace(/\/$/, "");
-    if (tree.directories.has(part)) continue;
-    while (part !== "." && !removed.has(part) && !tree.files.has(part) && !tree.trackedLinks.has(part) && !tree.gitlinks.has(part)) {
+    if (tree.resetEntry(part)) continue;
+    while (part !== "." && !removed.has(part)) {
       part = dirname(part);
     }
     if (part === ".") retained.add(entry);
   }
   return retained;
+}
+
+/** Verify archive omissions against the pinned tree before checkout can overwrite them. */
+export async function verifyArchiveOmissions(path: string, sha: string, omitted: readonly string[]) {
+  const tree = await dependencyTree(path, sha, isolatedGit);
+  for (const entry of omitted) {
+    if (tree.resetEntry(entry.replace(/\/$/, ""))) {
+      throw new Error(`Reset would replace a dependency omitted from the archive: ${entry}`);
+    }
+  }
 }
 
 /** Return individual ordinary paths for scratch inspection, or collapsed paths for selective cleanup. */
@@ -755,8 +785,9 @@ export async function sweepIgnored(request: SweepRequest, {
     const budget = createBudget();
     let outgoing: ReturnType<typeof dependencyTree> | undefined;
     const outgoingTree = request.beforeReset ? () => outgoing ??= dependencyTree(path, "HEAD", git) : undefined;
-    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, outgoingTree);
-    await inventory({ ignored, ordinary: untracked }, "ignored");
+    const scan = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget, outgoingTree);
+    const { selectedPaths: moves, seen, inventory, inspectMoveTree } = scan;
+    const displacesInstall = await inventory({ ignored, ordinary: untracked }, "ignored");
     if (!moves.size) return { ok: true } as const;
     const candidateCount = moves.size;
     const sample: { path: string; bytes: number }[] = [];
@@ -784,7 +815,9 @@ export async function sweepIgnored(request: SweepRequest, {
         throw new Error(`Ignored entry changed during observation: ${entry}`);
       }
     }
-    const blocker = await request.beforeMove();
+    const installChanged = displacesInstall || !request.installedProof ||
+      request.installedProof !== await fingerprintRoots(path, preservePaths, scan, budget);
+    const blocker = await request.beforeMove(installChanged);
     if (blocker) return { ok: false, category: "capacity", reason: blocker } as const;
     const batch = join(pool, evidenceName, `${Date.now()}-${randomUUID()}`);
     await mkdir(dirname(batch), { recursive: true, mode: 0o700 });

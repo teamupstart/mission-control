@@ -1526,6 +1526,71 @@ test("an unterminated real Git ignored listing refuses acquisition before reset"
   assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
 });
 
+for (const requiresAlias of [false, true]) {
+  test(`incoming replacement of a linked package ancestor with required alias: ${requiresAlias}`, async () => {
+    const { origin, path, manager, lease, acquire } = await fixture();
+    put(path, ".local/pkg/tool", "installed");
+    mkdirSync(join(path, "node_modules"));
+    symlinkSync("../.local/pkg", join(path, "node_modules/ui"));
+    const outgoing = gitIn(path, "rev-parse", "HEAD");
+    put(origin, ".local", "tracked replacement");
+    gitIn(origin, "add", ".local");
+    if (requiresAlias) {
+      mkdirSync(join(origin, "node_modules"));
+      symlinkSync("ui", join(origin, "node_modules/required"));
+      gitIn(origin, "add", "-f", "node_modules/required");
+    }
+    gitIn(origin, "commit", "-qm", "replace the package ancestor");
+    const result = await manager.release(lease);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    if (requiresAlias) {
+      assert.equal(result.outcome, "outcomeUnknown");
+      assert.match(result.reason, /Incoming dependency link/);
+      assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+      assert.equal(readFileSync(join(path, "node_modules/ui/tool"), "utf8"), "installed");
+      assert.equal(existsSync(evidence), false);
+      return;
+    }
+    assert.deepEqual(result, { outcome: "released" });
+    const batches = readdirSync(evidence);
+    assert.equal(batches.length, 1);
+    assert.equal(readlinkSync(join(evidence, batches[0]!, "node_modules/ui")), "../.local/pkg");
+    assert.equal(readFileSync(join(evidence, batches[0]!, "node_modules/ui/tool"), "utf8"), "installed");
+    const next = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, lease.slotId);
+    assert.equal(readFileSync(join(path, ".local"), "utf8"), "tracked replacement");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
+test("selective reset rejects an archived omission under a tracked replacement before checkout", async () => {
+  const { origin, path, manager, lease } = await fixture();
+  put(path, "ordinary/tool", "omitted local bytes");
+  put(origin, "ordinary", "incoming");
+  gitIn(origin, "add", "ordinary");
+  gitIn(origin, "commit", "-qm", "replace ordinary directory");
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  const target = await manager.retentionReturnTarget(path);
+  const result = await manager.release(lease, { retainedUnder: { ...target, omittedPaths: ["ordinary/tool"] } });
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Reset would replace a dependency omitted from the archive/);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+  assert.equal(readFileSync(join(path, "ordinary/tool"), "utf8"), "omitted local bytes");
+  assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, lease.leaseId);
+});
+
+test("a broad preserve glob collapses unmatched siblings and keeps the matching dependency", async () => {
+  const { path, manager, lease } = await fixture();
+  for (let i = 0; i < 160; i++) put(path, `cache/output-${i}/generated`, String(i));
+  put(path, "cache/workspace/deps/installed");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  for (let i = 0; i < 160; i++) assert.equal(readFileSync(join(evidence, batch!, `cache/output-${i}/generated`), "utf8"), String(i));
+  assert.equal(readFileSync(join(path, "cache/workspace/deps/installed"), "utf8"), "cache/workspace/deps/installed");
+});
+
 test("return archives ignored dependency entries the incoming tree would overwrite", async () => {
   const { origin, path, manager, lease, acquire } = await fixture();
   const before = ["node_modules/pkg/tool", "node_modules/from-file", "node_modules/from-dir/content"];

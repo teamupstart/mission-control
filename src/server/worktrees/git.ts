@@ -1,6 +1,6 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { DependencyInventoryError, untrackedDependencyInventory } from "./ignored-sweep.ts";
+import { DependencyInventoryError, untrackedDependencyInventory, verifyArchiveOmissions } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
 import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
@@ -464,6 +464,13 @@ export class NativeWorktreeGit implements WorktreeGit {
     // move the failure one line later. The branch REF is left exactly where it was: the
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
+    if (omittedPaths?.length) {
+      try {
+        await verifyArchiveOmissions(path, commit, omittedPaths);
+      } catch (error) {
+        return inventoryFailure(String(error));
+      }
+    }
     const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
       timeoutMs: 60_000,
     });

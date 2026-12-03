@@ -2076,15 +2076,53 @@ test("a cached claim reinstalls when cleanup retires its dependency root", async
 });
 
 
-test("disabling the sweep reuses a valid preview install by its legacy fingerprint", async t => {
+for (const extraOutput of [false, true]) {
+  test(`disabling the sweep reuses the legacy fingerprint with preview-only output: ${extraOutput}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-preview-off-cache-");
+    writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "ignore the optional build log");
+    gitIn(clone, "fetch", "origin");
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/installed"), "warm");
+      if (extraOutput) writeFileSync(join(cwd, "build.log"), "log");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire();
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    assert.equal(Boolean(manager.store.slot(first.lease.slotId)?.depsInstalledRoots), !extraOutput);
+    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.equal(existsSync(join(first.lease.path, "build.log")), extraOutput);
+    const next = await acquire();
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, first.lease.slotId);
+    assert.equal(claim.ran.length, 1);
+    assert.equal(readFileSync(join(next.lease.path, "deps/installed"), "utf8"), "warm");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
+test("a reset collision inside a warm install invalidates the cached claim", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
   applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
   t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-  const { clone, sha } = repository("mission-preview-off-cache-");
+  const { origin, clone, sha } = repository("mission-displaced-install-");
   const claim = steps(({ cwd }) => {
     mkdirSync(join(cwd, "deps"), { recursive: true });
-    writeFileSync(join(cwd, "deps/installed"), "warm");
+    writeFileSync(join(cwd, "deps/tool"), "installed");
+    writeFileSync(join(cwd, "deps/sibling"), "sibling");
     return ok;
   });
   const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
@@ -2093,14 +2131,22 @@ test("disabling the sweep reuses a valid preview install by its legacy fingerpri
   const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
   const first = await acquire();
   assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const path = first.lease.path;
+  const inode = statSync(join(path, "deps")).ino;
   assert.ok(manager.store.slot(first.lease.slotId)?.depsInstalledRoots);
+  mkdirSync(join(origin, "deps"));
+  writeFileSync(join(origin, "deps/tool"), "tracked");
+  gitIn(origin, "add", "-f", "deps/tool");
+  gitIn(origin, "commit", "-qm", "replace one installed file");
   assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "tracked");
+  assert.equal(manager.store.slot(first.lease.slotId)?.depsFingerprint, null);
   const next = await acquire();
   assert.equal(next.outcome, "acquired", JSON.stringify(next));
   assert.equal(next.lease.slotId, first.lease.slotId);
-  assert.equal(claim.ran.length, 1);
-  assert.equal(readFileSync(join(next.lease.path, "deps/installed"), "utf8"), "warm");
+  assert.equal(claim.ran.length, 2);
+  assert.equal(statSync(join(path, "deps")).ino, inode);
+  assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "installed");
   assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
 });
 

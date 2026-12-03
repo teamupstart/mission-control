@@ -649,6 +649,13 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
+  /** Under the slot lock, retire both warm proofs before a sweep can displace the install. */
+  invalidateClaim(slotId: string, version: number): void {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET deps_fingerprint = NULL, deps_installed_roots = NULL,
+      deps_fingerprint_sha = NULL WHERE id = ? AND version = ?`).run(slotId, version);
+    if (!changed.changes) throw new Error("Slot changed before invalidating the cached claim");
+  }
+
   /**
    * The claim's write-ahead: ONE durable write that records the intent and clears the
    * fingerprint, before any step touches the tree. Only a reservation still provisioning at

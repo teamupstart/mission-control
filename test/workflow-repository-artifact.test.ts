@@ -598,7 +598,8 @@ test("transient verification I/O errors preserve ready claims and both submissio
     assert.equal((await f.service.verify(snapshot, signal)).digest, first.digest);
     await f.service.release(snapshot.submissionId);
   }
-  await f.service.reconcile();
+  // The last release schedules deletion. Keep this fixture's root until that worker finishes.
+  await t.waitFor(() => assert.deepEqual(f.service.artifacts(), []), { timeout: 15_000 });
 });
 
 test("oversized tracked, untracked and denied worktree files fail capture before any payload read", async (t) => {

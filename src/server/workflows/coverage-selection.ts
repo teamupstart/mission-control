@@ -2,7 +2,10 @@ import { WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { selectWorkflowCoverageClaims, type WorkflowCoverageSelection, type WorkflowSubmission } from "@shared/workflow.ts";
 import type { WorkflowStore } from "./store.ts";
 
-export function previousEvidenceSubmission(store: WorkflowStore, submission: WorkflowSubmission): WorkflowSubmission | null {
+type SubmissionHistory = Pick<WorkflowStore, "getSubmission" | "listSubmissions">;
+export type CoverageHistory = SubmissionHistory & Pick<WorkflowStore, "listSubmissionCoverage" | "retiredSubmissionCoverageIds">;
+
+export function previousEvidenceSubmission(store: SubmissionHistory, submission: WorkflowSubmission): WorkflowSubmission | null {
   const previous = submission.parentSubmissionId
     ? store.getSubmission(submission.parentSubmissionId)
     : store.listSubmissions(submission.runId).filter((row) => row.round < submission.round
@@ -13,7 +16,7 @@ export function previousEvidenceSubmission(store: WorkflowStore, submission: Wor
 }
 
 /** Replay legacy declaration provenance, never timestamps or an inferred semantic winner. */
-export function submissionCoverageSelection(store: WorkflowStore, submission: WorkflowSubmission, target?: WorkflowSubmission): WorkflowCoverageSelection | undefined {
+export function submissionCoverageSelection(store: CoverageHistory, submission: WorkflowSubmission, target?: WorkflowSubmission): WorkflowCoverageSelection | undefined {
   const chain: WorkflowSubmission[] = [];
   const visited = new Set<string>();
   let cursor: WorkflowSubmission | null = submission;

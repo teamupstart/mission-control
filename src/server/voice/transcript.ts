@@ -34,7 +34,7 @@ export class TranscriptPreview {
   // A final decode can arrive after audio or partials for the next onset.
   private readonly onsets = new Map<number, { highestCounts: Map<string, number>; visible: boolean; freshUntil: number }>();
 
-  constructor(readonly grant: string, readonly owner: string) {}
+  constructor(readonly grant: string, readonly owner: string, readonly directPress?: number) {}
 
   get text(): string { return transcriptTail(this.committed + " " + this.interim); }
 

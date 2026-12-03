@@ -5086,13 +5086,10 @@ for (const [name, second] of [
       "the gate completed on one passed node of two");
     assert.equal(gateOf(seeded).localReview, undefined);
     assert.notEqual(seeded.store.getRun(seeded.ids.run)?.status, "completed");
-    assert.equal(seeded.store.hasActiveRepositoryClaim(seeded.ids.submission), second.status !== "passed",
-      "two completed passes release the snapshot even when publication requires GitHub");
-    if (second.status === "passed") {
-      await waitForSnapshotRemoval(seeded.snapshotPath!);
-    } else {
-      assert.ok(existsSync(seeded.snapshotPath!));
-    }
+    assert.equal(seeded.store.getSubmission(seeded.ids.submission)?.status, "completed");
+    assert.equal(seeded.store.hasActiveRepositoryClaim(seeded.ids.submission), false,
+      "GitHub review of the published head can continue after the local round releases its snapshot");
+    await waitForSnapshotRemoval(seeded.snapshotPath!);
   });
 }
 

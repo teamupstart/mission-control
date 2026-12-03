@@ -213,11 +213,29 @@ test("v82 deliveries retain their receipts without acquiring a proposed final di
   } finally { d.close(); }
 });
 
+test("v87 pending ordinary Codex replies retain tagged and untagged legacy evidence on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE operator_request_deliveries DROP COLUMN legacy_untagged_hash;
+      PRAGMA user_version = 87`);
+    const insert = d.prepare(`INSERT INTO operator_request_deliveries
+      (request_id, session_id, channel, delivered_at, staged_at, native_reply_cursor, legacy_final_hash)
+      VALUES (?, 'sdk:codex', 'typed', 1, 2, 'turn:owner', ?)`);
+    insert.run("untagged", "provisional-digest");
+    insert.run("owned", "owned-digest/message");
+    upgradeDatabaseToCurrentSchema(d);
+    const read = d.prepare("SELECT legacy_final_hash, legacy_untagged_hash FROM operator_request_deliveries WHERE request_id = ?");
+    assert.deepEqual({ ...read.get("untagged") }, { legacy_final_hash: null, legacy_untagged_hash: "provisional-digest" });
+    assert.deepEqual({ ...read.get("owned") }, { legacy_final_hash: "owned-digest/message", legacy_untagged_hash: null });
+  } finally { d.close(); }
+});
+
 test("an existing pooled slot schema gains the optional installed-roots proof on upgrade", () => {
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 85");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 88");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
     assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });

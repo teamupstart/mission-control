@@ -98,9 +98,11 @@ export function requestLine(requestId: string, candidate: { explicit: boolean } 
     "Write your full reply as usual.";
 }
 
+const WORK_START_GUIDANCE = " When you take a work request for processing, first call spoken_reply with this request id, kind work and final false.";
+
 /** The operator's message as delivered: their words, a blank line, then the request line. */
-export function withRequestLine(text: string, requestId: string, candidate: { explicit: boolean } | null): string {
-  return RequestIdSchema.safeParse(requestId).success ? `${text}\n\n${requestLine(requestId, candidate)}` : text;
+export function withRequestLine(text: string, requestId: string, candidate: { explicit: boolean } | null, workStarted = false): string {
+  return RequestIdSchema.safeParse(requestId).success ? `${text}\n\n${requestLine(requestId, candidate)}${workStarted ? WORK_START_GUIDANCE : ""}` : text;
 }
 
 /**
@@ -111,7 +113,8 @@ export function parseRequestLine(text: string): { requestId: string; words: stri
   const match = LINE.exec(text);
   if (!match) return null;
   const requestId = match[1]!;
-  const line = match[0].trim();
+  const marked = match[0].trim();
+  const line = marked.endsWith(WORK_START_GUIDANCE) ? marked.slice(0, -WORK_START_GUIDANCE.length) : marked;
   if (![null, { explicit: true }, { explicit: false }].some(candidate => line === requestLine(requestId, candidate))) return null;
   const suffix = match[0].replace(/^\n/u, "");
   return { requestId, words: text.slice(0, match.index).replace(/\n$/u, ""), suffix };
@@ -155,6 +158,7 @@ export type SpokenReplyInput = z.infer<typeof SpokenReplyInputSchema>;
 
 /** Final-writing decision returned by the authenticated spoken-reply endpoint. */
 export const SpokenReplyOutcomeSchema = z.discriminatedUnion("instruction", [
+  z.object({ instruction: z.literal("work-started"), receipt: z.null() }),
   z.object({ instruction: z.literal("ordinary"), receipt: z.null() }),
   z.object({ instruction: z.literal("exact-prose"), receipt: z.null() }),
   z.object({ instruction: z.literal("append-receipt"), receipt: z.uuid() }),

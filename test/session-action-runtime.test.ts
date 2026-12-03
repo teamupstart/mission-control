@@ -2199,11 +2199,11 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
       }
       if (next === "missed handoff") {
         h.runActionTurn();
-        assert.equal(h.store.workflowStatusCounts().completedRunCount, 0, "the last usable generation keeps the publication");
+        assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the last usable generation keeps the publication");
       }
       if (next !== "author idle before End") h.runActionTurn();
       if (next === "missed handoff") {
-        assert.equal(h.store.workflowStatusCounts().completedRunCount, 1, "a superseded generation releases the publication");
+        assert.ok(sweepHistory().deletedRunIds.includes(runId), "a superseded generation releases the publication");
       }
       const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
       const claim = {

@@ -329,13 +329,7 @@ interface WorkflowSettingsPanelProps {
    */
   onOpenRuns?: (filters: WorkflowRunFilters) => void;
 }
-export function WorkflowSettingsPanel(props: WorkflowSettingsPanelProps): React.JSX.Element {
-  const config = props.state.config;
-  // A different retention policy requires a fresh draft and a new shortening warning.
-  return <WorkflowSettingsForm key={`${config?.retentionMode}-${Boolean(config?.retentionNeedsRepair)}`} {...props} />;
-}
-
-function WorkflowSettingsForm({
+export function WorkflowSettingsPanel({
   state, workflows = [], onNavigate, onOpenRuns,
 }: WorkflowSettingsPanelProps): React.JSX.Element {
   const { config, status, testEvidenceAudit, update, error } = state;
@@ -346,6 +340,16 @@ function WorkflowSettingsForm({
   const [localError, setLocalError] = useState<string | null>(null);
   const [edits, setRetention] = useState<Partial<RetentionDraft>>({});
   const [customHistory, setCustomHistory] = useState(false);
+  const policy = `${config?.retentionMode}-${repair}`;
+  const [draftPolicy, setDraftPolicy] = useState(policy);
+  if (draftPolicy !== policy) {
+    // Clear policy-dependent drafts and warnings without remounting deep-linked controls.
+    setDraftPolicy(policy);
+    setRetention({});
+    setCustomHistory(false);
+    setConfirm(null);
+    setLocalError(null);
+  }
   const retention: RetentionDraft = {
     rawEvidenceDays: "", completedRunDays: "", maxCompletedRuns: "",
     ...(config && draftOf(config)),

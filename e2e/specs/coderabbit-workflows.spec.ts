@@ -353,11 +353,21 @@ test("the new No-Mistakes stage uses YAML defaults without tuning",async({dashbo
  await dashboard.getByRole("tab",{name:/^Evidence/}).click();
  await dashboard.getByRole("button",{name:"Continue to review"}).click();
  await expect.poll(async()=>{const d=await detail(daemon,r.id);return d.attempts.find(a=>a.nodeId==="nmr-check-coderabbit")?.output;},{timeout:60000}).toMatchObject({status:"skipped",warning:expect.any(String)});
+ // The graph keeps going after the skip, and the run settles a moment later. Settling adds the
+ // run's attention banner above the tabs, so a click made while it lands hits a moving target:
+ // the Review worklist click missed that way on CI. Read the page only once the run is still.
+ await expect.poll(async()=>(await detail(daemon,r.id)).run.status,{timeout:60000}).not.toMatch(/^(capturing|running)$/);
+ await dashboard.goto(`${daemon.baseURL}/#/runs/${r.id}`);
+ await dashboard.reload();
+ const worklistTab = dashboard.getByRole("tab", { name: /^Review worklist/ });
+ await worklistTab.click();
+ await expect(worklistTab).toHaveAttribute("aria-selected", "true");
+ // A stage selection from Evidence must also open its detail in the worklist.
  await dashboard.getByRole("tab", { name: /^Evidence/ }).click();
  await expect(dashboard.getByRole("tabpanel", { name: /^Evidence/ })).toBeVisible();
  const pipeline = dashboard.getByRole("group", { name: "Workflow run pipeline" });
  await pipeline.getByRole("button", { name: /^Command · coderabbit .*Skipped/ }).click();
- await expect(dashboard.getByRole("tab", { name: /^Review worklist/ })).toHaveAttribute("aria-selected", "true");
+ await expect(worklistTab).toHaveAttribute("aria-selected", "true");
  const warning = "Neither root .coderabbit.yaml nor .coderabbit.config.ts exists";
  const summary = dashboard.getByRole("region", { name: "Review worklist" }).getByRole("status").filter({hasText: warning});
  await expect(summary).toContainText(warning);

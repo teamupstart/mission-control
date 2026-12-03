@@ -9239,6 +9239,7 @@ export function updateWorkEpisodePr(
   prHeadSha: string | null,
   state: PrState,
   now: number,
+  observedAt = now,
 ): boolean {
   const d = openDb();
   const result = d
@@ -9247,7 +9248,7 @@ export function updateWorkEpisodePr(
        SET branch = ?, pr_url = ?, pr_head_sha = ?, pr_observed_state = ?, pr_observed_at = ?, updated_at = ?
        WHERE session_id = ? AND episode_id = ? AND (pr_url IS NULL OR pr_url = ?)`,
     )
-    .run(branch, prUrl, prHeadSha, state, now, now, sessionId, episodeId, prUrl);
+    .run(branch, prUrl, prHeadSha, state, observedAt, now, sessionId, episodeId, prUrl);
   if (Number(result.changes) === 0) return false;
   d.prepare(
     `UPDATE task_work_episode_bindings

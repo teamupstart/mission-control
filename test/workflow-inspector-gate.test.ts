@@ -1154,15 +1154,41 @@ test("startup protects an unadopted primary PR from its durable episode until di
   store.setRunState(ids.run, "blocked", "round_limit", workflowJson(gateOf(seeded)));
   // The restarted registry has no PR chip or successful poll yet.
   const restarted = new Registry();
+  const manager = new WorkflowManager(restarted, store);
+  t.after(() => manager.stop());
+  assert.equal(restarted.getSession(ids.session), undefined);
+  assert.equal(manager.mergeGate(key), "pending");
   const session = { ...registry.getSession(ids.session)!, prUrl: null, prState: null };
   t.mock.method(restarted, "getSession", (id: string) => id === ids.session ? session : undefined);
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 31 * 86_400_000 });
-  const manager = new WorkflowManager(restarted, store);
-  t.after(() => manager.stop());
-  assert.equal(manager.mergeGate(key), "pending");
   restarted.applyDiscovery([]);
   manager.start();
   assert.equal(store.getRun(ids.run)?.status, "blocked");
+});
+
+test("a delayed poll reconciliation preserves the branch read time across an Inspector reopening", async t => {
+  const seeded = await seed({ enabled: false, adopted: false });
+  t.after(() => seeded.manager.stop());
+  const { registry, ids, key, url, head } = seeded;
+  const episode = registry.workEpisodeForSession(ids.session)!;
+  const readAt = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now: readAt });
+  const { pollAndReconcilePrs } = await import("../src/server/pr.ts");
+  await pollAndReconcilePrs(registry, async () => ({
+    url, number: 43, state: "closed", checks: null, headSha: head, worktreeHeadSha: head,
+    createdAt: episode.startedAt, mergedAt: null,
+  }), async () => {
+    t.mock.timers.setTime(readAt + 1);
+    adoptInspectorPr(inspectorPr(key, url, ids.session, readAt));
+    updateInspectorPr(key, { state: "open", observedState: "OPEN", observedAt: Date.now() }, Date.now());
+    t.mock.timers.setTime(readAt + 2);
+    return null;
+  }, undefined, readAt, async () => head, () => ["https://github.com/other/repo/pull/999"]);
+  assert.equal(Date.now(), readAt + 2);
+  assert.equal(registry.prObservationFor(ids.session)?.observedAt, readAt);
+  assert.deepEqual(registry.recordedWorkEpisodeForSession(ids.session)?.prObservation,
+    { state: "closed", observedAt: readAt });
+  assert.equal(seeded.manager.mergeGate(key), "pending");
 });
 
 test("a rejected primary PR observation preserves the episode hold until a successful negative poll", async t => {
@@ -3788,13 +3814,13 @@ for (const source of ["ledger", "event"] as const) {
 }
 
 for (const guard of ["uncertain", "sending", "delivered", "refused", "preview", "retargeted",
-  "paused", "unauthorized", "unavailable", "stale", "closed", "switched-pr", "old-submission"] as const) {
+  "paused", "unauthorized", "unavailable", "stale", "closed", "switched-pr", "switched-closed-pr", "old-submission"] as const) {
   test(`unsent Inspector recovery preserves the ${guard} guard`, async () => {
     const seeded = await seed({ policy: "inspector_only", deliveryMode: "live" });
     try {
       const { packet, session } = await blockUnsentFeedback(seeded);
       session.state = "idle";
-      updateInspectorPr(seeded.key, { observedHeadSha: "new-head", observedState: "OPEN",
+      updateInspectorPr(seeded.key, { observedHeadSha: guard === "switched-closed-pr" ? seeded.head : "new-head", observedState: "OPEN",
         observedAt: guard === "stale" ? seeded.now - 1 : Date.now(),
         state: guard === "closed" ? "closed" : "open" }, Date.now());
       if (["uncertain", "sending", "delivered", "refused"].includes(guard)) {
@@ -3808,7 +3834,10 @@ for (const guard of ["uncertain", "sending", "delivered", "refused", "preview", 
       });
       if (guard === "unauthorized") setWorkflowPolicy({ liveEnabled: false });
       if (guard === "unavailable") session.state = "exited";
-      if (guard === "switched-pr") session.prUrl = "https://github.com/owner/repo/pull/9999";
+      if (guard === "switched-pr" || guard === "switched-closed-pr") {
+        session.prUrl = "https://github.com/owner/repo/pull/9999";
+        if (guard === "switched-closed-pr") session.prState = "closed";
+      }
       if (guard === "old-submission") db.prepare("UPDATE workflow_deliveries SET submission_id = 'older' WHERE id = ?").run(packet.id);
       const before = seeded.store.getDelivery(packet.id);
       await (seeded.manager as unknown as {

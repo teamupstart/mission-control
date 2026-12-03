@@ -7842,6 +7842,21 @@ export class WorkflowStore {
     return result;
   }
 
+  /** Freeze the entire manual fan-out before publishing any of its runs. */
+  reserveManualSubmissionGroup(
+    requests: { run: WorkflowRunInsert; submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round"> }[],
+    stageEvidence?: () => void,
+  ) {
+    return transaction(this.db, () => requests.map(({ run, submission }) => {
+      const binding = run.binding;
+      const active = this.activeRunForBinding(binding.id);
+      if (active) return { binding, active };
+      const reservation = this.reserveInitialSubmission(run, submission, stageEvidence);
+      if (!("expired" in reservation) && !reservation.idempotent) stageEvidence = undefined;
+      return { binding, reservation };
+    }));
+  }
+
   reserveInitialSubmission(
     run: WorkflowRunInsert,
     submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round">,

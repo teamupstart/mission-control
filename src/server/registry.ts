@@ -551,6 +551,8 @@ export interface TaskPrLinked {
 
 /** An open-or-merged PR the poller matched to a session's current branch. */
 export type PrMatch = {
+  /** Time the branch lookup read this disposition. */
+  observedAt?: number;
   url: string;
   number: number | null;
   state: PrState;
@@ -5998,6 +6000,7 @@ export class Registry extends EventEmitter {
         match.headSha,
         match.state,
         at,
+        match.observedAt,
       )
     ) {
       return null;
@@ -6029,7 +6032,7 @@ export class Registry extends EventEmitter {
       branch: match.branch,
       prUrl: match.url,
       prHeadSha: match.headSha,
-      prObservation: { state: match.state, observedAt: at },
+      prObservation: { state: match.state, observedAt: match.observedAt ?? at },
       updatedAt: at,
     };
   }
@@ -6168,7 +6171,7 @@ export class Registry extends EventEmitter {
       // A merged pull request whose merge instant `gh` did not report is not yet a merge -
       // the same refusal `reconcilePrs` makes, so nothing lands a null `mergedAt`.
       if (match.state === "merged" && match.mergedAt === null) continue;
-      const episodeId = this.acceptRepoPrForEpisode(target, match, at);
+      const episodeId = this.acceptRepoPrForEpisode(target, match, match.observedAt ?? at);
       if (!episodeId) continue;
       touchedTasks.add(target.taskId);
       // The measurement that fixes adoption's one blind spot: the hook proved WE opened this
@@ -6537,7 +6540,7 @@ export class Registry extends EventEmitter {
       if (match && acceptedEpisode) {
         this.prObservations.set(id, {
           state: match.state,
-          observedAt: at, checks,
+          observedAt: match.observedAt ?? at, checks,
           url: match.url,
           branch: match.branch,
           agentSessionId: match.agentSessionId,
@@ -6715,7 +6718,7 @@ export class Registry extends EventEmitter {
       if (!episode || episode.episodeId !== target.binding.episodeId ||
         episode.agentSessionId !== target.binding.agentSessionId || episode.awaitingAgentRebind ||
         match.createdAt < episode.startedAt ||
-        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, match.state, at)) return;
+        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, match.state, at, match.observedAt)) return;
     }
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);
     if (match.state === "merged" && match.mergedAt !== null) {

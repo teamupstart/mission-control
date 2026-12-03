@@ -593,6 +593,30 @@ test("an expired manual request cannot recreate its review and can still review 
   assert.deepEqual(reviewedRepos(f), [SECOND_ROOT, "/third"]);
 });
 
+test("manual fan-out reserves the original repositories before publishing even if a subscriber throws", async t => {
+  const f = seed({ extraRoots: [SECOND_ROOT, "/third"] });
+  t.after(() => f.manager.stop());
+  f.registry.recordWorktreeHeads(new Map([
+    [f.primaryCwd, MOVED], [f.secondCwd, MOVED], [f.extraCwd(1), SECOND_BASE],
+  ]));
+  let reservedAtPublication: string[] = [];
+  const publish = t.mock.method(f.registry, "upsertWorkflowRun");
+  publish.mock.mockImplementationOnce(() => {
+    reservedAtPublication = reviewedRepos(f);
+    throw new Error("subscriber disconnected");
+  });
+  const request = { requestId: "interrupted-fan-out" };
+  const first = await f.manager.submit(f.anchor.id, request);
+  assert.ok(first.ok);
+  await f.manager.settleBackgroundWork();
+  assert.deepEqual(reservedAtPublication, [PRIMARY_ROOT, SECOND_ROOT]);
+  f.registry.recordWorktreeHeads(new Map([[f.extraCwd(1), MOVED]]));
+  const retry = f.manager.enqueueSubmit(f.anchor.id, request);
+  assert.ok(retry.ok && retry.idempotent);
+  assert.deepEqual(reviewedRepos(f), [PRIMARY_ROOT, SECOND_ROOT]);
+  for (const run of f.store.listRuns()) assert.notEqual(run.status, "capturing");
+});
+
 for (const leadSource of ["primary", "sibling", "detached sibling"] as const) {
   test(`replaying an expired ${leadSource} review resumes retained sibling captures in their original submissions`, async () => {
     const primaryChanged = leadSource === "primary";

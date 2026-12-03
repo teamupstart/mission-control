@@ -938,7 +938,7 @@ export class WorkflowManager {
   private retentionTimer: ReturnType<typeof setInterval> | null = null;
   private retentionRunning = false;
   private nextHistorySweepAt = 0;
-  private readonly pendingRetentionUpdates = new Map<string, "compact" | "remove">();
+  private readonly pendingRetentionUpdates = new Map<string, "upsert" | "remove">();
   private blockedSweepCursor?: RunCursor;
   private retentionMaintenanceFailed = false;
   private resumptionTimer: ReturnType<typeof setInterval> | null = null;
@@ -2472,27 +2472,18 @@ export class WorkflowManager {
     }
     const prepared: PreparedWorkflowRun[] = [];
     const uploads = input.evidence ?? [];
-    let stageUploads = uploads.length ? () => this.stageSubmitEvidence(bindingId, uploads, now) : undefined;
-    for (const target of targets) {
-      const active = this.store.activeRunForBinding(target.id);
+    const reservations = this.store.reserveManualSubmissionGroup(targets.map(target => {
+      const triggerKey = manualWorkflowTriggerKey(target.id, input.requestId);
+      return {
+        run: { id: randomUUID(), binding: target, triggerSource: "manual", triggerKey, now, intent },
+        submission: { id: randomUUID(), triggerSource: "manual", triggerKey, evidenceGroupKey, context: {}, evidence: {}, now },
+      };
+    }), uploads.length ? () => this.stageSubmitEvidence(bindingId, uploads, now) : undefined);
+    for (const { binding: target, active, reservation: created } of reservations) {
       if (active) {
         alreadyRunning ??= active;
         continue;
       }
-      const targetKey = manualWorkflowTriggerKey(target.id, input.requestId);
-      const created = this.store.reserveInitialSubmission(
-        { id: randomUUID(), binding: target, triggerSource: "manual", triggerKey: targetKey, now, intent },
-        {
-          id: randomUUID(),
-          triggerSource: "manual",
-          triggerKey: targetKey,
-          evidenceGroupKey,
-          context: {},
-          evidence: {},
-          now,
-        },
-        stageUploads,
-      );
       if ("expired" in created) {
         expiredReservation = true;
         continue;
@@ -2504,8 +2495,11 @@ export class WorkflowManager {
         // already being captured by whoever won.
         if (!prepared.length) replayedLead ??= item;
       } else {
-        stageUploads = undefined;
-        this.publishRun(created.run.id);
+        try {
+          this.publishRun(created.run.id);
+        } catch (error) {
+          workflowLog("error", { event: "submission_update_failed", run: created.run.id, error: workflowErrorCode(error) });
+        }
         prepared.push(item);
       }
     }
@@ -5501,7 +5495,9 @@ export class WorkflowManager {
     if (binding?.deliveryMode !== "live" || !delivery || this.deliveryBlock(delivery)
         || this.registry.getSession(delivery.sessionId)?.pause) return false;
     const session = this.registry.getSession(delivery.sessionId)!;
-    const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding, session), { gate: state });
+    const sessionCandidate = this.observedGateCandidate(binding, session);
+    if (sessionCandidate && sessionCandidate.key !== state.prKey) return false;
+    const candidate = this.gateCandidate(binding, sessionCandidate, { gate: state });
     if (candidate && candidate.key !== state.prKey) return false;
     const ledger = getInspectorPr(state.prKey);
     const observed = observation?.prKey === state.prKey && observation.observedState !== null
@@ -9528,6 +9524,7 @@ export class WorkflowManager {
     const sweep = resolveWorkflowRetention(policy, now);
     const blocked = ageBased ? this.staleBlocksWithoutShippingHold(sweep.completedRunsBefore) : [];
     let cancellationFailures = 0;
+    const unpublishedCancellations = new Set<string>();
     this.blockedSweepCursor = blocked.length === WORKFLOW_RETENTION_BATCH_SIZE ? blocked.at(-1) : undefined;
     for (const { id } of blocked) {
       try {
@@ -9539,26 +9536,35 @@ export class WorkflowManager {
           if (binding && Array.from(this.runsHoldingMergeGates(undefined, binding)).some(owner => owner.id === id)) continue;
         }
         if (!this.cancel(id, "history_retention", now).ok) cancellationFailures++;
-      } catch {
+      } catch (error) {
+        if (this.store.getRun(id)?.status === "cancelled") {
+          this.pendingRetentionUpdates.set(id, "upsert");
+          unpublishedCancellations.add(id);
+        }
+        workflowLog("error", { event: "retention_cancellation_failed", run: id, error: workflowErrorCode(error) });
         cancellationFailures++;
       }
     }
     const result = this.options.runRetention ? this.options.runRetention(sweep) : this.store.runRetention(sweep);
-    const failed = cancellationFailures + result.failedRunCount;
+    let failed = cancellationFailures + result.failedRunCount;
     this.lastRetentionAt = Date.now();
-    this.lastRetentionError = failed > 0
-      ? "retention_partial_failure"
-      : null;
     this.lastRetentionCompacted = result.compactedRunIds.length;
     this.lastRetentionDeleted = result.deletedRunIds.length;
     const batchFull = result.finishedBatchFull || blocked.length === WORKFLOW_RETENTION_BATCH_SIZE;
-    for (const id of result.compactedRunIds) this.pendingRetentionUpdates.set(id, "compact");
+    for (const id of result.compactedRunIds) this.pendingRetentionUpdates.set(id, "upsert");
     for (const id of result.deletedRunIds) this.pendingRetentionUpdates.set(id, "remove");
     for (const [id, update] of this.pendingRetentionUpdates) {
-      if (update === "remove") this.registry.removeWorkflowRun(id);
-      else this.publishRun(id);
-      this.pendingRetentionUpdates.delete(id);
+      if (update === "upsert" && unpublishedCancellations.has(id)) continue;
+      try {
+        if (update === "remove") this.registry.removeWorkflowRun(id);
+        else this.publishRun(id);
+        this.pendingRetentionUpdates.delete(id);
+      } catch (error) {
+        failed++;
+        workflowLog("error", { event: "retention_update_failed", run: id, error: workflowErrorCode(error) });
+      }
     }
+    this.lastRetentionError = failed ? "retention_partial_failure" : null;
     this.nextHistorySweepAt = ageBased && !failed && !batchFull
       ? now + dayMs : 0;
     workflowLog(failed > 0 ? "error" : "info", {

@@ -965,19 +965,60 @@ test("an hourly sweep retries publishing committed deletions before starting the
   applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: true });
   seedReusableCatalog();
   insertRun("expired", "completed", 1);
+  insertRun("healthy", "completed", 2);
   const registry = new Registry();
   registry.initializeWorkflowRuns(store.listRunSummaries());
   const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
   t.after(() => manager.stop());
+  const publishRemoval = registry.removeWorkflowRun.bind(registry);
   const remove = t.mock.method(registry, "removeWorkflowRun");
-  remove.mock.mockImplementationOnce(() => { throw new Error("publication failed"); });
+  let fault = true;
+  remove.mock.mockImplementation((id: string) => {
+    if (fault && id === "expired") throw new Error("publication failed");
+    publishRemoval(id);
+  });
   registry.applyDiscovery([]);
   manager.start();
   assert.equal(store.getRun("expired"), null);
-  assert.equal(manager.status().lastRetentionError, "retention_failed");
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  assert.equal(manager.status().lastRetentionDeleted, 2);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy"]);
   await new Promise(resolve => setImmediate(resolve));
   t.mock.timers.tick(hour);
-  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "expired"]);
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  fault = false;
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy", "expired", "expired"]);
+  assert.equal(manager.status().lastRetentionError, null);
+});
+
+test("an hourly sweep republishes a committed inactivity cancellation without cancelling again", async t => {
+  const hour = 3_600_000;
+  t.mock.timers.enable({ apis: ["Date", "setInterval"], now: Date.now() });
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "workflow-history-retention", enabled: true });
+  seedReusableCatalog();
+  insertRun("inactive", "blocked", null);
+  const registry = new Registry();
+  registry.initializeWorkflowRuns(store.listRunSummaries());
+  const manager = new WorkflowManager(registry, store, { resumptionIntervalMs: 48 * hour });
+  t.after(() => manager.stop());
+  const cancel = t.mock.method(store, "cancelRun");
+  const publish = registry.upsertWorkflowRun.bind(registry);
+  let attempts = 0;
+  t.mock.method(registry, "upsertWorkflowRun", (run: Parameters<typeof publish>[0]) => {
+    if (run.status === "cancelled" && ++attempts === 1) throw new Error("publication failed");
+    publish(run);
+  });
+  registry.applyDiscovery([]);
+  manager.start();
+  assert.equal(store.getRun("inactive")?.status, "cancelled");
+  assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(hour);
+  assert.equal(attempts, 2);
+  assert.equal(cancel.mock.callCount(), 1);
   assert.equal(manager.status().lastRetentionError, null);
 });
 

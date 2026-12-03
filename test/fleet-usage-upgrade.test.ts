@@ -35,6 +35,10 @@ test("first post-upgrade card and fleet reads include retained priced, unknown a
     assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: null, estimatedBurnPerHour: null, tokensToday: 63 });
     db.exec("UPDATE usage_ledger SET cost_known=1, cost_usd=0.5 WHERE window_end_ns='later'");
     assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: 1.75, estimatedBurnPerHour: 1.75, tokensToday: 63 });
+    db.exec(`INSERT INTO usage_ledger(note_key,model_id,window_end_ns,otel_session_id,ts,spend_kind,cost_usd,cost_known,input,output,cache_read,cache_write)
+      VALUES ('review','sdk','headless:correction','headless',302,'automation',0.5,1,10,0,0,0)`);
+    assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: 0, estimatedBurnPerHour: 0, tokensToday: 0 });
+    assert.deepEqual(automationSpendSince(300), [{ role: "review", costUsd: 0.5, tokens: 10, runs: 1 }]);
   } finally {
     closeDb();
   }
@@ -161,4 +165,52 @@ test("PR counts backfill once and use bounded time buckets across adoption, move
   assert.deepEqual([count(0), count(256), count(65536), count(70001)], [4,4,2,0]);
   db.exec("ROLLBACK TO moves; RELEASE moves");
   assert.deepEqual([count(0), count(256), count(65536), count(70000)], [4,3,1,0]);
+});
+
+test("a mismatched Persona correction preserves the returned session's earlier OTel spend across upgrade", async t => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const { refreshFleetLedger } = await import("../src/server/fleet-ledger-reader.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  db.exec(`INSERT INTO usage_ledger(note_key,window_end_ns,ts,spend_kind,input,cost_usd)
+    VALUES ('other','earlier',100,'session',30,0.5);
+    INSERT INTO usage_ledger(note_key,window_end_ns,otel_session_id,ts,spend_kind,input,cost_usd)
+    VALUES ('review','requested:correction','other',101,'automation',10,0.125)`);
+  const check = async () => {
+    const figures = await refreshFleetLedger(db, 0, 0);
+    assert.deepEqual([figures.tokensToday, figures.estimatedCostToday], [30, 0.5]);
+    assert.deepEqual(figures.automation.roles, [{ role: "review", tokens: 10, costUsd: 0.125, runs: 1 }]);
+  };
+  await check();
+  // Restore v89's excluded buckets, including a pending move in the old direction.
+  db.exec(`UPDATE fleet_note_buckets SET included=0 WHERE note='other';
+    INSERT INTO fleet_attribution_pending(note,target) VALUES ('other',0);
+    PRAGMA user_version=89`);
+  assert.equal((await refreshFleetLedger(db, 0, 0)).tokensToday, 0);
+  upgradeDatabaseToCurrentSchema(db);
+  await check();
+  db.exec(`INSERT INTO usage_ledger(note_key,window_end_ns,ts,spend_kind,input,cost_usd)
+    VALUES ('other automation','other',102,'automation',30,0.5)`);
+  assert.equal((await refreshFleetLedger(db, 0, 0)).tokensToday, 0);
+  db.exec("DELETE FROM usage_ledger WHERE note_key='other automation'");
+  await check();
+});
+
+test("retention preview schema 93 upgrades the legacy fleet spend index", async t => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  db.exec(`CREATE INDEX idx_ledger_automation_window ON usage_ledger(window_end_ns) WHERE spend_kind='automation';
+    DROP TRIGGER fleet_spend_insert;
+    CREATE TRIGGER fleet_spend_insert AFTER INSERT ON usage_ledger BEGIN
+      SELECT window_end_ns FROM usage_ledger INDEXED BY idx_ledger_automation_window WHERE spend_kind='automation';
+    END;
+    PRAGMA user_version=93`);
+  upgradeDatabaseToCurrentSchema(db);
+  const index = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?");
+  assert.equal(index.get("idx_ledger_automation_window"), undefined);
+  assert.ok(index.get("idx_ledger_automation_twin"));
+  db.exec("INSERT INTO usage_ledger(note_key,window_end_ns,ts) VALUES ('upgraded','first',100)");
 });

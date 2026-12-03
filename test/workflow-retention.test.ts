@@ -211,7 +211,7 @@ function seedReusableCatalog(): void {
   ).run();
 }
 
-for (const previousVersion of [73, 84, 88]) {
+for (const previousVersion of [73, 84, 88, 90]) {
   test(`schema ${previousVersion} backfills only bindings with existing runs and preserves the marker after expiry`, async () => {
     const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
     seedReusableCatalog();

@@ -56,6 +56,15 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/workflow-capture-failure-reason/${name}.png`);
 }
 
+// The fixture stops its daemon on return. Let the artifact owner finish the
+// recovered review's releases, including any detached removal still in flight.
+async function expectSnapshotCleanup(daemon: DaemonHandle): Promise<void> {
+  await expect.poll(() => withDaemonDb(daemon, db => db.prepare(`
+    SELECT (SELECT count(*) FROM workflow_repository_artifacts)
+         + (SELECT count(*) FROM workflow_repository_digest_removals) AS outstanding
+  `).get()?.outstanding)).toBe(0);
+}
+
 /** Dispatch one agent and wait for IDLE - capture aborts if the transcript moves under it. */
 async function dispatch(page: Page, daemon: DaemonHandle): Promise<string> {
   await page.getByRole("button", { name: "Dispatch" }).click();
@@ -441,6 +450,8 @@ test.describe("repository capture capacity", () => {
       const expected = legacy ? "resubmit_unchanged_confirmed" : "submission_captured";
       expect(recovered.events.filter(e => e.kind === expected).at(-1)?.payload).toMatchObject({ submissionId: reserved.id });
       expect(recovered.events.some(e => e.kind === "resubmit_refused_unchanged")).toBe(legacy);
+      await expect.poll(async () => (await detail()).attempts.find(a => a.submissionId === reserved.id && a.nodeId === "reviewer")?.state).toBe("completed");
+      await expectSnapshotCleanup(daemon);
     });
   }
 
@@ -578,6 +589,7 @@ test.describe("repository capture capacity", () => {
       expect(final.submissions.map(s => s.id)).toEqual(recovered.submissions.map(s => s.id));
       expect(captures(final)).toEqual(captures(recovered));
       expect(readdirSync(join(daemon.home, "workflow-repositories", "pending"))).toEqual([]);
+      await expectSnapshotCleanup(daemon);
     });
   }
 
@@ -665,5 +677,6 @@ test.describe("repository capture capacity", () => {
     await expect(caption).toHaveValue(draftCaption);
     await shoot(dialog, "repository-retry-preserves-draft");
     expect(readdirSync(pending)).toEqual([]);
+    await expectSnapshotCleanup(daemon);
   });
 });

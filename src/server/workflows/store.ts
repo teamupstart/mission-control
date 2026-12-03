@@ -3011,6 +3011,14 @@ function textCitationId(stagingId: string, sha256: string): string {
   return "txt_" + createHash("sha256").update(JSON.stringify([stagingId, sha256])).digest("hex").slice(0, 32);
 }
 
+export const LOCAL_REPORT_STAGING_PREFIX = "local-report-";
+
+/** Only an automatic report can have a path-only predecessor in a legacy manifest. */
+export function legacyLocalReportStagingId(stagingId: string, path: string): string | null {
+  return stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX)
+    ? LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(path).digest("hex") : null;
+}
+
 export interface WorkflowSubmissionTextArtifactWrite {
   stagingId: string;
   ordinal: number;
@@ -7055,7 +7063,8 @@ export class WorkflowStore {
       const sourceId = submission && this.evidenceInheritanceSource(submission)?.source.id;
       const priorCitation = this.db.prepare(
         `SELECT citation_id AS citation FROM workflow_submission_text_artifacts
-          WHERE submission_id = ? AND staging_id = ? AND sha256 = ? AND availability = 'retained'`,
+          WHERE submission_id = ? AND staging_id IN (?, ?) AND sha256 = ? AND availability = 'retained'
+          ORDER BY staging_id = ? DESC LIMIT 1`,
       );
       const insert = this.db.prepare(
         `INSERT INTO workflow_submission_text_artifacts (
@@ -7066,7 +7075,8 @@ export class WorkflowStore {
       );
       for (const artifact of artifacts) {
         const previous = sourceId
-          ? priorCitation.get(sourceId, artifact.stagingId, artifact.sha256) as { citation: string } | undefined
+          ? priorCitation.get(sourceId, artifact.stagingId, legacyLocalReportStagingId(artifact.stagingId, artifact.displayName),
+            artifact.sha256, artifact.stagingId) as { citation: string } | undefined
           : undefined;
         insert.run(
           frozenEvidenceId("txt", submissionId, artifact.stagingId),

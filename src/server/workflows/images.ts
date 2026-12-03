@@ -53,7 +53,7 @@ import { validateLlmImages } from "../llm/images.ts";
 import { WorkflowImageEvidenceError, withEvidenceItem } from "./evidence-error.ts";
 import { restorePersonaManifest } from "./persona-citations.ts";
 import { workflowLog } from "./log.ts";
-import { frozenEvidenceId } from "./store.ts";
+import { frozenEvidenceId, legacyLocalReportStagingId, LOCAL_REPORT_STAGING_PREFIX } from "./store.ts";
 import type {
   WorkflowInheritableEvidence,
   WorkflowReservedEvidence,
@@ -953,11 +953,13 @@ async function inspectReservedTextSourceBytes(
   throw new WorkflowImageEvidenceError("artifact_source", "Reserved text evidence has an invalid source");
 }
 
-const LOCAL_REPORT_STAGING_PREFIX = "local-report-";
+function isLocalReport(item: WorkflowInheritableEvidence): boolean {
+  return item.kind === "text" && item.sourceKind === null && item.stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX);
+}
 
 /** Persisted staging identity for an automatically captured report or companion. */
-export function localReportStagingId(path: string): string {
-  return LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(path).digest("hex");
+export function localReportStagingId(path: string, repository: string): string {
+  return LOCAL_REPORT_STAGING_PREFIX + createHash("sha256").update(JSON.stringify([repository, path])).digest("hex");
 }
 
 /** Freeze every reserved UTF-8 text/log source before context compaction or Persona spend. */
@@ -965,13 +967,27 @@ export async function captureSubmissionTextArtifacts(
   store: WorkflowStore,
   submissionId: string,
   now = Date.now(),
-  localArtifacts: readonly WorkflowEvidenceTextArtifact[] = [],
+  localArtifacts?: readonly WorkflowEvidenceTextArtifact[],
 ): Promise<WorkflowEvidenceTextArtifact[]> {
   const existing = store.listSubmissionTextArtifacts(submissionId);
-  if (existing.length > 0) return existing;
+  if (existing.length > 0) {
+    // Text rows can survive an interruption before the manager saves its first checkpoint.
+    // An omitted list replays a snapshot. An explicit list describes a fresh publication.
+    if (localArtifacts) {
+      const reports = store.listInheritableSubmissionEvidence(submissionId).filter(isLocalReport);
+      const fresh = localArtifacts.filter(artifact => artifact.id.startsWith(LOCAL_REPORT_STAGING_PREFIX));
+      if (reports.length !== fresh.length || !fresh.every(artifact => reports.some(row =>
+        row.sha256 === artifact.sha256 && (row.stagingId === artifact.id
+          || row.stagingId === legacyLocalReportStagingId(artifact.id, artifact.displayName))))) {
+        throw new WorkflowImageEvidenceError("artifact_changed",
+          "Local reports changed after capture. Start a fresh submission to review the updated publication.");
+      }
+    }
+    return existing;
+  }
   const reserved = store.listReservedWorkflowEvidence(submissionId)
     .filter((item) => item.evidenceKind === "text");
-  if (reserved.length === 0 && localArtifacts.length === 0) return [];
+  if (reserved.length === 0 && !localArtifacts?.length) return [];
   const writes: WorkflowSubmissionTextArtifactWrite[] = [];
   let aggregate = 0;
   for (const item of reserved) {
@@ -996,7 +1012,7 @@ export async function captureSubmissionTextArtifacts(
       createdAt: now,
     });
   }
-  for (const { id: stagingId, ...artifact } of localArtifacts) {
+  for (const { id: stagingId, ...artifact } of localArtifacts ?? []) {
     aggregate += artifact.bytes;
     writes.push({
       ...artifact,
@@ -1039,6 +1055,8 @@ async function carriedEvidenceStillMatches(item: WorkflowInheritableEvidence): P
       : inspectOpenTextFile(resolved.path, undefined, item.sourceRoot);
     return inspected.sha256 === item.sha256;
   } catch (error) {
+    if (error instanceof WorkflowImageEvidenceError
+      && (error.code === "artifact_size" || error.code === "artifact_encoding")) return false;
     /*
      * An unexpected failure still carries, and says so.
      *
@@ -1098,8 +1116,7 @@ export async function inheritSubmissionEvidence(
     for (const item of candidates) {
       // Fresh captures take local reports from the reviewed checkout. Reconciliation
       // recovery reuses the parent's snapshot, including its retained reports.
-      if (submission.refinementReason !== "evidence_recovery" && item.kind === "text"
-        && item.sourceKind === null && item.stagingId.startsWith(LOCAL_REPORT_STAGING_PREFIX)) continue;
+      if (submission.refinementReason !== "evidence_recovery" && isLocalReport(item)) continue;
       if (verifySources && !(await carriedEvidenceStillMatches(item))) continue;
       carried.push(item.stagingId);
     }

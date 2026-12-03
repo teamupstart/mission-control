@@ -136,6 +136,79 @@ function citationVerdict(manifest: WorkflowEvidenceTextArtifact[], cited: Workfl
   return parsePersonaVerdictReply(reply, frozenPersonaCitations({ artifacts: manifest }));
 }
 
+test("a repair rejects oversized and invalid UTF-8 replacements and keeps unavailable log evidence", async (t) => {
+  const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
+  const checkout = realpathSync(tempDir("mission-invalid-log-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const logs = ["oversized", "invalid", "gone"].map(name => {
+    const body = "ok";
+    const locator = name + ".log";
+    writeFileSync(join(checkout, locator), body);
+    return logWrite({ id: runId + name, clientItemId: name, root: checkout, locator, caption: name, body });
+  });
+  store.stageWorkflowEvidence(noteKey, logs, 1);
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 2 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 2 },
+  );
+  const original = await captureSubmissionTextArtifacts(store, submission.id, 3);
+  assert.equal(original.length, 3);
+  writeFileSync(join(checkout, "oversized.log"), Buffer.alloc(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact + 1, "x"));
+  writeFileSync(join(checkout, "invalid.log"), Buffer.from([0xff, 0xff]));
+  rmSync(join(checkout, "gone.log"));
+  const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 4 });
+  await inheritSubmissionEvidence(store, repair, 5);
+  const manifest = store.listSubmissionTextArtifacts(repair.id);
+  assert.deepEqual(manifest.map(item => item.displayName), ["gone.log"]);
+  for (const item of original) {
+    assert.equal(citationVerdict(manifest, [item]) instanceof ModelReplyMiss, item.displayName !== "gone.log", item.displayName);
+  }
+});
+
+test("automatic report citations distinguish repositories, survive linked worktrees and preserve a legacy citation", async (t) => {
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const root = realpathSync(tempDir("mission-report-scope-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const one = join(root, "one");
+  const two = join(root, "two");
+  const linked = join(root, "linked");
+  for (const repo of [one, two]) seedGitRepo(repo, { files: { "README": "scope fixture" } });
+  execFileSync("git", ["-C", one, "worktree", "add", "--quiet", "--detach", linked]);
+  const path = "docs/reports/result/proof.log";
+  const { store, binding, runId } = fixture(one);
+  async function capture(checkout: string) {
+    mkdirSync(join(checkout, "docs/reports/result"), { recursive: true });
+    writeFileSync(join(checkout, "docs/reports/result/report.html"), "<!doctype html><title>Report</title>");
+    writeFileSync(join(checkout, path), "passed");
+    const { artifacts } = await captureWorkflowPublication(checkout);
+    const manifest = await captureSubmissionTextArtifacts(store, checkout, 1, artifacts);
+    const log = manifest.find(item => item.displayName === path);
+    assert.ok(log);
+    return { artifacts, manifest, log };
+  }
+  const first = await capture(one);
+  const other = await capture(two);
+  const worktree = await capture(linked);
+  assert.equal(first.log.sha256, other.log.sha256);
+  assert.notEqual(first.log.id, other.log.id);
+  assert.ok(citationVerdict(other.manifest, [first.log]) instanceof ModelReplyMiss);
+  assert.ok(!(citationVerdict(worktree.manifest, [first.log]) instanceof ModelReplyMiss));
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 2 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 2 },
+  );
+  const old = first.artifacts.map(item => ({ ...item, id: "local-report-" + sha(item.displayName) }));
+  const legacy = await captureSubmissionTextArtifacts(store, submission.id, 3, old);
+  assert.notEqual(legacy.find(item => item.displayName === path)!.id, first.log.id);
+  const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 4 });
+  const restaged = await captureSubmissionTextArtifacts(store, repair.id, 5, worktree.artifacts);
+  assert.ok(!(citationVerdict(restaged, legacy) instanceof ModelReplyMiss));
+  assert.deepEqual(store.listSubmissionTextArtifacts(submission.id), legacy);
+});
+
 test("text citations resolve against each repair manifest while the same outputs are retained", async (t) => {
   const checkout = realpathSync(tempDir("mission-carry-citations-"));
   t.after(() => rmSync(checkout, { recursive: true, force: true }));
@@ -186,16 +259,16 @@ test("text citations resolve against each repair manifest while the same outputs
   assert.ok(!(citationVerdict(manifest, manifest) instanceof ModelReplyMiss));
 });
 
-function upgradeLegacyTextManifests(db: DatabaseSync) {
-  // Version 95 exposed each frozen row's primary key in its manifest.
+function upgradeLegacyTextManifests(db: DatabaseSync, version: 95 | 97 = 95) {
+  // Both released schemas exposed each frozen row's primary key in its manifest.
   db.exec(`DROP INDEX idx_workflow_submission_text_citation;
     ALTER TABLE workflow_submission_text_artifacts DROP COLUMN citation_id;
-    PRAGMA user_version = 95`);
+    PRAGMA user_version = ${version}`);
   upgradeDatabaseToCurrentSchema(db);
 }
 
-for (const legacy of [false, true]) {
-  test(`${legacy ? "legacy" : "new"} command output citations resolve after inheritance and explicit restaging`, async (t) => {
+for (const version of [null, 95, 97] as const) {
+  test(`${version ? "v" + version + " legacy" : "new"} command output citations resolve after inheritance and explicit restaging`, async (t) => {
     const db = new DatabaseSync(":memory:");
     t.after(() => db.close());
     upgradeDatabaseToCurrentSchema(db);
@@ -215,12 +288,12 @@ for (const legacy of [false, true]) {
     );
     await captureSubmissionTextArtifacts(store, submission.id, 3);
 
-    if (legacy) {
+    if (version) {
       // Each command's caption is its registered client item ID in this fixture.
       const legacyRows = db.prepare(
         "SELECT id, caption FROM workflow_submission_text_artifacts WHERE submission_id = ? ORDER BY ordinal",
       ).all(submission.id);
-      upgradeLegacyTextManifests(db);
+      upgradeLegacyTextManifests(db, version);
       const persisted = db.prepare("SELECT citation_id FROM workflow_submission_text_artifacts WHERE submission_id = ? ORDER BY ordinal").all(submission.id);
       assert.deepEqual(persisted.map(row => row.citation_id), legacyRows.map(row => row.id));
       assert.deepEqual(store.listSubmissionTextArtifacts(submission.id).map(item => item.id), legacyRows.map(row => row.id));
@@ -371,6 +444,8 @@ test("a repair rejects the old citation after an auto-captured report is edited 
   const after = await captureWorkflowPublication(root);
   assert.equal(execFileSync("git", ["-C", root, "show", after.publication.treeOid + ":" + path], { encoding: "utf8" }), replacement);
   assert.deepEqual(after.artifacts.map(item => item.displayName), [unchangedPath]);
+  await assert.rejects(captureSubmissionTextArtifacts(store, submission.id, 2, after.artifacts),
+    /Start a fresh submission/, "an interrupted capture cannot pair the new publication with old frozen rows");
   const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
     triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 2 });
   await captureSubmissionTextArtifacts(store, repair.id, 2, after.artifacts);

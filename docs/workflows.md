@@ -1454,7 +1454,10 @@ SHA-256 digest. If the source artifact was pruned or the matching record exists 
 older submission, cite the ID in the new repair manifest. A replacement with the same
 filename and different contents also needs its own citation. For automatically captured
 local reports and their companion files, each fresh publication capture determines which
-files enter the manifest. Once an edited report is committed, cite the reviewed Git path.
+files enter the manifest. New report citations are scoped to the Git repository and work
+across its linked worktrees. Once an edited report is committed, cite the reviewed Git path.
+If the publication changed while reconciliation was interrupted, a fresh submission is
+required. The interrupted submission keeps its original frozen evidence.
 Retrying evidence reconciliation reuses the parent snapshot, including its retained report
 bytes and citations.
 

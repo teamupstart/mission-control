@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
@@ -1657,6 +1658,63 @@ for (const action of ["resubmit", "grant"] as const) {
     }
   });
 }
+
+test("an interrupted repair requires a fresh submission after its frozen report is edited and committed", async (t) => {
+  const repo = join(realpathSync(home), "interrupted-report");
+  seedGitRepo(repo, { files: { README: "base" } });
+  setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot, repo] });
+  t.after(() => setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] }));
+  let calls = 0;
+  let release!: () => void;
+  const interrupted = new Promise<void>(resolve => { release = resolve; });
+  t.after(() => release());
+  const id = "interrupted-report";
+  const h = await harness(t, id, undefined, {
+    cwd: repo, readContextRaw: readWorkflowContextRaw,
+    compactContext: async raw => compactWorkflowContext(raw, {
+      deferReconciliation: true, execute: async () => ({ kind: "ok", value: { constraints: [],
+        acceptanceCriteria: ["Rendered workflow state is inspectable"],
+        canonicalCriteria: [{ text: "Rendered workflow state is inspectable", material: true, suggestedProofClass: null }] } }),
+    }),
+    reconcileContext: async () => {
+      calls++;
+      if (calls < 3) return { kind: "failed", cause: "transport", reason: "mapping unavailable" };
+      if (calls === 3) await interrupted;
+      return { kind: "ok", value: { criterionMappings: [{ canonicalCriterionOrdinal: 1, matchedClientCriterionIds: ["repair-claim"] }] } };
+    },
+  });
+  await stageRecoveryProof(h, id, "The user can inspect the rendered result");
+  const source = await h.manager.submit(h.binding.id, { requestId: "initial" });
+  assert.ok(source.ok);
+  const runId = source.value.run.id;
+  const path = "docs/reports/result/report.html";
+  mkdirSync(join(repo, "docs/reports/result"), { recursive: true });
+  writeFileSync(join(repo, path), "<!doctype html><title>Original</title>");
+  const repair = h.manager.resubmit(runId, { requestId: "repair", resubmitUnchanged: true });
+  await waitFor(() => calls === 3, "repair did not reach reconciliation");
+  const checkpoint = h.store.latestSubmission(runId)!;
+  const frozen = WorkflowContextSnapshotSchema.parse(checkpoint.context).evidence;
+  const report = frozen.artifacts!.find(item => item.displayName === path);
+  assert.ok(report);
+  await h.manager.stop();
+  writeFileSync(join(repo, path), "<!doctype html><title>Replacement</title>");
+  gitIn(repo, "add", "--", path);
+  gitIn(repo, "commit", "-qm", "Publish replacement");
+  h.manager.start();
+  release();
+  await repair;
+  await h.manager.sweepResumptions(Date.now() + 120_000);
+  assert.equal(h.store.getRun(runId)?.currentPhase, "stale_capture");
+  assert.equal(calls, 3);
+  assert.deepEqual(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(checkpoint.id)!.context).evidence, frozen);
+  const fresh = await h.manager.resubmit(runId, { requestId: "fresh", resubmitUnchanged: true });
+  assert.ok(fresh.ok);
+  const evidence = WorkflowContextSnapshotSchema.parse(h.store.getSubmission(fresh.value.submission.id)!.context).evidence;
+  assert.notEqual(fresh.value.submission.id, checkpoint.id);
+  assert.equal(evidence.publication!.treeOid, gitIn(repo, "rev-parse", "HEAD^{tree}"));
+  const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+  assert.equal(frozenPersonaCitations(evidence).artifact.paths.has(report.id), false);
+});
 
 test("manual resubmission keeps a successful no-match mapping cached", async (t) => {
   let calls = 0;

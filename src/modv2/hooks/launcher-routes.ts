@@ -52,6 +52,15 @@ export function receiptLine(started: boolean, what: { title?: string; kind: Task
   return what.title ? `${verb} "${what.title}": ${where}.` : `${verb}: ${where}.`;
 }
 
+/**
+ * What the chip says while the daemon confirms the draft it now holds: the task by what it is, never
+ * by its id, as the receipt will name it.
+ */
+export function progressLine(when: TaskProposal["when"], what: { title?: string; kind: TaskKind; repoRoot: string }): string {
+  const named = what.title ? `"${what.title}"` : `${launcherKindLabel(what.kind)} in ${baseName(what.repoRoot)}`;
+  return when === "now" ? `Starting ${named}…` : `Saving ${named} to the backlog…`;
+}
+
 /** A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. */
 export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string };
 
@@ -90,13 +99,24 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
   return createDraft(fetcher, session, { ...fields, intent: task.when });
 }
 
-/** Creates (or updates) the draft with its description and confirms it as `task.when` says. */
-export async function fileTask(fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId?: string): Promise<Filed> {
+/**
+ * Creates (or updates) the draft with its description and confirms it as `task.when` says.
+ * `onProgress` hears `progressLine` once the daemon holds the draft, before it is confirmed.
+ */
+export async function fileTask(
+  fetcher: DaemonFetcher,
+  session: FlowSession,
+  task: TaskProposal,
+  words: string,
+  draftId?: string,
+  onProgress: (line: string) => void = () => undefined,
+): Promise<Filed> {
   const drafted = await draftFor(fetcher, session, task, words, draftId);
   if (!drafted.ok) return { ok: false, line: refusal(drafted), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }) };
   const summary = drafted.value;
-  const confirmed = await confirmDraft(fetcher, session, summary.draftId, task.when === "now" ? "start" : "backlog");
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
+  onProgress(progressLine(task.when, what));
+  const confirmed = await confirmDraft(fetcher, session, summary.draftId, task.when === "now" ? "start" : "backlog");
   if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
   // The daemon filed the task but could not start it: it exists, shelved, so this is a receipt too.
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {

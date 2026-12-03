@@ -17,6 +17,8 @@ export interface LauncherElements {
   Button: Element;
   Select: Element;
   Input: Element;
+  /** Absent on a surface without surface modules: the working glyph is then drawn still. */
+  Client?: Element;
 }
 
 export const MENU_TITLE = "Mission Control · What's next?";
@@ -25,7 +27,17 @@ export const CHIP_KEYS_NOW = "⏎ start now · ⇥ details · esc cancel";
 export const CHIP_KEYS_BACKLOG = "⏎ save to backlog · ⇥ details · esc cancel";
 export const ESC_CANCEL = "esc cancel";
 export const ESC_BACK = "esc back";
+/** The chip's progress line while the description is on its way to the daemon. */
 export const CHIP_FILING = "Sending to Mission Control…";
+/**
+ * The reason a menu chip gives when a submission reaches `prompt.submit` (a collapsed paste) and it
+ * takes the text from there. The engine prints it after `Prompt dropped by a hook:`.
+ */
+export const CHIP_TAKEN = "taken as the Mission Control task's description.";
+/** The reason a submission gets while the last task is still on its way to the daemon. */
+export const CHIP_BUSY = "Mission Control is still taking the last task. Try again in a moment.";
+/** Claude Code's working mark at rest, drawn where a surface cannot turn it (`working-glyph.ts`). */
+export const WORKING_STILL = "✻";
 export const PICKER_TITLE = "Task details";
 /** Shown on the chip when the engine would not place the Task details pane; the cause goes to the debug log. */
 export const PICKER_FAILED = "The Task details pane could not open. Press Tab to try again.";
@@ -101,13 +113,35 @@ export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { p
       lines.push(ui.Text({ key: "chip:context", dimColor: true, children: `  + context Claude added (${count} line${count === 1 ? "" : "s"}) · ⇥ view` }));
     }
   }
-  if (state.phase === "chip" && state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
+  if (state.phase === "filing") {
+    // The prompt emptied at Enter, so the chip shows what was sent, as the conversation shows a prompt.
+    if (state.origin === "menu") lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${state.words}"` }));
+    lines.push(drawProgress(ui, state.progress ?? CHIP_FILING));
+    return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
+  }
+  if (state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
   const chosen = task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
   // A chip picked from the menu goes back to it on Esc, so its hint says back rather than cancel.
-  const keys = state.phase === "filing" ? CHIP_FILING : state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
-  const ask = state.phase === "chip" && state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
+  const keys = state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
+  const ask = state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
   lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
+}
+
+/**
+ * The filing's progress line, as Claude Code shows its own work after a prompt: its working glyph,
+ * turning where the surface runs a module (still `✻` where it cannot), then what is under way. The
+ * engine reads `module` off this source as a literal, relative to the bundled hooks module.
+ */
+function drawProgress(ui: LauncherElements, text: string): unknown {
+  const glyph = ui.Client
+    ? ui.Client({ key: "chip:working", module: "./working-glyph.js", props: {} })
+    : ui.Text({ key: "chip:working", color: "claude", children: WORKING_STILL });
+  return ui.Box({
+    key: "chip:progress",
+    flexDirection: "row",
+    children: [ui.Text({ key: "chip:progress:pad", children: "  " }), glyph, ui.Text({ key: "chip:progress:text", children: ` ${text}` })],
+  });
 }
 
 /** A field of the picker: what it is called, its choices, and which one stands. */

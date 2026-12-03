@@ -3,7 +3,7 @@ import test from "node:test";
 import type { FlowSession } from "../src/mod/flows/routes.ts";
 import type { DaemonFetcher } from "../src/modv2/hooks/daemon.ts";
 import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
-import { NEEDS_REPO_LINE, fileTask } from "../src/modv2/hooks/launcher-routes.ts";
+import { NEEDS_REPO_LINE, fileTask, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
 
 const SESSION: FlowSession = { sessionId: "s-1", cwd: "/tmp/outside" };
 const TASK: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now" };
@@ -52,6 +52,27 @@ test("an unknown repository on the retry keeps the draft and asks for another", 
     line: "unknown repository nope. Press Tab to type another repo.",
     draftId: "d-1",
   });
+});
+
+test("filing says what it is starting once the daemon holds the draft, before it confirms", async () => {
+  const { fetcher, calls } = daemon({
+    create: [{ status: 200, body: summary("d-3", "/code/web") }],
+    confirm: [{ status: 200, body: { choice: "start", taskId: "t-3", started: true } }],
+  });
+  const heard: { line: string; callsSoFar: number }[] = [];
+  const filed = await fileTask(fetcher, SESSION, TASK, "add a flag", undefined, (line) => heard.push({ line, callsSoFar: calls.length }));
+  assert.deepEqual(heard, [{ line: "Starting Ship a change in web…", callsSoFar: 1 }], "heard after the draft, before the confirm");
+  assert.equal(filed.ok, true);
+  const refused = daemon({ create: [{ status: 400, body: { error: "the task needs a repo" } }] });
+  const quiet: string[] = [];
+  await fileTask(refused.fetcher, SESSION, TASK, "add a flag", undefined, (line) => quiet.push(line));
+  assert.deepEqual(quiet, [], "a refused draft starts nothing");
+});
+
+test("the progress line names the task as the receipt will, never by its id", () => {
+  assert.equal(progressLine("now", { kind: "bugfix", repoRoot: "/work/mission-control" }), "Starting Fix a bug in mission-control…");
+  assert.equal(progressLine("backlog", { kind: "ship", repoRoot: "/code/web" }), "Saving Ship a change in web to the backlog…");
+  assert.equal(progressLine("now", { title: "Fix flaky retry test", kind: "bugfix", repoRoot: "/code/web" }), `Starting "Fix flaky retry test"…`);
 });
 
 test("a kept draft the daemon has let go is created afresh", async () => {

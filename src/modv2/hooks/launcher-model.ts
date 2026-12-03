@@ -46,8 +46,12 @@ export type LauncherState =
    * is a draft the daemon kept after refusing it for its repository, so the retry updates it in place.
    */
   | { phase: "chip"; origin: Origin; task: TaskProposal; picker: boolean; error?: string; from?: number; draftId?: string }
-  /** The draft is being created and confirmed; input waits. `words` is the description sent. */
-  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; from?: number; draftId?: string };
+  /**
+   * The draft is being created and confirmed; input waits. `words` is the description sent.
+   * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
+   * the description is still on its way to it.
+   */
+  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; progress?: string; from?: number; draftId?: string };
 
 export type Origin = "menu" | "tool";
 
@@ -76,6 +80,8 @@ export type LauncherEvent =
   | { type: "cancel" }
   /** Enter on the chip. `words` is the prompt's text (menu) and is ignored for a tool proposal. */
   | { type: "submit"; words: string }
+  /** The daemon has the draft and is confirming it; `line` says what it is doing now. */
+  | { type: "progress"; line: string }
   /** The daemon filed the task; `line` is the receipt the person and Claude are told. */
   | { type: "filed"; line: string }
   /** The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the retry. */
@@ -93,11 +99,14 @@ export type LauncherEffect =
   /** Put the words back in the prompt, after a refusal took them. */
   | { type: "fillPrompt"; text: string }
   /**
-   * Empty the prompt of the description once the daemon has taken it: the engine puts a dropped
-   * submit's text back in the box after the hook answers, so this waits for the filing to settle.
-   * Only while the box still holds `text` (trimmed alike), so nothing typed since is lost.
+   * Empty the prompt of the description: at Enter, as a sent prompt empties, and again once the
+   * filing settles, because a submission that reached `prompt.submit` (a collapsed paste) has its
+   * text put back in the box after the hook answers. Only while the box still holds `text` (trimmed
+   * alike), so nothing typed since is lost.
    */
   | { type: "clearPrompt"; text: string }
+  /** Leave the receipt in the conversation: a dim line of its own that the model never reads. */
+  | { type: "log"; text: string }
   /** Answer the waiting `start_dispatch` call. */
   | { type: "answerTool"; line: string }
   | { type: "toast"; text: string };
@@ -202,16 +211,22 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase !== "chip" || state.picker) return stay(state);
       const words = state.origin === "tool" ? (state.task.words ?? "") : event.words.trim();
       if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
+      const file: LauncherEffect = { type: "file", task: state.task, words, ...carried(undefined, state.draftId) };
       return {
         state: { phase: "filing", origin: state.origin, task: state.task, words, ...carried(state.from, state.draftId) },
-        effects: [{ type: "file", task: state.task, words, ...carried(undefined, state.draftId) }],
+        // A menu chip's words came from the prompt, which empties now; a refusal puts them back.
+        effects: state.origin === "menu" ? [{ type: "clearPrompt", text: words }, file] : [file],
       };
     }
 
+    case "progress":
+      return state.phase === "filing" ? stay({ ...state, progress: event.line }) : stay(state);
+
     case "filed":
       if (state.phase !== "filing") return stay(state);
+      // Claude says a tool proposal's receipt; a menu chip's stays in the conversation as a line.
       return leaveChip(state.origin, event.line, [
-        ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }] : []),
+        ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }, { type: "log" as const, text: event.line }] : []),
         { type: "toast", text: event.line },
       ]);
 
@@ -246,12 +261,26 @@ export interface PromptKey {
 /**
  * What the launcher does with a prompt key: the event to run (if any), and whether the key is taken
  * from the prompt. `whenPromptEmpty` keys belong to the menu only while the box is empty, which the
- * wiring checks before acting. `null`: the launcher has no use for the key and it goes on.
+ * wiring checks before acting. `withPromptText`: the event is a `submit` whose words are the box's
+ * text, which the wiring reads in, letting the key go on when `takesPromptText` refuses that text.
+ * `null`: the launcher has no use for the key and it goes on.
  */
 export interface KeyDecision {
   event: LauncherEvent | null;
   take: boolean;
   whenPromptEmpty?: true;
+  withPromptText?: true;
+}
+
+/** How the prompt box shows a long paste: a reference it holds in place of the pasted text. */
+const COLLAPSED_PASTE = /\[Pasted text #\d+/u;
+
+/**
+ * Whether Enter on a menu chip may take the box's text as the description. A collapsed paste is only
+ * expanded on the way to `prompt.submit`, so that submission goes on to the hook there instead.
+ */
+export function takesPromptText(text: string): boolean {
+  return !COLLAPSED_PASTE.test(text);
 }
 
 /** One character typed: a letter, a digit, a mark or a space. */
@@ -277,9 +306,12 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
   if (state.phase !== "chip") return null;
   if (e.key === "tab" && !e.shift) return { event: { type: "openPicker" }, take: true };
   if (e.key === "escape") return { event: { type: "cancel" }, take: true };
+  if (e.key !== "return" || e.shift || e.action !== "chat:submit") return null;
   // A tool proposal carries its own words, so Enter files it whatever the box holds.
-  if (e.key === "return" && !e.shift && state.origin === "tool" && e.action === "chat:submit") return { event: { type: "submit", words: "" }, take: true };
-  return null;
+  if (state.origin === "tool") return { event: { type: "submit", words: "" }, take: true };
+  // A menu chip's Enter takes the box's text before the engine submits it, so no prompt enters and
+  // none is dropped (a dropped prompt reads as an error in the conversation).
+  return { event: { type: "submit", words: "" }, take: true, withPromptText: true };
 }
 
 /** Whether the chip takes Enter, Tab and Esc from the prompt. */

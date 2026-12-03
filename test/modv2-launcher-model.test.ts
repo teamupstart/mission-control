@@ -10,6 +10,7 @@ import {
   initialState,
   decideKey,
   step,
+  takesPromptText,
   type LauncherEvent,
   type LauncherState,
   type TaskProposal,
@@ -72,18 +73,30 @@ test("a menu chip files the prompt's words, trimmed, and needs some", () => {
   const filed = run(chip, { type: "submit", words: " the retry test flakes " });
   assert.equal(filed.state.phase, "filing");
   assert.deepEqual(filed.effects, [
+    { type: "clearPrompt", text: "the retry test flakes" },
     { type: "file", task: { kind: "bugfix", repo: null, afterWork: null, when: "now" }, words: "the retry test flakes" },
-  ], "the box keeps the words until the daemon has them");
+  ], "the prompt empties at Enter, as a sent prompt does, while the words are filed");
 });
 
-test("filing empties the prompt of the words, toasts, and a menu chip never answers a tool", () => {
+test("filing reports its progress, then leaves the receipt in the conversation and a toast", () => {
   const chip = run(MENU, { type: "pick", row: row("kind", "ship") }).state;
-  const done = run(chip, { type: "submit", words: "add a flag" }, { type: "filed", line: "Started t1" });
-  assert.deepEqual(done, { state: HIDDEN, effects: [
-    { type: "file", task: { kind: "ship", repo: null, afterWork: null, when: "now" }, words: "add a flag" },
+  const sending = run(chip, { type: "submit", words: "add a flag" }).state;
+  assert.equal(sending.phase === "filing" && sending.progress, undefined, "still sending: no step named yet");
+  const starting = run(sending, { type: "progress", line: "Starting Ship a change in web…" }).state;
+  assert.equal(starting.phase === "filing" && starting.progress, "Starting Ship a change in web…");
+  assert.deepEqual(run(starting, { type: "filed", line: "Started: Ship a change in web." }), { state: HIDDEN, effects: [
     { type: "clearPrompt", text: "add a flag" },
-    { type: "toast", text: "Started t1" },
-  ] });
+    { type: "log", text: "Started: Ship a change in web." },
+    { type: "toast", text: "Started: Ship a change in web." },
+  ] }, "a menu chip never answers a tool");
+  assert.deepEqual(run(chip, { type: "progress", line: "x" }), { state: chip, effects: [] }, "progress belongs to a filing");
+});
+
+test("a tool proposal's receipt goes to Claude and a toast, not the conversation", () => {
+  const proposed = run(HIDDEN, { type: "propose", task: PROPOSAL }).state;
+  const done = run(proposed, { type: "submit", words: "" }, { type: "filed", line: "Started" });
+  assert.equal(done.effects.some((effect) => effect.type === "log" || effect.type === "clearPrompt"), false);
+  assert.deepEqual(done.effects.slice(1), [{ type: "toast", text: "Started" }, { type: "answerTool", line: "Started" }]);
 });
 
 test("a refusal returns to the chip with the daemon's sentence and puts the words back", () => {
@@ -166,12 +179,14 @@ test("arrows and Enter belong to the menu only on an empty prompt; typing is Jus
   assert.equal(decideKey(HIDDEN, { key: "down" }, ROWS), null);
 });
 
-test("the chip takes Tab and Esc; Enter only for a tool proposal; filing swallows Enter", () => {
+test("the chip takes Tab, Esc and Enter; filing swallows Enter", () => {
   const chip = run(MENU, { type: "pick", row: row("kind", "ship") }).state;
   assert.deepEqual(decideKey(chip, { key: "tab" }, ROWS), { event: { type: "openPicker" }, take: true });
   assert.equal(decideKey(chip, { key: "tab", shift: true }, ROWS), null);
   assert.deepEqual(decideKey(chip, { key: "escape" }, ROWS), { event: { type: "cancel" }, take: true });
-  assert.equal(decideKey(chip, { key: "return", action: "chat:submit" }, ROWS), null, "a menu chip's Enter submits the prompt");
+  assert.deepEqual(decideKey(chip, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "submit", words: "" }, take: true, withPromptText: true }, "a menu chip's Enter takes the box's text, so no prompt is submitted or dropped");
+  assert.equal(decideKey(chip, { key: "return", action: "chat:newline" }, ROWS), null);
+  assert.equal(decideKey(chip, { key: "return", shift: true, action: "chat:submit" }, ROWS), null);
   const proposed = run(HIDDEN, { type: "propose", task: PROPOSAL }).state;
   assert.deepEqual(decideKey(proposed, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "submit", words: "" }, take: true });
   assert.equal(decideKey(proposed, { key: "return", action: "chat:newline" }, ROWS), null);
@@ -179,6 +194,12 @@ test("the chip takes Tab and Esc; Enter only for a tool proposal; filing swallow
   assert.deepEqual(decideKey(filing, { key: "return" }, ROWS), { event: null, take: true });
   assert.equal(chipOwnsKeys(chip), true);
   assert.equal(chipOwnsKeys(MENU), false);
+});
+
+test("Enter takes the box's text unless it holds a collapsed paste, which only the submission expands", () => {
+  assert.equal(takesPromptText("the retry test flakes"), true);
+  assert.equal(takesPromptText(""), true, "an empty box still takes Enter, to show the hint");
+  assert.equal(takesPromptText("see [Pasted text #1 +40 lines]"), false);
 });
 
 test("events that do not apply leave the state alone", () => {
@@ -206,7 +227,7 @@ test("a refusal about the repository keeps the draft, and the retry updates it i
   const refused = run(chip, { type: "submit", words: "add a flag" }, { type: "refused", line: "needs a repo", draftId: "d-1" }).state;
   assert.equal(refused.phase === "chip" && refused.draftId, "d-1");
   const retried = run(refused, { type: "edit", change: { repo: "web" } }, { type: "submit", words: "add a flag" });
-  assert.deepEqual(retried.effects, [{ type: "file", task: { kind: "ship", repo: "web", afterWork: null, when: "now" }, words: "add a flag", draftId: "d-1" }]);
+  assert.deepEqual(retried.effects, [{ type: "clearPrompt", text: "add a flag" }, { type: "file", task: { kind: "ship", repo: "web", afterWork: null, when: "now" }, words: "add a flag", draftId: "d-1" }]);
   assert.deepEqual(run(refused, { type: "cancel" }).effects, [{ type: "dropDraft", draftId: "d-1" }], "going back drops the kept draft");
   assert.deepEqual(run(refused, { type: "ended" }).effects, [{ type: "dropDraft", draftId: "d-1" }]);
 });

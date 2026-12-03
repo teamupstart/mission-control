@@ -6,6 +6,11 @@
 // by key, the arrows and Enter on the empty prompt, the task chip taking the prompt as the
 // description, and Claude's `start_dispatch` call confirmed on the same chip. The state machine and
 // the trees are covered by `test/modv2-launcher-*.test.ts`.
+//
+// The kit's `$` cannot raise `ui.key` (its `ui` noun carries render, scroll, focus, tip and offer),
+// so Enter taken at the prompt key, before any submission, is covered by `decideKey` and `step` in
+// `test/modv2-launcher-model.test.ts`. Here the chip is filed through `prompt.submit`, the path a
+// collapsed paste takes, and the same filing, progress and receipt follow either way.
 import type { On } from "claude-code";
 import { expect, mock, test } from "claude-code/testing";
 
@@ -41,12 +46,29 @@ const OPTIONS = {
 
 const BAND = { plugin: "mission-controller", surface: "terminal", component: "AbovePrompt", props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 24, bodyColumns: 100, scroll: { offset: 0, bodyRows: 24 }, view: {} } } as const;
 
-/** The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast. */
-function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0) {
+/** A daemon answer the test lets go of: `reached` once the mod asks, the answer once `release` is called. */
+function gate() {
+  let reach: () => void = () => undefined;
+  let release: () => void = () => undefined;
+  const reached = new Promise<void>((resolve) => { reach = resolve; });
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  return { reached, released, reach, release };
+}
+type Gate = ReturnType<typeof gate>;
+
+/**
+ * The engine beneath the mod; `posts` records every POST body by path, `toasts` every toast, `logs`
+ * every transcript line. `holds` keeps the daemon's answer to a path until the test releases it.
+ */
+function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns = 0, holds: Record<string, Gate> = {}, confirm: unknown = { choice: "start", taskId: "t1", started: true }) {
   const clock = mock.clock(on);
   mock.store(on);
   mock.env(on, { MISSION_API_TOKEN: "test-token", HOME: "/home/test" });
-  const seen = { posts: [] as { path: string; body: unknown }[], toasts: [] as string[], tools: [] as string[], opened: [] as string[], commands: [] as string[], fills: [] as string[] };
+  const seen = { posts: [] as { path: string; body: unknown }[], toasts: [] as string[], tools: [] as string[], opened: [] as string[], commands: [] as string[], fills: [] as string[], logs: [] as string[] };
+  on("ui.log", (_, e) => {
+    if (e.to !== "debug") seen.logs.push(e.text);
+    return { value: undefined };
+  });
   on("command.register", (_, e) => {
     seen.commands.push(e.name);
     return { value: { command: e.name } };
@@ -72,13 +94,20 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
     return { value: undefined };
   });
   on("prompt.read", () => ({ value: { text: prompt.text, cursor: prompt.text.length } }));
-  on("http.fetch", (_, e) => {
+  on("http.fetch", async (_, e) => {
     const path = e.url.slice(DAEMON.length);
     if (e.init?.body) seen.posts.push({ path, body: JSON.parse(e.init.body) });
+    const held = holds[path];
+    if (held) {
+      held.reach();
+      await held.released;
+    }
+    const refused = confirm === "refused" && path === "/dispatch/drafts/d1/confirm";
+    if (refused) return { value: { status: 400, ok: false, headers: {}, text: JSON.stringify({ error: "unknown repository nope" }) } };
     const body = path.startsWith("/dispatch/sessions") ? registration
       : path.startsWith("/dispatch/inbox") ? INBOX
       : path.startsWith("/dispatch/dispatch-options") ? OPTIONS
-      : path === "/dispatch/drafts/d1/confirm" ? { choice: "start", taskId: "t1", started: true }
+      : path === "/dispatch/drafts/d1/confirm" ? confirm
       : path === "/dispatch/drafts" ? DRAFT
       : { residents: [] };
     return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body) } };
@@ -126,8 +155,17 @@ test("no menu when the daemon does not offer it", async ($, on) => {
   await ui.unmount();
 });
 
+/** A filing's receipts among the lines and toasts, leaving out the mod's version notice. */
+const receipts = (lines: string[]) => lines.filter((line) => /^(Started|Saved)/.test(line));
+
+/** The person's description sent from the prompt, as the engine submits it. */
+async function send($, prompt: { text: string }, text: string) {
+  prompt.text = text;
+  return $.prompt.submit({ text });
+}
+
 test("a task row opens its chip, and the prompt becomes its description and files it", async ($, on) => {
-  const { clock, seen } = world(on);
+  const { clock, seen, prompt } = world(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
@@ -137,14 +175,68 @@ test("a task row opens its chip, and the prompt becomes its description and file
   // Picked from the menu, the chip's Esc is Back to it.
   expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc back/ })).toBeDefined();
 
-  const submitted = await $.prompt.submit({ text: "the retry test flakes on CI" });
+  const submitted = await send($, prompt, "the retry test flakes on CI");
   await clock.settle();
-  expect(submitted.drop).toBeDefined();
+  // Reached through the submission, the prompt does not enter; the line says what became of it.
+  expect(submitted.drop).toBe("taken as the Mission Control task's description.");
   const draft = seen.posts.find((post) => post.path === "/dispatch/drafts");
   expect(draft?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes on CI", intent: "now" });
   expect(seen.posts.find((post) => post.path === "/dispatch/drafts/d1/confirm")?.body).toMatchObject({ choice: "start" });
   expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(seen.logs).toContain("Started: Fix a bug in mission-control.");
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("a filing empties the prompt at once and shows each step until the daemon has the task", async ($, on) => {
+  const holds = { "/dispatch/drafts": gate(), "/dispatch/drafts/d1/confirm": gate() };
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+
+  await send($, prompt, "the retry test flakes on CI");
+  await holds["/dispatch/drafts"].reached;
+  // The daemon has not answered, and the box is already empty: the chip shows what was sent.
+  expect(prompt.text).toBe("");
+  expect(await ui.find({ type: "Text", text: /"the retry test flakes on CI"/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Sending to Mission Control…/ })).toBeDefined();
+  expect(await ui.find({ key: "chip:working" })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /⏎/ })).toBeUndefined();
+  expect(await ui.find({ type: "Text", text: /dropped/ })).toBeUndefined();
+
+  holds["/dispatch/drafts"].release();
+  await holds["/dispatch/drafts/d1/confirm"].reached;
+  expect(await ui.find({ type: "Text", text: /Starting Fix a bug in mission-control…/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Sending to Mission Control…/ })).toBeUndefined();
+  expect(receipts(seen.toasts)).toEqual([]);
+  expect(receipts(seen.logs)).toEqual([]);
+
+  holds["/dispatch/drafts/d1/confirm"].release();
+  await clock.settle();
+  expect(receipts(seen.logs)).toEqual(["Started: Fix a bug in mission-control."]);
+  expect(seen.toasts).toContain("Started: Fix a bug in mission-control.");
+  expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
+  expect(prompt.text).toBe("");
+  await ui.unmount();
+});
+
+test("a refusal ends the progress with the daemon's sentence and puts the description back", async ($, on) => {
+  const { clock, seen, prompt } = world(on, REGISTRATION, { text: "" }, 0, {}, "refused");
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:kind:bugfix" });
+  await clock.settle();
+  await send($, prompt, "the retry test flakes on CI");
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /unknown repository nope/ })).toBeDefined();
+  expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
+  expect(prompt.text).toBe("the retry test flakes on CI");
+  expect(receipts(seen.logs)).toEqual([]);
+  expect(receipts(seen.toasts)).toEqual([]);
   await ui.unmount();
 });
 

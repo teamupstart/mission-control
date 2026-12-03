@@ -7,6 +7,7 @@ import {
   CHIP_KEYS_NOW,
   MENU_TITLE,
   WHEN_OPTIONS,
+  WORKING_STILL,
   chipSummary,
   describePrompt,
   drawChip,
@@ -71,10 +72,27 @@ test("the chip says the kind, the repo and what runs after, and how Enter will f
   assert.ok(texts(now).some((line) => line.endsWith(CHIP_KEYS_NOW)));
   const later = drawChip(UI, { phase: "chip", origin: "menu", task: { ...TASK, when: "backlog" }, picker: false }, FACTS, "mission-control");
   assert.ok(texts(later).some((line) => line.endsWith(CHIP_KEYS_BACKLOG)));
-  const filing = drawChip(UI, { phase: "filing", origin: "menu", task: TASK, words: "x" }, FACTS, "mission-control");
-  assert.ok(texts(filing).includes(`  ${CHIP_FILING}`));
   const refused = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false, error: "unknown repository foo" }, FACTS, "mission-control");
   assert.ok(texts(refused).includes("  unknown repository foo"));
+});
+
+test("a filing shows what was sent and its progress behind Claude Code's working glyph, with no key hint", () => {
+  const sending = drawChip(UI, { phase: "filing", origin: "menu", task: TASK, words: "the retry test flakes" }, FACTS, "mission-control");
+  const lines = texts(sending);
+  assert.ok(lines.includes(`  "the retry test flakes"`), "the prompt emptied, so the chip shows the description sent");
+  assert.ok(lines.includes(` ${CHIP_FILING}`));
+  assert.equal(lines.some((line) => line.includes("⏎")), false, "nothing to press while it files");
+  const still = walk(sending).find((el) => el.props.key === "chip:working")!;
+  assert.deepEqual([still.type, still.props.color, still.props.children], ["Text", "claude", WORKING_STILL], "without surface modules the glyph is drawn still");
+
+  const turning = drawChip({ ...UI, Client: record("Client") }, { phase: "filing", origin: "menu", task: TASK, words: "x", progress: "Starting Fix a bug in mission-control…" }, FACTS, "mission-control");
+  const glyph = walk(turning).find((el) => el.props.key === "chip:working")!;
+  assert.deepEqual([glyph.type, glyph.props.module], ["Client", "./working-glyph.js"]);
+  assert.ok(texts(turning).includes(" Starting Fix a bug in mission-control…"));
+  assert.equal(texts(turning).includes(` ${CHIP_FILING}`), false);
+
+  const tool = drawChip(UI, { phase: "filing", origin: "tool", task: { ...TASK, words: "the retry test flakes" }, words: "the retry test flakes" }, FACTS, "mission-control");
+  assert.equal(texts(tool).filter((line) => line.includes("the retry test flakes")).length, 1, "a tool chip already shows its words once");
 });
 
 test("a tool chip shows Claude's title, the person's words and how much context Claude added", () => {

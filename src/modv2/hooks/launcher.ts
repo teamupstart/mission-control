@@ -7,8 +7,8 @@ import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_FILING, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
+import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
 import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts, type Filed } from "./launcher-routes.ts";
 import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA, NEEDS_BRIEF, proposalFrom } from "./launcher-tool.ts";
 
@@ -129,6 +129,9 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         toolWaiter?.(effect.line);
         toolWaiter = null;
         break;
+      case "log":
+        $.ui.log(effect.text);
+        break;
       case "toast":
         $.ui.toast(effect.text);
         break;
@@ -142,7 +145,10 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
 async function fileInBackground($: EngineInterface, task: Parameters<typeof fileTask>[2], words: string, draftId: string | undefined): Promise<void> {
   if (!wiring) return;
   const mine = generation;
-  const filed: Filed = await fileTask(wiring.fetcher, wiring.session, task, words, draftId).catch((error: unknown) => ({
+  const progressed = (line: string): void => {
+    if (mine === generation) void launcherEvent($, { type: "progress", line });
+  };
+  const filed: Filed = await fileTask(wiring.fetcher, wiring.session, task, words, draftId, progressed).catch((error: unknown) => ({
     ok: false as const,
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
@@ -244,22 +250,31 @@ export async function launcherKey($: EngineInterface, e: PromptKey): Promise<boo
   const decision = decideKey(state, e, rows);
   if (!decision) return false;
   if (decision.whenPromptEmpty && (await $.prompt.read()).text !== "") return false;
-  if (decision.event) await launcherEvent($, decision.event);
+  let event = decision.event;
+  if (decision.withPromptText && event?.type === "submit") {
+    const { text } = await $.prompt.read();
+    if (!takesPromptText(text)) return false;
+    event = { ...event, words: text };
+  }
+  if (event) await launcherEvent($, event);
   return decision.take;
 }
 
 /**
- * A prompt submitted while the launcher is up. A menu chip takes it as the task's description and
- * the prompt does not enter (the answer is the line shown); otherwise it is the person chatting.
+ * A prompt submitted while the launcher is up. A menu chip's Enter is taken at the key, before any
+ * submission, so this is the rest: a collapsed paste, which only the submission expands, or a submit
+ * that did not come from Enter. The chip takes it as the task's description and the prompt does not
+ * enter; the engine shows the answer's line after `Prompt dropped by a hook:`, so it says what
+ * happened rather than reading as a failure. Otherwise it is the person chatting.
  */
 export async function launcherSubmit($: EngineInterface, text: string): Promise<{ drop: string } | null> {
   if (state.phase === "chip" && state.origin === "menu") {
     await launcherEvent($, { type: "submit", words: text });
     // Read again: the submit moved the state on.
     const after: LauncherState = state;
-    return { drop: after.phase === "chip" && after.error ? after.error : CHIP_FILING };
+    return { drop: after.phase === "chip" && after.error ? after.error : CHIP_TAKEN };
   }
-  if (state.phase === "filing") return { drop: CHIP_FILING };
+  if (state.phase === "filing") return { drop: CHIP_BUSY };
   if (state.phase === "menu" || state.phase === "waiting") await launcherEvent($, { type: "typed" });
   return null;
 }

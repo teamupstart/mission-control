@@ -6899,7 +6899,7 @@ for (const attribute of ["group", "permissions", "permissions on NFS"] as const)
     let restored = false;
     t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
       await write(...args);
-      if (args[1] !== join(args[0], "artifact", "manifest.json")) return;
+      if (args[1] !== join(args[0], "artifact", "manifest.tmp")) return;
       if (attribute === "group") {
         chownSync(common, -1, otherGroup!);
         assert.equal(lstatSync(common).gid, otherGroup);
@@ -6945,7 +6945,7 @@ testWithDirectoryWatch("shared ref packing during capture publishes the linked c
   let packs = 0;
   t.mock.method(storage, "write", async (...args: Parameters<typeof write>) => {
     await write(...args);
-    if (args[1] === join(args[0], "artifact", "manifest.json")) {
+    if (args[1] === join(args[0], "artifact", "manifest.tmp")) {
       f.git("pack-refs", "--all");
       // A named child can also generate IN_ATTRIB on a Linux directory watch.
       const packed = join(f.checkout, ".git", "packed-refs");

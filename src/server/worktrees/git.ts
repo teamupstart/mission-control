@@ -68,7 +68,7 @@ export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
   inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string, preservePaths?: readonly string[]): Promise<GitResult<void>>;
+  reset(path: string, commit: string, preservePaths?: readonly string[], omittedPaths?: readonly string[]): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -432,7 +432,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string, preservePaths?: readonly string[]): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, preservePaths?: readonly string[], omittedPaths?: readonly string[]): Promise<GitResult<void>> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -482,7 +482,24 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy
       // and must not have its branch yanked out from under it.
-      const cleanable = preservePaths && (() => untrackedDependencyInventory(path, commit, preservePaths));
+      const cleanable = preservePaths && (async () => {
+        const paths = await untrackedDependencyInventory(path, commit, preservePaths);
+        if (omittedPaths?.length && paths.length) {
+          // Git cleans whole directories. Check both a cleanable parent of an
+          // omitted file and a cleanable child of an omitted nested repository.
+          const removed = new Set(paths);
+          const kept = new Set(omittedPaths.map(entry => entry.replace(/\/$/, "")));
+          const overlaps = (entry: string, other: Set<string>) => {
+            for (let part = entry; part !== "."; part = dirname(part)) {
+              if (other.has(part)) return true;
+            }
+            return false;
+          };
+          const conflict = [...kept].find(entry => overlaps(entry, removed)) ?? paths.find(entry => overlaps(entry, kept));
+          if (conflict) throw new DependencyInventoryError(`Selective clean overlaps a dependency omitted from the archive: ${conflict}`);
+        }
+        return paths;
+      });
       await resetWorktreeToCommit(path, commit, cleanable);
       // Independent of the checkout above having reported success: the shared helper runs
       // its own Git mutations in between, and this slot is about to be leased on the

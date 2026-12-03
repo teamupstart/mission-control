@@ -42,11 +42,13 @@ export function holdsOnlyNativeLeases(task: Task): boolean {
 
 export interface NativeReturnTarget { sha: string; preservePaths: readonly string[] }
 
+export interface NativeReturnRetention extends NativeReturnTarget { omittedPaths: readonly string[] }
+
 export type NativeLocalWork =
   /** Something about the slot's content cannot be archived faithfully, so it is held. */
   | { kind: "held"; reason: string }
   /** Local files requiring an archive, with their digests, sorted by path. */
-  | { kind: "files"; files: LocalOnlyFile[]; retainedUnder?: NativeReturnTarget };
+  | { kind: "files"; files: LocalOnlyFile[]; retainedUnder?: NativeReturnRetention };
 
 /**
  * Hash local work for archive. The preview exempts only untracked install paths verified
@@ -66,14 +68,14 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
   const files: LocalOnlyFile[] = [];
   const records = status.stdout.split("\0").filter(Boolean);
   let retained = new Set<string>();
-  let retainedUnder: NativeReturnTarget | undefined;
+  let retainedUnder: NativeReturnRetention | undefined;
   if (returnTarget) {
     const ordinary = records.filter(record => record.startsWith("?? ")).map(record => record.slice(3));
     if (ordinary.length) {
       try {
         const target = await returnTarget();
         retained = await retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
-        if (retained.size) retainedUnder = target;
+        if (retained.size) retainedUnder = { ...target, omittedPaths: [...retained] };
       } catch {
         return held("the pool could not verify which untracked dependencies survive return");
       }

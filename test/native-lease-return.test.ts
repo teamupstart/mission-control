@@ -67,7 +67,7 @@ test("automatic return archives tracked edits and unrelated untracked work besid
   const work = await collectNativeLocalWork(path, async () => target);
   assert.equal(work.kind, "files", JSON.stringify(work));
   assert.deepEqual(work.files.map(file => file.path), ["node_modules/tracked", "notes"]);
-  assert.deepEqual(work.retainedUnder, target);
+  assert.deepEqual(work.retainedUnder, { ...target, omittedPaths: ["node_modules/.bin/tool", "node_modules/tool"] });
   assert.equal((await collectNativeLocalWork(path)).kind, "held", "the legacy archive still refuses the link");
 
   // The next target claims one install file. Reset would replace it, so archive its local bytes.
@@ -107,7 +107,8 @@ for (const throughAlias of [false, true]) {
     const work = await collectNativeLocalWork(path, async () => ({ sha: incoming, preservePaths: [] }));
     assert.equal(work.kind, "files", JSON.stringify(work));
     assert.deepEqual(work.files.map(file => file.path), ["old-package/index.js"]);
-    assert.deepEqual(work.retainedUnder, { sha: incoming, preservePaths: [] });
+    assert.deepEqual(work.retainedUnder, { sha: incoming, preservePaths: [],
+      omittedPaths: ["new-package/index.js", ...(throughAlias ? ["node_modules/workspace"] : [])] });
     const reset = await new NativeWorktreeGit().reset(path, incoming, []);
     assert.equal(reset.ok, true, JSON.stringify(reset));
     assert.equal(existsSync(join(path, "old-package/index.js")), false);

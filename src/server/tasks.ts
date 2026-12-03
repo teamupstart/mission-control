@@ -187,7 +187,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, ignoredSweepMode, type NativeReturnTarget, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, ignoredSweepMode, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -7499,10 +7499,10 @@ export class TaskManager {
    * probe aborts the attempt before anything is reset.
    */
   private async preserveNativeLocalWork(task: Task): Promise<
-    { ok: true; held: CheckoutPreservation[]; retainedUnder: Map<string, NativeReturnTarget> } | { ok: false; error: string }
+    { ok: true; held: CheckoutPreservation[]; retainedUnder: Map<string, NativeReturnRetention> } | { ok: false; error: string }
   > {
     const held: CheckoutPreservation[] = [];
-    const retainedUnder = new Map<string, NativeReturnTarget>();
+    const retainedUnder = new Map<string, NativeReturnRetention>();
     for (const ref of taskRepoRefs(task)) {
       if (ref.provider !== "mission" || !ref.worktreePath) continue;
       const returnTarget = ignoredSweepMode() === "enforce" ? () => this.worktrees.retentionReturnTarget(ref.repoRoot) : undefined;
@@ -7695,7 +7695,7 @@ export class TaskManager {
           }
         }
         let heldArchives: readonly CheckoutPreservation[] = [];
-        let retainedUnder: ReadonlyMap<string, NativeReturnTarget> | undefined;
+        let retainedUnder: ReadonlyMap<string, NativeReturnRetention> | undefined;
         if (backstop) {
           const nativePreserved = await this.preserveNativeLocalWork(this.registry.getTask(taskId) ?? before);
           if (!nativePreserved.ok) return { kind: "archive-refused", detail: nativePreserved.error };

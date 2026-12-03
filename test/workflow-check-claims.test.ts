@@ -2076,6 +2076,77 @@ test("a cached claim reinstalls when cleanup retires its dependency root", async
 });
 
 
+test("disabling the sweep reuses a valid preview install by its legacy fingerprint", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { clone, sha } = repository("mission-preview-off-cache-");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "deps"), { recursive: true });
+    writeFileSync(join(cwd, "deps/installed"), "warm");
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+  });
+  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire();
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  assert.ok(manager.store.slot(first.lease.slotId)?.depsInstalledRoots);
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  const next = await acquire();
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, first.lease.slotId);
+  assert.equal(claim.ran.length, 1);
+  assert.equal(readFileSync(join(next.lease.path, "deps/installed"), "utf8"), "warm");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
+test("return archives an install-created link when only its tracked intermediate hop disappears", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-retired-hop-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(origin, "packages/ui"), { recursive: true });
+  writeFileSync(join(origin, "packages/ui/index.js"), "workspace");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "keep the workspace on main");
+  gitIn(origin, "checkout", "-qb", "with-hop");
+  symlinkSync("packages/ui", join(origin, "workspace-link"));
+  gitIn(origin, "add", "workspace-link");
+  gitIn(origin, "commit", "-qm", "route the install through a tracked link");
+  const previous = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "checkout", "-q", "main");
+  gitIn(clone, "fetch", "origin");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules"), { recursive: true });
+    symlinkSync("../workspace-link", join(cwd, "node_modules/ui"));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: previous, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire();
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+  assert.equal(readFileSync(join(path, "packages/ui/index.js"), "utf8"), "workspace");
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.equal(readlinkSync(join(root, batch!, "node_modules/ui")), "../workspace-link");
+  const next = await acquire();
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "node_modules/ui/index.js"), "utf8"), "workspace");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
 test("return archives the installed link to a retired workspace and the next check rebuilds it", async (t) => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
   const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");

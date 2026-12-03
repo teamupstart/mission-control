@@ -103,7 +103,7 @@ export async function pruneIgnoredEvidence(pool: string): Promise<void> {
 }
 
 // A positive finding participates in the per-pool breaker. Incomplete reads are observations.
-class RetiredArchiveLink extends Error {}
+class RetiredTrackedLink extends Error {}
 
 class UnsafeEntry extends Error {
   constructor(readonly entry: string, message: string) { super(message); }
@@ -285,12 +285,13 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
   }
   // Keep every hop needed to resolve a retained link. A path such as cache/../deps
   // needs cache to remain a directory, but its unrelated contents can still move.
-  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled" | "retiring", depth = 0, hops = linkedRoots): Promise<string> {
+  async function traceLink(entry: string, view: "installed" | "target" | "probe" | "uninstalled" | "retiring", depth = 0, hops = linkedRoots): Promise<string> {
     if (depth >= 40) throw new Error(`Cannot resolve dependency link: ${entry}`);
-    const oid = view === "target" ? trackedLinks.get(entry) : undefined;
-    if (archive && !oid && outgoingTree && (await outgoingTree()).trackedLinks.has(entry)) {
+    const useTarget = view === "target" || view === "probe";
+    const oid = useTarget ? trackedLinks.get(entry) : undefined;
+    if ((archive || view === "probe") && !oid && outgoingTree && (await outgoingTree()).trackedLinks.has(entry)) {
       // The link exists on disk but reset removes or replaces it.
-      throw new RetiredArchiveLink();
+      throw new RetiredTrackedLink();
     }
     let target = oid ? await committedTarget(oid) : await readlink(join(path, entry));
     let dir = dirname(entry);
@@ -299,7 +300,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       target = target.slice(path.length);
       dir = ".";
     }
-    if (!oid && view !== "retiring") {
+    if (!oid && view !== "retiring" && view !== "probe") {
       hops.add(entry);
       keepDirectory(dirname(entry));
     }
@@ -315,18 +316,18 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       dir = join(dir, segment);
       // Reset can install an intermediate directory or link which has no
       // counterpart in the outgoing checkout. Resolve those hops from Git.
-      if (view === "target" && trackedLinks.has(dir)) {
+      if (useTarget && trackedLinks.has(dir)) {
         dir = await traceLink(dir, view, depth + 1, hops);
         continue;
       }
-      if (view === "target" && (directories.has(dir) || files.has(dir))) continue;
-      if (view === "target") await verifyTargetParent(dir);
+      if (useTarget && (directories.has(dir) || files.has(dir))) continue;
+      if (useTarget) await verifyTargetParent(dir);
       const lookup = lstat(join(path, dir));
       const item = await (view === "installed" || view === "retiring" ? lookup : lookup.catch(missingPath));
       if (!item) continue;
       seen.set(dir, item);
       if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1, hops);
-      else if (item.isDirectory() && view !== "retiring") keepDirectory(dir);
+      else if (item.isDirectory() && view !== "retiring" && view !== "probe") keepDirectory(dir);
     }
     if (view === "target" && !oid) incomingInstallHops.set(entry, dir);
     return dir;
@@ -432,13 +433,29 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       retiring = !outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry) &&
         await outgoing.isSourceDirectory(backing);
     }
-    if (await traceLink(entry, retiring ? "retiring" : "installed") !== backing) {
+    const installedHops = new Set<string>();
+    if (await traceLink(entry, retiring ? "retiring" : "installed", 0, installedHops) !== backing) {
       throw new Error(`Cannot confirm dependency link target: ${entry}`);
+    }
+    if (!retiring && outgoingTree && installedHops.size > 1) {
+      const outgoing = await outgoingTree();
+      if (!outgoing.trackedLinks.has(entry) && !outgoing.files.has(entry) &&
+          [...installedHops].some(hop => outgoing.trackedLinks.has(hop) &&
+            !trackedLinks.has(hop) && !directories.has(hop) && !files.has(hop))) {
+        // An earlier tracked hop may be retargeted and bypass the deleted one.
+        // Walk the target chain without recording it as an incoming dependency.
+        try { await traceLink(entry, "probe"); }
+        catch (error) {
+          if (!(error instanceof RetiredTrackedLink)) throw error;
+          retiring = true;
+        }
+      }
     }
     if (retiring) {
       retiredLinks.set(entry, backing);
       return;
     }
+    for (const hop of installedHops) linkedRoots.add(hop);
     // Tracked workspace sources keep their own cleanup policy.
     if (supplied) return;
     linkedRoots.add(backing);
@@ -462,7 +479,7 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     }
     const hops = archive ? new Set<string>() : linkedRoots;
     const backing = await traceLink(link, "target", 0, hops).catch(error => {
-      if (error instanceof RetiredArchiveLink) return null;
+      if (error instanceof RetiredTrackedLink) return null;
       throw error;
     });
     if (backing === null) return;
@@ -570,6 +587,28 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
     selectedPaths.set(entry, 0);
     return false;
   }
+  // Git may collapse an entire ignored install to one directory. Descend only along
+  // incoming tracked paths, stopping at the first entry that reset would replace.
+  async function findResetCollisions(entry: string, collisions: Set<string>) {
+    if (selectedPaths.has(entry)) return;
+    budget();
+    let ancestor = entry;
+    while (ancestor !== "." && !files.has(ancestor) && !trackedLinks.has(ancestor) && !gitlinks.has(ancestor)) {
+      ancestor = dirname(ancestor);
+    }
+    if (ancestor === ".") {
+      if (!directories.has(entry)) return;
+      const absolute = join(path, entry);
+      if (await realpath(dirname(absolute)) !== dirname(absolute)) throw new UnsafeEntry(entry, `Indirect parent of ${entry}`);
+      const item = await lstat(absolute);
+      if (item.isDirectory()) {
+        seen.set(entry, item);
+        for (const name of await children(entry)) await findResetCollisions(join(entry, name), collisions);
+        return;
+      }
+    }
+    collisions.add(entry);
+  }
   function outermost(listed: string[]) {
     const entries = new Set(listed.map((name) => name.replace(/\/$/, "")));
     // Git can report both a collapsed directory and the files inside it.
@@ -611,7 +650,22 @@ function sweepInventory(path: string, { roots, trackedLinks, directories, gitlin
       while (parent !== "." && !selectedPaths.has(parent)) parent = dirname(parent);
       if (parent === ".") selectedPaths.set(link, 0);
     }
-    if (select === "ignored" && measure) for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
+    if (select === "ignored" && measure) {
+      if (outgoingTree) {
+        const collisions = new Set<string>();
+        for (const entry of topLevel) await findResetCollisions(entry, collisions);
+        if (collisions.size) {
+          // A directory replaced as a unit supersedes any previously selected children.
+          for (const selected of selectedPaths.keys()) {
+            for (let dir = dirname(selected); dir !== "."; dir = dirname(dir)) {
+              if (collisions.has(dir)) { selectedPaths.delete(selected); break; }
+            }
+          }
+          for (const entry of collisions) selectedPaths.set(entry, 0);
+        }
+      }
+      for (const entry of selectedPaths.keys()) selectedPaths.set(entry, await inspectMoveTree(entry));
+    }
   }
   return { selectedPaths, keptRoots, linkedRoots, seen, inventory, inspectMoveTree };
 }

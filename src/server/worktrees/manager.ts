@@ -37,7 +37,7 @@ import {
 } from "./claim.ts";
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
-import { ignoredSweepMode, type NativeReturnTarget } from "./native-lease-return.ts";
+import { ignoredSweepMode, type NativeReturnTarget, type NativeReturnRetention } from "./native-lease-return.ts";
 import { installedRootFingerprint, pruneIgnoredEvidence, sweepIgnored } from "./ignored-sweep.ts";
 import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
@@ -1407,7 +1407,7 @@ export class WorktreeManager {
       fingerprint !== null &&
       recorded?.depsState === "current" &&
       recorded.depsFingerprint === fingerprint &&
-      (preservePaths === undefined ? !recorded.depsInstalledRoots :
+      (preservePaths === undefined ||
         recorded.depsInstalledRoots && recorded.depsInstalledRoots === await installedRootFingerprint(reservation.path, sha, preservePaths))
     ) {
       return { kind: "skipped" };
@@ -1695,7 +1695,7 @@ export class WorktreeManager {
     options: {
       ownerAuthorized?: boolean;
       requireClean?: boolean;
-      retainedUnder?: NativeReturnTarget;
+      retainedUnder?: NativeReturnRetention;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
     } = {},
@@ -1822,7 +1822,7 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      reset = await this.deps.git.reset(slot.path, target.value, sweepPolicy?.preservePaths);
+      reset = await this.deps.git.reset(slot.path, target.value, sweepPolicy?.preservePaths, expected?.omittedPaths);
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return reset failed", reason);

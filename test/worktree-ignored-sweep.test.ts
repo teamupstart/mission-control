@@ -8,6 +8,7 @@ import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
 import { run } from "../src/server/util/exec.ts";
 import { createSweepBudget } from "../src/server/worktrees/ignored-sweep.ts";
+import { collectNativeLocalWork } from "../src/server/worktrees/native-lease-return.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { isolatedGit } from "../src/server/worktrees/orphaned-task-checkout.ts";
 import { WorktreeManager, type WorktreeManagerDeps } from "../src/server/worktrees/manager.ts";
@@ -606,9 +607,28 @@ test("lease return keeps Cargo, pyproject, CocoaPods, Carthage, Composer and Mix
   }
 });
 
+test("automatic return refuses selective cleanup of a dependency omitted from the archive", async () => {
+  const { path, manager, lease } = await fixture();
+  put(path, "installed/ui/tool", "local package");
+  mkdirSync(join(path, "node_modules"));
+  symlinkSync("../installed/ui", join(path, "node_modules/ui"));
+  const work = await collectNativeLocalWork(path, () => manager.retentionReturnTarget(path));
+  assert.equal(work.kind, "files");
+  assert.deepEqual(work.files, []);
+  assert.deepEqual(work.retainedUnder?.omittedPaths, ["installed/ui/tool"]);
+  rmSync(join(path, "node_modules/ui"));
+  put(path, "ordinary", "unrelated work");
+  const result = await manager.release(lease, { retainedUnder: work.retainedUnder });
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Selective clean overlaps a dependency omitted from the archive/);
+  assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "installed/ui/tool"), "utf8"), "local package");
+  assert.equal(readFileSync(join(path, "ordinary"), "utf8"), "unrelated work");
+});
+
 test("automatic lease return holds installed dependencies if its archive used an earlier reset target", async () => {
   const { origin, path, lease, manager } = await fixture();
-  const retainedUnder = await manager.retentionReturnTarget(path);
+  const retainedUnder = { ...await manager.retentionReturnTarget(path), omittedPaths: ["node_modules/installed"] };
   put(path, "node_modules/installed", "warm bytes");
   put(origin, "new-default-file");
   gitIn(origin, "add", ".");
@@ -619,7 +639,7 @@ test("automatic lease return holds installed dependencies if its archive used an
   assert.equal(gitIn(path, "rev-parse", "HEAD"), retainedUnder.sha);
   assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, lease.leaseId);
   assert.equal(readFileSync(join(path, "node_modules/installed"), "utf8"), "warm bytes");
-  assert.deepEqual(await manager.release(lease, { retainedUnder: await manager.retentionReturnTarget(path) }), { outcome: "released" });
+  assert.deepEqual(await manager.release(lease, { retainedUnder: { ...await manager.retentionReturnTarget(path), omittedPaths: retainedUnder.omittedPaths } }), { outcome: "released" });
 });
 
 test("a linked Python virtual environment remains usable after lease return and check reuse", async () => {
@@ -1504,6 +1524,40 @@ test("an unterminated real Git ignored listing refuses acquisition before reset"
   assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
   assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "preserve these bytes");
   assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("return archives ignored dependency entries the incoming tree would overwrite", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  const before = ["node_modules/pkg/tool", "node_modules/from-file", "node_modules/from-dir/content"];
+  for (const file of before) put(path, file, "installed " + file);
+  put(path, "node_modules/pkg/sibling", "keep installed sibling");
+  const inode = lstatSync(join(path, "node_modules/pkg/sibling")).ino;
+  const after = ["node_modules/pkg/tool", "node_modules/from-file/child", "node_modules/from-dir"];
+  for (const file of after) put(origin, file, "tracked " + file);
+  gitIn(origin, "add", "-f", "node_modules");
+  gitIn(origin, "commit", "-qm", "track paths previously owned by the install");
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  try {
+    const result = await manager.release(lease);
+    assert.equal(result.outcome, "refused");
+    assert.match(result.reason, /deferred before reset/i);
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+    for (const file of before) assert.equal(readFileSync(join(path, file), "utf8"), "installed " + file);
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  } finally {
+    delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+  }
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  for (const file of before) assert.equal(readFileSync(join(root, batch!, file), "utf8"), "installed " + file);
+  const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  for (const file of after) assert.equal(readFileSync(join(path, file), "utf8"), "tracked " + file);
+  assert.equal(lstatSync(join(path, "node_modules/pkg/sibling")).ino, inode);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
 test("a retargeted workspace link keeps the incoming package and sweeps the retired one", async () => {

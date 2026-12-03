@@ -171,7 +171,7 @@ import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
-import type { NativeReturnTarget } from "./worktrees/native-lease-return.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
 import { WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
@@ -3559,7 +3559,7 @@ export async function teardownWorktree(
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
-  retainedUnder?: ReadonlyMap<string, NativeReturnTarget>;
+  retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
    * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
    * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is

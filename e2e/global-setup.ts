@@ -1,4 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { text } from "node:stream/consumers";
 import type { FullConfig } from "@playwright/test";
 import { fileURLToPath } from "node:url";
 import { snapshotWebBuild } from "./fixtures/web-build.ts";
@@ -34,8 +36,10 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     // holds its build directory lock throughout a five-minute recording under swift test.
     if (process.platform === "darwin" && process.env.MISSION_LONG_VOICE_MODELS) {
       const args = ["-c", "release", "--package-path", "native/voice-listener"];
-      const output = execFileSync("swift", ["test", ...args, "--disable-swift-testing", "--filter", "testLocateDesktopCaptureBundle"],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+      const swift = spawn("swift", ["test", ...args, "--disable-swift-testing", "--filter", "testLocateDesktopCaptureBundle"],
+        { stdio: ["ignore", "pipe", "inherit"] });
+      const [[code, signal], output] = await Promise.all([once(swift, "close"), text(swift.stdout)]);
+      if (code !== 0) throw new Error(`SwiftPM bundle lookup failed (${signal ?? code}).\n${output}`);
       const bundle = /^Desktop capture XCTest bundle: (.+)$/m.exec(output)?.[1];
       if (!bundle) throw new Error(`SwiftPM did not identify the desktop capture XCTest bundle.\n${output}`);
       process.env.MISSION_LONG_VOICE_TEST_BUNDLE = bundle;

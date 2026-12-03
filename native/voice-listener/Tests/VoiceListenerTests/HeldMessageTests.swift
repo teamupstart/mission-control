@@ -83,32 +83,37 @@ final class HeldMessageTests: XCTestCase {
         let last = try XCTUnwrap(clip.lastIndex { abs($0) > 0.05 })
         let voiced = Array(clip[first...last])
         let pause = Array(repeating: Float.zero, count: 16_000)
-        let secondStart = lead + voiced.count + pause.count
-        for span in [960_000, 960_001] {
-            var drops: [SpeechDrop] = []
-            var onsets: [Int64] = []
-            let mic = try microphone(held: true, limit: directive.limit(fallback: .oneMinute),
-                                     onSpeechStart: { onsets.append($0) }, onSegmentDropped: { _, reason in drops.append(reason) })
-            let end = lead + span
-            var pcm = Array(repeating: Float.zero, count: lead) + voiced + pause
-            while pcm.count < end { pcm += voiced }
-            pcm.removeLast(pcm.count - end)
-            pcm.replaceSubrange((end - 320)..<end, with: repeatElement(Float(0.4), count: 320))
-            pcm += Array(repeating: 0, count: 320)
-            try feed(mic, pcm, at: 0)
-            XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
-            let phrases = mic.stop(releasedAt: Int64(pcm.count / 16))
-            if span == 960_000 {
-                XCTAssertEqual(drops, [])
-                XCTAssertEqual(phrases.count, 2)
-                for (phrase, expected) in zip(phrases, [pcm[lead..<(lead + voiced.count)], pcm[secondStart..<end]]) {
-                    let first = try XCTUnwrap(phrase.samples.firstIndex { abs($0) > SpeechGate.activityFloor })
-                    let last = try XCTUnwrap(phrase.samples.lastIndex { abs($0) > SpeechGate.activityFloor })
-                    XCTAssertTrue(phrase.samples[first...last].elementsEqual(expected), "Release preserves each phrase's PCM in spoken order")
+        // A missing interval between phrases still counts from the first onset.
+        for missingSamples in [0, 25 * 16_000] {
+            let gapStart = lead + voiced.count + pause.count
+            let secondStart = gapStart + missingSamples
+            for span in [960_000, 960_001] {
+                var drops: [SpeechDrop] = []
+                var onsets: [Int64] = []
+                let mic = try microphone(held: true, limit: directive.limit(fallback: .oneMinute),
+                                         onSpeechStart: { onsets.append($0) }, onSegmentDropped: { _, reason in drops.append(reason) })
+                let end = lead + span
+                var pcm = Array(repeating: Float.zero, count: lead) + voiced + pause + Array(repeating: 0, count: missingSamples)
+                while pcm.count < end { pcm += voiced }
+                pcm.removeLast(pcm.count - end)
+                pcm.replaceSubrange((end - 320)..<end, with: repeatElement(Float(0.4), count: 320))
+                pcm += Array(repeating: 0, count: 320)
+                try feed(mic, Array(pcm[..<gapStart]), at: 0)
+                try feed(mic, Array(pcm[secondStart...]), at: secondStart)
+                XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
+                let phrases = mic.stop(releasedAt: Int64(pcm.count / 16))
+                if span == 960_000 {
+                    XCTAssertEqual(drops, [])
+                    XCTAssertEqual(phrases.count, 2)
+                    for (phrase, expected) in zip(phrases, [pcm[lead..<(lead + voiced.count)], pcm[secondStart..<end]]) {
+                        let first = try XCTUnwrap(phrase.samples.firstIndex { abs($0) > SpeechGate.activityFloor })
+                        let last = try XCTUnwrap(phrase.samples.lastIndex { abs($0) > SpeechGate.activityFloor })
+                        XCTAssertTrue(phrase.samples[first...last].elementsEqual(expected), "Release preserves each phrase's PCM in spoken order")
+                    }
+                } else {
+                    XCTAssertTrue(phrases.isEmpty)
+                    XCTAssertEqual(drops, [.captureLimit])
                 }
-            } else {
-                XCTAssertTrue(phrases.isEmpty)
-                XCTAssertEqual(drops, [.captureLimit])
             }
         }
     }

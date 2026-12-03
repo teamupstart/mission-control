@@ -3,6 +3,7 @@ import test from "node:test";
 import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchTranscript } from "../src/shared/home-dispatch.ts";
 import { POLL, createInboxController, type InboxControllerDeps } from "../src/modv2/hooks/inbox-controller.ts";
+import { MOD_API_REFUSED_STATUS } from "../src/modv2/hooks/version.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
 /** Lets every promise the controller started settle. */
@@ -109,6 +110,20 @@ test("A daemon that is down backs off, and an answer resets the schedule", async
   assert.equal(await fire(), POLL.listMs * 4);
   assert.equal(ctl.snapshot().health, "live");
   assert.equal(await fire(), POLL.listMs);
+});
+
+test("A daemon that needs a newer mod shows the pane as outdated and reads no inbox", async () => {
+  const { ctl, calls } = harness({
+    register: async () => {
+      calls.push("register");
+      return { kind: "error", status: MOD_API_REFUSED_STATUS, message: "refused" };
+    },
+  });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(ctl.snapshot().health, "outdated");
+  assert.deepEqual(calls, ["register"]);
+  ctl.setShown(false);
 });
 
 test("Following reads the whole conversation once, then only what is new, without repeats", async () => {

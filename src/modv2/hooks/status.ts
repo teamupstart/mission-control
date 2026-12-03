@@ -13,8 +13,11 @@ import type { TaskKind } from "@shared/types.ts";
  */
 export type DaemonHealth = "connecting" | "healthy" | "degraded" | "unreachable" | "off";
 
-/** Why a daemon that answered is `degraded`: it refused the token, or its reply was an error or unreadable. */
-export type DegradedBy = "token" | "error";
+/**
+ * Why a daemon that answered is `degraded`: it refused the token, its reply was an error or
+ * unreadable, or it needs a newer mod than this one (`minModApi`, see `version.ts`).
+ */
+export type DegradedBy = "token" | "error" | "modApi";
 
 /**
  * Foreman, the daemon's autopilot worker: `running` (a worker leads it), `stopped` (switched on but

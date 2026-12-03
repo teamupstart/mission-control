@@ -18,6 +18,7 @@ import {
   type ResidentAction,
 } from "./inbox-model.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
+import { SETUP_COMMAND } from "./version.ts";
 
 /**
  * What the inbox pane draws, as plain data: the tabbed list of cards, or one followed session. Pure,
@@ -37,7 +38,8 @@ export type InboxNode =
   | { kind: "block"; block: TranscriptBlock; agent: string }
   | { kind: "composer"; input: PaneInput };
 
-export type Health = "connecting" | "live" | "down" | "unauthorized" | "off";
+/** `outdated`: the daemon needs a newer mod than this one (`version.ts`), so nothing is read. */
+export type Health = "connecting" | "live" | "down" | "unauthorized" | "off" | "outdated";
 
 /** The conversation one followed session has, as far as the pane has read it. */
 export interface ChatSnapshot {
@@ -124,6 +126,7 @@ const HEALTH_NOTICE: Readonly<Record<Exclude<Health, "live">, string>> = {
   down: "Mission Control isn't running. Retrying…",
   unauthorized: "Mission Control refused this session's token.",
   off: "Headless mode is off in Mission Control, so there is nothing to show here.",
+  outdated: `Mission Control needs a newer mod. Run \`${SETUP_COMMAND}\`, then restart Claude Code.`,
 };
 
 function healthNodes(snapshot: InboxSnapshot): InboxNode[] {

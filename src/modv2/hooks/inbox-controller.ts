@@ -23,6 +23,7 @@ import {
   type ResidentAction,
 } from "./inbox-model.ts";
 import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
+import { isModApiRefusal } from "./version.ts";
 
 type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
 
@@ -105,8 +106,9 @@ type Failure = Exclude<DaemonResult<unknown>, { kind: "ok" }>;
 
 function healthOf(failure: Failure): Health {
   switch (failure.kind) {
-    case "down":
     case "error":
+      return isModApiRefusal(failure) ? "outdated" : "down";
+    case "down":
       return "down";
     case "unauthorized":
       return "unauthorized";
@@ -245,7 +247,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     registered = false;
     failures += 1;
     health = healthOf(failure);
-    if (failure.kind === "error") deps.log(`mission-controller inbox: the daemon answered ${failure.status}${failure.message ? `: ${failure.message}` : ""}`);
+    if (failure.kind === "error" && !isModApiRefusal(failure)) deps.log(`mission-controller inbox: the daemon answered ${failure.status}${failure.message ? `: ${failure.message}` : ""}`);
     deps.redraw();
   }
 

@@ -12,7 +12,7 @@ declare module "claude-code" {
     "mission-controller": {
       status: Shaped<{
         health: "connecting" | "healthy" | "degraded" | "unreachable" | "off";
-        degradedBy: "token" | "error" | null;
+        degradedBy: "token" | "error" | "modApi" | null;
         counts: { running: number; needsYou: number; backlog: number } | null;
         kinds: { ship: number; scout: number; plan: number; bugfix: number; document: number; resident: number; pipeline: number } | null;
         foreman: "running" | "stopped" | "off" | null;

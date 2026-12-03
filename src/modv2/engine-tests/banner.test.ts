@@ -125,6 +125,30 @@ test("a refused token is degraded", async ($, on) => {
   await ui.unmount();
 });
 
+test("a daemon that needs a newer mod says so, names mctl setup, and is not polled", async ($, on) => {
+  const toasts: string[] = [];
+  let inboxFetches = 0;
+  const clock = world(on, (url) => {
+    if (url.includes("/dispatch/inbox")) inboxFetches += 1;
+    return url.includes("/dispatch/sessions")
+      ? { status: 200, text: JSON.stringify({ ...REGISTRATION, daemonVersion: "99.0.0", minModApi: 99 }) }
+      : healthyDaemon(url);
+  });
+  on("ui.toast", (_, e) => {
+    toasts.push(e.text);
+    return { value: undefined };
+  });
+  await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
+  await clock.settle();
+
+  const ui = await $.ui.mount(banner("terminal"));
+  expect(await ui.find({ type: "Text", text: /needs a newer mod · run mctl setup/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /1 needs you/ })).toBeUndefined();
+  await ui.unmount();
+  expect(toasts.filter((text) => /needs a newer mod/.test(text)).length).toBe(1);
+  expect(inboxFetches).toBe(0);
+});
+
 test("the card fits a six-row band, and the banner is drawn bare in a shorter one", async ($, on) => {
   const clock = world(on, healthyDaemon);
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });

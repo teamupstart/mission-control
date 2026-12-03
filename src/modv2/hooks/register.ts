@@ -30,6 +30,7 @@ import { noticeText, type Notice } from "./notices.ts";
 import { trustToasts } from "./trust-notice.ts";
 import { createPoller, type Poller } from "./poller.ts";
 import { INITIAL_STATUS } from "./status.ts";
+import { guardRegistration } from "./version.ts";
 import {
   ALL_COMMAND,
   COMPONENTS,
@@ -56,12 +57,14 @@ import {
  */
 
 // Bump a `shape` tag when that value's shape changes, so a hot reload never reads an old shape.
-const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-5" });
+const statusAtom = atom({ plugin: "mission-controller", key: "status" } as const, INITIAL_STATUS, { shape: "status-6" });
 /** `null` until `session.start` has read the person's overrides, so nothing is drawn before then. */
 const visibilityAtom = atom({ plugin: "mission-controller", key: "visibility" } as const, null, { shape: "visibility-3" });
 
 /** A task waiting on the person stays up longer than the engine's default four seconds. */
 const NEEDS_YOU_TOAST_MS = 8000;
+/** A version line names a command to run, so it stays up as long. */
+const VERSION_TOAST_MS = 8000;
 
 /** The session's own wiring. Module variables start over on a hot reload, and `session.start` runs again. */
 let defaults: Visibility = defaultsFromOptions({});
@@ -148,7 +151,7 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     $.clock.now(),
   ]);
   promptSeen = turns > 0;
-  const registerOnce = () => registerSession(fetcher, {
+  const registerWithDaemon = () => registerSession(fetcher, {
     sessionId,
     harness: "claude",
     cwd,
@@ -161,6 +164,8 @@ async function startPolling($: EngineInterface, cwd: string, interactive: boolea
     launcherDisabled: false,
     launcherMenu: true,
   });
+  // A version disagreement is toasted once; a daemon that needs a newer mod is not called again.
+  const registerOnce = guardRegistration(registerWithDaemon, (text) => toastVersion($, text));
   // The poller, the inbox and the launcher all register; concurrent calls share one request, so the
   // daemon's one offer of the menu reaches the launcher instead of a sibling's later, refused copy.
   let inFlight: ReturnType<typeof registerOnce> | null = null;
@@ -242,6 +247,11 @@ function announceTrust($: EngineInterface, answer: Parameters<typeof trustToasts
   const toasts = trustToasts(answer, liveOffShown);
   liveOffShown = toasts.liveOffShown;
   for (const text of toasts.texts) $.ui.toast(text);
+}
+
+/** The line that says the mod and the daemon disagree on version (`version.ts`). */
+function toastVersion($: EngineInterface, text: string): void {
+  $.ui.toast(text, { timeoutMs: VERSION_TOAST_MS });
 }
 
 /** One toast per kind of change, the one that wants the person first showing first. */

@@ -86,6 +86,15 @@ The v2 mod (`src/modv2`) draws an inbox pane beside the chat. `/mission-control-
 
 The banner above the prompt has three rows. The first holds the title and the running and needs-you counts, always drawn, even at zero. The second counts open tasks by kind, with the backlog (queued and shelved tasks) after bugfix and `residents` last; `document` and `pipeline` appear only while they have open work. The third reads `Health  ● Daemon  ● Foreman  Open app ↗`: a dot per service, green and breathing while it is well and still amber, red or gray otherwise, then a link that opens the dashboard. While the daemon is not healthy the row shows its address and a short reason instead, and Foreman and the link are left out.
 
+**When the mod and the daemon disagree on version.** Every registration answer carries the daemon's version (`daemonVersion`) and the oldest mod API it serves (`minModApi`); the v2 mod compares them with its own version and `modApi` (`MOD_API`, written into its `plugin.json`). The verdict is in `src/modv2/hooks/version.ts`, covered by `test/modv2-version.test.ts`, and is told through v2's own surfaces:
+
+- A daemon whose `minModApi` is newer than the mod's refuses it, as v1 goes inert. The mod toasts "Mission Control {daemon} needs a newer mod than {mod}. Run \`mctl setup\`, then restart Claude Code." once, and then calls the daemon no more for that session: the banner's third row reads `Daemon {address} needs a newer mod · run mctl setup` (`· mctl setup` when narrow) with an amber border and no counts, the inbox pane reads "Mission Control needs a newer mod. Run \`mctl setup\`, then restart Claude Code.", and `/mission-dispatch` answers with the toast's line. A new session or `/clear` asks the daemon again.
+- A daemon newer than the mod toasts "Mission Control {daemon} is newer than this mod ({mod}). Run \`mctl setup\`, then restart Claude Code." once, and everything else works as usual.
+- A mod newer than the daemon toasts "This mod ({mod}) is newer than Mission Control {daemon}. Restart or update Mission Control, then run \`mctl setup\`." once.
+- The same version, or an answer without the version fields, shows nothing.
+
+`mctl setup` installs v2 by default, so the line names it without `--mod`.
+
 While the banner is shown, the mod raises a toast when a poll finds a task newly waiting on you (`Needs you: <title>`, held for eight seconds), a task newly running (`Started: <title>`) or a task newly added to the backlog (`Added to backlog: <title>`). Several tasks of one kind in one poll become one toast with a count. The first poll of a session, and the first after the daemon was unreachable, announce nothing. A task that resumes after you answer it, or moves from running into the backlog, is not announced.
 
 The pane has four tabs, in this order, on keys 1 to 4:

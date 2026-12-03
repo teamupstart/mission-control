@@ -1,6 +1,7 @@
 import type { BoxProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
 import { TASK_KIND_INFO } from "@shared/task.ts";
-import { type CountedKind, type DaemonHealth, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
+import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
+import { SETUP_COMMAND } from "./version.ts";
 
 /**
  * The banner above the prompt, three rows in a bordered card, a blank row under the title:
@@ -218,6 +219,13 @@ function workRow(status: MissionStatus, room: number): WorkRow {
   return { show: "kinds", kinds: stats, compact: widthOf(full, KINDS_GAP.full) > room };
 }
 
+/** What follows the daemon's address while it is degraded, full and compact. A refused mod names its fix. */
+export const DEGRADED_WORDS: Record<DegradedBy, { full: string; compact: string }> = {
+  token: { full: "refused the token", compact: "token refused" },
+  error: { full: "is answering with errors", compact: "errors" },
+  modApi: { full: `needs a newer mod · run ${SETUP_COMMAND}`, compact: SETUP_COMMAND },
+};
+
 function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
   const url = status.daemonUrl;
   if (url === "") return { before: "Reaching Mission Control", url: "", isLink: false, after: "" };
@@ -228,7 +236,7 @@ function daemonLine(status: MissionStatus, compact: boolean): DaemonLine {
       // The address is the "Open app" link beside it, so it is not written out while all is well.
       return { before: "Daemon", url: "", isLink: false, after: "" };
     case "degraded":
-      return status.degradedBy === "token" ? line("Daemon ", true, compact ? "token refused" : "refused the token") : line("Daemon ", true, compact ? "errors" : "is answering with errors");
+      return line("Daemon ", true, DEGRADED_WORDS[status.degradedBy ?? "error"][compact ? "compact" : "full"]);
     case "unreachable":
       // Nothing answers there, so the address is not offered as a link.
       return compact ? { before: "", url, isLink: false, after: " · retrying" } : { before: "No daemon at ", url, isLink: false, after: " · retrying" };

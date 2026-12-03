@@ -2,6 +2,7 @@ import type { HomeDispatchInbox, HomeSessionRegistrationAnswer } from "@shared/h
 import type { DaemonResult } from "../../mod/client.ts";
 import { noticesBetween, snapshotOf, type InboxSnapshot, type Notice } from "./notices.ts";
 import { nextPollDelay, type PollContext } from "./poll-policy.ts";
+import { isModApiRefusal } from "./version.ts";
 import { countsFromInbox, foremanStateOf, initialStatus, kindsFromInbox, sameStatus, type DegradedBy, type MissionStatus } from "./status.ts";
 
 /**
@@ -72,6 +73,8 @@ export function createPoller(deps: PollerDeps): Poller {
       case "down":
         return settle("unreachable");
       case "error":
+        // The daemon needs a newer mod: said on the banner, and nothing more is polled (`schedule`).
+        if (isModApiRefusal(result)) return settle("degraded", "modApi");
         // It answered, so it is up: degraded, not unreachable.
         deps.log(`mission-controller: the daemon answered ${result.status}${result.message ? `: ${result.message}` : ""}`);
         return settle("degraded", "error");
@@ -111,6 +114,8 @@ export function createPoller(deps: PollerDeps): Poller {
   async function schedule(): Promise<void> {
     const now = await deps.now();
     if (stopped || !enabled || inFlight) return;
+    // A refusal stands for the session: polling again would only ask the same question.
+    if (status.degradedBy === "modApi") return;
     const delay = delayFor({ health: status.health, consecutiveFailures: failures, msSinceActivity: now - lastActivityAt });
     cancelTimer();
     timer = deps.after(delay, () => void tick());

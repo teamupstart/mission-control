@@ -525,8 +525,40 @@ async function prepareReattachment(t: TestContext, name: string, delivery: "conf
     await until(() => !existsSync(join(home, "workflow-repositories", "digests", original.digest)) && service.status().bytes === baseline);
     return after.detail.run;
   }
-  return { store, source, id, runId, manager, service, original, reattach, recovery, packetId };
+  return { store, source, id, runId, manager, service, original, baseline, reattach, recovery, packetId };
 }
+
+test("reconciliation releases a parked snapshot when only the saved reattachment event requires a fresh round", async t => {
+  const name = "reattachment-event-cleanup";
+  const { store, manager, service, original, baseline, id, runId, packetId } = await prepareReattachment(t, name, "uncertain");
+  // Reattachment commits, but its immediate cleanup fails before releasing the claim.
+  t.mock.method(store, "releaseUnusedRepositoryClaims", () => { throw new Error("interrupt reattachment cleanup"); }, { times: 1 });
+  const rebound = manager.reattach(`binding-${name}`, `session-${name}-replacement`);
+  assert.ok(rebound.ok);
+  const held = store.getDelivery(packetId)!;
+  assert.equal(held.state, "refused");
+  assert.equal(held.deliveredAt, null);
+
+  // Replay the persisted state of an older daemon that overwrote the phase with feedback.
+  const parked = store.setRunState(runId, "waiting_for_session", "persona_feedback", { deliveryId: packetId });
+  assert.equal(parked.currentPhase, "persona_feedback");
+  assert.deepEqual(store.currentRoundReattachment(runId), { priorNoteKey: held.noteKey, noteKey: rebound.value.noteKey });
+  const submission = store.getSubmission(id)!;
+  assert.equal(submission.status, "waiting_for_session");
+  assert.equal(recoveryFromFrozenEvidence(store, parked, submission)?.kind, "mapping");
+  assert.equal(service.activeSnapshot(id)?.digest, original.digest);
+  assert.equal(service.status().bytes, baseline + original.artifact.byteCount);
+
+  await service.reconcile();
+  assert.equal(store.hasActiveRepositoryClaim(id), false, "reconciliation must release the parked claim");
+  assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
+  assert.equal(service.status().bytes, baseline);
+  const reconciled = store.getRun(runId)!;
+  assert.equal(reconciled.status, "waiting_for_session");
+  assert.equal(reconciled.currentPhase, "persona_feedback");
+  assert.deepEqual(store.listDeliveries(runId), [held]);
+  assert.deepEqual(store.listSubmissions(runId).map(row => row.id), [id]);
+});
 
 test("reattaching a failed submission cancels its scheduled repository retry and reclaims the digest before resubmission", async t => {
   const { store, id, runId, service, original, reattach } = await prepareReattachment(t, "reattached-failed-retry", "none");

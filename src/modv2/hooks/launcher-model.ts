@@ -35,12 +35,19 @@ export type LauncherState =
   | { phase: "hidden" }
   /** A fresh start whose registration has not answered yet. */
   | { phase: "waiting" }
-  /** The first menu. `highlight` is the row Enter picks, from 0. */
-  | { phase: "menu"; highlight: number }
-  /** The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip. */
-  | { phase: "chip"; origin: Origin; task: TaskProposal; picker: boolean; error?: string }
+  /**
+   * The first menu. `highlight` is the row Enter picks, from 0. `kept` is the task a chip held when
+   * Esc came back here from it, so picking a kind again keeps the choices already made.
+   */
+  | { phase: "menu"; highlight: number; kept?: TaskProposal }
+  /**
+   * The task chip, with the picker card open or not. `error` is the last refusal, shown on the chip.
+   * `from` is the menu row the chip was picked from: Esc goes back to it, as v1's Back does. `draftId`
+   * is a draft the daemon kept after refusing it for its repository, so the retry updates it in place.
+   */
+  | { phase: "chip"; origin: Origin; task: TaskProposal; picker: boolean; error?: string; from?: number; draftId?: string }
   /** The draft is being created and confirmed; input waits. `words` is the description sent. */
-  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string };
+  | { phase: "filing"; origin: Origin; task: TaskProposal; words: string; from?: number; draftId?: string };
 
 export type Origin = "menu" | "tool";
 
@@ -53,8 +60,8 @@ export type LauncherEvent =
   | { type: "typed" }
   /** An arrow key on the empty prompt; `rowCount` is how many rows the menu draws now. */
   | { type: "arrow"; delta: 1 | -1; rowCount: number }
-  /** A row was picked: by its digit, a click, or Enter on the highlight. */
-  | { type: "pick"; row: LauncherMenuRow }
+  /** A row was picked: by its digit, a click, or Enter on the highlight. `index` is its place in the menu. */
+  | { type: "pick"; row: LauncherMenuRow; index?: number }
   /** Claude's `start_dispatch` call. */
   | { type: "propose"; task: TaskProposal }
   /**
@@ -65,21 +72,25 @@ export type LauncherEvent =
   /** A field changed in the picker card. */
   | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
   | { type: "openPicker" }
-  /** Esc: the picker closes first, then the chip. */
+  /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
   | { type: "cancel" }
   /** Enter on the chip. `words` is the prompt's text (menu) and is ignored for a tool proposal. */
   | { type: "submit"; words: string }
   /** The daemon filed the task; `line` is the receipt the person and Claude are told. */
   | { type: "filed"; line: string }
-  /** The daemon refused; `line` is its sentence, shown as written. */
-  | { type: "refused"; line: string }
+  /** The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the retry. */
+  | { type: "refused"; line: string; draftId?: string }
+  /** The Task details pane could not be placed; `line` says so on the chip. */
+  | { type: "pickerFailed"; line: string }
   /** The session ended or swapped under the launcher. */
   | { type: "ended" };
 
 export type LauncherEffect =
   | { type: "openInbox" }
-  /** Create and confirm the draft. */
-  | { type: "file"; task: TaskProposal; words: string }
+  /** Create (or, with `draftId`, update) and confirm the draft. */
+  | { type: "file"; task: TaskProposal; words: string; draftId?: string }
+  /** Drop a draft the daemon kept for a retry that will not come. Best effort; it expires anyway. */
+  | { type: "dropDraft"; draftId: string }
   /** Put the words back in the prompt, after a refusal took them. */
   | { type: "fillPrompt"; text: string }
   /**
@@ -115,6 +126,20 @@ function leaveChip(origin: Origin, line: string, effects: LauncherEffect[] = [])
   return { state: HIDDEN, effects: origin === "tool" ? [...effects, { type: "answerTool", line }] : effects };
 }
 
+const dropping = (draftId: string | undefined): LauncherEffect[] => (draftId === undefined ? [] : [{ type: "dropDraft", draftId }]);
+
+/** What a chip and a filing carry over between them: the menu row to go back to and a kept draft. */
+const carried = (from: number | undefined, draftId: string | undefined) => ({
+  ...(from === undefined ? {} : { from }),
+  ...(draftId === undefined ? {} : { draftId }),
+});
+
+/** A kind's chip from the menu: choices Esc brought back are kept, After work only for the same kind. */
+function chipTask(kind: TaskKind, kept: TaskProposal | undefined): TaskProposal {
+  if (!kept) return { kind, repo: null, afterWork: null, when: "now" };
+  return kept.kind === kind ? kept : { ...kept, kind, afterWork: null };
+}
+
 export function step(state: LauncherState, event: LauncherEvent): Step {
   switch (event.type) {
     case "registered":
@@ -139,7 +164,7 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       const row = event.row;
       if (row.id === "chat") return stay(HIDDEN);
       if (row.id === "check-in") return { state: HIDDEN, effects: [{ type: "openInbox" }] };
-      return stay({ phase: "chip", origin: "menu", task: { kind: row.kind, repo: null, afterWork: null, when: "now" }, picker: false });
+      return stay({ phase: "chip", origin: "menu", task: chipTask(row.kind, state.kept), picker: false, ...carried(event.index, undefined) });
     }
 
     case "propose":
@@ -169,7 +194,9 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
 
     case "cancel":
       if (state.phase === "chip" && state.picker) return stay({ ...state, picker: false });
-      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED);
+      // Back: a chip picked from the menu returns to it, on its row, with its choices kept.
+      if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task }, effects: dropping(state.draftId) };
+      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED, dropping(state.draftId));
       if (state.phase === "menu") return stay(HIDDEN);
       return stay(state);
 
@@ -177,7 +204,10 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase !== "chip" || state.picker) return stay(state);
       const words = state.origin === "tool" ? (state.task.words ?? "") : event.words.trim();
       if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
-      return { state: { phase: "filing", origin: state.origin, task: state.task, words }, effects: [{ type: "file", task: state.task, words }] };
+      return {
+        state: { phase: "filing", origin: state.origin, task: state.task, words, ...carried(state.from, state.draftId) },
+        effects: [{ type: "file", task: state.task, words, ...carried(undefined, state.draftId) }],
+      };
     }
 
     case "filed":
@@ -192,11 +222,15 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       // Back to the chip with the sentence. A menu chip's words came from the prompt, which the
       // submit emptied, so they go back there; a tool proposal still carries its own.
       const effects: LauncherEffect[] = state.origin === "menu" ? [{ type: "fillPrompt", text: state.words }] : [];
-      return { state: { phase: "chip", origin: state.origin, task: state.task, picker: false, error: event.line }, effects };
+      return { state: { phase: "chip", origin: state.origin, task: state.task, picker: false, error: event.line, ...carried(state.from, event.draftId) }, effects };
     }
 
+    case "pickerFailed":
+      return state.phase === "chip" ? stay({ ...state, picker: false, error: event.line }) : stay(state);
+
     case "ended":
-      if (state.phase === "chip" || state.phase === "filing") return leaveChip(state.origin, TOOL_CANCELLED);
+      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED, dropping(state.draftId));
+      if (state.phase === "filing") return leaveChip(state.origin, TOOL_CANCELLED);
       return stay(HIDDEN);
   }
 }
@@ -231,8 +265,9 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
   if (state.phase === "menu") {
     if (e.key === "up" || e.key === "down") return { event: { type: "arrow", delta: e.key === "down" ? 1 : -1, rowCount: rows.length }, take: true, whenPromptEmpty: true };
     if (e.key === "return") {
-      const row = rows[Math.min(state.highlight, rows.length - 1)];
-      return row ? { event: { type: "pick", row }, take: true, whenPromptEmpty: true } : null;
+      const index = Math.min(state.highlight, rows.length - 1);
+      const row = rows[index];
+      return row ? { event: { type: "pick", row, index }, take: true, whenPromptEmpty: true } : null;
     }
     if (e.key === "escape") return { event: { type: "cancel" }, take: true };
     // The first character typed is Just chat; the key itself goes on into the box.

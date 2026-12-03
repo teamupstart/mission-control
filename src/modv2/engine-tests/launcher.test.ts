@@ -119,7 +119,8 @@ test("a task row opens its chip, and the prompt becomes its description and file
   await ui.press({ key: "launcher:kind:bugfix" });
   await clock.settle();
   expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc cancel/ })).toBeDefined();
+  // Picked from the menu, the chip's Esc is Back to it.
+  expect(await ui.find({ type: "Text", text: /Describe the bug below · ⏎ start now · ⇥ details · esc back/ })).toBeDefined();
 
   const submitted = await $.prompt.submit({ text: "the retry test flakes on CI" });
   await clock.settle();

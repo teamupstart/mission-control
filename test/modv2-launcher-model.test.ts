@@ -157,7 +157,7 @@ test("the picker edits fields; a new kind resets After work; Esc closes the pick
 
 test("arrows and Enter belong to the menu only on an empty prompt; typing is Just chat", () => {
   assert.deepEqual(decideKey(MENU, { key: "down" }, ROWS), { event: { type: "arrow", delta: 1, rowCount: ROWS.length }, take: true, whenPromptEmpty: true });
-  assert.deepEqual(decideKey({ phase: "menu", highlight: 2 }, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "pick", row: ROWS[2]! }, take: true, whenPromptEmpty: true });
+  assert.deepEqual(decideKey({ phase: "menu", highlight: 2 }, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "pick", row: ROWS[2]!, index: 2 }, take: true, whenPromptEmpty: true });
   assert.deepEqual(decideKey(MENU, { key: "h" }, ROWS), { event: { type: "typed" }, take: false }, "the letter still reaches the box");
   assert.deepEqual(decideKey({ phase: "waiting" }, { key: "h" }, ROWS), { event: { type: "typed" }, take: false });
   assert.deepEqual(decideKey(MENU, { key: "escape" }, ROWS), { event: { type: "cancel" }, take: true });
@@ -184,4 +184,36 @@ test("events that do not apply leave the state alone", () => {
   for (const event of [{ type: "registered", offered: true }, { type: "arrow", delta: 1, rowCount: 7 }, { type: "pick", row: row("chat") }, { type: "submit", words: "x" }, { type: "filed", line: "x" }, { type: "refused", line: "x" }, { type: "openPicker" }] as LauncherEvent[]) {
     assert.deepEqual(step(HIDDEN, event), { state: HIDDEN, effects: [] }, event.type);
   }
+});
+
+test("Esc on a chip picked from the menu goes back to that row with its choices kept", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 2 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
+  const back = run(chip, { type: "cancel" });
+  assert.deepEqual(back.state, { phase: "menu", highlight: 2, kept: { kind: "bugfix", repo: "/a/web", afterWork: null, when: "backlog" } });
+  assert.deepEqual(back.effects, []);
+  const again = run(back.state, { type: "pick", row: row("kind", "bugfix"), index: 2 }).state;
+  assert.equal(again.phase === "chip" && again.task.repo, "/a/web", "the same kind comes back as it was left");
+  const other = run(back.state, { type: "pick", row: row("kind", "ship"), index: 0 }).state;
+  assert.deepEqual(other.phase === "chip" && other.task, { kind: "ship", repo: "/a/web", afterWork: null, when: "backlog" }, "another kind keeps all but After work");
+  assert.deepEqual(run(back.state, { type: "cancel" }).state, HIDDEN, "Esc at the menu still leaves");
+  const summoned = run(HIDDEN, { type: "summon", kind: "plan" }).state;
+  assert.deepEqual(run(summoned, { type: "cancel" }).state, HIDDEN, "a chip summoned by kind has no menu to go back to");
+});
+
+test("a refusal about the repository keeps the draft, and the retry updates it in place", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "ship"), index: 0 }).state;
+  const refused = run(chip, { type: "submit", words: "add a flag" }, { type: "refused", line: "needs a repo", draftId: "d-1" }).state;
+  assert.equal(refused.phase === "chip" && refused.draftId, "d-1");
+  const retried = run(refused, { type: "edit", change: { repo: "web" } }, { type: "submit", words: "add a flag" });
+  assert.deepEqual(retried.effects, [{ type: "file", task: { kind: "ship", repo: "web", afterWork: null, when: "now" }, words: "add a flag", draftId: "d-1" }]);
+  assert.deepEqual(run(refused, { type: "cancel" }).effects, [{ type: "dropDraft", draftId: "d-1" }], "going back drops the kept draft");
+  assert.deepEqual(run(refused, { type: "ended" }).effects, [{ type: "dropDraft", draftId: "d-1" }]);
+});
+
+test("a Task details pane that could not open says so on the chip", () => {
+  const chip = run(MENU, { type: "pick", row: row("kind", "ship") }, { type: "openPicker" }).state;
+  const failed = run(chip, { type: "pickerFailed", line: "could not open" }).state;
+  assert.equal(failed.phase === "chip" && failed.picker, false);
+  assert.equal(failed.phase === "chip" && failed.error, "could not open");
+  assert.deepEqual(run(HIDDEN, { type: "pickerFailed", line: "x" }).state, HIDDEN);
 });

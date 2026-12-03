@@ -4,12 +4,12 @@ import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { launcherMenuRows, type CheckInCounts, type LauncherMenuRow } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import type { DaemonResult } from "../../mod/client.ts";
-import type { FlowSession } from "../../mod/flows/routes.ts";
+import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
-import { CHIP_FILING, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, type LauncherElements, type PickerField } from "./launcher-draw.ts";
+import { CHIP_FILING, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
 import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
-import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts } from "./launcher-routes.ts";
+import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts, type Filed } from "./launcher-routes.ts";
 import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA, NEEDS_BRIEF, proposalFrom } from "./launcher-tool.ts";
 
 /**
@@ -40,6 +40,8 @@ let wiring: LauncherWiring | null = null;
 let state: LauncherState = HIDDEN;
 /** The repository the daemon resolved for this session, by its folder name. */
 let repoName: string | null = null;
+/** The daemon answered that the session is outside any repository, so the picker offers a typed one. */
+let outsideRepo = false;
 let facts: ChipFacts = NO_FACTS;
 let factsKind: string | null = null;
 let rows: LauncherMenuRow[] = launcherMenuRows({ needsYou: 0, running: 0 });
@@ -89,6 +91,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
   wiring = null;
   state = HIDDEN;
   repoName = null;
+  outsideRepo = false;
   facts = NO_FACTS;
   factsKind = null;
   await syncPicker($);
@@ -98,6 +101,7 @@ export async function stopLauncher($: EngineInterface): Promise<void> {
 export async function launcherRegistered($: EngineInterface, answer: HomeSessionRegistrationAnswer): Promise<void> {
   if (!wiring) return;
   repoName = answer.repoRoot ? (answer.repoRoot.split("/").filter(Boolean).at(-1) ?? null) : null;
+  outsideRepo = !answer.repoRoot;
   if (answer.launcherMenu === true && !toolRegistered) {
     toolRegistered = true;
     await $.tool.register({ name: LAUNCHER_TOOL, description: LAUNCHER_TOOL_DESCRIPTION, inputSchema: LAUNCHER_TOOL_SCHEMA })
@@ -124,7 +128,10 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
         inboxWanted = true;
         break;
       case "file":
-        void fileInBackground($, effect.task, effect.words);
+        void fileInBackground($, effect.task, effect.words, effect.draftId);
+        break;
+      case "dropDraft":
+        if (wiring) void confirmDraft(wiring.fetcher, wiring.session, effect.draftId, "cancel").catch(() => undefined);
         break;
       case "fillPrompt":
         void $.prompt.fill({ text: effect.text, mode: "replace" }).catch(() => undefined);
@@ -146,14 +153,17 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
   await redraw($);
 }
 
-async function fileInBackground($: EngineInterface, task: Parameters<typeof fileTask>[2], words: string): Promise<void> {
+async function fileInBackground($: EngineInterface, task: Parameters<typeof fileTask>[2], words: string, draftId: string | undefined): Promise<void> {
   if (!wiring) return;
   const mine = generation;
-  const filed = await fileTask(wiring.fetcher, wiring.session, task, words).catch((error: unknown) => ({
+  const filed: Filed = await fileTask(wiring.fetcher, wiring.session, task, words, draftId).catch((error: unknown) => ({
     ok: false as const,
     line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
   }));
-  if (mine === generation) await launcherEvent($, filed.ok ? { type: "filed", line: filed.line } : { type: "refused", line: filed.line });
+  if (mine !== generation) return;
+  await launcherEvent($, filed.ok
+    ? { type: "filed", line: filed.line }
+    : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
 }
 
 async function clearPromptIf($: EngineInterface, text: string): Promise<void> {
@@ -181,10 +191,14 @@ async function syncPicker($: EngineInterface): Promise<void> {
   const want = state.phase === "chip" && state.picker;
   if (want && !pickerOpen) {
     pickerOpen = true;
-    const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 9 }).catch(() => ({ isPlaced: false }));
+    const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 9 }).catch((error: unknown) => {
+      $.ui.log(`mission-controller: could not open ${PICKER_PANE_ID}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
+      return { isPlaced: false };
+    });
     if (!opened.isPlaced) {
+      // A refused pane is a failure, not a dismissal (v1's launcher-failed): the chip says so.
       pickerOpen = false;
-      await launcherEvent($, { type: "cancel" });
+      await launcherEvent($, { type: "pickerFailed", line: PICKER_FAILED });
     }
   } else if (!want && pickerOpen) {
     pickerOpen = false;
@@ -205,7 +219,7 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
   if (state.phase === "menu") {
     rows = launcherMenuRows(counts);
     const highlight = Math.min(state.highlight, rows.length - 1);
-    return drawMenu(ui, rows, highlight, (row) => void launcherEvent($, { type: "pick", row })) as RenderElement;
+    return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
   }
   if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName) as RenderElement;
   return null;
@@ -217,7 +231,9 @@ export async function renderLauncherPicker($: EngineInterface, ui: LauncherEleme
   if (state.phase !== "chip" || !state.picker) return null;
   const kinds = rows.flatMap((row) => (row.id === "kind" ? [{ value: row.kind, label: row.label }] : []));
   const fields = pickerFields(state.task, facts, kinds);
-  return drawPicker(ui, fields, state.origin === "tool" ? state.task.context : undefined, (field, value) => void launcherEdit($, field, value)) as RenderElement;
+  const context = state.origin === "tool" ? state.task.context : undefined;
+  const typed = repoEntryFor(state.task, facts, outsideRepo);
+  return drawPicker(ui, fields, context, (field, value) => void launcherEdit($, field, value), typed) as RenderElement;
 }
 
 async function launcherEdit($: EngineInterface, field: PickerField["key"], value: string): Promise<void> {
@@ -229,7 +245,8 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
       return;
     }
     case "repo":
-      return launcherEvent($, { type: "edit", change: { repo: value } });
+      // An emptied typed field gives the repository back to the daemon to resolve.
+      return launcherEvent($, { type: "edit", change: { repo: value === "" ? null : value } });
     case "afterWork":
       return launcherEvent($, { type: "edit", change: { afterWork: value } });
     case "when":

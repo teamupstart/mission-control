@@ -16,14 +16,20 @@ export interface LauncherElements {
   Text: Element;
   Button: Element;
   Select: Element;
+  Input: Element;
 }
 
 export const MENU_TITLE = "Mission Control · What's next?";
 export const MENU_HINT = "↑↓ choose · ⏎ select · or just start typing";
 export const CHIP_KEYS_NOW = "⏎ start now · ⇥ details · esc cancel";
 export const CHIP_KEYS_BACKLOG = "⏎ save to backlog · ⇥ details · esc cancel";
+export const ESC_CANCEL = "esc cancel";
+export const ESC_BACK = "esc back";
 export const CHIP_FILING = "Sending to Mission Control…";
 export const PICKER_TITLE = "Task details";
+/** Shown on the chip when the engine would not place the Task details pane; the cause goes to the debug log. */
+export const PICKER_FAILED = "The Task details pane could not open. Press Tab to try again.";
+export const REPO_ENTRY_PLACEHOLDER = "a repository name or path, then Enter";
 export const PICKER_HINT = "↑↓ change · Tab next field · Esc done";
 
 /**
@@ -45,7 +51,7 @@ export function describePrompt(kind: TaskKind): string {
 /** The band key of a menu row's button, stable across redraws. */
 export const rowKey = (row: LauncherMenuRow): string => (row.id === "kind" ? `launcher:kind:${row.kind}` : `launcher:${row.id}`);
 
-export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[], highlight: number, onPick: (row: LauncherMenuRow) => void): unknown {
+export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[], highlight: number, onPick: (row: LauncherMenuRow, index: number) => void): unknown {
   const width = Math.max(...rows.map((row) => row.label.length));
   const drawn: unknown[] = [ui.Text({ key: "launcher:title", bold: true, children: MENU_TITLE })];
   rows.forEach((row, i) => {
@@ -57,7 +63,7 @@ export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[],
       label: row.label,
       plain: true,
       hotkey: String(i + 1),
-      onPress: () => onPick(row),
+      onPress: () => onPick(row, i),
       children: [
         ui.Text({ key: `${rowKey(row)}:mark`, color: "claude", children: lit ? "› " : "  " }),
         ui.Text({ key: `${rowKey(row)}:label`, bold: lit, children: row.label.padEnd(width + 2) }),
@@ -96,7 +102,9 @@ export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { p
     }
   }
   if (state.phase === "chip" && state.error) lines.push(ui.Text({ key: "chip:error", color: "warning", children: `  ${state.error}` }));
-  const keys = state.phase === "filing" ? CHIP_FILING : task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
+  const chosen = task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
+  // A chip picked from the menu goes back to it on Esc, so its hint says back rather than cancel.
+  const keys = state.phase === "filing" ? CHIP_FILING : state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
   const ask = state.phase === "chip" && state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
   lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
@@ -124,8 +132,31 @@ export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readon
   return fields;
 }
 
-export function drawPicker(ui: LauncherElements, fields: readonly PickerField[], context: string | undefined, onSelect: (field: PickerField["key"], value: string) => void): unknown {
-  const width = Math.max(...fields.map((field) => field.label.length));
+/**
+ * The typed repository field, drawn only when the session is outside a repository (v1's Other):
+ * labelled `Repo` when there is no list to choose from, `Other repo` beside one. Its text is the
+ * chip's repository when that is not one of the listed choices.
+ */
+export interface RepoEntry {
+  label: string;
+  value: string;
+}
+
+export function repoEntryFor(task: TaskProposal, facts: ChipFacts, outsideRepo: boolean): RepoEntry | null {
+  if (!outsideRepo) return null;
+  const listed = task.repo !== null && facts.repos.some((option) => option.value === task.repo);
+  return { label: facts.repos.length === 0 ? "Repo" : "Other repo", value: task.repo === null || listed ? "" : task.repo };
+}
+
+export function drawPicker(
+  ui: LauncherElements,
+  fields: readonly PickerField[],
+  context: string | undefined,
+  onSelect: (field: PickerField["key"], value: string) => void,
+  repoEntry: RepoEntry | null = null,
+): unknown {
+  const labels = [...fields.map((field) => field.label), ...(repoEntry ? [repoEntry.label] : [])];
+  const width = Math.max(...labels.map((label) => label.length));
   const children: unknown[] = fields.map((field, i) => ui.Select({
     key: `picker:${field.key}`,
     label: `${field.label.padEnd(width)}  `,
@@ -134,6 +165,20 @@ export function drawPicker(ui: LauncherElements, fields: readonly PickerField[],
     ...(i === 0 ? { autoFocus: true } : {}),
     onSelect: (value: string) => onSelect(field.key, value),
   }));
+  if (repoEntry) {
+    // After the repository list (or the kind, when there is none), so Tab reaches it in order.
+    const at = fields.findIndex((field) => field.key === "repo") + 1 || 1;
+    const typed = (value: string) => onSelect("repo", value.trim());
+    children.splice(at, 0, ui.Input({
+      key: "picker:repo-text",
+      label: `${repoEntry.label.padEnd(width)}  `,
+      placeholder: REPO_ENTRY_PLACEHOLDER,
+      value: repoEntry.value,
+      submitLabel: "use",
+      onInput: typed,
+      onSubmit: typed,
+    }));
+  }
   if (context) {
     children.push(ui.Text({ key: "picker:context-head", dimColor: true, children: "Context Claude added" }));
     children.push(ui.Text({ key: "picker:context", wrap: "wrap", children: context }));

@@ -13,6 +13,7 @@ import {
   drawMenu,
   drawPicker,
   pickerFields,
+  repoEntryFor,
   type LauncherElements,
 } from "../src/modv2/hooks/launcher-draw.ts";
 import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
@@ -23,7 +24,7 @@ interface Drawn {
   props: Record<string, unknown>;
 }
 const record = (type: string) => (props: Record<string, unknown>): Drawn => ({ type, props });
-const UI: LauncherElements = { Box: record("Box"), Text: record("Text"), Button: record("Button"), Select: record("Select") };
+const UI: LauncherElements = { Box: record("Box"), Text: record("Text"), Button: record("Button"), Select: record("Select"), Input: record("Input") };
 
 function walk(node: unknown): Drawn[] {
   if (!node || typeof node !== "object") return [];
@@ -129,4 +130,25 @@ test("a menu chip asks for its description in the kind's own words; a tool chip 
   assert.ok(texts(menu).includes(`  Describe the bug below · ${CHIP_KEYS_NOW}`));
   const tool = drawChip(UI, { phase: "chip", origin: "tool", task: { ...TASK, words: "x" }, picker: false }, FACTS, "mission-control");
   assert.ok(texts(tool).includes(`  ${CHIP_KEYS_NOW}`));
+});
+
+test("a chip picked from the menu offers Esc as back", () => {
+  const back = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false, from: 1 }, FACTS, "mission-control");
+  assert.ok(texts(back).some((line) => line.endsWith(CHIP_KEYS_NOW.replace("esc cancel", "esc back"))));
+});
+
+test("outside a repository the picker offers a typed repo, and hands its text back as the repo", () => {
+  assert.equal(repoEntryFor(TASK, FACTS, false), null, "inside a repository the daemon resolves it");
+  assert.deepEqual(repoEntryFor(TASK, NO_FACTS, true), { label: "Repo", value: "" });
+  const listed = { ...FACTS, repos: [{ value: "/a/web", label: "web" }] };
+  assert.deepEqual(repoEntryFor({ ...TASK, repo: "/a/web" }, listed, true), { label: "Other repo", value: "" }, "a listed pick is not typed text");
+  assert.deepEqual(repoEntryFor({ ...TASK, repo: "billing" }, listed, true), { label: "Other repo", value: "billing" });
+  const picked: string[] = [];
+  const fields = pickerFields(TASK, listed, [{ value: "bugfix", label: "Fix a bug" }]);
+  const tree = drawPicker(UI, fields, undefined, (field, value) => picked.push(`${field}=${value}`), repoEntryFor(TASK, listed, true));
+  const order = walk(tree).filter((el) => el.type === "Select" || el.type === "Input").map((el) => el.props.key);
+  assert.deepEqual(order.slice(0, 3), ["picker:kind", "picker:repo", "picker:repo-text"], "the typed field follows the list");
+  const input = walk(tree).find((el) => el.props.key === "picker:repo-text")!;
+  (input.props.onSubmit as (v: string) => void)("  billing ");
+  assert.deepEqual(picked, ["repo=billing"]);
 });

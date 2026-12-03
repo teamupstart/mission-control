@@ -1,8 +1,8 @@
-import type { HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import type { HomeDispatchDraftSummary, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
-import { filedButNotStarted, unreachableLine } from "../../mod/flows/dispatch.ts";
-import { confirmDraft, createDraft, fetchOptions, type FlowSession, type Outcome } from "../../mod/flows/routes.ts";
+import { filedButNotStarted, isNoSuchDraft, isRepoSelectorRefusal, unreachableLine } from "../../mod/flows/dispatch.ts";
+import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession, type Outcome } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import type { TaskProposal } from "./launcher-model.ts";
 
@@ -52,25 +52,49 @@ export function receiptLine(started: boolean, what: { title?: string; kind: Task
   return what.title ? `${verb} "${what.title}": ${where}.` : `${verb}: ${where}.`;
 }
 
-export type Filed = { ok: true; line: string } | { ok: false; line: string };
+/** A refusal carries `draftId` when the daemon kept the draft for a retry with another repository. */
+export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string };
 
-const refusal = (outcome: Extract<Outcome<unknown>, { ok: false }>): string =>
-  outcome.kind === "refused" && outcome.error === "the task needs a repo"
-    ? "This task needs a repo. Press Tab to choose one."
-    : unreachableLine(outcome);
+export const NEEDS_REPO_LINE = "This task needs a repo. Press Tab to choose or type one.";
 
-/** Creates the draft with its description and confirms it as `task.when` says. */
-export async function fileTask(fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string): Promise<Filed> {
-  const created = await createDraft(fetcher, session, {
+type Failure = Extract<Outcome<unknown>, { ok: false }>;
+
+/** A refusal about the repository: missing, unknown, not a repository, or matching several. */
+export function isRepoRefusal(outcome: Failure): boolean {
+  return outcome.kind === "refused" && (outcome.error === "the task needs a repo" || isRepoSelectorRefusal(outcome));
+}
+
+function refusal(outcome: Failure): string {
+  if (outcome.kind !== "refused") return unreachableLine(outcome);
+  if (outcome.error === "the task needs a repo") return NEEDS_REPO_LINE;
+  return isRepoSelectorRefusal(outcome) ? `${outcome.error}. Press Tab to type another repo.` : unreachableLine(outcome);
+}
+
+/**
+ * The draft to confirm: `draftId` (kept from a refusal about its repository) is updated in place with
+ * every field, as v1 completes a waiting draft; without one, or once the daemon has let it go, a new
+ * draft is created. A refusal of the update keeps the draft for the next retry.
+ */
+async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId: string | undefined): Promise<Outcome<HomeDispatchDraftSummary> & { kept?: string }> {
+  const fields = {
     kind: task.kind,
     words,
-    intent: task.when,
     ...(task.context === undefined ? {} : { context: task.context }),
     ...(task.repo === null ? {} : { repo: task.repo }),
     ...(task.afterWork === null ? {} : { workflowId: task.afterWork }),
-  });
-  if (!created.ok) return { ok: false, line: refusal(created) };
-  const summary = created.value;
+  };
+  if (draftId !== undefined) {
+    const updated = await updateDraft(fetcher, session, draftId, fields);
+    if (updated.ok || !isNoSuchDraft(updated)) return updated.ok ? updated : { ...updated, kept: draftId };
+  }
+  return createDraft(fetcher, session, { ...fields, intent: task.when });
+}
+
+/** Creates (or updates) the draft with its description and confirms it as `task.when` says. */
+export async function fileTask(fetcher: DaemonFetcher, session: FlowSession, task: TaskProposal, words: string, draftId?: string): Promise<Filed> {
+  const drafted = await draftFor(fetcher, session, task, words, draftId);
+  if (!drafted.ok) return { ok: false, line: refusal(drafted), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }) };
+  const summary = drafted.value;
   const confirmed = await confirmDraft(fetcher, session, summary.draftId, task.when === "now" ? "start" : "backlog");
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
   if (confirmed.ok) return { ok: true, line: receiptLine(confirmed.value.started, what) };
@@ -78,6 +102,8 @@ export async function fileTask(fetcher: DaemonFetcher, session: FlowSession, tas
   if (filedButNotStarted(confirmed) !== null && confirmed.kind === "refused") {
     return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}` };
   }
+  // A refusal about the repository keeps the draft, so the retry with another one updates it in place.
+  if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed), draftId: summary.draftId };
   // Nothing was filed: the draft is dropped so a retry starts clean. Best effort; it expires anyway.
   await confirmDraft(fetcher, session, summary.draftId, "cancel").catch(() => undefined);
   return { ok: false, line: refusal(confirmed) };

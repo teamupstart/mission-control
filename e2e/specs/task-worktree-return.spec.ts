@@ -145,12 +145,44 @@ test("Kill retains ignored local work and leaves manual cleanup available", asyn
   console.log("OBSERVED Kill preserved ignored notes, retained the lease, and kept manual cleanup available");
 });
 
-test("Shipping explains that owned completion always closes its session", async ({ dashboard, daemon }) => {
-  await dashboard.goto(`${daemon.baseURL}/#/settings/shipping`);
+test("Shipping search opens Auto-complete tasks above YOLO, with CodeRabbit follow-up last", async ({ dashboard, daemon }) => {
+  await dashboard.setViewportSize({ width: 1280, height: 1800 });
+  await dashboard.goto(`${daemon.baseURL}/#/settings/display`);
+  await dashboard.getByRole("button", { name: "Search everything" }).and(dashboard.locator(".settings-rail-search")).click();
+  const palette = dashboard.getByRole("dialog", { name: "Search everything" });
+  await palette.getByRole("combobox", { name: "Search everything" }).fill("Auto-complete tasks");
+  await palette.getByRole("option", { name: /^Auto-complete tasks, setting$/ }).click();
+  await expect(palette).toBeHidden();
+  await expect(dashboard).toHaveURL(/#\/settings\/shipping$/);
+
+  const controls = dashboard.locator(".sc-controls");
+  const card = controls.locator('[data-anchor="shipping/auto-complete"]');
+  await expect(card).toHaveClass(/settings-flash/);
+  await expect(card.getByRole("heading", { name: "Auto-complete tasks" })).toBeInViewport();
+  const headings = controls.getByRole("heading", { level: 3 });
+  await expect(headings).toHaveText([
+    "Auto-complete tasks",
+    "YOLO mode",
+    "May merge in",
+    "Stacked pull requests",
+    "Follow up on CodeRabbit comments",
+  ]);
+  const autoComplete = card.getByRole("checkbox", { name: "Auto-complete tasks" });
+  await expect(autoComplete).toBeEnabled();
+  await expect(autoComplete).not.toBeChecked();
   await expect(dashboard.getByText("Completed tasks with owned worktrees always close their sessions", { exact: false })).toBeVisible();
-  await expect(dashboard.getByRole("checkbox", { name: "Close assigned sessions after their pull requests merge" })).toBeVisible();
-  await dashboard.getByText("Keep the assigned agent available with its checkout and conversation context.", { exact: true }).scrollIntoViewIfNeeded();
+  await expect(controls.getByText("Keep the assigned agent available with its checkout and conversation context.")).toBeVisible();
   await capture(dashboard, "shipping-return-policy");
+
+  const saved = dashboard.waitForResponse((response) =>
+    response.url().endsWith("/api/shipping/config") && response.request().method() === "PUT",
+  );
+  await autoComplete.press("Space");
+  const response = await saved;
+  expect(response.ok()).toBe(true);
+  expect(await response.json()).toMatchObject({ closeSessionAfterMerge: true, autoMerge: false });
+  await dashboard.reload();
+  await expect(autoComplete).toBeChecked();
 });
 
 for (const action of ["Complete", "Kill"] as const) {

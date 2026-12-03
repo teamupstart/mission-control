@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type {
   AgentType,
@@ -117,6 +117,10 @@ const {
   clearWorkflowTables,
   workflowJson } = await import("../src/server/workflows/store.ts");
 
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { setShippingConfig } = await import("../src/server/shipping/config.ts");
+const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
+
 const db = openDb();
 let serial = 0;
 
@@ -207,6 +211,7 @@ interface SeedOptions {
   inspectorRepoRoot?: string | null;
   /** Replaces the real GitHub re-read a closed-PR recheck makes. */
   reobservePullRequest?: (prKey: string) => Promise<InspectorReobservation>;
+  snapshotCheckout?: string;
   /** Pins a Local Inspector node and records its attempt on the submission. */
   localInspector?: LocalInspectorSeed;
   /** Several Local Inspector nodes, in graph order; wins over `localInspector`. */
@@ -372,6 +377,18 @@ async function seed(over: SeedOptions = {}) {
     fingerprint: `fingerprint-${suffix}`,
     status: "running",
   }, now);
+  let snapshotPath: string | undefined;
+  if (over.snapshotCheckout) {
+    const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+    const service = WorkflowRepositoryArtifactService.forRoot(store);
+    store.setSubmissionState(ids.submission, "capturing");
+    const candidate = await service.prepare({ checkout: over.snapshotCheckout, sourceBase: null }, new AbortController().signal);
+    const claim = await service.promote(candidate, ids.submission);
+    store.commitRepositoryCaptureActivation({ ...claim, capture: { context: workflowJson(captured),
+      evidence: workflowJson(captured.evidence), fingerprint: head, repositoryFingerprint: head, readiness: null } });
+    snapshotPath = join(home, "workflow-repositories", "digests", claim.digest);
+    assert.ok(existsSync(snapshotPath));
+  }
   for (const [index, local] of locals.entries()) {
     const attemptId = localAttemptId(suffix, index);
     store.insertAttempt({ id: attemptId, submissionId: ids.submission, nodeId: localNodeId(index),
@@ -426,7 +443,7 @@ async function seed(over: SeedOptions = {}) {
     enterInspectorGate(id: string, at: number): boolean;
   }).enterInspectorGate(ids.submission, now);
   if (!over.startBeforeGate) manager.start();
-  return { ids, head, key, url, manager, registry, store, claimed, now, injected };
+  return { ids, head, key, url, manager, registry, store, claimed, now, injected, snapshotPath };
 }
 
 /**
@@ -444,6 +461,13 @@ async function waitFor(check: () => boolean, message: string): Promise<void> {
     if (Date.now() - started > WAIT_FOR_MS) assert.fail(message);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
+}
+
+async function waitForSnapshotRemoval(path: string) {
+  // The public name disappears when the digest is detached. Its charge is
+  // released only after removal from the private slot has finished.
+  const charge = db.prepare("SELECT 1 FROM workflow_repository_artifacts WHERE digest=?");
+  await waitFor(() => !existsSync(path) && !charge.get(basename(path)), "the reviewed snapshot was retained");
 }
 
 function signal(
@@ -4919,8 +4943,6 @@ test("explicit legacy-grant recovery uses remaining budget and retains both subm
 
 // ---- Phase 5: a head matching a passed Local Inspector review completes without GitHub ----
 
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 
 const REVIEWED_TREE = "a".repeat(40);
 const OTHER_TREE = "b".repeat(40);
@@ -4951,9 +4973,15 @@ function gateOf(seeded: Awaited<ReturnType<typeof seed>>): WorkflowInspectorGate
   return seeded.store.getRun(seeded.ids.run)!.gateState as unknown as WorkflowInspectorGateState;
 }
 
-test("a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {
-  const seeded = await seedLocal();
+test("after snapshot cleanup a head whose tree matches the passed local review completes the gate with no GitHub review", async (t) => {
+  const { repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const seeded = await seedLocal({ snapshotCheckout: source.repo, head: source.head,
+    localInspector: { status: "passed", publicationTree: source.tree, baseRef: "refs/remotes/origin/main" },
+    trees: { [source.head]: source.tree } });
   t.after(localTeardown(seeded));
+  await waitForSnapshotRemoval(seeded.snapshotPath!);
   // Nothing on the ledger: no GitHub round, no reviewed head, no clean publication.
   assert.equal(getInspectorPr(seeded.key)?.headSha, null);
   signal(seeded, seeded.head);
@@ -4961,7 +4989,7 @@ test("a head whose tree matches the passed local review completes the gate with 
   const gate = gateOf(seeded);
   assert.deepEqual(gate.localReview, {
     submissionId: seeded.ids.submission, attemptId: `local-attempt-${serial}`, headSha: seeded.head,
-    treeOid: REVIEWED_TREE, baseRef: "refs/remotes/origin/main",
+    treeOid: source.tree, baseRef: "refs/remotes/origin/main",
   });
   assert.equal(gate.targetHeadSha, seeded.head);
   const clean = seeded.store.listEvents(seeded.ids.run).find((event) => event.kind === "inspector_gate_clean");
@@ -5046,7 +5074,10 @@ for (const [name, second] of [
   ["passed on a different base", { ...PASSED_ON_MAIN, baseRef: "refs/remotes/origin/release" }],
 ] as const satisfies ReadonlyArray<readonly [string, LocalInspectorSeed]>) {
   test(`a second Local Inspector node ${name} keeps the GitHub review though the first passed`, async (t) => {
-    const seeded = await seedLocal({ localInspectors: [PASSED_ON_MAIN, second] });
+    const { repository } = await import("./helpers/local-inspector-accounting-fixture.ts");
+    const source = repository();
+    t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+    const seeded = await seedLocal({ snapshotCheckout: source.repo, localInspectors: [PASSED_ON_MAIN, second] });
     t.after(localTeardown(seeded));
     // The pull request's tree equals the first node's reviewed tree, so only the second decides.
     assert.equal(await seeded.manager.localReviewMatch(seeded.key, { headSha: seeded.head, baseRefName: "main" }), null);
@@ -5055,6 +5086,13 @@ for (const [name, second] of [
       "the gate completed on one passed node of two");
     assert.equal(gateOf(seeded).localReview, undefined);
     assert.notEqual(seeded.store.getRun(seeded.ids.run)?.status, "completed");
+    assert.equal(seeded.store.hasActiveRepositoryClaim(seeded.ids.submission), second.status !== "passed",
+      "two completed passes release the snapshot even when publication requires GitHub");
+    if (second.status === "passed") {
+      await waitForSnapshotRemoval(seeded.snapshotPath!);
+    } else {
+      assert.ok(existsSync(seeded.snapshotPath!));
+    }
   });
 }
 
@@ -5449,7 +5487,6 @@ test("the merge grant given during the tree lookup no longer takes the match awa
   assert.equal(changeOnce, null, "the grant did land during the lookup");
 });
 
-const { localReviewBaseBranch } = await import("../src/shared/workflow.ts");
 
 test("localReviewBaseBranch reads the branch from each recorded ref form and refuses the rest", () => {
   assert.equal(localReviewBaseBranch("refs/remotes/origin/main"), "main");

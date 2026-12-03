@@ -471,27 +471,50 @@ napi_value MakePlanDirectory(napi_env env, napi_callback_info info) {
   return Undefined(env);
 }
 
+int RenameAt(int parent, const char* source, int destination_parent, const char* destination, bool exchange) {
+  int result;
+  do {
+#ifdef __APPLE__
+    result = renameatx_np(parent, source, destination_parent, destination, exchange ? RENAME_SWAP : RENAME_EXCL);
+#else
+    result = renameat2(parent, source, destination_parent, destination, exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
+#endif
+  }
+  while (result != 0 && errno == EINTR);
+  return result;
+}
+
+// Install a missing snapshot file between held directories. linkat never
+// replaces a name, and leaves the sealed candidate complete for recovery.
+napi_value LinkMissingEntry(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  int32_t source, destination;
+  std::string name;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+      napi_get_value_int32(env, argv[0], &source) != napi_ok || source < 0 ||
+      napi_get_value_int32(env, argv[1], &destination) != napi_ok || destination < 0 || !ReadEntry(env, argv[2], &name))
+    return ThrowTypeError(env, "expected source and destination directory descriptors and one entry name");
+  if (linkat(source, name.c_str(), destination, name.c_str(), 0) < 0) return PlanIoError(env);
+  return Undefined(env);
+}
+
 napi_value RenamePlanEntry(napi_env env, napi_callback_info info) {
-  size_t argc = 4;
-  napi_value argv[4];
-  int32_t parent;
+  size_t argc = 5;
+  napi_value argv[5];
+  int32_t parent, destination_parent;
   bool exchange;
   std::string source, destination;
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 4 ||
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 4 ||
       napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 ||
       !ReadEntry(env, argv[1], &source) || !ReadEntry(env, argv[2], &destination) ||
       napi_get_value_bool(env, argv[3], &exchange) != napi_ok) {
     return ThrowTypeError(env, "renamePlanEntry requires a directory descriptor, two entry names, and an exchange flag");
   }
-  int result;
-  do {
-#ifdef __APPLE__
-    result = renameatx_np(parent, source.c_str(), parent, destination.c_str(), exchange ? RENAME_SWAP : RENAME_EXCL);
-#else
-    result = renameat2(parent, source.c_str(), parent, destination.c_str(), exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
-#endif
-  }
-  while (result != 0 && errno == EINTR);
+  destination_parent = parent;
+  if (argc == 5 && (napi_get_value_int32(env, argv[4], &destination_parent) != napi_ok || destination_parent < 0))
+    return ThrowTypeError(env, "expected a destination directory descriptor");
+  const int result = RenameAt(parent, source.c_str(), destination_parent, destination.c_str(), exchange);
   if (result != 0) return PlanIoError(env);
   return Undefined(env);
 }
@@ -561,13 +584,59 @@ napi_value ReadPlanDirectory(napi_env env, napi_callback_info info) {
   return result;
 }
 
+// Rename preserves these fields. Recording the full-width values as text avoids
+// rounding inode numbers when the inventory passes through JavaScript and SQLite.
+std::string RemovalFileIdentity(const struct stat& st, int parent, const char* name) {
+#ifdef __APPLE__
+  const timespec modified = st.st_mtimespec;
+  const auto generation = std::to_string(st.st_birthtimespec.tv_sec) + ":" + std::to_string(st.st_birthtimespec.tv_nsec);
+#else
+  const timespec modified = st.st_mtim;
+  std::string generation;
+#if defined(STATX_BTIME) && defined(SYS_statx)
+  struct statx extended{};
+  if (syscall(SYS_statx, parent, name, AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH, STATX_BTIME, &extended) == 0 &&
+      (extended.stx_mask & STATX_BTIME)) {
+    generation = std::to_string(extended.stx_btime.tv_sec) + ":" + std::to_string(extended.stx_btime.tv_nsec);
+  }
+#endif
+#endif
+  return std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" +
+      std::to_string(st.st_size) + ":" + std::to_string(modified.tv_sec) + ":" +
+      std::to_string(modified.tv_nsec) + ":" + generation;
+}
+
+napi_value HeldRemovalFileIdentity(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "heldRemovalFileIdentity requires a file descriptor");
+  struct stat st;
+  if (fstat(fd, &st) < 0) return PlanIoError(env);
+  if (!S_ISREG(st.st_mode)) return ThrowTypeError(env, "expected a regular file");
+  const std::string identity = RemovalFileIdentity(st, fd, "");
+  if (napi_create_string_utf8(env, identity.c_str(), identity.size(), &result) != napi_ok) return nullptr;
+  return result;
+}
+
+struct ListedEntry {
+  std::string name;
+  int type;
+  std::string identity;
+};
+
 struct ReadDirectoryWork {
   int parent;
   int limit;
   int timeout_ms;
   bool strict;
+  bool regular_files_only;
   int error = 0;
-  std::vector<std::pair<std::string, int>> entries;
+  std::vector<ListedEntry> entries;
+  std::string prefix{};
+  bool prefix_found = false;
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
 };
@@ -580,20 +649,29 @@ void ReadDirectoryEntries(ReadDirectoryWork* work) {
     work->error = errno;
     if (fd >= 0) close(fd);
   } else {
-    while (work->entries.size() < static_cast<size_t>(work->limit)) {
-      if (std::chrono::steady_clock::now() >= deadline) { work->error = ETIMEDOUT; break; }
+    while (work->regular_files_only || !work->prefix.empty() || work->entries.size() < static_cast<size_t>(work->limit)) {
+      if (work->prefix.empty() && std::chrono::steady_clock::now() >= deadline) { work->error = ETIMEDOUT; break; }
       errno = 0;
       dirent* entry = readdir(directory);
       if (!entry) { work->error = errno; break; }
       if (!std::strcmp(entry->d_name, ".") || !std::strcmp(entry->d_name, "..")) continue;
+      if (!work->prefix.empty()) {
+        if (!std::strncmp(entry->d_name, work->prefix.c_str(), work->prefix.size())) { work->prefix_found = true; break; }
+        continue;
+      }
+      // One extra entry disproves the inventory. Reject before stat or allocation.
+      if (work->regular_files_only && work->entries.size() >= static_cast<size_t>(work->limit)) {
+        work->error = EOVERFLOW; break;
+      }
       struct stat info;
       if (fstatat(fd, entry->d_name, &info, AT_SYMLINK_NOFOLLOW) != 0) {
-        if (!work->strict && errno == ENOENT) continue;
+        if (errno == ENOENT && !work->strict && !work->regular_files_only) continue;
         work->error = errno; break;
       }
       const int type = S_ISDIR(info.st_mode) ? DT_DIR : S_ISREG(info.st_mode) ? DT_REG : DT_UNKNOWN;
+      if (work->regular_files_only && type != DT_REG) { work->error = EINVAL; break; }
       if (work->strict || type != DT_UNKNOWN) {
-        work->entries.emplace_back(entry->d_name, type);
+        work->entries.push_back({entry->d_name, type, work->regular_files_only ? RemovalFileIdentity(info, fd, entry->d_name) : ""});
       }
     }
     closedir(directory);
@@ -613,15 +691,21 @@ napi_value EncodeDirectoryEntries(napi_env env, const ReadDirectoryWork* work) {
   for (size_t i = 0; i < work->entries.size(); ++i) {
     napi_value entry, name, directory;
     napi_create_object(env, &entry);
-    const auto& raw_name = work->entries[i].first;
+    const auto& raw_name = work->entries[i].name;
     const napi_status name_status = work->strict
         ? napi_create_buffer_copy(env, raw_name.size(), raw_name.data(), nullptr, &name)
         : napi_create_string_utf8(env, raw_name.data(), raw_name.size(), &name);
     if (name_status != napi_ok) return nullptr;
-    napi_get_boolean(env, work->entries[i].second == DT_DIR, &directory);
     napi_set_named_property(env, entry, "name", name);
-    napi_set_named_property(env, entry, "directory", directory);
-    if (work->entries[i].second == DT_UNKNOWN) {
+    if (work->regular_files_only) {
+      napi_value identity;
+      if (napi_create_string_utf8(env, work->entries[i].identity.c_str(), NAPI_AUTO_LENGTH, &identity) != napi_ok) return nullptr;
+      napi_set_named_property(env, entry, "identity", identity);
+    } else {
+      napi_get_boolean(env, work->entries[i].type == DT_DIR, &directory);
+      napi_set_named_property(env, entry, "directory", directory);
+    }
+    if (work->entries[i].type == DT_UNKNOWN) {
       napi_value ignored;
       napi_get_boolean(env, true, &ignored);
       napi_set_named_property(env, entry, "ignored", ignored);
@@ -639,9 +723,13 @@ void ReadDirectoryComplete(napi_env env, napi_status status, void* data) {
     napi_value message, error, code;
     napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &message);
     napi_create_error(env, nullptr, message, &error);
-    napi_create_string_utf8(env, work->error == ETIMEDOUT ? "ETIMEDOUT" : "EDIRECTORY", NAPI_AUTO_LENGTH, &code);
+    napi_create_string_utf8(env, work->error == ETIMEDOUT ? "ETIMEDOUT" : work->error == EOVERFLOW ? "EOVERFLOW" : "EDIRECTORY", NAPI_AUTO_LENGTH, &code);
     napi_set_named_property(env, error, "code", code);
     napi_reject_deferred(env, work->deferred, error);
+  } else if (!work->prefix.empty()) {
+    napi_value found;
+    napi_get_boolean(env, work->prefix_found, &found);
+    napi_resolve_deferred(env, work->deferred, found);
   } else {
     napi_value result = EncodeDirectoryEntries(env, work);
     if (result) napi_resolve_deferred(env, work->deferred, result);
@@ -656,19 +744,11 @@ void ReadDirectoryComplete(napi_env env, napi_status status, void* data) {
   delete work;
 }
 
-napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value argv[3];
-  int32_t parent, limit, timeout_ms;
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
-      napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 ||
-      napi_get_value_int32(env, argv[1], &limit) != napi_ok || limit <= 0 ||
-      napi_get_value_int32(env, argv[2], &timeout_ms) != napi_ok || timeout_ms <= 0) {
-    return ThrowTypeError(env, "readPlanDirectoryEntries requires a directory descriptor, entry limit and time budget");
-  }
+napi_value QueueDirectoryListing(napi_env env, int parent, int limit, int timeout_ms, bool regular_files_only,
+                                 const std::string& prefix = {}) {
   const int held = fcntl(parent, F_DUPFD_CLOEXEC, 0);
   if (held < 0) return PlanIoError(env);
-  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, false, 0, {}};
+  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, false, regular_files_only, 0, {}, prefix};
   if (!work) { close(held); return ThrowSystemError(env, "ENOMEM", "could not allocate directory listing"); }
   napi_value promise, resource;
   if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
@@ -682,6 +762,19 @@ napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
   return promise;
 }
 
+napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  int32_t parent, limit, timeout_ms;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+      napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 ||
+      napi_get_value_int32(env, argv[1], &limit) != napi_ok || limit <= 0 ||
+      napi_get_value_int32(env, argv[2], &timeout_ms) != napi_ok || timeout_ms <= 0) {
+    return ThrowTypeError(env, "readPlanDirectoryEntries requires a directory descriptor, entry limit and time budget");
+  }
+  return QueueDirectoryListing(env, parent, limit, timeout_ms, false);
+}
+
 // Strict checkout scans run on a dedicated JS worker using synchronous I/O.
 napi_value ReadPlanDirectoryEntriesStrict(napi_env env, napi_callback_info info) {
   size_t argc = 3;
@@ -693,7 +786,7 @@ napi_value ReadPlanDirectoryEntriesStrict(napi_env env, napi_callback_info info)
       napi_get_value_int32(env, argv[2], &timeout_ms) != napi_ok || timeout_ms <= 0) {
     return ThrowTypeError(env, "strict directory listing requires a descriptor, entry limit and time budget");
   }
-  ReadDirectoryWork work{parent, limit, timeout_ms, true, 0, {}};
+  ReadDirectoryWork work{parent, limit, timeout_ms, true, false, 0, {}};
   ReadDirectoryEntries(&work);
   if (work.error) {
     return ThrowSystemError(env, work.error == ETIMEDOUT ? "ETIMEDOUT" : "EDIRECTORY", std::strerror(work.error));
@@ -702,10 +795,75 @@ napi_value ReadPlanDirectoryEntriesStrict(napi_env env, napi_callback_info info)
   return result ? result : ThrowSystemError(env, "EDIRECTORY", "could not copy directory entry names");
 }
 
+napi_value HasEntryWithPrefix(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  int32_t parent;
+  std::string prefix;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 || !ReadEntry(env, argv[1], &prefix))
+    return ThrowTypeError(env, "hasEntryWithPrefix requires a directory descriptor and a name prefix");
+  return QueueDirectoryListing(env, parent, 0, 0, false, prefix);
+}
+
+// Cleanup needs every name or an error before the first file is removed.
+napi_value ReadBoundedRemovalFiles(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t parent, limit;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, args[0], &parent) != napi_ok || parent < 0 ||
+      napi_get_value_int32(env, args[1], &limit) != napi_ok || limit < 0)
+    return ThrowTypeError(env, "readBoundedRemovalFiles requires a directory descriptor and an inventory limit");
+  return QueueDirectoryListing(env, parent, limit, 60000, true);
+}
+
+// Prevent pathname traversal of the final removal slot while its descriptor
+// is in use. A lock on the enclosing directory also covers its permission
+// changes across daemon restarts and is released when the caller closes it.
+napi_value OpenRemovalSlots(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t guard;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &guard) != napi_ok || guard < 0)
+    return ThrowTypeError(env, "openRemovalSlots requires a private directory descriptor");
+  struct stat st;
+  if (fstat(guard, &st) < 0) return PlanIoError(env);
+  if (!S_ISDIR(st.st_mode) || st.st_uid != geteuid() ||
+      ((st.st_mode & 07777) != 0700 && (st.st_mode & 07777) != 0600))
+    return ThrowSystemError(env, "EPERM", "expected a private removal directory");
+  if (flock(guard, LOCK_EX | LOCK_NB) < 0) return PlanIoError(env);
+  if (fchmod(guard, 0700) < 0) return PlanIoError(env);
+  int entries = -1;
+  int failure = 0;
+  if (mkdirat(guard, "entries", 0700) < 0 && errno != EEXIST) {
+    failure = errno;
+  } else {
+    entries = openat(guard, "entries", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (entries < 0 || fstat(entries, &st) < 0) failure = errno;
+    else if (st.st_uid != geteuid() || (st.st_mode & 07777) != 0700) failure = EPERM;
+  }
+  if (fchmod(guard, 0600) < 0) failure = errno;
+  if (failure) {
+    if (entries >= 0) close(entries);
+    errno = failure;
+    return PlanIoError(env);
+  }
+  if (napi_create_int32(env, entries, &result) != napi_ok) { close(entries); return nullptr; }
+  return result;
+}
+
 struct RemoveDirectoryWork {
   int parent;
   std::string name;
+  struct stat expected_directory{};
+  std::string receipt;
   int error = 0;
+  const char* error_code = nullptr;
+  int destination = -1;
+  std::string leaf_identity{};
+  ~RemoveDirectoryWork() { if (destination >= 0) close(destination); }
   napi_async_work work = nullptr;
   napi_deferred deferred = nullptr;
 };
@@ -776,14 +934,89 @@ void RemoveDirectoryComplete(napi_env env, napi_status status, void* data) {
   if (work->error || status != napi_ok) {
     const std::string reason = work->error ? std::strerror(work->error) : "filesystem worker failed";
     napi_value message, error;
+    napi_value code = nullptr;
+    if (work->error_code) napi_create_string_utf8(env, work->error_code, NAPI_AUTO_LENGTH, &code);
     napi_create_string_utf8(env, reason.c_str(), reason.size(), &message);
-    napi_create_error(env, nullptr, message, &error);
+    napi_create_error(env, code, message, &error);
     napi_reject_deferred(env, work->deferred, error);
   } else {
     napi_resolve_deferred(env, work->deferred, Undefined(env));
   }
   napi_delete_async_work(env, work->work);
   delete work;
+}
+
+// Atomically take the name out of reach of descriptors to the original
+// snapshot. An interrupted move leaves that same private slot for replay.
+void StageRemovalFileExecute(napi_env, void* data) {
+  auto* w = static_cast<RemoveDirectoryWork*>(data);
+  struct stat entry;
+  if (fstatat(w->destination, w->receipt.c_str(), &entry, AT_SYMLINK_NOFOLLOW) < 0) {
+    if (errno != ENOENT) {
+      w->error = errno;
+    } else {
+      const int file = openat(w->parent, w->name.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+      if (file < 0 || fstat(file, &entry) < 0) w->error = errno;
+      else if (!S_ISREG(entry.st_mode) || RemovalFileIdentity(entry, file, "") != w->leaf_identity) w->error = ESTALE;
+      else if (RenameAt(w->parent, w->name.c_str(), w->destination, w->receipt.c_str(), false) < 0 ||
+               fstatat(w->destination, w->receipt.c_str(), &entry, AT_SYMLINK_NOFOLLOW) < 0) w->error = errno;
+      if (file >= 0) close(file);
+    }
+  }
+  if (!w->error && (!S_ISREG(entry.st_mode) || RemovalFileIdentity(entry, w->destination, w->receipt.c_str()) != w->leaf_identity)) {
+    // A substitute moved between inspection and rename. Restore only to a
+    // vacant name. If occupied, both entries survive for the next retry.
+    w->error = RenameAt(w->destination, w->receipt.c_str(), w->parent, w->name.c_str(), false) < 0 ? errno : ESTALE;
+  }
+  if (w->error) w->error_code = uv_err_name(uv_translate_sys_error(w->error));
+}
+
+// Only private sibling names are unlinked. An old descriptor to the snapshot
+// cannot change these names between the identity check and unlinkat.
+void UnlinkEntryExecute(napi_env, void* data) {
+  auto* work = static_cast<RemoveDirectoryWork*>(data);
+  const bool directory = S_ISDIR(work->expected_directory.st_mode);
+  struct stat entry;
+  if (fstatat(work->parent, work->name.c_str(), &entry, AT_SYMLINK_NOFOLLOW) < 0) {
+    work->error = errno == ENOENT && !work->leaf_identity.empty() ? 0 : errno;
+  } else if (directory && (!S_ISDIR(entry.st_mode) || entry.st_dev != work->expected_directory.st_dev ||
+                           entry.st_ino != work->expected_directory.st_ino)) {
+    work->error = ESTALE;
+  } else if (!directory && (!S_ISREG(entry.st_mode) ||
+             RemovalFileIdentity(entry, work->parent, work->name.c_str()) != work->leaf_identity)) {
+    work->error = ESTALE;
+  } else {
+    // In the protected slot, replacing an empty directory consumes it and
+    // installs the recorded receipt inode in a single filesystem operation.
+    const int result = work->receipt.empty()
+        ? unlinkat(work->parent, work->name.c_str(), directory ? AT_REMOVEDIR : 0)
+        : renameat(work->parent, work->receipt.c_str(), work->parent, work->name.c_str());
+    if (result < 0) work->error = errno;
+  }
+  if (work->error) work->error_code = work->error == ESTALE ? "ESTALE" : uv_err_name(uv_translate_sys_error(work->error));
+}
+
+napi_value QueueRemoval(napi_env env, int parent, const std::string& name, napi_async_execute_callback execute,
+                        const struct stat& expected_directory = {}, const std::string& receipt = {},
+                        const std::string& leaf_identity = {}, int destination = -1) {
+  const int held = fcntl(parent, F_DUPFD_CLOEXEC, 0);
+  if (held < 0) return PlanIoError(env);
+  auto* work = new (std::nothrow) RemoveDirectoryWork{held, name, expected_directory, receipt};
+  if (!work) { close(held); return ThrowSystemError(env, "ENOMEM", "could not allocate directory removal"); }
+  work->leaf_identity = leaf_identity;
+  if (destination >= 0 && (work->destination = fcntl(destination, F_DUPFD_CLOEXEC, 0)) < 0) {
+    const int error = errno; close(held); delete work; errno = error; return PlanIoError(env);
+  }
+  napi_value promise, resource;
+  if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
+      napi_create_string_utf8(env, "anchored directory removal", NAPI_AUTO_LENGTH, &resource) != napi_ok ||
+      napi_create_async_work(env, nullptr, resource, execute, RemoveDirectoryComplete, work, &work->work) != napi_ok) {
+    close(held); delete work; return ThrowSystemError(env, "EASYNC", "could not schedule filesystem work");
+  }
+  if (napi_queue_async_work(env, work->work) != napi_ok) {
+    napi_delete_async_work(env, work->work); close(held); delete work; return ThrowSystemError(env, "EASYNC", "could not schedule filesystem work");
+  }
+  return promise;
 }
 
 napi_value RemovePlanDirectory(napi_env env, napi_callback_info info) {
@@ -795,21 +1028,49 @@ napi_value RemovePlanDirectory(napi_env env, napi_callback_info info) {
       napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 || !ReadEntry(env, argv[1], &name)) {
     return ThrowTypeError(env, "removePlanDirectory requires a directory descriptor and one entry name");
   }
-  const int held = fcntl(parent, F_DUPFD_CLOEXEC, 0);
-  if (held < 0) return PlanIoError(env);
-  auto* work = new (std::nothrow) RemoveDirectoryWork{held, name};
-  if (!work) { close(held); return ThrowSystemError(env, "ENOMEM", "could not allocate directory removal"); }
-  napi_value promise, resource;
-  if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
-      napi_create_string_utf8(env, "anchored directory removal", NAPI_AUTO_LENGTH, &resource) != napi_ok ||
-      napi_create_async_work(env, nullptr, resource, RemoveDirectoryExecute, RemoveDirectoryComplete, work, &work->work) != napi_ok) {
-    close(held); delete work; return ThrowSystemError(env, "EASYNC", "could not schedule filesystem work");
-  }
-  if (napi_queue_async_work(env, work->work) != napi_ok) {
-    napi_delete_async_work(env, work->work); close(held); delete work; return ThrowSystemError(env, "EASYNC", "could not schedule filesystem work");
-  }
-  return promise;
+  return QueueRemoval(env, parent, name, RemoveDirectoryExecute);
 }
+
+napi_value StageRemovalFile(napi_env env, napi_callback_info info) {
+  size_t argc = 5;
+  napi_value argv[5];
+  int32_t source, destination;
+  std::string name, slot, identity;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 5 ||
+      napi_get_value_int32(env, argv[0], &source) != napi_ok || source < 0 || !ReadEntry(env, argv[1], &name) ||
+      napi_get_value_int32(env, argv[2], &destination) != napi_ok || destination < 0 || !ReadEntry(env, argv[3], &slot) ||
+      !ReadString(env, argv[4], &identity) || identity.empty())
+    return ThrowTypeError(env, "expected source and private slot descriptors, names and a file identity");
+  return QueueRemoval(env, source, name, StageRemovalFileExecute, {}, slot, identity, destination);
+}
+
+napi_value RemoveEntryAt(napi_env env, napi_callback_info info, bool replace) {
+  size_t argc = 4;
+  napi_value argv[4];
+  int32_t parent;
+  std::string name, receipt;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok ||
+      argc != (replace ? 4u : 3u) ||
+      napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 || !ReadEntry(env, argv[1], &name))
+    return ThrowTypeError(env, "expected a directory descriptor and one entry name");
+  struct stat expected{};
+  std::string identity;
+  if (!replace && ReadString(env, argv[2], &identity)) {
+    if (identity.empty()) return ThrowTypeError(env, "expected a file identity");
+  } else {
+    int32_t fd;
+    if (napi_get_value_int32(env, argv[2], &fd) != napi_ok || fd < 0)
+      return ThrowTypeError(env, "expected an open directory descriptor");
+    if (fstat(fd, &expected) < 0) return PlanIoError(env);
+    if (!S_ISDIR(expected.st_mode)) return ThrowTypeError(env, "expected directory");
+  }
+  if (replace && (!ReadEntry(env, argv[3], &receipt) || receipt == name))
+    return ThrowTypeError(env, "expected a distinct receipt name");
+  return QueueRemoval(env, parent, name, UnlinkEntryExecute, expected, receipt, identity);
+}
+
+napi_value UnlinkEntryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, false); }
+napi_value ReplaceEmptyDirectoryAt(napi_env env, napi_callback_info info) { return RemoveEntryAt(env, info, true); }
 
 // One process's argv and environment from the kernel's own record (KERN_PROCARGS2), which is
 // what `ps` reads. `ps -E` then joins the entries with unescaped spaces, so a value containing
@@ -923,6 +1184,14 @@ NAPI_MODULE_INIT() {
       {"readPlanDirectory", nullptr, ReadPlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readPlanDirectoryEntries", nullptr, ReadPlanDirectoryEntries, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readPlanDirectoryEntriesStrict", nullptr, ReadPlanDirectoryEntriesStrict, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"heldRemovalFileIdentity", nullptr, HeldRemovalFileIdentity, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"readBoundedRemovalFiles", nullptr, ReadBoundedRemovalFiles, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"hasEntryWithPrefix", nullptr, HasEntryWithPrefix, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"linkMissingEntry", nullptr, LinkMissingEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"stageRemovalFile", nullptr, StageRemovalFile, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openRemovalSlots", nullptr, OpenRemovalSlots, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"unlinkEntryAt", nullptr, UnlinkEntryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"replaceEmptyDirectoryAt", nullptr, ReplaceEmptyDirectoryAt, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"removePlanDirectory", nullptr, RemovePlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"processArguments", nullptr, ProcessArguments, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

@@ -58,6 +58,17 @@ export interface SettingsControl {
   backup: SettingsBackupCoverage;
 }
 
+export const SHIPPING_LIFECYCLE_CONTROL = {
+  id: "shipping-lifecycle",
+  label: "Auto-complete tasks",
+  description: "Close idle assigned sessions after their merged tasks complete.",
+  category: "shipping",
+  anchor: "shipping/auto-complete",
+  keywords: ["after any merge", "close assigned sessions", "session", "merged pull request"],
+  kind: "jump",
+  backup: backupDomains("shipping"),
+} satisfies SettingsControl;
+
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
@@ -1410,6 +1421,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupDomains("inspector"),
     risky: true,
   },
+  SHIPPING_LIFECYCLE_CONTROL,
   {
     id: "yolo",
     label: "YOLO mode",

@@ -1155,7 +1155,7 @@ test("engine shutdown refuses a check released after lease acquisition", { skip:
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [f.repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
     }),
     workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
       overrides: slot === "test" ? [{ repoRoot: f.repoRoot, command }] : [] }),
@@ -1237,7 +1237,7 @@ test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the
     workflowPolicy: () => ({
       liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
-      checksEnabled: true, skipPassedJudges: true,
+      checksEnabled: true, skipPassedJudges: true, autoTrustRepos: false,
     }),
     workflowCommand: slot => ({ ...emptyWorkflowCommandView(slot), maxRuns: 1 }),
     checkDeps: attempt => ({
@@ -1333,6 +1333,7 @@ test("an unresolved lease blocks the retry instead of taking a second tree", asy
       retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
       checksEnabled: true,
       skipPassedJudges: true,
+      autoTrustRepos: false,
     }),
     workflowCommand: (slot) => ({
       ...emptyWorkflowCommandView(slot),

@@ -3516,6 +3516,17 @@ export interface WorkflowPolicy {
    * grants, and nobody on it would have been asked anything.
    */
   checksEnabled: boolean;
+  /**
+   * Whether a Claude Code home session adds the repository it starts in to `repoAllowlist`.
+   *
+   * On by default, upgrades included: the operator chose that opening Claude in a repository
+   * is consent for Mission Control's workflows there, Live delivery and Command nodes alike,
+   * so `mctl setup` and a first dispatch need no separate grant. Only the allowlist moves:
+   * a `liveEnabled` someone switched off stays off. The daemon applies it when a home session
+   * registers (`src/server/home-dispatch/trust.ts`); a worker never registers, so an agent
+   * cannot trust a repository by starting in it. Operator-only, like the allowlist itself.
+   */
+  autoTrustRepos: boolean;
 }
 
 /**
@@ -3568,6 +3579,8 @@ export const DEFAULT_WORKFLOW_POLICY: WorkflowPolicy = {
   },
   // Authorised, and gated on `repoAllowlist` exactly as `liveEnabled` is - see the field.
   checksEnabled: true,
+  // See the field: on for every install, including one upgraded from before it existed.
+  autoTrustRepos: true,
 };
 
 /** The default policy under the legacy wire shape: no commands, because none are stored. */

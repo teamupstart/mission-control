@@ -671,7 +671,7 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.equal((await write({ ...patch, retentionConfirmation: { current: latest, proposed: before } })).status, 200);
     assert.deepEqual(getWorkflowPolicy().retention, before);
     for (const [key, destination] of [
-      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"],
+      ["workflows.liveEnabled", "Workflows"], ["workflows.checksEnabled", "Workflows"], ["workflows.autoTrustRepos", "Workflows"],
       ["reports.muted", "Reports"], ["settings.restore", "Restore"], ["telemetry.user", "Telemetry"],
     ]) {
       await call(claude, { ...get, key }, "protected", `Manage this setting in Settings > ${destination}.`);

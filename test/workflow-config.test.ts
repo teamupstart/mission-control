@@ -514,3 +514,15 @@ test("judge passes default on for old policies, preserve explicit off and reject
   setWorkflowPolicy({ skipPassedJudges: true });
   assert.equal(getWorkflowPolicy().skipPassedJudges, true);
 });
+
+test("auto-trust defaults on, upgrades included, and an explicit off sticks", () => {
+  // A blob written before the field existed: the operator chose on for upgrades too.
+  setAppConfig(APP_CONFIG_ENTRIES.workflows, { liveEnabled: true, repoAllowlist: ["/repo"], checksEnabled: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
+  assert.equal(WorkflowConfigSchema.parse({}).autoTrustRepos, true);
+  setWorkflowPolicy({ autoTrustRepos: false });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, false);
+  assert.equal(WorkflowConfigSchema.safeParse({ autoTrustRepos: "yes" }).success, false);
+  setWorkflowPolicy({ autoTrustRepos: true });
+  assert.equal(getWorkflowPolicy().autoTrustRepos, true);
+});

@@ -36,6 +36,7 @@ export const protectedSettings = [
   operatorSetting("updates.alpha", "setup-checks", "The desktop updater owns signed build selection and enabling Alpha also enables previews.", "Alpha updates"),
   operatorSetting("workflows.liveEnabled", "workflow-live-delivery", "Live repair delivery requires explicit operator arming."),
   operatorSetting("workflows.repoAllowlist", "workflow-allowlist", "Grants execution in repositories."),
+  operatorSetting("workflows.autoTrustRepos", "workflow-auto-trust", "Grants execution in every repository a Claude Code session starts in."),
   operatorSetting("workflows.checksEnabled", "workflow-checks", "Arms branch-authored command execution."),
   operatorSetting("workflows.checkCommands", "workflow-check-commands", "Configures command execution."),
   operatorSetting("pipelines.repos", "conductor-repos", "Grants external engine access to repositories."),

@@ -102,6 +102,7 @@ follow the dashboard's feature and build gates.
 | `workflow-live-delivery` | 3 | Protected | Workflow policy `liveEnabled` requires operator arming |
 | `workflow-judge-passes` | 2 | Read/write | Workflow policy `skipPassedJudges` |
 | `workflow-allowlist` | 3 | Protected | Workflow policy `repoAllowlist` grants execution |
+| `workflow-auto-trust` | 3 | Protected | Workflow policy `autoTrustRepos` grants execution in every repository a Claude Code home session starts in |
 | `workflow-test-evidence` | 3 | Status | Workflow test proof readiness, no preference |
 | `workflow-checks` | 3 | Protected | Workflow policy `checksEnabled` grants branch-authored execution, with operator arming and effective trust |
 | `workflow-check-commands` | 3 | Protected | Workflow command definitions in Library affect executable argv and share the workflow trust boundary |

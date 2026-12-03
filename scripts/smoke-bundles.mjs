@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { UPDATE_HELPER_FILES } from "./update-helper-files.mjs";
+import { findDisallowedModCalls } from "./mod-calls.mjs";
 // Boot the built bundles and prove they actually RUN.
 //
 // What is at stake: `npm run build` succeeding while the artifact it produced cannot start.
@@ -39,6 +40,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 /** Long enough for a cold ESM load of a ~780KB bundle on a slow CI runner. */
 const BOOT_TIMEOUT_MS = 30_000;
 const POLL_MS = 200;
+
+/** How long the daemon's watchdog worker gets to load and run its first poll. */
+const WATCHDOG_READY_MS = 15_000;
 
 /** Same budget, for the MCP bundle's cold load plus two round-trips. */
 const MCP_HANDSHAKE_MS = 30_000;
@@ -116,7 +120,9 @@ async function reap(child) {
 async function smokeDaemon() {
   const home = await mkdtemp(join(tmpdir(), "mc-smoke-"));
   const child = spawn(process.execPath, ["dist/server/index.mjs"], {
-    env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(PORT) },
+    env: { ...process.env, MISSION_HOME: home, MISSION_PORT: String(PORT),
+      // Explicit, so an operator's MISSION_LOOP_STALL_MS=0 cannot turn the watchdog probe below off.
+      MISSION_LOOP_STALL_MS: "5000" },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
@@ -151,6 +157,19 @@ async function smokeDaemon() {
           return;
         }
         console.log(`[smoke] daemon bundle boots and serves /api/health (version ${body.version})`);
+        // The watchdog's worker is a separate bundle the daemon loads at runtime, and a missing
+        // one only costs the stack capture, so the daemon keeps serving. Wait for the worker to
+        // say it is polling; a failure line, or no word before the deadline, fails the smoke.
+        const readyBy = Date.now() + WATCHDOG_READY_MS;
+        while (!/\[watchdog\] capture worker ready /.test(output)) {
+          if (/\[watchdog\] capture worker (failed|exited|did not start)/.test(output) || Date.now() > readyBy || exited) {
+            fail(`the event-loop watchdog's capture worker did not report ready within ${WATCHDOG_READY_MS}ms`);
+            console.error(output.trimEnd());
+            return;
+          }
+          await new Promise((r) => setTimeout(r, POLL_MS));
+        }
+        console.log("[smoke] event-loop watchdog worker loads from the build");
         await smokeForeman(home);
         return;
       }
@@ -239,6 +258,34 @@ async function smokeNativeKeepAwake() {
     return;
   }
   console.log("[smoke] native Keep Awake addon loads without creating an assertion");
+}
+
+/**
+ * The shaper sign-in Keychain addon, checked the same way: load it and check its four
+ * functions, without one Keychain call, so smoke never reads or writes an item.
+ */
+async function smokeNativeKeychain() {
+  if (process.platform !== "darwin") {
+    console.log(`[smoke] native Keychain addon deliberately skipped on ${process.platform}`);
+    return;
+  }
+  const addonPath = resolve("dist/native/keychain.node");
+  if (!existsSync(addonPath)) {
+    fail(`the Darwin build is missing ${addonPath}`);
+    return;
+  }
+  let binding;
+  try {
+    binding = createRequire(import.meta.url)(addonPath);
+  } catch (err) {
+    fail(`the native Keychain addon could not load (${err instanceof Error ? err.message : err})`);
+    return;
+  }
+  if (["get", "set", "remove", "accounts"].some((name) => typeof binding?.[name] !== "function")) {
+    fail("the native Keychain addon does not export get, set, remove and accounts functions");
+    return;
+  }
+  console.log("[smoke] native Keychain addon loads without a Keychain call");
 }
 
 /**
@@ -523,6 +570,16 @@ async function smokeSatellitePaths() {
     }
     console.log(`[smoke] daemon bundle resolves the ${label} to the built artifact`);
   }
+}
+
+/** The `mod-calls` check (spec 7.10): the mod's source reaches only the daemon paths in `src/mod/allowed-calls.json`. */
+function smokeModCalls() {
+  const refused = findDisallowedModCalls(resolve("."));
+  if (refused.length > 0) {
+    fail(`the mod calls daemon paths outside src/mod/allowed-calls.json: ${refused.map((r) => `${r.path} (${r.file})`).join(", ")}`);
+    return;
+  }
+  console.log("[smoke] mod-calls: the mod reaches only /api/health and /dispatch/*");
 }
 
 /**
@@ -850,10 +907,12 @@ async function smokeDetachedUpdateHelper() {
 
 await smokeDetachedUpdateHelper();
 await smokeNativeKeepAwake();
+await smokeNativeKeychain();
 await smokeDesktopBackgroundPaths();
 await smokeDaemon();
 await smokeMcp();
 await smokeSatellitePaths();
+smokeModCalls();
 await smokeModBuild();
 // The optional wrapper ships under dist/**/*, alongside the other satellites.
 if (!existsSync(resolve("dist/satellites/harness-statusline.mjs"))) fail("the shipped statusline wrapper is missing");
@@ -873,5 +932,12 @@ else {
 }
 await smokePiSdkBundle();
 await smokeMermaidRenderer();
+// This server is a separate capability boundary from the Mission MCP smoke above.
+try {
+  await (await import("./smoke-repository-mcp.mjs")).smokeRepositoryMcp();
+} catch (error) {
+  fail(`repository MCP: ${error instanceof Error ? error.message : String(error)}`);
+}
+
 if (process.exitCode) process.exit(process.exitCode);
 console.log("[smoke] ok");

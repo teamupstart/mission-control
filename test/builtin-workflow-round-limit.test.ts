@@ -1,12 +1,12 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { WorkflowDefinition, WorkflowVersion, WorkflowVersionMetadata } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-builtin-round-limit-"));
+const home = tempDir("mission-builtin-round-limit-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { openDb } = await import("../src/server/db.ts");
@@ -170,7 +170,7 @@ test("the round-limit route saves a built-in's rounds and refuses everything els
     { maxRepairRounds: 8, triggerMode: "manual" },
     { maxRepairRounds: 8, bindingDefaults: { deliveryMode: "preview" } },
     { maxRepairRounds: 0 },
-    { maxRepairRounds: 21 },
+    { maxRepairRounds: WORKFLOW_LIMITS.repairRoundsMax + 1 },
     { maxRepairRounds: 2.5 },
     {},
   ]) {

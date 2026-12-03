@@ -1,14 +1,14 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { WorkflowContextSnapshot, WorkflowEvidenceImage } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-carry-forward-"));
+const home = tempDir("mission-workflow-carry-forward-");
 process.env.MISSION_HOME = join(home, "state");
 
 const { openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
@@ -123,7 +123,7 @@ function logWrite(input: {
 }
 
 test("a preflight refinement carries its parent's evidence, including a source the agent has since deleted", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-preflight-")));
+  const checkout = realpathSync(tempDir("mission-carry-preflight-"));
   try {
     writeFileSync(join(checkout, "screen.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -246,7 +246,7 @@ test("registering only the pieces a preflight named accumulates instead of repla
   // those 7 - and the submission used to hold 7, because reservation emptied the tray and the
   // first 3 were attached to the previous submission. The preflight then named the first 3 as
   // missing, and the two halves chased each other forever.
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-partial-resubmit-")));
+  const checkout = realpathSync(tempDir("mission-carry-partial-resubmit-"));
   try {
     const { store, noteKey, binding, runId } = fixture(checkout);
     const stage = (label: string, count: number, at: number) => {
@@ -339,7 +339,7 @@ test("registering only the pieces a preflight named accumulates instead of repla
 });
 
 test("a refinement child re-declaring a criterion keeps every link its parent proved for it", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-relink-")));
+  const checkout = realpathSync(tempDir("mission-carry-relink-"));
   try {
     writeFileSync(join(checkout, "panel.png"), Buffer.concat([PNG, Buffer.from("relink", "utf8")]));
     const shot = Buffer.concat([PNG, Buffer.from("relink", "utf8")]);
@@ -485,7 +485,7 @@ test("a refinement child re-declaring a criterion keeps every link its parent pr
 });
 
 test("when the cap binds, a carry gives up old ancestry before the parent's own captures", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-priority-")));
+  const checkout = realpathSync(tempDir("mission-carry-priority-"));
   try {
     const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
     const max = WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount;
@@ -573,7 +573,7 @@ test("when the cap binds, a carry gives up old ancestry before the parent's own 
 });
 
 test("a parent at the coverage limit meeting a child with claims of its own stays readable", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-claimcap-")));
+  const checkout = realpathSync(tempDir("mission-carry-claimcap-"));
   try {
     const { WORKFLOW_EVIDENCE_COVERAGE_LIMITS } = await import("../src/shared/workflow.ts");
     const max = WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims;
@@ -655,7 +655,7 @@ test("a parent at the coverage limit meeting a child with claims of its own stay
 });
 
 test("re-registering a criterion under the same id does not spend the carry budget", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-redeclare-")));
+  const checkout = realpathSync(tempDir("mission-carry-redeclare-"));
   try {
     const shared = 40;
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -744,7 +744,7 @@ test("re-registering a criterion under the same id does not spend the carry budg
 });
 
 test("a three-level chain refuses the oldest ancestry, not the parent's own claims", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-chain-")));
+  const checkout = realpathSync(tempDir("mission-carry-chain-"));
   try {
     const { WORKFLOW_EVIDENCE_COVERAGE_LIMITS } = await import("../src/shared/workflow.ts");
     const max = WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims;
@@ -826,7 +826,7 @@ test("a three-level chain refuses the oldest ancestry, not the parent's own clai
 });
 
 test("a byte-capped carry stops at the first refusal instead of packing smaller ancestry in", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-bytecap-")));
+  const checkout = realpathSync(tempDir("mission-carry-bytecap-"));
   try {
     const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
     const kib = (n: number) => "x".repeat(n * 1024) + "\n";
@@ -908,14 +908,14 @@ test("a byte-capped carry stops at the first refusal instead of packing smaller 
     );
     const truncation = store.listEvents(runId)
       .filter((event) => event.kind === "evidence_carry_truncated").at(-1);
-    assert.equal((truncation?.payload as { artifacts: number }).artifacts, 2);
+    assert.equal((truncation?.payload as { artifacts: number })?.artifacts, 2);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }
 });
 
 test("two source records with identical bytes both carry, so neither claim loses its link", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-twins-")));
+  const checkout = realpathSync(tempDir("mission-carry-twins-"));
   try {
     // The exact shape captureSubmissionImages supports and the observed run produced: one
     // screenshot registered twice under two client ids. Both are frozen as distinct records
@@ -998,7 +998,7 @@ test("two source records with identical bytes both carry, so neither claim loses
 });
 
 test("a parent claim survives a link whose evidence the limit refused", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-partial-")));
+  const checkout = realpathSync(tempDir("mission-carry-partial-"));
   try {
     const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
     const max = WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount;
@@ -1095,7 +1095,7 @@ test("a parent claim survives a link whose evidence the limit refused", async ()
 });
 
 test("a new repair round retains the parent's claim beside the one the author wrote today", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-round-relink-")));
+  const checkout = realpathSync(tempDir("mission-carry-round-relink-"));
   try {
     writeFileSync(join(checkout, "old.log"), "round one evidence\n");
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -1206,7 +1206,7 @@ test("a new repair round retains the parent's claim beside the one the author wr
 });
 
 test("byte-identical evidence is frozen once and shared, and the shared body outlives its first run", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-dedupe-")));
+  const checkout = realpathSync(tempDir("mission-carry-dedupe-"));
   try {
     // Bytes unique to this test, so the body count it measures is its own: digest sharing is
     // global by design, and reusing the shared fixture PNG would measure an earlier test.
@@ -1292,6 +1292,7 @@ test("byte-identical evidence is frozen once and shared, and the shared body out
     store.setSubmissionState(first.submission.id, "completed", 6);
     store.setRunState(runId, "completed", "complete", {}, 6);
     store.runRetention({
+      mode: "legacy",
       rawEvidenceBefore: 0,
       completedRunsBefore: 7,
       maxCompletedRuns: 0,
@@ -1311,7 +1312,7 @@ test("byte-identical evidence is frozen once and shared, and the shared body out
 });
 
 test("re-registering identical bytes attaches them to the next submission, while changed bytes still refuse", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-restage-")));
+  const checkout = realpathSync(tempDir("mission-carry-restage-"));
   try {
     writeFileSync(join(checkout, "shot.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -1388,7 +1389,7 @@ test("re-registering identical bytes attaches them to the next submission, while
 });
 
 test("a pruned row is not a reference that keeps a body alive", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-refcount-")));
+  const checkout = realpathSync(tempDir("mission-carry-refcount-"));
   try {
     const bytes = Buffer.concat([PNG, Buffer.from("refcount", "utf8")]);
     writeFileSync(join(checkout, "ref.png"), bytes);
@@ -1444,7 +1445,7 @@ test("a pruned row is not a reference that keeps a body alive", async () => {
     }, 4);
     store.setSubmissionState(first.submission.id, "completed", 5);
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
     assert.equal(store.listSubmissionImages(first.submission.id)[0]?.availability, "pruned");
     assert.equal(
       store.imageStoragePathIsReferenced(path),
@@ -1640,7 +1641,7 @@ test("the Persona manifest marks carried evidence with the round and tree it was
 });
 
 test("a later round drops carried evidence whose source now reads differently, and keeps one that is gone", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-stale-")));
+  const checkout = realpathSync(tempDir("mission-carry-stale-"));
   try {
     writeFileSync(join(checkout, "stable.log"), "stable: the run that passed\n");
     writeFileSync(join(checkout, "edited.log"), "edited: the run that passed\n");
@@ -1727,7 +1728,7 @@ test("a later round drops carried evidence whose source now reads differently, a
 });
 
 test("a carry never exceeds the aggregate evidence limits it competes for", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-budget-")));
+  const checkout = realpathSync(tempDir("mission-carry-budget-"));
   try {
     const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
     const max = WORKFLOW_TEXT_EVIDENCE_LIMITS.maxCount;
@@ -1811,7 +1812,7 @@ test("a carry never exceeds the aggregate evidence limits it competes for", asyn
  */
 
 test("identical bytes re-registered in a later episode return to the tray under the new stamp", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-episode-")));
+  const checkout = realpathSync(tempDir("mission-carry-episode-"));
   try {
     writeFileSync(join(checkout, "round.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -1861,7 +1862,7 @@ test("identical bytes re-registered in a later episode return to the tray under 
 });
 
 test("an unresolved intent returns evidence to the tray without erasing the stamp it has", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-unresolved-")));
+  const checkout = realpathSync(tempDir("mission-carry-unresolved-"));
   try {
     writeFileSync(join(checkout, "unresolved.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -1895,7 +1896,7 @@ test("an unresolved intent returns evidence to the tray without erasing the stam
 });
 
 test("a coverage claim may link evidence an earlier submission already reserved", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-linkreserved-")));
+  const checkout = realpathSync(tempDir("mission-carry-linkreserved-"));
   try {
     const body = "\u2714 the suite this criterion rests on\n";
     writeFileSync(join(checkout, "suite.log"), body);
@@ -1943,7 +1944,7 @@ test("a coverage claim may link evidence an earlier submission already reserved"
 });
 
 test("the store's deliberate refusals carry a code the evidence tool can relay", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-refusalcode-")));
+  const checkout = realpathSync(tempDir("mission-carry-refusalcode-"));
   try {
     writeFileSync(join(checkout, "coded.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -1995,7 +1996,7 @@ test("the store's deliberate refusals carry a code the evidence tool can relay",
 });
 
 test("evidence removed by retention cannot wedge the claims that outlived it", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-danglinglink-")));
+  const checkout = realpathSync(tempDir("mission-carry-danglinglink-"));
   try {
     const body = "the proof a pruned round captured\n";
     writeFileSync(join(checkout, "pruned.log"), body);
@@ -2025,7 +2026,7 @@ test("evidence removed by retention cannot wedge the claims that outlived it", (
     // Retention drops a reserved row once the submission holding it is gone. The claim it was
     // registered against is still staged, so its link now names nothing.
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
     assert.deepEqual(
       openDb().prepare(
         `SELECT client_item_id FROM workflow_evidence_staging WHERE note_key = ?`,
@@ -2070,7 +2071,7 @@ test("evidence removed by retention cannot wedge the claims that outlived it", (
 });
 
 test("re-scoping an item does not wedge the untouched claims that link it", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-scopedrift-")));
+  const checkout = realpathSync(tempDir("mission-carry-scopedrift-"));
   try {
     const body = "the suite this criterion rests on\n";
     writeFileSync(join(checkout, "scoped.log"), body);
@@ -2137,7 +2138,7 @@ test("re-scoping an item does not wedge the untouched claims that link it", () =
 });
 
 test("a claim whose link drifted out of scope is left staged rather than frozen beside it", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-frozenscope-")));
+  const checkout = realpathSync(tempDir("mission-carry-frozenscope-"));
   try {
     const body = "the suite this criterion rests on\n";
     writeFileSync(join(checkout, "frozen-scope.log"), body);
@@ -2212,7 +2213,7 @@ test("a claim whose link drifted out of scope is left staged rather than frozen 
  * surface that could tell it why.
  */
 test("a replacement claim citing the parent's reserved proof is frozen, not silently dropped", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-deferred-")));
+  const checkout = realpathSync(tempDir("mission-carry-deferred-"));
   try {
     const suite = "# both fix doors\nok 1 - trust door refusal\nok 2 - setup door refusal\n";
     writeFileSync(join(checkout, "refusal.png"), PNG);
@@ -2375,7 +2376,7 @@ test("a replacement claim citing the parent's reserved proof is frozen, not sile
 });
 
 test("a claim the carry cannot rescue is reported as left staged rather than passed over", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-leftstaged-")));
+  const checkout = realpathSync(tempDir("mission-carry-leftstaged-"));
   try {
     const body = "the suite this criterion rests on\n";
     writeFileSync(join(checkout, "drift.log"), body);
@@ -2439,7 +2440,7 @@ test("a claim the carry cannot rescue is reported as left staged rather than pas
 });
 
 test("reserved evidence names its repair and reserved coverage can be updated", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-refusals-")));
+  const checkout = realpathSync(tempDir("mission-carry-refusals-"));
   try {
     writeFileSync(join(checkout, "shot.png"), PNG);
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -2506,7 +2507,7 @@ test("reserved evidence names its repair and reserved coverage can be updated", 
  * a duplicated log line into a failed capture.
  */
 test("the deferred pass is safe to re-run and logs one refusal, not one per attempt", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-redeferred-")));
+  const checkout = realpathSync(tempDir("mission-carry-redeferred-"));
   try {
     const body = "the suite this criterion rests on\n";
     writeFileSync(join(checkout, "resume.log"), body);
@@ -2566,7 +2567,7 @@ test("the deferred pass is safe to re-run and logs one refusal, not one per atte
  * carrying a different payload, which is what `appendEvent`'s replay-conflict guard refuses.
  */
 test("the left-staged event writes the same normalized claims its id was digested from", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-normalized-")));
+  const checkout = realpathSync(tempDir("mission-carry-normalized-"));
   try {
     const body = "the suite this criterion rests on\n";
     writeFileSync(join(checkout, "zeta.log"), body);
@@ -2617,7 +2618,7 @@ test("the left-staged event writes the same normalized claims its id was digeste
     const event = store.listEvents(runId)
       .find((row) => row.kind === "evidence_coverage_left_staged");
     assert.deepEqual(
-      (event?.payload as { claims: Array<{ unresolvedLinks: string[] }> }).claims,
+      (event?.payload as { claims: Array<{ unresolvedLinks: string[] }> })?.claims,
       [{ clientCriterionId: "normalized-criterion", unresolvedLinks: ["alpha-proof", "zeta-proof"] }],
       "the payload carries the sorted set the event id was keyed on, not the registration order",
     );
@@ -2636,7 +2637,7 @@ test("the left-staged event writes the same normalized claims its id was digeste
  * a link failed would go looking for evidence that is sitting right there.
  */
 test("a claim refused for room is reported as room, not as a link that failed", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-carry-capped-")));
+  const checkout = realpathSync(tempDir("mission-carry-capped-"));
   try {
     const body = "the suite every criterion here rests on\n";
     writeFileSync(join(checkout, "capped.log"), body);
@@ -2709,7 +2710,7 @@ test("a claim refused for room is reported as room, not as a link that failed", 
     const event = store.listEvents(runId)
       .find((row) => row.kind === "evidence_coverage_left_staged");
     assert.deepEqual(
-      (event?.payload as { claims: unknown }).claims,
+      (event?.payload as { claims: unknown })?.claims,
       [{ clientCriterionId: "overflow-criterion", unresolvedLinks: [] }],
       "and the run log says the same thing the caller was told",
     );
@@ -2872,8 +2873,8 @@ test("v8 coverage staging migration preserves registrations and permits retained
 
 for (const sameId of [true, false]) for (const leadCaptured of [false, true]) for (const complete of [false, true]) {
   test(`${sameId ? "same-id" : "different-id"} scope narrowing preserves shared proof before the sibling's first capture (${leadCaptured ? "lead captured" : "neither captured"}, ${complete ? "complete" : "incomplete"} replacement)`, async () => {
-    const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-pending-sibling-")));
-    const siblingRoot = realpathSync(mkdtempSync(join(tmpdir(), "mission-pending-sibling-root-")));
+    const checkout = realpathSync(tempDir("mission-pending-sibling-"));
+    const siblingRoot = realpathSync(tempDir("mission-pending-sibling-root-"));
     try {
       const { store, noteKey, binding, runId } = fixture(checkout);
       const sibling = store.insertBinding({ ...binding, id: `${binding.id}-sibling`, noteKey,
@@ -2953,8 +2954,8 @@ for (const sameId of [true, false]) for (const leadCaptured of [false, true]) fo
 
 for (const replacementScope of ["repo-01", "all"] as const) for (const aliasBinding of [false, true]) {
   test(`same-id ${replacementScope} update cannot inherit its old proof when its new link cannot freeze (${aliasBinding ? "symlinked" : "physical"} binding)`, async () => {
-    const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-same-id-update-")));
-    const siblingRoot = realpathSync(mkdtempSync(join(tmpdir(), "mission-same-id-sibling-")));
+    const checkout = realpathSync(tempDir("mission-same-id-update-"));
+    const siblingRoot = realpathSync(tempDir("mission-same-id-sibling-"));
     const bindingRoot = aliasBinding ? `${checkout}-alias` : checkout;
     if (aliasBinding) symlinkSync(checkout, bindingRoot, "dir");
     try {
@@ -3049,8 +3050,8 @@ for (const replacementScope of ["repo-01", "all"] as const) for (const aliasBind
 
 for (const oldScope of ["repo-01", "all"] as const) for (const captured of [false, true]) {
   test(`scope-changing replacement from ${oldScope} ${captured ? "after capture" : "before capture"} cannot reuse stale proof`, async () => {
-    const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-scope-replacement-")));
-    const siblingRoot = realpathSync(mkdtempSync(join(tmpdir(), "mission-scope-sibling-")));
+    const checkout = realpathSync(tempDir("mission-scope-replacement-"));
+    const siblingRoot = realpathSync(tempDir("mission-scope-sibling-"));
     try {
       writeFileSync(join(checkout, "proof.log"), "old complete proof");
       const { store, noteKey, binding, runId } = fixture(checkout);
@@ -3246,9 +3247,8 @@ for (const operation of ["binding", "supersedes", "withdraw"] as const) {
   });
 }
 
-
 for (const failedCapture of [false, true]) test(`an id-bound replacement retires a semantic claim ${failedCapture ? "after image_changed" : "without supersedes"}`, async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-semantic-replacement-")));
+  const checkout = realpathSync(tempDir("mission-semantic-replacement-"));
   try {
     writeFileSync(join(checkout, "proof.log"), "focused checks passed");
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -3312,7 +3312,7 @@ for (const failedCapture of [false, true]) test(`an id-bound replacement retires
 });
 
 for (const explicit of [false, true]) test(`a claim covering two criteria is ${explicit ? "fully retired by explicit supersedes" : "preserved when only one criterion is replaced"}`, async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-shared-claim-")));
+  const checkout = realpathSync(tempDir("mission-shared-claim-"));
   try {
     writeFileSync(join(checkout, "proof.log"), "both criteria passed");
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -3369,7 +3369,7 @@ for (const explicit of [false, true]) test(`a claim covering two criteria is ${e
 });
 
 test("a pinned claim whose text matches a second criterion covers only its id before and after carry-forward", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-pinned-carry-")));
+  const checkout = realpathSync(tempDir("mission-pinned-carry-"));
   try {
     writeFileSync(join(checkout, "proof.log"), "focused checks passed");
     const { store, noteKey, binding, runId } = fixture(checkout);
@@ -3413,7 +3413,7 @@ test("a pinned claim whose text matches a second criterion covers only its id be
 });
 
 test("an image_changed capture failure does not sever previous coverage on resubmit", async () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-image-carry-")));
+  const checkout = realpathSync(tempDir("mission-image-carry-"));
   try {
     writeFileSync(join(checkout, "proof.log"), "all criteria passed");
     writeFileSync(join(checkout, "image.png"), PNG);
@@ -3455,7 +3455,7 @@ test("an image_changed capture failure does not sever previous coverage on resub
 });
 
 test("registered evidence survives reservation once per item and stays conversation-owned", () => {
-  const checkout = realpathSync(mkdtempSync(join(tmpdir(), "mission-registered-reserved-")));
+  const checkout = realpathSync(tempDir("mission-registered-reserved-"));
   try {
     const { store, noteKey, binding, runId } = fixture(checkout);
     store.stageWorkflowEvidence(noteKey, [
@@ -3495,3 +3495,138 @@ test("registered evidence survives reservation once per item and stays conversat
     rmSync(checkout, { recursive: true, force: true });
   }
 });
+
+function reserveAction(store: InstanceType<typeof WorkflowStore>, reviewId: string, kind: "pull_request" | "session_turn") {
+  const attemptId = `${reviewId}-attempt`;
+  const actionId = `${reviewId}-action`;
+  store.insertAttempt({ id: attemptId, submissionId: reviewId, nodeId: "publish", attempt: 1,
+    state: "waiting", persona: null, inputFingerprint: "review", now: 4, sessionAction: {
+      sourceSessionActionId: "publish", sourceRevision: 1, name: "Pull Request", description: "",
+      promptMarkdown: "Publish the pull request", requiredSkillId: null, completion: { kind },
+    } });
+  const reserved = store.reserveSessionActionContinuation({ attemptId, submissionId: actionId, triggerKey: actionId, now: 5 });
+  assert.ok(reserved.ok);
+  return { action: reserved.submission, attemptId };
+}
+
+async function verifyPublicationRepair(actionCount: number) {
+  const checkout = realpathSync(tempDir("mission-carry-publication-"));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const canonicalCriteria = ["stable", "stale", "repaired"].map(id => ({
+    id, text: `Proof for ${id}`, material: true, suggestedProofClass: null,
+  }));
+  function stage(id: string, criterionId: string, now: number) {
+    const locator = `${id}.log`;
+    const body = `passed ${id}\n`;
+    writeFileSync(join(checkout, locator), body);
+    store.stageWorkflowEvidence(noteKey, [
+      logWrite({ id: `${runId}-${id}`, clientItemId: id, root: checkout, locator, caption: id, body }),
+    ], now, null, [{
+      id: `${runId}-claim-${id}`, clientCriterionId: `claim-${id}`, criterionId,
+      criterion: `Proof for ${criterionId}`, proofClass: "focused_execution",
+      repositoryScope: "all", sourceRoot: checkout, links: [{ clientItemId: id, role: "execution" }],
+    }]);
+  }
+
+  for (const { id } of canonicalCriteria) stage(`pub-${id}`, id, 2);
+  const { submission: review } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 3 },
+    { id: `${runId}-review`, triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 },
+  );
+  await captureSubmissionTextArtifacts(store, review.id, 3);
+  store.updateSubmissionCapture(review.id, { context: {}, evidence: {}, fingerprint: "review",
+    repositoryFingerprint: "review-tree", status: "running" }, 3);
+  let parent = review;
+  for (let segment = 1; segment <= actionCount; segment++) {
+    const { action, attemptId } = reserveAction(store, parent.id, "pull_request");
+    assert.equal(action.round, review.round);
+    assert.equal(action.segment, segment);
+    assert.equal(action.parentSubmissionId, parent.id);
+    assert.equal(await inheritSubmissionEvidence(store, action, 5), 0);
+    assert.deepEqual(store.listSubmissionCoverage(action.id), []);
+    assert.deepEqual(store.listSubmissionTextArtifacts(action.id), []);
+    store.updateSubmissionCapture(action.id, { context: {}, evidence: {}, fingerprint: "publication",
+      repositoryFingerprint: "review-tree", status: "running" }, 5);
+    assert.ok(store.completeSessionActionContinuation({ attemptId, submissionId: action.id, receipts: [], now: 5 }));
+    store.setSubmissionState(action.id, "completed", 6);
+    parent = action;
+  }
+
+  writeFileSync(join(checkout, "pub-stale.log"), "changed after publication\n");
+  stage("pub-fresh", "repaired", 7);
+  const { submission: repair } = store.createRepairSubmission({ id: `${runId}-repair`, runId, round: 2,
+    triggerSource: "manual", triggerKey: `${runId}-repair`, context: {}, evidence: {}, now: 8 });
+  await captureSubmissionTextArtifacts(store, repair.id, 8);
+  await inheritSubmissionEvidence(store, repair, 8);
+  store.updateSubmissionCapture(repair.id, { context: {}, evidence: {}, fingerprint: "repair",
+    repositoryFingerprint: "repair-tree", status: "running" }, 8);
+
+  const artifacts = store.listSubmissionTextArtifacts(repair.id);
+  assert.equal(artifacts.find(item => item.displayName === "pub-stable.log")?.inheritedFrom?.submissionId, review.id);
+  assert.ok(!artifacts.some(item => item.displayName === "pub-stale.log"));
+  const coverage = store.listSubmissionCoverage(repair.id);
+  const readiness = evaluateWorkflowEvidenceReadiness({ canonicalCriteria,
+    criterionMappings: reconcileWorkflowCriterionMappings(canonicalCriteria, coverage), coverage,
+    evidence: store.submissionFrozenEvidenceIdentities(repair.id) });
+  assert.deepEqual(readiness.criteria.map(row => [row.matchedClientCriterionId, row.gaps]), [
+    ["claim-pub-stable", []], ["claim-pub-stale", ["missing_execution"]], ["claim-pub-fresh", []],
+  ]);
+}
+
+test("a changed-checkout repair preflights review evidence behind a completed Pull Request action",
+  () => verifyPublicationRepair(1));
+
+test("a changed-checkout repair preflights review evidence behind two consecutive completed Pull Request actions",
+  () => verifyPublicationRepair(2));
+
+for (const boundary of ["incomplete PR action", "completed non-PR action", "missing parent",
+  "parent in another run", "parent in another round", "self-parent"] as const) {
+  test(`repair inheritance stops at the publication boundary for ${boundary}`, async () => {
+    const checkout = realpathSync(tempDir("mission-carry-boundary-"));
+    const { store, binding, noteKey, runId } = fixture(checkout);
+    const reviewId = `${runId}-review`;
+    const proof = `${reviewId}.log`;
+    const body = "review passed\n";
+    writeFileSync(join(checkout, proof), body);
+    store.stageWorkflowEvidence(noteKey, [logWrite({ id: proof, clientItemId: proof,
+      root: checkout, locator: proof, caption: "Review proof", body })], 2);
+    store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: reviewId, now: 3 },
+      { id: reviewId, triggerSource: "manual", triggerKey: reviewId, context: {}, evidence: {}, now: 3 },
+    );
+    await captureSubmissionTextArtifacts(store, reviewId, 3);
+    assert.equal(store.listSubmissionTextArtifacts(reviewId).length, 1);
+
+    const kind = boundary === "completed non-PR action" ? "session_turn" : "pull_request";
+    const { action, attemptId } = reserveAction(store, reviewId, kind);
+    if (boundary !== "incomplete PR action") {
+      assert.ok(store.completeSessionActionContinuation({ attemptId, submissionId: action.id, receipts: [], now: 6 }));
+      store.setSubmissionState(action.id, "completed", 6);
+    }
+    const { submission: repair } = store.createRepairSubmission({ id: `${runId}-repair`, runId, round: 2,
+      triggerSource: "manual", triggerKey: `${runId}-repair`, context: {}, evidence: {}, now: 7 });
+
+    // Malformed historical edges cannot be created through continuation reservation.
+    let invalidParent: string | undefined;
+    if (boundary === "parent in another run") {
+      const other = fixture(checkout, store);
+      const foreignId = `${other.runId}-review`;
+      store.createInitialSubmission(
+        { id: other.runId, binding: other.binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: foreignId, now: 3 },
+        { id: foreignId, triggerSource: "manual", triggerKey: foreignId, context: {}, evidence: {}, now: 3 },
+      );
+      invalidParent = foreignId;
+    }
+    if (boundary === "missing parent") invalidParent = "absent-submission";
+    if (boundary === "parent in another round") invalidParent = repair.id;
+    if (boundary === "self-parent") invalidParent = action.id;
+    if (invalidParent) {
+      openDb().prepare("UPDATE workflow_submissions SET parent_submission_id = ? WHERE id = ?").run(invalidParent, action.id);
+      assert.equal(store.evidenceInheritanceSource(repair), null);
+    } else {
+      assert.equal(store.evidenceInheritanceSource(repair)?.source.id, action.id);
+    }
+    assert.equal(await inheritSubmissionEvidence(store, repair, 8), 0);
+    assert.deepEqual(store.listSubmissionTextArtifacts(repair.id), []);
+  });
+}

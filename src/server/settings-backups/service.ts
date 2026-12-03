@@ -1,5 +1,6 @@
 import { reloadFeatureFlags } from "../feature-flags/index.ts";
 import { reloadShaping } from "../shaping/index.ts";
+import { reloadVoiceConfig } from "../voice/config.ts";
 import { syncWindowBackground } from "../ui-config.ts";
 import { randomBytes } from "node:crypto";
 import type { CostConfig, SkillsConfig } from "@shared/protocol.ts";
@@ -53,6 +54,7 @@ interface RestoreRegistry extends Pick<
   | "replaceResidentProfiles"
   | "emitHarnessesConfigChanged"
   | "emitWorktreesChanged"
+  | "inspectorConfigChanged"
   | "emitSettingsStatus"
 > {}
 
@@ -295,7 +297,8 @@ export class SettingsBackupService {
       });
     }
 
-    const warnings = this.reconcileAfterCommit();
+    const restoredInspector = stage.staged.config.some(item => item.changed && item.entry.key === APP_CONFIG_ENTRIES.inspector.key);
+    const warnings = this.reconcileAfterCommit(restoredInspector);
     return SettingsRestoreResultSchema.parse({
       status: "restored",
       snapshotId: stage.staged.snapshot.id,
@@ -306,7 +309,7 @@ export class SettingsBackupService {
     });
   }
 
-  private reconcileAfterCommit(): string[] {
+  private reconcileAfterCommit(restoredInspector: boolean): string[] {
     const warnings: string[] = [];
     const attempt = (label: string, operation: () => unknown): void => {
       try {
@@ -318,7 +321,11 @@ export class SettingsBackupService {
     const registry = this.runtime.registry;
     attempt("Feature flags reconciliation failed", reloadFeatureFlags);
     attempt("Task shaping reconciliation failed", reloadShaping);
+    // The restored settings can change the mode (auto-mute during calls), so the voice state
+    // recomputes and reaches every follower.
+    attempt("Voice reconciliation failed", reloadVoiceConfig);
     if (registry) {
+      if (restoredInspector) attempt("Inspector reconciliation failed", () => registry.inspectorConfigChanged());
       attempt("Library catalog reconciliation failed", () => registry.replaceSettingsCatalogs({
         personas: this.workflowStore.personaCatalog().map((row) => personaView(row)),
         sessionActions: this.workflowStore.sessionActionCatalog(),

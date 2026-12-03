@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, rmSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type { SessionControlRequestResult } from "../src/shared/protocol.ts";
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-session-control-requests-"));
+const home = tempDir("mission-session-control-requests-");
 process.env.MISSION_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -19,23 +18,15 @@ const { ensureToken } = await import("../src/server/auth.ts");
 const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
 const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
 const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 const { SESSION_CONTROL_REQUEST_EXPIRED, SessionControlRequests } = await import("../src/server/session-control-requests.ts");
 const { SESSION_CONTROL_REQUEST_REASON_MAX } = await import("../src/shared/protocol.ts");
 
-const FLAG = "session-control-requests" as const;
 const cleanups: Array<() => void> = [];
 after(() => {
   for (const cleanup of cleanups) cleanup();
-  applyFeatureFlagIntent({ kind: "flag", id: FLAG, enabled: false });
   rmSync(home, { recursive: true, force: true });
 });
 let serial = 0;
-
-function setFlag(enabled: boolean): void {
-  const result = applyFeatureFlagIntent({ kind: "flag", id: FLAG, enabled });
-  assert.equal(result.ok, true);
-}
 
 function fixture() {
   const registry = new Registry();
@@ -102,18 +93,7 @@ function fixture() {
     clicks, consumed, holdAuthorization, call, ask, wait, accept, decline, headers, agentHeaders };
 }
 
-test("with the preview flag off, no session can ask and the card has nothing to draw", async () => {
-  setFlag(false);
-  const f = fixture();
-  const raised = await f.ask();
-  assert.equal(raised.status, 404);
-  assert.equal(raised.body.error, "This feature is disabled.");
-  assert.equal(f.registry.getSession(f.asker.id)?.sessionControlRequest ?? null, null);
-  assert.equal((await f.decline(randomUUID())).status, 404);
-});
-
 test("only the verified session asks for itself; the ask is drawn on that session and grants nothing", async () => {
-  setFlag(true);
   const f = fixture();
   const unauthenticated = await f.call("/mcp/session-control/requests", { reason: "let me in" }, f.headers);
   assert.equal(unauthenticated.status, 401);
@@ -140,7 +120,6 @@ test("only the verified session asks for itself; the ask is drawn on that sessio
 });
 
 test("a reason is accepted at the length limit and refused one character past it, raising nothing", async () => {
-  setFlag(true);
   const f = fixture();
   const over = await f.ask("r".repeat(SESSION_CONTROL_REQUEST_REASON_MAX + 1));
   assert.equal(over.status, 400);
@@ -153,7 +132,6 @@ test("a reason is accepted at the length limit and refused one character past it
 });
 
 test("no tool, agent, review answer or controlling session can accept an ask", async () => {
-  setFlag(true);
   const f = fixture();
   const { body: raised } = await f.ask();
   const put = (body: unknown, extra: Record<string, string> = {}) =>
@@ -200,7 +178,6 @@ test("no tool, agent, review answer or controlling session can accept an ask", a
 });
 
 test("the operator's private click on Accept grants the asking session and answers its wait", async () => {
-  setFlag(true);
   const f = fixture();
   const { body: raised } = await f.ask();
   const waiting = f.wait(raised.id);
@@ -220,7 +197,6 @@ test("the operator's private click on Accept grants the asking session and answe
 });
 
 test("Decline answers the wait, and a declined or unknown ask cannot be accepted", async () => {
-  setFlag(true);
   const f = fixture();
   const { body: raised } = await f.ask();
   const waiting = f.wait(raised.id);
@@ -238,8 +214,7 @@ test("Decline answers the wait, and a declined or unknown ask cannot be accepted
   assert.equal(f.registry.sessionControlEnabled(f.asker.id), false);
 });
 
-test("an ask declined or expired while its click is being authorized refuses the grant", async () => {
-  setFlag(true);
+test("an ask declined while its click is being authorized refuses the grant", async () => {
   // Declined in another window mid-flight: the conversation never changed, so only the ask's
   // own re-check after authorization stands between the in-flight click and a grant.
   const declined = fixture();
@@ -255,25 +230,12 @@ test("an ask declined or expired while its click is being authorized refuses the
   assert.ok(declined.consumed.includes(inFlight.requestId), "the click was consumed before the ask moved");
   assert.equal(declined.registry.sessionControlEnabled(declined.asker.id), false);
   assert.equal(declined.registry.getSession(declined.asker.id)?.sessionControlEnabled, false);
-
-  // Expired mid-flight by the preview turning off: same refusal, still no grant.
-  const expired = fixture();
-  const { body: second } = await expired.ask();
-  const expiredHold = expired.holdAuthorization();
-  const pending = expired.accept(second.id);
-  await expiredHold.inFlight;
-  setFlag(false);
-  expiredHold.release();
-  assert.equal((await pending.response).status, 409);
-  assert.equal(expired.registry.sessionControlEnabled(expired.asker.id), false);
-  setFlag(true);
 });
 
 test("a long-poll round that times out answers pending and keeps the card, then reports the settled ask", async () => {
-  setFlag(true);
   const registry = new Registry();
   const asker = registry.registerSdkSession({ id: `sdk:ask-${++serial}`, name: "Asker", agent: "claude", cwd: home, agentSessionId: `native-${serial}` });
-  const asks = new SessionControlRequests(registry, () => true);
+  const asks = new SessionControlRequests(registry);
   cleanups.push(() => asks.stop());
   const raised = asks.request(asker.id, "Steer the reviewer session");
   assert.equal(raised.status, "pending");
@@ -292,7 +254,6 @@ test("a long-poll round that times out answers pending and keeps the card, then 
 });
 
 test("granting from the session control menu also answers a pending ask", async () => {
-  setFlag(true);
   const f = fixture();
   const { body: raised } = await f.ask();
   const requestId = randomUUID();
@@ -301,8 +262,7 @@ test("granting from the session control menu also answers a pending ask", async 
   assert.deepEqual(await (await f.wait(raised.id)).json(), { id: raised.id, status: "granted" });
 });
 
-test("a replaced conversation, an ended session or the flag turning off expires the ask without granting", async () => {
-  setFlag(true);
+test("a replaced conversation or an ended session expires the ask without granting", async () => {
   const reassigned = fixture();
   const { body: first } = await reassigned.ask();
   reassigned.registry.upsertTask(mkTask({ id: `assignment-${serial}`, sessionId: reassigned.asker.id, status: "running", repoRoot: home, worktreePath: home }));
@@ -318,19 +278,4 @@ test("a replaced conversation, an ended session or the flag turning off expires 
   const settled = await (await waiting).json();
   assert.equal(settled.status, "expired");
   assert.equal(settled.detail, SESSION_CONTROL_REQUEST_EXPIRED.ended);
-
-  const disabled = fixture();
-  const { body: third } = await disabled.ask();
-  const parked = disabled.wait(third.id);
-  setFlag(false);
-  const withdrawn = await (await parked).json();
-  assert.deepEqual(withdrawn, { id: third.id, status: "expired", detail: SESSION_CONTROL_REQUEST_EXPIRED.disabled });
-  assert.equal(disabled.registry.getSession(disabled.asker.id)?.sessionControlRequest ?? null, null, "the card is withdrawn at once");
-  assert.equal((await disabled.wait(third.id)).status, 404, "the wait route is gated like every other entry point");
-  setFlag(true);
-  assert.equal((await disabled.wait(third.id)).status, 200);
-  assert.equal(disabled.registry.getSession(disabled.asker.id)?.sessionControlRequest ?? null, null, "turning it back on resurrects nothing");
-  const late = disabled.accept(third.id);
-  assert.equal((await late.response).status, 409);
-  assert.equal(disabled.registry.sessionControlEnabled(disabled.asker.id), false);
 });

@@ -1,78 +1,197 @@
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
+import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
+import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
+export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
+
+export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
+
+/**
+ * Opt-in: Enable all (and so Alpha updates) never turns it on. The id moved from the retired
+ * `local-inspector`, so every stored choice, including an explicit on, stops resolving at
+ * upgrade; the stored key itself is dropped on the next feature-flag write. Each operator turns
+ * it on again by hand. See `docs/feature-flags.md#opt-in-flags`.
+ */
+export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
+export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
+
+/**
+ * The one owner of the shaper sign-in preview's id. A remote shaper whose server carries the
+ * `auth` marker is called only while it is on and signed in. See `docs/task-shaping.md`.
+ */
+export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+
+export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+
 export const FEATURE_FLAGS = [
   {
-    id: "codex-resident-native-mcp",
-    label: "Codex resident native MCP",
-    description: "Let Codex residents use their native MCP configuration and saved logins.",
-    stage: "preview",
-    keywords: ["residents", "oauth", "global servers"],
+    id: "managed-session-completion",
+    label: "Managed session completion",
+    description: "Keep managed conversations recoverable until you explicitly complete them.",
+    stage: "preview", optIn: true,
+    sessionSetting: "Only the operator can change the lifecycle of new sessions.",
+    keywords: ["session", "complete", "resume", "checkout"],
   },
   {
-    id: "resident-active-hours",
-    label: "Resident active hours",
-    description: "Choose the days and hours a resident's loop may wake it. Outside them the resident keeps running but sleeps: no loop prompt and no tokens until the next window opens.",
-    stage: "preview",
-    keywords: ["residents", "schedule", "sleep", "working hours", "weekdays"],
+    id: WORKFLOW_HISTORY_RETENTION_FLAG,
+    label: "Workflow history retention",
+    description: "Expire finished history by age and automatically cancel stale blocked runs.",
+    // The operator explicitly approved automatic migration on upgrade, including for existing
+    // installations. A valid saved duration takes precedence over the 30-day default.
+    stage: "default-on",
+    sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
+    keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
-    id: "automatic-pr-branch-update",
-    label: "Automatic PR branch updates",
-    description: "Update otherwise ready PR branches when GitHub requires them to catch up. Never authorizes a merge.",
+    id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
+    label: "Inspector review recovery",
+    description: "Allow the operator to grant a bounded number of additional reviews to one exhausted pull request.",
     stage: "preview",
-    keywords: ["github", "pull request", "branch", "checks"],
+    optIn: true,
+    sessionSetting: "Only the operator can enable recovery of an exhausted GitHub Inspector allowance.",
+    keywords: ["github", "inspector", "review", "allowance", "recovery"],
+  },
+  {
+    id: LOCAL_INSPECTOR_FLAG_ID,
+    label: "Local Inspector",
+    description: "Review the submitted checkout in a workflow before opening a pull request.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Controls whether the workflow can review the submitted checkout before publication.",
+    keywords: ["workflow", "inspector", "review", "repository"],
+  },
+  {
+    id: BUG_FIX_INSPECTOR_FLAG_ID,
+    label: "Bug Fix Inspector",
+    description: "Offer an optional resident that investigates Mission Control bugs and prepares GitHub issues for approval.",
+    stage: "preview",
+    sessionSetting: "Offers a resident with log access and a GitHub issue workflow.",
+    keywords: ["resident", "bugs", "inspector", "logs", "github"],
+  },
+  {
+    id: PERSONA_REPOSITORY_ACCESS_FLAG_ID,
+    label: "Persona repository access",
+    description: "Give selected workflow reviewers read-only access to the submitted checkout.",
+    stage: "preview",
+    sessionSetting: "Grants workflow reviewers access to a repository.",
+    keywords: ["workflows", "review", "repository", "persona"],
+  },
+  {
+    id: RESIDENT_CARD_NAMES_FLAG_ID,
+    label: "Resident names on cards",
+    description: "Offer a Display setting that shows a resident's profile name on its board card beside the call sign it answers to.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["residents", "reference name", "call sign", "board card", "display"],
   },
   {
     id: HEADLESS_MODE_FLAG_ID,
     label: "Headless mode",
     description: "Dispatch work to Mission Control from a Claude Code terminal session.",
     stage: "preview",
-    keywords: ["headless", "terminal", "cli", "dispatch"],
-  },
-  {
-    id: "task-hibernation",
-    label: "Hibernate tasks",
-    description:
-      "Adds Hibernate to a task session's pause menu: the agent stops and frees its memory, and the task waits in the Backlog until you resume its conversation.",
-    stage: "preview",
-    keywords: ["hibernate", "resume", "memory", "pause", "sleep", "backlog"],
+    sessionSetting: "Enables terminal dispatch authority.",
+    keywords: ["headless", "terminal", "cli", "dispatch", "mctl", "mctl setup", "headless setup", "claude code", "mod"],
   },
   {
     id: "task-shaping",
     label: "Task shaping",
-    description: "Register shapers in Settings > Task shaping and dry-run them to see the context they would add to a worker's first prompt. Dispatch does not call them yet.",
+    description: "Call registered shapers at dispatch and add the context they return to a worker's first prompt. Register and dry-run them in Settings > Task shaping.",
     stage: "preview",
+    sessionSetting: "Allows configured executables and remote shapers to run at dispatch.",
     keywords: ["shaping", "shaper", "context", "guidance", "prompt"],
   },
   {
-    id: "resident-profiles-fold",
-    label: "Fold the drawer's Profiles",
-    description: "Adds a chevron to the Residents drawer's Profiles heading that folds the launch list away, so the live residents above get the room.",
+    id: SHAPER_SIGN_IN_FLAG_ID,
+    label: "Shaper sign-in",
+    description: "Sign a remote shaper in to an OAuth-protected server from Settings > Task shaping.",
     stage: "preview",
-    keywords: ["residents", "drawer", "profiles", "launch", "collapse"],
+    sessionSetting: "Enables credential enrollment for remote shapers.",
+    keywords: ["shaping", "shaper", "oauth", "sign-in", "login", "token"],
   },
   {
-    id: "session-control-requests",
-    label: "Session control requests",
-    description: "Let a session ask, through Mission Control's MCP tools, for permission to control other sessions. "
-      + "The request appears as a card on that session, and only your own click on Accept in the desktop app grants it.",
-    stage: "preview",
-    keywords: ["control other sessions", "permission", "request_session_control", "delegation"],
-  },
-  {
-    id: "async-input",
-    label: "Ask without stopping",
+    id: VOICE_FLAG,
+    label: "Voice addressing",
     description:
-      "request_input files the question in the attention inbox and returns at once, so the agent keeps " +
-      "working; your answer reaches it later as a message. A session that stops with a question open shows " +
-      "as waiting on your answer.",
+      "Talk to agents by name, with speech recognized on this machine. Settings > Voice shows whether " +
+      "voice is listening and why not, and who can be addressed: residents by name or reference name, " +
+      "and sessions given a call sign under Dispatch > Advanced.",
     stage: "preview",
-    keywords: ["request_input", "question", "inbox", "asynchronous", "non-blocking", "ask"],
+    sessionSetting: "Controls availability of workstation microphone capture.",
+    keywords: ["voice", "speech", "microphone", "listen", "hands-free", "dictation", "call sign", "reference name", "mute"],
   },
-] as const satisfies readonly FeatureFlagDefinition[];
+  {
+    id: VOICE_LOCAL_HOLDS_FLAG,
+    label: "Direct push-to-talk",
+    description: "Open and close the macOS microphone directly from the desktop shortcut while Push-to-talk is armed.",
+    stage: "default-on",
+    sessionSetting: "Controls workstation microphone capture.",
+    keywords: ["voice", "shortcut", "microphone", "latency"],
+  },
+  {
+    id: VOICE_FIRST_PREVIEW_HOLD_FLAG,
+    label: "Voice first-preview hold",
+    description:
+      "In Always-on listening, wait until a phrase holds 300 ms of voiced audio before showing its first live words, " +
+      "so room noise and typing stop flashing words like \"Okay\" or \"Mm-hmm\". What is sent, and to whom, is unchanged. " +
+      "Applies to the macOS listener.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "transcript", "preview", "live words", "phantom", "filler", "noise", "always-on"],
+  },
+  {
+    id: VOICE_PREFIX_RECOVERY_FLAG,
+    label: "Voice prefix recovery",
+    description:
+      "When a stray word comes before the call sign, look past it: \"Um, Steve, check the build.\" goes to Steve. " +
+      "When the word might be part of the sentence, such as a cough heard as \"The\", the card asks who it is for " +
+      "instead. Speech that only mentions a name stays unrouted, and routes that already work never change.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+  },
+  {
+    id: VOICE_SPOKEN_REPLIES_FLAG,
+    label: "Spoken inbox announcements",
+    description:
+      "Hear direct answers and inbox announcements in each session or resident's own voice. Requires Voice addressing and Speak replies aloud.",
+    stage: "preview",
+    sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
+    keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 
 /** Append-only. Never reuse an id: an old stored choice could gate an unrelated feature. */
-export const RETIRED_FEATURE_FLAG_IDS = [] as const;
+export const RETIRED_FEATURE_FLAG_IDS = [
+  "codex-resident-native-mcp",
+  "local-inspector",
+  "headless-pane-extras",
+  "session-settings-mcp",
+  "agent-environment",
+  "pinned-plan-change",
+  "resident-active-hours",
+  "automatic-pr-branch-update",
+  "task-hibernation",
+  "session-control-requests",
+  "resident-profiles-fold",
+  "async-input",
+  "filed-plan-decisions",
+  "work-unit-id",
+  "session-awaiting",
+  "inbox",
+  "inbox-split",
+  "idle-rail-section-counts",
+  "idle-stalled",
+  "mcp-schedules",
+  "macos-terminal",
+  "background-reasoning-effort",
+  "markdown-questions",
+  "seven-day-worktree-cleanup",
+  "orphaned-worktree-reclaim",
+  "native-lease-auto-return",
+  "terminal-task-quarantine-cleanup",
+] as const;

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 import { join } from "node:path";
 import test from "node:test";
 
 // A fake `gh` that records its argv and reports no pull requests, set in the file body as the
 // suite's other executable overrides are.
-const fakeGhDir = mkdtempSync(join(tmpdir(), "pr-origin-repo-gh-"));
+const fakeGhDir = tempDir("pr-origin-repo-gh-");
 const fakeGhArgv = join(fakeGhDir, "argv.json");
 writeFileSync(
   join(fakeGhDir, "gh"),
@@ -23,7 +23,7 @@ const { openPullRequestCommand, originRepositoryShell } = await import("../src/s
 // A fork of an org that enforces SAML SSO: `gh` left to choose prefers the `upstream` remote
 // outside a terminal, and asking about that parent fails for a login not authorized there.
 function forkCheckout(origin: string | null): { dir: string; done: () => void } {
-  const dir = mkdtempSync(join(tmpdir(), "pr-origin-repo-"));
+  const dir = tempDir("pr-origin-repo-");
   execFileSync("git", ["init", "-q", dir]);
   if (origin) execFileSync("git", ["-C", dir, "remote", "add", "origin", origin]);
   execFileSync("git", ["-C", dir, "remote", "add", "upstream", "https://github.com/org/parent.git"]);

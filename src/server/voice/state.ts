@@ -1,0 +1,1110 @@
+import { dirname, join } from "node:path";
+import { stateDir } from "../../shared/harness-runtime.mjs";
+import { askAloudPossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
+import { VoiceSpeechManager, type VoiceSynthesizer } from "./speech.ts";
+import { TranscriptPreview } from "./transcript.ts";
+import { CaptureGrants } from "./capture-grants.ts";
+import { voiceProcessBirth } from "./process-birth.ts";
+import { watchCaptureProcess } from "./capture-process.ts";
+import { SpeechHolds } from "./speech-holds.ts";
+import { announcementClaims, type AnnouncementClaims } from "./announcement-claims.ts";
+import { randomInt, randomUUID } from "node:crypto";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
+import { VOICE_SPEECH_NEURAL_VOICES, type VoiceMicrophoneReading } from "@shared/voice-models.ts";
+import {
+  knownVoiceCapabilities,
+  VOICE_FLAG,
+  VOICE_FIRST_PREVIEW_HOLD_FLAG,
+  VOICE_LOCAL_HOLDS_FLAG,
+  VOICE_PREFIX_RECOVERY_FLAG,
+  VOICE_FIRST_PREVIEW_VOICED_MS,
+  VOICE_MODEL_STATE_NONE,
+  VOICE_HELLO_LAPSE_MS,
+  VOICE_LISTENER_PROTOCOL_MAJOR,
+  VOICE_LISTENER_PROTOCOL_VERSION,
+  VoiceListenerIdSchema,
+  VOICE_SHELL_REPORT_LAPSE_MS,
+  VOICE_MAX_HOLD_MS,
+  voiceMode,
+  voiceCaptures,
+  localHoldAllowed,
+  awaitingVoiceHold,
+  type VoiceListenerDirective,
+  voiceProtocolMajor,
+  voiceStateOff,
+  voiceUnavailableReasons,
+  type VoiceBackend,
+  type VoiceCapability,
+  type VoiceCapabilities,
+  transcriptTail, type TranscriptSample,
+  type VoiceConfig,
+  type VoiceInputDevice,
+  type VoiceListenerHello,
+  type VoiceModelState,
+  type VoiceShellReport,
+  type VoiceState,
+} from "@shared/voice.ts";
+import type { SpokenName } from "@shared/voice-names.ts";
+import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
+import { getVoiceConfig, onVoiceConfigChanged, setVoiceConfig } from "./config.ts";
+import { voiceHostTimeUs } from "./host-clock.ts";
+import { NeuralSynthesizer } from "./synthesizer.ts";
+import { speechModelManager, voiceModelManager, type VoiceModelManager } from "./models.ts";
+
+/** What the store reads. The defaults are the daemon's; a test hands in its own. */
+export interface VoiceStateDeps {
+  now(): number;
+  hostNowUs?(): number;
+  speechDirectory?: string;
+  wallNow?(): number;
+  speechBackend?: { neural(): VoiceSpeechCatalog["neural"]; model(): VoiceModelState; synthesizer: VoiceSynthesizer };
+  /** The at-most-once owner for announcements; without it none is admitted. */
+  announcementClaims?: AnnouncementClaims;
+  enabled(id: FeatureFlagId): boolean;
+  config(): VoiceConfig;
+  saveHotkey?(chord: string): void;
+  /** The speech model's state (contract H's manager). Absent, the model reads as nothing known. */
+  model?(): VoiceModelState;
+  /** Schedules the recompute that publishes a lapse. Unref'd, so it never holds the process. */
+  setTimer?(fn: () => void, ms: number): unknown;
+  clearTimer?(handle: unknown): void;
+}
+
+type ReleasedHold = { revision: string; pressedAtUs: number; at: number };
+
+export function withinReleasedHold(timeUs: number, release: ReleasedHold): boolean {
+  return timeUs >= release.pressedAtUs && timeUs < release.at * 1000;
+}
+
+type UtteranceDisposition =
+  | { kind: "rejected" | "while-speaking" | "current" }
+  | { kind: "held"; revision: string }
+  | { kind: "cutoff"; release: ReleasedHold }
+  | { kind: "released"; release: ReleasedHold; allowRetry?: () => void };
+
+export type VoiceHelloResult =
+  | { ok: true; protocol: string; captureOffset?: number }
+  | { ok: false; error: "unsupported_protocol" | "listener_in_use" | "invalid_listener_id" | "backend_not_selected" | "listener_exited" | "launch_unavailable"; reason: string; protocol: string };
+
+const SPEECH_PLAYBACK_OFF: VoiceCapability = { available: false, code: "speech_playback_off", reason: "Spoken replies are off." };
+
+function speechListenerBlock(hello: VoiceListenerHello | null, supervised: boolean, hasSystemVoice: boolean): VoiceCapability | null {
+  if (!hello) return { available: false, reason: "No listener is running." };
+  if (hello.speech && !supervised) return { available: false, reason: "this listener was not started by a supervisor" };
+  if (!hello.speech?.audio && !hasSystemVoice) {
+    return { available: false, code: "speech_playback_unsupported", reason: "This listener cannot play speech." };
+  }
+  return null;
+}
+
+/**
+ * The daemon's voice state (contract B): computed from the flags, the voice config, the latest
+ * listener hello and the latest shell report, and published to whoever subscribes.
+ *
+ * Readings and shortcut trials are transient. Only a confirmed shortcut edit is saved.
+ * Microphone grants outlive a daemon restart. A hello counts for `VOICE_HELLO_LAPSE_MS` and a shell report for
+ * `VOICE_SHELL_REPORT_LAPSE_MS`; a timer set at the next lapse publishes the change a lapse
+ * makes, so a listener that stops sending turns the mode to `unavailable` with no request.
+ */
+export class VoiceStateStore {
+  private recorder?: string;
+  private hotkeyTrial?: { id: string; chord: string; previous: string | null; requestedAtUs: number; expiresAt: number };
+
+  proposeHotkey(chord: string | null) {
+    const previous = this.deps.config().hotkey;
+    this.hotkeyTrial = chord && chord !== previous ? {
+      id: randomUUID(), chord, previous, requestedAtUs: this.hostNowUs(), expiresAt: this.deps.now() + VOICE_SHELL_REPORT_LAPSE_MS,
+    } : undefined;
+    this.publish();
+  }
+
+  beginHotkeyRecording() {
+    if (this.recorder || !this.deps.enabled(VOICE_FLAG)) return;
+    this.hotkeyTrial = undefined;
+    const id = this.recorder = randomUUID();
+    this.publish();
+    return { id, end: () => {
+      if (this.recorder !== id) return;
+      this.recorder = undefined;
+      this.publish();
+    } };
+  }
+  private readonly source = randomUUID();
+  private pushToTalkSession?: string;
+  private lastMode: VoiceState["mode"] = "off";
+  private modeRevision = 0;
+  private hello: { at: number; ownerId: string | null; speechInstance?: string; captureProof?: { pid: number; offset: number }; hello: VoiceListenerHello } | null = null;
+  /** The latest hello refused for its protocol version, which the `listener` capability names. */
+  private refused: { at: number; reason: string } | null = null;
+  private report: { at: number; keyChangedHostUs: number | null; report: VoiceShellReport } | null = null;
+  private lastReportHostUs = -1;
+  private lastPhysicalKeyHostUs = -1;
+  /**
+   * The last microphone permission each source reported, kept past its lapse: whether macOS
+   * allows the microphone does not change because a listener stopped, and the Setup row reads it.
+   * See `microphoneReading` for how a lapsed denial gives way.
+   */
+  private microphone: Partial<Record<VoiceMicrophoneReading["source"], { at: number; reading: VoiceMicrophoneReading }>> = {};
+  private readonly listeners = new Set<(state: VoiceState) => void>();
+  private lastDirective?: { pushToTalkSession?: string; issuedAt?: number; holderRevision: string; speechKey: string; directive: VoiceListenerDirective; recipients: string; mode: VoiceState["mode"]; granted: boolean; press: number | null };
+  private cancelWindowOpen = false;
+  private timingRevision = 0;
+  private releases = new Map<string, { issuedAt?: number; pressedAtUs: number; releasedAtUs: number; at: number; retryUtteranceId?: string }>();
+  // Physical presses in this session's direct-capture interval must stay on the pipe
+  // even if their shell reports arrive after the grant changes.
+  private directCapture?: { session: string; firstServedUs: number; grantFromUs: number; throughUs?: number };
+  private lastLocalReleaseUs = -1;
+  private clippedRetryRevision?: string;
+  private localKeyHistory: number[] = [];
+  private discardedKeyThrough = -1;
+  private latestRelease?: string;
+  // Heartbeat expiry transfers the lease but cannot close a previous owner's microphone.
+  private grants?: CaptureGrants;
+  private get captureGrants() { return this.grants ??= new CaptureGrants(this.speechDirectory); }
+  private timer: unknown = null;
+  /** Where the roster comes from: the daemon's name registry, once it is wired. */
+  private rosterSource: (() => readonly SpokenName[]) | null = null;
+
+  private manager?: VoiceSpeechManager;
+  private muted = false;
+  private playbackOff = false;
+  private get speechDirectory() { return this.deps.speechDirectory ?? join(stateDir(), "voice"); }
+
+  /** An authenticated drain request can be the first request after restarting with Voice off. */
+  disabledSpeech(): VoiceSpeechManager | undefined {
+    if (!this.manager && !new SpeechHolds(this.speechDirectory).hasRecoveryEvidence()) return;
+    const manager = this.speech;
+    manager.setEnabled(false);
+    return manager;
+  }
+
+  warmForAsk(): void {
+    const state = this.state();
+    if (state.speech.voice?.engine === "neural" && askAloudPossible(this.deps.config(), state)) {
+      this.deps.speechBackend?.synthesizer.warm();
+    }
+  }
+
+  get speech(): VoiceSpeechManager {
+    return this.manager ??= new VoiceSpeechManager({
+      directory: this.speechDirectory,
+      now: this.deps.now, wallNow: this.deps.wallNow, setTimer: this.deps.setTimer, clearTimer: this.deps.clearTimer,
+      synthesizer: this.deps.speechBackend?.synthesizer,
+      claims: this.deps.announcementClaims,
+      // Holding the talk key defers an announcement; release (the next publish) starts it.
+      holdAnnouncements: () => this.state().mode === "push-to-talk",
+      target: (purpose, voice) => {
+        const state = this.state();
+        const instance = this.liveHello()?.speechInstance;
+        if (purpose === "announcement") {
+          return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
+        }
+        if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
+        return { instance, voice: state.speech.voice };
+      },
+      changed: () => this.publish(),
+    });
+  }
+
+  constructor(private readonly deps: VoiceStateDeps) {}
+
+  /**
+   * Why a session or resident's built-in voice cannot speak now, or null when it can. A speaker
+   * never falls back to the global choice or a system voice: it stays silent until its own voice
+   * is ready. A detected call or a manual mute silences it whatever auto-mute says.
+   */
+  speakerUnavailable(voiceId: string, state = this.state(), queueDuringTalk = false): string | null {
+    if (state.mode === "off") return "Voice is off.";
+    if (!this.deps.config().speech.playback) return SPEECH_PLAYBACK_OFF.reason;
+    const failure = this.manager?.listenerFailure;
+    if (failure) return failure.reason;
+    if (state.mode === "muted") return "Voice is muted.";
+    if (this.callActive()) return "A call is in progress.";
+    if (!queueDuringTalk && state.mode === "push-to-talk") return "You are holding the talk key.";
+    const listener = this.liveHello();
+    const blocked = speechListenerBlock(listener?.hello ?? null, !!listener?.speechInstance && this.speech.announced.has(listener.speechInstance), false);
+    if (blocked) return blocked.reason;
+    if (state.speech.model.status !== "ready") return "Mission Control voices are not downloaded.";
+    if (!state.speech.catalog.neural.some(voice => voice.id === voiceId)) return "This voice is unavailable.";
+    return null;
+  }
+
+  private callActive(): boolean {
+    return !!this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS;
+  }
+
+  hostNowUs(): number { return (this.deps.hostNowUs ?? voiceHostTimeUs)(); }
+
+  /** Model lookup and hello must agree on which listeners the daemon can admit. */
+  backendSelected(backend: VoiceBackend): boolean {
+    const configured = this.deps.config().backend;
+    return configured === "auto" || configured === backend;
+  }
+
+  private liveHello() {
+    return this.hello && this.deps.now() - this.hello.at < VOICE_HELLO_LAPSE_MS ? this.hello : null;
+  }
+
+  /** A served direct grant has a lifetime witness independent of daemon request timing. */
+  private retainedDirectListener() {
+    const listener = this.hello;
+    const last = this.lastDirective;
+    if (!listener?.ownerId || !last?.directive.localHold || last.issuedAt === undefined ||
+        last.pushToTalkSession !== this.pushToTalkSession || !this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) ||
+        this.deps.config().listeningMode !== "push-to-talk") return null;
+    const receipt = this.grants?.entries.get(listener.ownerId);
+    if (listener.speechInstance && receipt?.instance === listener.speechInstance &&
+        this.manager?.announced.has(listener.speechInstance)) return listener;
+    return receipt?.watch && !receipt.watch.exited() ? listener : null;
+  }
+
+  private captureListener() {
+    return this.liveHello() ?? this.retainedDirectListener();
+  }
+
+  ownsCapture(id: string | undefined): boolean {
+    return id !== undefined && this.captureListener()?.ownerId === id;
+  }
+
+  private preview?: TranscriptPreview;
+
+  private closedPreviewThroughUs = -1;
+
+  private previewAllowed(preview: TranscriptPreview, directive: VoiceListenerDirective) {
+    return preview.directPress === undefined
+      ? directive.capture && preview.grant === (directive.captureRevision ?? directive.revision)
+      : this.activeDirectPress(directive, preview.grant) === preview.directPress;
+  }
+
+  closeDirectPreview(owner: string | undefined, revision: string | undefined) {
+    if (!this.ownsCapture(owner)) return false;
+    const press = this.servedDirectPress(this.directive(), revision);
+    if (press === undefined || press > this.hostNowUs()) return false;
+    this.closedPreviewThroughUs = Math.max(this.closedPreviewThroughUs, press);
+    if (this.preview?.directPress !== undefined && this.preview.directPress <= press) {
+      this.preview = undefined;
+      this.publish();
+    }
+    return true;
+  }
+
+  reportTranscript(owner: string | undefined, revision: string | undefined, sample: TranscriptSample) {
+    if (!owner || !this.ownsCapture(owner) || !this.deps.config().showTranscript) return false;
+    const directive = this.directive();
+    const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
+    const press = direct ? this.activeDirectPress(directive, revision) : undefined;
+    if (direct) {
+      if (press === undefined || press <= this.closedPreviewThroughUs || press < (this.preview?.directPress ?? -1) ||
+          (sample.phase !== "ready" && (sample.onset < press || sample.onset > this.hostNowUs()))) return false;
+    } else if (!directive.capture || this.resolveCaptureRevision(revision, directive) !== directive.revision) return false;
+    const grant = direct ? revision! : directive.captureRevision ?? directive.revision;
+    if (this.preview?.grant !== grant || this.preview.owner !== owner) {
+      this.preview = new TranscriptPreview(grant, owner, press);
+    }
+    const preview = this.preview;
+    const before = preview.text;
+    const phase = preview.phase;
+    const deadline = preview.expiresAt;
+    preview.observe(sample, this.deps.now());
+    if (before !== preview.text || phase !== preview.phase || deadline !== preview.expiresAt) this.publish();
+    return true;
+  }
+
+  // A countdown samples the listener after its physical deadline. Each check covers only
+  // deadlines that had already expired when that listener received the check.
+  private readonly onsetChecks = new Map<string, {
+    owner: string; grant: string; deadlineUs: number; offered: boolean; finish: (reported: boolean) => void;
+  }>();
+
+  private servedOnsetGrants = 0;
+
+  private onsetCheckTarget() {
+    const listener = this.captureListener();
+    if (!listener?.hello.reconcilesDirectOnsets || !listener.ownerId) return;
+    const grant = this.directive().localHold?.grant;
+    if (grant && this.lastDirective?.issuedAt !== undefined) return { owner: listener.ownerId, grant };
+  }
+
+  beginOnsetWindow(deadlineUs: number) {
+    // Every served grant except the currently armed one is retired. If that count grows
+    // during the window, some listener could have heard Cancel and can no longer confirm it.
+    const retiredAtOpen = this.servedOnsetGrants - (this.onsetCheckTarget() ? 1 : 0);
+    return () => {
+      const target = this.onsetCheckTarget();
+      const retiredAtDeadline = this.servedOnsetGrants - (target ? 1 : 0);
+      if (retiredAtDeadline !== retiredAtOpen) return Promise.resolve(false);
+      if (target) return this.requestOnsetCheck(target.owner, target.grant, deadlineUs);
+    };
+  }
+
+  private requestOnsetCheck(owner: string, grant: string, deadlineUs: number): Promise<boolean> {
+    const id = randomUUID();
+    return new Promise(resolve => {
+      const finish = (reported: boolean) => {
+        clearTimeout(timeout);
+        this.onsetChecks.delete(id);
+        resolve(reported);
+      };
+      // Without a healthy listener we cannot establish that the operator stayed silent.
+      const timeout = setTimeout(() => finish(false), 30_000);
+      timeout.unref();
+      this.onsetChecks.set(id, { owner, grant, deadlineUs, offered: false, finish });
+      this.publish();
+    });
+  }
+
+  pendingOnsetCheck(owner: string | undefined, grant: string | undefined, offer = false) {
+    for (const [id, check] of this.onsetChecks) {
+      if (!check.offered && check.owner === owner && check.grant === grant) {
+        if (offer) check.offered = true;
+        return { id, deadlineUs: check.deadlineUs };
+      }
+    }
+  }
+
+  acknowledgeOnsetCheck(owner: string | undefined, id: string, reported: boolean) {
+    const check = this.onsetChecks.get(id);
+    if (!check?.offered || check.owner !== owner || !this.ownsCapture(owner)) return false;
+    check.finish(reported && this.directive().localHold?.grant === check.grant);
+    return true;
+  }
+
+  setCancelWindowOpen(open: boolean): void {
+    if (this.cancelWindowOpen === open) return;
+    this.cancelWindowOpen = open;
+    this.publish();
+  }
+
+  /** A fresh revision for each transition, even a mute/unmute between two GETs. */
+  directive(state = this.state()): VoiceListenerDirective {
+    const hello = this.captureListener()?.hello;
+    const granted = hello?.microphone === "granted";
+    const speechKey = this.manager?.directiveKey ?? "";
+    const local = state.localHoldPolicy;
+    // Only names travel to the recognizer. Also bind the revision to the destinations
+    // those names address, including a new session or run for the same resident.
+    const recipients = JSON.stringify(state.roster.map(({ name, key, taskId, sessionId }) => [name, key, taskId, sessionId]));
+    const { inputDevice, endOfSpeechMs: configuredDelay, separatorWord } = this.deps.config();
+    const automaticDelay = this.cancelWindowOpen ? 500 : configuredDelay;
+    // An automatic timing edit must not interrupt a hold or revoke its pending key-up delivery.
+    const endOfSpeechMs = state.mode === "push-to-talk" || awaitingVoiceHold(state.mode) ? 800 : automaticDelay;
+    const press = state.mode === "push-to-talk" ? this.report?.keyChangedHostUs ?? null : null;
+    const last = this.lastDirective;
+    const sameSession = last && last.pushToTalkSession === state.pushToTalkSession;
+    const previousLocal = sameSession && last.granted === granted && last.speechKey === speechKey &&
+      last.directive.inputDevice === inputDevice && last.recipients === recipients ? last.directive.localHold : undefined;
+    const freshReadings = this.liveHello() && this.freshReport();
+    const eligible = !!(freshReadings || previousLocal) && granted && !this.manager?.held &&
+      localHoldAllowed(state, !!this.report?.report.callActive);
+    const direct = this.directCapture;
+    if (direct && !local && direct.throughUs === undefined) direct.throughUs = this.hostNowUs();
+    const directPress = press !== null && direct !== undefined && direct.session === state.pushToTalkSession &&
+      press >= direct.firstServedUs && (direct.throughUs === undefined || press <= direct.throughUs);
+    const armed = eligible && (press === null ||
+      (!!previousLocal && last?.issuedAt !== undefined && !!direct && press >= direct.grantFromUs));
+    const capture = (!directPress || armed) && (!local || eligible) && voiceCaptures(state.mode) && granted && !this.manager?.held;
+    const sameCapture = sameSession && last.speechKey === speechKey && last.mode === state.mode && last.granted === granted &&
+      !!last.directive.localHold === armed && last.directive.capture === capture && last.directive.inputDevice === inputDevice && last.recipients === recipients && last.press === press;
+    // Protocol 4.0 reopens its microphone on every revision, dropping the unfinished phrase.
+    const canUpdateTiming = Number(hello?.version.split(".")[1] ?? 0) >= 1;
+    // Only automatic capture ends at the separator. A hold ends on key release.
+    const automatic = capture && state.mode === "listening";
+    const separator = automatic ? separatorWord : undefined;
+    // The first-preview hold is Always-on only: a hold's preview shows as before.
+    const firstPreviewVoicedMs = automatic && this.deps.enabled(VOICE_FIRST_PREVIEW_HOLD_FLAG) ? VOICE_FIRST_PREVIEW_VOICED_MS : undefined;
+    if (sameCapture && (!canUpdateTiming || (last.directive.endOfSpeechMs === endOfSpeechMs &&
+        last.directive.separator === separator && last.directive.firstPreviewVoicedMs === firstPreviewVoicedMs))) return last.directive;
+    // A timing, separator or preview-hold edit wakes pollers but keeps the same authorization for automatic audio already captured.
+    const previousGrant = sameCapture ? last.directive.captureRevision : undefined;
+    const captureRevision = automatic ? previousGrant ?? randomUUID() : undefined;
+    this.timingRevision = sameCapture ? this.timingRevision + 1 : 0;
+    const localHold = armed ? previousLocal ?? { session: state.pushToTalkSession!, grant: randomUUID() } : undefined;
+    const directive = { ...(localHold && { localHold }), capture, speak: null, inputDevice, endOfSpeechMs, ...(separator && { separator }),
+      ...(firstPreviewVoicedMs && { firstPreviewVoicedMs }), roster: state.roster.map(entry => entry.name),
+      pauseMs: null, revision: captureRevision ? `${captureRevision}:${this.timingRevision}` : localHold && press !== null ? `${localHold.grant}:${press}` : randomUUID(),
+      ...(captureRevision && { captureRevision }) };
+    // Only successive key presses and releases share pending delivery rights.
+    const keyTransition = sameSession && (
+      (state.mode === "push-to-talk" && (awaitingVoiceHold(last.mode) || last.mode === "push-to-talk")) ||
+      (last.mode === "push-to-talk" && awaitingVoiceHold(state.mode))
+    );
+    if (last?.directive.localHold?.grant !== localHold?.grant || !keyTransition || last?.speechKey !== speechKey || last?.granted !== granted || last.directive.inputDevice !== inputDevice ||
+        last.recipients !== recipients) this.releases.clear();
+    this.latestRelease = undefined;
+    this.lastDirective = { pushToTalkSession: state.pushToTalkSession, holderRevision: randomUUID(), speechKey, directive, recipients, mode: state.mode, granted, press,
+      issuedAt: (automatic && sameCapture || localHold && previousLocal) ? last?.issuedAt : undefined };
+    return directive;
+  }
+
+  /** Only the holder sees the playback command, so its long-poll revision is distinct too. */
+  directiveFor(instance?: string, state = this.state()): VoiceListenerDirective {
+    const speak = this.manager?.speak(instance);
+    const base = this.directive(state);
+    return speak && ("stop" in speak || !this.capturePausePending)
+      ? { ...base, speak, revision: this.lastDirective!.holderRevision } : base;
+  }
+
+  /** Older listeners submit the poll revision. Timing edits share one capture grant until capture is revoked. */
+  resolveCaptureRevision(submitted: string | undefined, directive: VoiceListenerDirective): string | undefined {
+    const grant = directive.captureRevision;
+    if (!submitted || !grant) return submitted;
+    if (submitted === grant) return directive.revision;
+    const index = Number(submitted.slice(grant.length + 1));
+    if (submitted === `${grant}:${index}` && Number.isSafeInteger(index) && index >= 0 && index <= this.timingRevision) {
+      return directive.revision;
+    }
+    return submitted;
+  }
+
+  drainingRevisions() { return [...this.releases.keys()]; }
+
+  get capturePausePending() {
+    if (!this.captureGrants.load()) return true;
+    this.captureGrants.reap();
+    return this.captureGrants.entries.size > 0;
+  }
+
+  formerOwnerPause(owner: string | undefined): VoiceListenerDirective | undefined {
+    const grant = owner && this.captureGrants.load() && this.captureGrants.entries.get(owner);
+    if (!grant || this.ownsCapture(owner) || !this.manager?.held) return;
+    grant.pauseRevision ??= randomUUID();
+    return { capture: false, speak: null, roster: [], inputDevice: "", revision: grant.pauseRevision };
+  }
+
+  acknowledgeDirective(owner: string | undefined, revision: string | undefined) {
+    if (owner && revision && this.captureGrants.load() && this.captureGrants.entries.get(owner)?.pauseRevision === revision) {
+      if (!this.captureGrants.release(owner)) return false;
+      if (this.manager?.held) this.publish();
+    }
+  }
+
+  retireCapture(instance: string) {
+    if (this.hello?.speechInstance === instance) {
+      this.hello = null;
+      this.publish(); // Wake outstanding directive polls to recheck the lease.
+    }
+    if (!this.captureGrants.load()) return false;
+    for (const [owner, grant] of this.captureGrants.entries) {
+      if (grant.instance === instance && !this.captureGrants.release(owner)) return false;
+    }
+    if (this.manager?.held) this.publish();
+  }
+
+  directiveServed(owner: string | undefined, directive: VoiceListenerDirective, processHeader?: string) {
+    if (!owner) return;
+    if (!directive.capture && !directive.localHold) {
+      const grant = this.captureGrants.entries.get(owner);
+      if (grant) grant.pauseRevision = directive.revision;
+      return;
+    }
+    if (!this.ownsCapture(owner)) return;
+    if (!this.captureGrants.load()) return "unavailable";
+    this.captureGrants.reap();
+    const grant = this.captureGrants.entries.get(owner);
+    const pid = processHeader === undefined ? undefined : Number(processHeader);
+    const listener = this.captureListener();
+    const proof = listener?.captureProof;
+    if (pid !== proof?.pid) return false;
+    const instance = listener?.speechInstance;
+    // Retirement can be waiting on storage after its signed exit is already durable.
+    if (instance) {
+      const exited = this.speech.launchExited(instance);
+      if (exited === undefined) return "unavailable";
+      if (exited) return "exited";
+    }
+    if (grant && (grant.process?.pid !== pid || grant.instance !== instance)) return false;
+    if (grant && (!proof || grant.watch)) {
+      grant.pauseRevision = undefined;
+    } else {
+      let watch: ReturnType<typeof watchCaptureProcess> | undefined;
+      try {
+        const process = proof && { pid: proof.pid, birth: voiceProcessBirth(proof.pid) };
+        if (grant?.process && grant.process.birth !== process?.birth) return false;
+        if (proof && process) {
+          watch = watchCaptureProcess(join(dirname(this.speechDirectory), "voice-capture.lock"), proof.offset, proof.pid);
+          if (voiceProcessBirth(proof.pid) !== process.birth) throw new Error("Capture owner exited during verification.");
+        }
+        if (!this.captureGrants.issue(owner, { instance, process, watch })) {
+          watch?.close();
+          return "unavailable";
+        }
+      } catch { watch?.close(); return false; }
+    }
+    const last = this.lastDirective;
+    if (!last || (!last.directive.capture && !last.directive.localHold) || last.directive.revision !== directive.revision || last.issuedAt !== undefined) return;
+    if (directive.localHold) {
+      const { session } = directive.localHold;
+      const now = this.hostNowUs();
+      const firstServedUs = this.directCapture?.session === session ? this.directCapture.firstServedUs : now;
+      this.directCapture = { session, firstServedUs, grantFromUs: now };
+      if (listener?.hello.reconcilesDirectOnsets) this.servedOnsetGrants++;
+    }
+    last.issuedAt = (this.deps.wallNow ?? Date.now)();
+    this.manager?.captureGranted(last.issuedAt);
+  }
+
+  private servedDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+    const grant = directive.localHold?.grant;
+    if (!grant || !revision || !this.directCapture || this.lastDirective?.issuedAt === undefined) return;
+    const press = Number(revision.slice(grant.length + 1));
+    if (revision === `${grant}:${press}` && Number.isSafeInteger(press) && press >= this.directCapture.grantFromUs) return press;
+  }
+
+  private activeDirectPress(directive: VoiceListenerDirective, revision: string | undefined) {
+    const press = this.servedDirectPress(directive, revision);
+    const now = this.hostNowUs();
+    if (press !== undefined && press > this.lastLocalReleaseUs && press <= now &&
+        (press > this.lastPhysicalKeyHostUs || (press === this.report?.keyChangedHostUs && this.report.report.pushToTalk)) &&
+        now - press < VOICE_MAX_HOLD_MS * 1000) return press;
+  }
+
+  /** Speech onset can reserve a spoken Cancel before the shell reports key-down.
+   * This is read-only. Final delivery still requires a validated release. */
+  speechCapture(revision: string | undefined, onsetUs: number, allowReleased: boolean): "direct" | "held" | "current" | undefined {
+    const state = this.state();
+    const directive = this.directive(state);
+    const release = revision && this.releasedCapture(revision);
+    const direct = !!directive.localHold && revision?.startsWith(directive.localHold.grant + ":");
+    if (release) return allowReleased && withinReleasedHold(onsetUs, release) ? (direct ? "direct" : "held") : undefined;
+    if (direct) {
+      const press = this.activeDirectPress(directive, revision);
+      if (press !== undefined && press <= onsetUs && onsetUs <= this.hostNowUs()) return "direct";
+      return;
+    }
+    if (directive.capture && this.resolveCaptureRevision(revision, directive) === directive.revision) {
+      return state.mode === "push-to-talk" ? "held" : "current";
+    }
+  }
+
+  /** The private pipe can outpace either shell POST. Bind its completed pair to the
+   * served grant and consume physical intervals in order, including when both POSTs were lost. */
+  private confirmLocalRelease(directive: VoiceListenerDirective, revision: string | undefined, releaseUs: number, utteranceId?: string): boolean {
+    const press = this.servedDirectPress(directive, revision);
+    if (!revision || press === undefined) return false;
+    const now = this.hostNowUs();
+    const confirmed = this.releases.get(revision);
+    // Keep the physical release in key order while the listener re-decodes audio at the returned cutoff.
+    const clippedRetry = revision === this.clippedRetryRevision &&
+      confirmed?.releasedAtUs === releaseUs && releaseUs === this.lastLocalReleaseUs;
+    const sameUtteranceRetry = utteranceId !== undefined && confirmed?.retryUtteranceId === utteranceId;
+    if (!Number.isSafeInteger(releaseUs) || (press <= this.lastLocalReleaseUs && !clippedRetry && !sameUtteranceRetry) || releaseUs <= press || releaseUs > now ||
+        releaseUs - press >= VOICE_MAX_HOLD_MS * 1000 || now - releaseUs >= VOICE_MAX_HOLD_MS * 1000) return false;
+    if (confirmed) {
+      if (confirmed.releasedAtUs !== releaseUs) return false;
+    } else {
+      // Reports may be several holds ahead of decoding. Only contradictory edges
+      // inside this interval matter. Older intervals require retained evidence.
+      if (press <= this.discardedKeyThrough || this.localKeyHistory.some(edge => press < edge && edge < releaseUs)) return false;
+      for (const hold of this.releases.values()) {
+        if (press < hold.releasedAtUs && releaseUs > hold.pressedAtUs) return false;
+      }
+    }
+    this.lastLocalReleaseUs = Math.max(this.lastLocalReleaseUs, releaseUs);
+    if (releaseUs === this.lastLocalReleaseUs) this.clippedRetryRevision = undefined;
+    this.recordRelease(revision, press, releaseUs, this.lastDirective?.issuedAt);
+    if (this.preview?.directPress !== undefined && this.preview.directPress <= press) this.publish();
+    return true;
+  }
+
+  classifyUtterance(submitted: string | undefined, releaseUs: number | undefined, capturedAt: number,
+    bounds: { startUs?: number; onsetUs?: number; endMs: number }, utteranceId?: string): UtteranceDisposition {
+    const state = this.state();
+    const directive = this.directive(state);
+    const revision = this.resolveCaptureRevision(submitted, directive);
+    if (releaseUs !== undefined) {
+      if (!this.confirmLocalRelease(directive, revision, releaseUs, utteranceId)) return { kind: "rejected" };
+    } else if (directive.localHold && revision?.startsWith(directive.localHold.grant + ":")) {
+      return { kind: "rejected" };
+    }
+    const conflict = this.speech.captureConflict(capturedAt, this.captureGrantTime(revision));
+    if (conflict) return { kind: conflict === "while-speaking" ? conflict : "rejected" };
+    const current = directive.capture && directive.revision === revision;
+    if (releaseUs === undefined && current && state.mode === "push-to-talk") return { kind: "held", revision };
+    const { startUs, onsetUs, endMs } = bounds;
+    if (startUs !== undefined && (!Number.isSafeInteger(startUs) || startUs < 0)) return { kind: "rejected" };
+    if (onsetUs !== undefined && (!Number.isSafeInteger(onsetUs) || startUs === undefined || onsetUs < startUs ||
+        !Number.isSafeInteger(endMs) || onsetUs >= endMs * 1000)) return { kind: "rejected" };
+    const release = revision ? this.releasedCapture(revision) : undefined;
+    if (!release) return { kind: current ? "current" : "rejected" };
+    if (startUs === undefined || !withinReleasedHold(startUs, release) ||
+        !Number.isSafeInteger(endMs) || endMs > release.at || startUs >= endMs * 1000) {
+      if (releaseUs !== undefined && Number.isSafeInteger(endMs) && endMs > release.at) {
+        this.clippedRetryRevision = release.revision;
+      }
+      return { kind: "cutoff", release };
+    }
+    if (releaseUs !== undefined && utteranceId) {
+      // Each admitted attempt owns its record. Only a refusal before delivery can reopen it for this ID.
+      const record = this.releases.get(release.revision)!;
+      return { kind: "released", release, allowRetry: () => { record.retryUtteranceId = utteranceId; } };
+    }
+    return { kind: "released", release };
+  }
+
+  private recordRelease(revision: string, pressedAtUs: number, releasedAtUs: number, issuedAt?: number) {
+    // Bound the drain backlog. Only the audio cutoff rounds down to milliseconds.
+    if (!this.releases.has(revision) && this.releases.size >= 8) this.releases.delete(this.releases.keys().next().value!);
+    this.releases.set(revision, { issuedAt, pressedAtUs, releasedAtUs, at: Math.floor(releasedAtUs / 1000) });
+  }
+
+  captureGrantTime(revision: string | undefined): number | undefined {
+    if (!revision) return;
+    const last = this.lastDirective;
+    if (last?.directive.capture && last.directive.revision === revision) return last.issuedAt;
+    return this.releases.get(revision)?.issuedAt;
+  }
+
+  releasedCapture(revision = this.latestRelease) {
+    if (!revision) return undefined;
+    const bounds = this.releases.get(revision);
+    return bounds && { revision, pressedAtUs: bounds.pressedAtUs, at: bounds.at };
+  }
+
+  /**
+   * Read the roster from `source` (`wireVoiceNameEvents` passes the name registry), or from
+   * nowhere with null, which reads as an empty roster.
+   */
+  useRoster(source: (() => readonly SpokenName[]) | null): void {
+    this.rosterSource = source;
+  }
+
+  private freshReport() {
+    return this.report && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS ? this.report.report : null;
+  }
+
+  state(): VoiceState {
+    if (!this.deps.enabled(VOICE_FLAG)) {
+      this.recorder = undefined;
+      this.hotkeyTrial = undefined;
+      this.preview = undefined;
+      this.lastMode = "off";
+      this.pushToTalkSession = undefined;
+      return voiceStateOff();
+    }
+    const now = this.deps.now();
+    const config = this.deps.config();
+    if (this.hotkeyTrial && this.hotkeyTrial.previous !== config.hotkey) this.hotkeyTrial = undefined;
+    const trial = this.hotkeyTrial;
+    const listener = this.liveHello();
+    const hello = listener?.hello ?? null;
+    const refused = this.refused && now - this.refused.at < VOICE_HELLO_LAPSE_MS ? this.refused : null;
+    const report = this.freshReport();
+    // Keep the known shortcut registration for an established pipe. Key-down itself still expires.
+    const retained = (!report || !listener) ? this.retainedDirectListener() : null;
+    const captureHello = hello ?? retained?.hello ?? null;
+    const registration = report ?? (retained ? this.report?.report : null);
+    const manager = this.speech;
+    const failure = manager.listenerFailure;
+    const reasons = voiceUnavailableReasons({
+      listenerFailure: !!failure,
+      hello: captureHello,
+      shellMicrophone: registration?.microphone ?? null,
+    });
+    const capabilities: VoiceCapabilities = report ? knownVoiceCapabilities(report.capabilities) : {};
+    // `listener` is the daemon's own reading and nobody else's: a shell's claim about it is
+    // dropped, or a report could say a listener runs while `reasons` says none has said hello.
+    // It is present for a live hello, or for a hello the daemon refused, which is how the state
+    // says why a listener that is running cannot be heard; otherwise it is absent.
+    delete capabilities.listener;
+    if (hello) capabilities.listener = { available: true, reason: null };
+    else if (refused) capabilities.listener = { available: false, reason: refused.reason };
+    if (failure) capabilities.listener = failure;
+    const output = hello?.speech;
+    const model = this.deps.speechBackend?.model() ?? { ...VOICE_MODEL_STATE_NONE };
+    const catalog: VoiceSpeechCatalog = {
+      neural: output?.audio && model.status === "ready" ? this.deps.speechBackend?.neural() ?? [] : [],
+      system: (output?.systemVoices ?? []).filter(v => /^en(?:[-_]|$)/iu.test(v.language))
+        .map(({ id, name, quality }) => ({ id, name, detail: quality })),
+    };
+    const supervised = !!listener?.speechInstance && manager.announced.has(listener.speechInstance);
+    // An unconfirmed stop keeps its recovery code. Otherwise the operator's switch comes first.
+    const blocked = failure ?? (config.speech.playback ? speechListenerBlock(hello, supervised, catalog.system.length > 0) : SPEECH_PLAYBACK_OFF);
+    const resolved = blocked ? { voice: null, reason: blocked.reason } : resolveSpeechVoice(config, catalog);
+    capabilities["speech-output"] = blocked ?? (resolved.voice ? { available: true, reason: null }
+      : { available: false, code: "speech_voice_unavailable", reason: resolved.reason });
+    const live = manager.live;
+    const job = live ? { id: live.id, purpose: live.purpose, state: live.state, cardId: live.cardId } : null;
+    const dedicated = config.listeningMode === "push-to-talk";
+    if (dedicated) this.pushToTalkSession ??= randomUUID();
+    else this.pushToTalkSession = undefined;
+    const confirmed = config.hotkey && registration?.registeredHotkey === config.hotkey && registration.capabilities.hotkey?.available &&
+      (!registration.hotkeyError || registration.hotkeyError.chordInForce === config.hotkey);
+    if (dedicated && (!confirmed || registration?.pushToTalkSession !== this.pushToTalkSession ||
+        this.recorder || (trial && now < trial.expiresAt))) reasons.push("shortcut");
+    // A snapshot without a native stamp is dated at the first observed transition.
+    const press = this.report?.keyChangedHostUs;
+    const validPress = press != null && (!dedicated || press === report?.pushToTalkPressedAtHostUs) &&
+      this.hostNowUs() - press < VOICE_MAX_HOLD_MS * 1000;
+    const mode = voiceMode({
+      listeningMode: config.listeningMode,
+      enabled: true,
+      reasons,
+      muted: config.muted,
+      callActive: report?.callActive ?? false,
+      autoMuteDuringCalls: config.autoMuteDuringCalls,
+      pushToTalk: !!report?.pushToTalk && report.pushToTalkSession === this.pushToTalkSession &&
+        validPress,
+    });
+    if (mode !== this.lastMode) {
+      // A recovered desktop or listener must observe the new session and a new key-down.
+      if (dedicated && mode === "unavailable") this.pushToTalkSession = randomUUID();
+      this.lastMode = mode;
+      this.modeRevision++;
+    }
+    const preview = this.preview;
+    if (preview && ((preview.directPress === undefined && !voiceCaptures(mode)) || manager.held ||
+        (listener ?? retained)?.ownerId !== preview.owner || !this.lastDirective || !this.previewAllowed(preview, this.lastDirective.directive))) {
+      this.preview = undefined;
+    } else if (preview?.phase && (!config.showTranscript || (preview.expiresAt && now >= preview.expiresAt))) {
+      preview.hide();
+    }
+    return {
+      ...(this.preview?.phase && { transcript: { style: config.transcriptStyle, corner: config.transcriptCorner,
+        phase: this.preview.phase, text: transcriptTail(this.preview.text, config.transcriptWords) } }),
+      ...(dedicated && captureHello?.backend === "fluidaudio" && captureHello.version === "4.3" && this.deps.enabled(VOICE_LOCAL_HOLDS_FLAG) &&
+        { localHoldPolicy: { autoMuteDuringCalls: config.autoMuteDuringCalls } }),
+      ...(this.pushToTalkSession && { pushToTalkSession: this.pushToTalkSession }),
+      planFormsByVoice: config.planFormsByVoice,
+      muted: config.muted,
+      mode,
+      speech: { ...resolved, job, lastAudition: manager.lastAudition, catalog, model },
+      modeVersion: { source: this.source, revision: this.modeRevision },
+      reasons,
+      capabilities,
+      configuredHotkey: config.hotkey,
+      ...(trial && (now < trial.expiresAt
+        ? { pendingHotkey: trial.chord, pendingHotkeyId: trial.id }
+        : { expiredHotkey: trial.chord })),
+      ...(this.recorder && {
+        recordingHotkey: true, recordingHotkeyId: this.recorder,
+        ...(report?.registeredHotkey === null && report.capabilities.hotkey?.recordingId === this.recorder && { recordingHotkeyReady: true }),
+      }),
+      registeredHotkey: report?.registeredHotkey ?? null,
+      hotkeyError: report?.hotkeyError ?? null,
+      model: this.deps.model?.() ?? { ...VOICE_MODEL_STATE_NONE },
+      roster: [...(this.rosterSource?.() ?? [])],
+    };
+  }
+
+  routingState() {
+    const { mode, roster } = this.state();
+    const hello = this.captureListener()?.hello;
+    const reported = hello?.backend ?? null;
+    const backend = reported && this.backendSelected(reported) ? reported : null;
+    const longCapture = backend === "fluidaudio" && Number(hello?.version.split(".")[1] ?? 0) >= 2;
+    return { mode, roster, backend, longCapture, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
+      separatorWord: this.deps.config().separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG) };
+  }
+
+  /**
+   * The microphone permission the `voice-microphone` Setup row reports. A live denial from either
+   * source wins, as it does for the `microphone` reason. Otherwise the newest reading counts, so
+   * a denial that has lapsed gives way to a newer grant from the other source (the app was
+   * allowed in System Settings and quit, then a listener said granted), while a lapsed denial
+   * with nothing newer still stands. Null until one of them has said anything.
+   */
+  microphoneReading(): VoiceMicrophoneReading | null {
+    const now = this.deps.now();
+    const lapse: Record<VoiceMicrophoneReading["source"], number> = {
+      listener: VOICE_HELLO_LAPSE_MS,
+      shell: VOICE_SHELL_REPORT_LAPSE_MS,
+    };
+    const readings = Object.values(this.microphone).filter((entry) => entry !== undefined);
+    const liveDenial = readings.find((entry) =>
+      entry.reading.permission === "denied" && now - entry.at < lapse[entry.reading.source]);
+    if (liveDenial) return { ...liveDenial.reading };
+    const newest = readings.sort((a, b) => b.at - a.at)[0];
+    return newest ? { ...newest.reading } : null;
+  }
+
+  /** The input devices the live listener listed, or null with no live hello. */
+  listenerDevices(): VoiceInputDevice[] | null {
+    return this.liveHello()?.hello.devices.map((device) => ({ ...device })) ?? null;
+  }
+
+  /**
+   * A granted listener can replace a helper still waiting for access. Once granted, only
+   * that process can renew its lease until it reports denial or its heartbeat lapses.
+   */
+  acceptHello(id: string | undefined, hello: VoiceListenerHello, speechInstance?: string, capturePid?: number): VoiceHelloResult {
+    const at = this.deps.now();
+    const live = this.captureListener();
+    const ownerId = live?.ownerId;
+    const protocol = VOICE_LISTENER_PROTOCOL_VERSION;
+    const major = voiceProtocolMajor(hello.version);
+    if (major !== VOICE_LISTENER_PROTOCOL_MAJOR) {
+      const reason = `The listener speaks protocol ${hello.version}, and this Mission Control speaks ${VOICE_LISTENER_PROTOCOL_VERSION}. Update whichever is older.`;
+      if (!ownerId || ownerId === id) {
+        this.hello = null;
+        this.refused = { at, reason };
+        this.publish();
+      }
+      return { ok: false, error: "unsupported_protocol", reason, protocol };
+    }
+    if (!id || !VoiceListenerIdSchema.safeParse(id).success) {
+      return { ok: false, error: "invalid_listener_id", reason: "Send a UUID for this listener process.", protocol };
+    }
+    if (speechInstance) {
+      const exited = this.speech.launchExited(speechInstance);
+      if (exited === undefined) return { ok: false, error: "launch_unavailable", reason: "The launch record is unavailable.", protocol };
+      if (exited) return { ok: false, error: "listener_exited", reason: "The supervisor reported this launch exited.", protocol };
+    }
+    if (!this.backendSelected(hello.backend)) {
+      return { ok: false, error: "backend_not_selected", reason: "A different voice backend is selected.", protocol };
+    }
+    const takesOver = hello.microphone === "granted" && live?.hello.microphone !== "granted";
+    if (ownerId && ownerId !== id && !takesOver) {
+      return { ok: false, error: "listener_in_use", reason: "Another voice listener is active.", protocol };
+    }
+    // Observe a missed listener lapse before renewal can reuse the desktop's held key.
+    if (this.hello && !live) this.directive();
+    // A denied helper exits immediately. Keep its permission reading but release its capture.
+    const nextOwnerId = hello.microphone === "denied" ? null : id;
+    if (!ownerId || ownerId !== nextOwnerId || live?.hello.backend !== hello.backend ||
+        live.speechInstance !== speechInstance || live.captureProof?.pid !== capturePid) {
+      this.lastDirective = undefined;
+      this.releases.clear();
+      this.latestRelease = undefined;
+    }
+    // A daemon-chosen byte binds this lease to a fresh kernel lock. A caller
+    // cannot select a byte already locked by an unrelated process.
+    const captureProof = capturePid === undefined ? undefined :
+      live?.ownerId === id && live.captureProof?.pid === capturePid ? live.captureProof :
+      { pid: capturePid, offset: randomInt(1, 2 ** 48 - 1) };
+    this.hello = { at, ownerId: nextOwnerId, speechInstance, captureProof, hello };
+    this.refused = null;
+    this.microphone.listener = { at, reading: { permission: hello.microphone, source: "listener" } };
+    this.publish();
+    return { ok: true, protocol, ...(captureProof && { captureOffset: captureProof.offset }) };
+  }
+
+  /** Apply dated key events in capture order, independently of heartbeat or request arrival time. */
+  acceptShellReport(report: VoiceShellReport): void {
+    const at = this.deps.now();
+    let observedAt = at;
+    const order = report.reportedAtHostUs;
+    if (this.lastReportHostUs >= 0 && (order === undefined || order <= this.lastReportHostUs)) return;
+    if (order !== undefined) {
+      const ageMs = (this.hostNowUs() - order) / 1000;
+      if (ageMs < 0 || ageMs >= VOICE_SHELL_REPORT_LAPSE_MS) return;
+      observedAt -= ageMs;
+      this.lastReportHostUs = order;
+    }
+    // Apply a missed lapse before a new snapshot can restore the previous mode.
+    // This revokes its held and released revisions just as the timer would.
+    const expired = this.report && at - this.report.at >= VOICE_SHELL_REPORT_LAPSE_MS;
+    if (expired) this.directive();
+    const pushToTalk = report.pushToTalk && order !== undefined;
+    const lastChange = this.report?.keyChangedHostUs ?? null;
+    const heldSince = this.report?.report.pushToTalk && !expired ? lastChange : null;
+    const stamp = pushToTalk ? report.pushToTalkPressedAtHostUs : report.pushToTalkReleasedAtHostUs;
+    const eventAt = stamp !== undefined && order !== undefined && stamp <= order ? stamp : undefined;
+    const latestKey = Math.max(lastChange ?? -1, this.lastPhysicalKeyHostUs, this.lastLocalReleaseUs);
+    const staleKey = eventAt !== undefined && (eventAt < latestKey ||
+      (eventAt === latestKey && pushToTalk && !this.report?.report.pushToTalk));
+    // Snapshot order was already checked. A recovered old key event cannot undo
+    // a newer transition, but the call, permission and lease readings are fresh.
+    // A snapshot can date a hold after the physical key is already up. Only a
+    // known physical event proves that an earlier key-up belongs to an old hold.
+    const ambiguousRelease = staleKey && !pushToTalk && heldSince !== null && eventAt > this.lastPhysicalKeyHostUs;
+    const down = staleKey ? heldSince !== null && !ambiguousRelease : pushToTalk;
+    const held = !down && heldSince !== null && this.state().mode === "push-to-talk"
+      ? this.directive() : null;
+    let keyChangedHostUs = lastChange;
+    if (!staleKey && eventAt !== undefined) keyChangedHostUs = eventAt;
+    else if (down !== (heldSince !== null)) keyChangedHostUs = order ?? null;
+    if (eventAt !== undefined && (!staleKey || ambiguousRelease)) this.lastPhysicalKeyHostUs = eventAt;
+    if (this.lastDirective?.directive.localHold && keyChangedHostUs !== null && keyChangedHostUs !== lastChange) {
+      this.localKeyHistory.push(keyChangedHostUs);
+      if (this.localKeyHistory.length > 16) this.discardedKeyThrough = this.localKeyHistory.shift()!;
+    }
+    this.report = { at: observedAt, keyChangedHostUs, report: { ...report, pushToTalk: down } };
+    if (report.microphone) this.microphone.shell = { at: observedAt, reading: { permission: report.microphone, source: "shell" } };
+    if (held?.capture && !staleKey && heldSince !== null && eventAt !== undefined &&
+        report.pushToTalkSession === this.pushToTalkSession && awaitingVoiceHold(this.state().mode)) {
+      const issuedAt = this.lastDirective!.issuedAt;
+      this.directive();
+      if (!this.releases.has(held.revision)) this.recordRelease(held.revision, heldSince, eventAt, issuedAt);
+      this.latestRelease = held.revision;
+    }
+    const trial = this.hotkeyTrial;
+    if (trial && !this.recorder && order !== undefined && order > trial.requestedAtUs &&
+        this.state().pendingHotkey === trial.chord && report.capabilities.hotkey?.available) {
+      if (report.hotkeyError?.trialId === trial.id) this.hotkeyTrial = undefined;
+      else if (!report.hotkeyError && report.registeredHotkey === trial.chord) {
+        this.deps.saveHotkey?.(trial.chord);
+        this.hotkeyTrial = undefined;
+      }
+    }
+    this.publish();
+  }
+
+  /** Recompute and tell every subscriber, then arm the timer for the next lapse. */
+  publish(): VoiceState {
+    if (this.hello && !this.backendSelected(this.hello.hello.backend)) {
+      this.hello = null;
+      this.lastDirective = undefined;
+    }
+    const enabled = this.deps.enabled(VOICE_FLAG);
+    this.manager?.setEnabled(enabled);
+    const config = enabled ? this.deps.config() : undefined;
+    const automatic = config?.listeningMode === "always-on";
+    const muted = automatic && config.muted;
+    const becomingMuted = muted && !this.muted;
+    this.muted = muted;
+    const playbackOff = config?.speech.playback === false;
+    const becomingOff = playbackOff && !this.playbackOff;
+    this.playbackOff = playbackOff;
+    if (becomingMuted || becomingOff) this.manager?.stopAll();
+    else if (config?.listeningMode === "push-to-talk" || (automatic && config.autoMuteDuringCalls &&
+        this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
+      this.manager?.stopAll("ask");
+    }
+    // A detected call silences announcements even with call auto-mute off.
+    if (enabled && this.callActive()) this.manager?.stopAll("announcement");
+    this.manager?.revalidate();
+    const state = this.state();
+    if (this.lastDirective) {
+      const directive = this.directive(state);
+      if (this.preview && !this.previewAllowed(this.preview, directive)) {
+        this.preview = undefined;
+        delete state.transcript;
+      }
+    }
+    for (const listener of Array.from(this.listeners)) {
+      try { listener(state); }
+      catch (error) { console.warn("[voice] state listener failed:", error); }
+    }
+    this.arm(state);
+    // After every listener has this state: a deferred line starts once the talk key is released,
+    // and the frames it causes follow, never precede, the one that released it.
+    this.manager?.resume();
+    return state;
+  }
+
+  onChange(listener: (state: VoiceState) => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  /** Drop every reading and timer. For a test's teardown and the daemon's shutdown. */
+  reset(): void {
+    for (const check of this.onsetChecks.values()) check.finish(false);
+    this.preview = undefined;
+    this.recorder = undefined;
+    this.hotkeyTrial = undefined;
+    if (this.manager) this.manager.dispose();
+    else this.deps.speechBackend?.synthesizer.stop();
+    this.manager = undefined;
+    this.muted = false;
+    this.playbackOff = false;
+    this.pushToTalkSession = undefined;
+    this.directCapture = undefined;
+    this.servedOnsetGrants = 0;
+    this.closedPreviewThroughUs = -1;
+    this.lastLocalReleaseUs = -1;
+    this.clippedRetryRevision = undefined;
+    this.localKeyHistory = [];
+    this.discardedKeyThrough = -1;
+    this.lastReportHostUs = -1;
+    this.lastPhysicalKeyHostUs = -1;
+    this.releases.clear();
+    this.latestRelease = undefined;
+    this.lastDirective = undefined;
+    this.grants?.close();
+    this.cancelWindowOpen = false;
+    this.grants = undefined;
+    this.hello = null;
+    this.refused = null;
+    this.report = null;
+    this.microphone = {};
+    this.disarm();
+  }
+
+  private arm(state: VoiceState): void {
+    this.disarm();
+    if (!this.deps.enabled(VOICE_FLAG)) return;
+    const now = this.deps.now();
+    const waitingForProcess = this.manager?.live?.state === "ready" &&
+      (!this.captureGrants.load() || [...this.captureGrants.entries.values()].some(grant => grant.process));
+    const lapses = [
+      this.hotkeyTrial?.expiresAt,
+      waitingForProcess ? now + 100 : null,
+      this.hello ? this.hello.at + VOICE_HELLO_LAPSE_MS : null,
+      this.refused ? this.refused.at + VOICE_HELLO_LAPSE_MS : null,
+      this.report ? this.report.at + VOICE_SHELL_REPORT_LAPSE_MS : null,
+    ].filter((at): at is number => at != null && at > now);
+    if (this.preview?.expiresAt) lapses.push(Math.max(now, this.preview.expiresAt));
+    const press = this.preview?.directPress ?? (state.mode === "push-to-talk" ? this.report?.keyChangedHostUs : null);
+    if (press != null) {
+      // Publication may have crossed the cutoff. Recompute immediately in that case.
+      lapses.push(now + Math.max(0, VOICE_MAX_HOLD_MS - (this.hostNowUs() - press) / 1000));
+    }
+    if (lapses.length === 0) return;
+    const wait = Math.min(...lapses) - now;
+    const set = this.deps.setTimer ?? ((fn: () => void, ms: number) => {
+      const handle = setTimeout(fn, ms);
+      handle.unref?.();
+      return handle;
+    });
+    this.timer = set(() => {
+      this.timer = null;
+      this.publish();
+    }, wait);
+  }
+
+  private disarm(): void {
+    if (this.timer === null) return;
+    (this.deps.clearTimer ?? ((handle: unknown) => clearTimeout(handle as ReturnType<typeof setTimeout>)))(this.timer);
+    this.timer = null;
+  }
+}
+
+/** The daemon's one store. Routes, the registry's snapshot and the event wiring read this. */
+export const voiceStateStore = new VoiceStateStore({
+  now: () => performance.now(),
+  enabled: featureEnabled,
+  config: getVoiceConfig,
+  saveHotkey: hotkey => { setVoiceConfig({ hotkey }); },
+  model: () => voiceModelManager.state(),
+  announcementClaims,
+  speechBackend: {
+    model: () => speechModelManager.state(),
+    neural: () => VOICE_SPEECH_NEURAL_VOICES.map(({ id, name, detail }) => ({ id, name, detail })),
+    synthesizer: new NeuralSynthesizer(() => speechModelManager.state().directory),
+  },
+});
+
+/**
+ * The one bridge from the voice state to open windows, wired once at daemon start: any flag
+ * change or config write recomputes the state, and every recompute reaches `emit`. The emitter
+ * drops a frame that restates the last one, so a change to an unrelated flag sends nothing, and
+ * switching `voice` off sends one `off` frame, which is how the shell learns voice is off.
+ *
+ * Returns the unsubscribe the daemon calls at shutdown.
+ */
+export function wireVoiceStateEvents(
+  emit: (state: VoiceState) => void,
+  store: VoiceStateStore = voiceStateStore,
+  models: VoiceModelManager = voiceModelManager,
+  speechModels: VoiceModelManager = speechModelManager,
+): () => void {
+  const stopStore = store.onChange(emit);
+  const stopModels = models.onChange(() => { store.publish(); });
+  const stopSpeechModels = speechModels.onChange(() => { store.publish(); });
+  const stopFlags = onFeatureFlagsChanged(() => { models.sync(); speechModels.sync(); store.publish(); });
+  const stopConfig = onVoiceConfigChanged(() => { models.sync(); store.publish(); });
+  models.sync();
+  speechModels.sync();
+  store.publish();
+  return () => {
+    stopStore();
+    stopModels();
+    stopSpeechModels();
+    stopFlags();
+    stopConfig();
+    store.reset();
+    void models.stop();
+    void speechModels.stop();
+  };
+}

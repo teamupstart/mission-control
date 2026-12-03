@@ -2,12 +2,12 @@ import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tempDir } from "./temp-root.mjs";
 import { join } from "node:path";
 import type { TaskSourceInstance } from "../src/shared/task-source.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 
-const home = realpathSync(mkdtempSync(join(tmpdir(), "gh-default-pin-")));
+const home = realpathSync(tempDir("gh-default-pin-"));
 const bin = join(home, "bin");
 mkdirSync(bin);
 writeFileSync(join(bin, "gh"), "#!/bin/sh\nprintf '[]'\n");

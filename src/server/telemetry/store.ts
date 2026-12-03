@@ -13,6 +13,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { randomUUID } from "node:crypto";
 import {
+  TELEMETRY_DELIVERY_STATES,
   TELEMETRY_LIMITS,
   type TelemetryActor,
   type TelemetryDeliveryState,
@@ -23,6 +24,8 @@ import {
   type TelemetrySourceIdentity,
 } from "@shared/telemetry.ts";
 import { openDb } from "../db.ts";
+import { prObservationBytesSql, UNDELIVERED_STATES, UNDELIVERED_STATES_SQL } from "./schema.ts";
+export { journalBacklog } from "./journal-backlog.ts";
 import { digest, stableJson } from "./identity.ts";
 
 /**
@@ -312,17 +315,13 @@ export function journalHead(d: DatabaseSync): number {
   return row?.head ?? 0;
 }
 
-/** Rows admitted but not yet consumed by the slowest projection. */
-export function journalBacklog(d: DatabaseSync, consumedSeq: number): number {
-  const row = d
-    .prepare(
-      `SELECT COUNT(*) AS n FROM telemetry_journal WHERE seq > ? AND payload_pruned_at IS NULL`,
-    )
-    .get(consumedSeq) as { n: number } | undefined;
-  return row?.n ?? 0;
-}
-
 // ---- projection state ----
+
+export function projectionCheckpoint(d: DatabaseSync, projection: string, profile: TelemetryProfileId): number {
+  const row = d.prepare("SELECT consumed_seq FROM telemetry_projection_state WHERE projection=? AND profile=?")
+    .get(projection, profile);
+  return Number(row?.consumed_seq ?? 0);
+}
 
 export interface StoredProjectionState {
   stateVersion: number;
@@ -918,7 +917,7 @@ export function leaseBatch(
       `SELECT b.*, dl.attempts AS attempts FROM telemetry_delivery dl
          JOIN telemetry_batches b ON b.id = dl.batch_id
         WHERE dl.profile = ? AND dl.signal = ?
-          AND dl.state IN ('pending','retry','leased')
+          AND dl.state IN ${UNDELIVERED_STATES_SQL}
           AND dl.next_attempt_at <= ?
           AND (dl.state != 'leased' OR dl.lease_expires_at IS NULL OR dl.lease_expires_at <= ?)
         ORDER BY b.created_at ASC, b.id ASC LIMIT 1`,
@@ -974,7 +973,7 @@ export function hasNetworkWaitingDelivery(
   return d.prepare(
     `SELECT 1 FROM telemetry_delivery
       WHERE profile = ? AND waiting_for_network = 1
-        AND state IN ('pending','retry','leased')
+        AND state IN ${UNDELIVERED_STATES_SQL}
       LIMIT 1`,
   ).get(profile) !== undefined;
 }
@@ -1063,30 +1062,21 @@ export interface DeliveryCounts {
 }
 
 export function deliveryCounts(d: DatabaseSync, profile: TelemetryProfileId): DeliveryCounts {
-  const rows = d
-    .prepare(
-      `SELECT dl.state AS state, COUNT(*) AS n FROM telemetry_delivery dl
-        WHERE dl.profile = ? GROUP BY dl.state`,
-    )
-    .all(profile) as unknown as Array<{ state: string; n: number }>;
-  const by = new Map(rows.map((r) => [r.state, r.n]));
-  const oldest = d
-    .prepare(
-      `SELECT MIN(b.created_at) AS at, COALESCE(SUM(b.bytes), 0) AS bytes
-         FROM telemetry_delivery dl JOIN telemetry_batches b ON b.id = dl.batch_id
-        WHERE dl.profile = ? AND dl.state IN ('pending','retry','leased')`,
-    )
-    .get(profile) as { at: number | null; bytes: number } | undefined;
+  const rows = d.prepare(`SELECT state,deliveries,bytes FROM telemetry_delivery_totals
+    WHERE profile=? AND state IN ('${TELEMETRY_DELIVERY_STATES.join("','")}')`)
+    .all(profile) as Array<{ state: string; deliveries: number; bytes: number }>;
+  const by = new Map(rows.map(row => [row.state, row]));
+  const oldest = d.prepare(`SELECT batch_created_at FROM telemetry_delivery INDEXED BY telemetry_delivery_oldest
+    WHERE profile=? AND state IN ${UNDELIVERED_STATES_SQL} AND batch_created_at IS NOT NULL
+    ORDER BY batch_created_at LIMIT 1`).get(profile);
   return {
-    // A leased batch is still undelivered work, so it reads as pending rather than vanishing
-    // from the operator's view for the duration of one request.
-    pending: (by.get("pending") ?? 0) + (by.get("leased") ?? 0),
-    retrying: by.get("retry") ?? 0,
-    accepted: by.get("accepted") ?? 0,
-    rejected: by.get("rejected") ?? 0,
-    expired: by.get("expired") ?? 0,
-    oldestPendingAt: oldest?.at ?? null,
-    pendingBytes: oldest?.bytes ?? 0,
+    pending: (by.get("pending")?.deliveries ?? 0) + (by.get("leased")?.deliveries ?? 0),
+    retrying: by.get("retry")?.deliveries ?? 0,
+    accepted: by.get("accepted")?.deliveries ?? 0,
+    rejected: by.get("rejected")?.deliveries ?? 0,
+    expired: by.get("expired")?.deliveries ?? 0,
+    oldestPendingAt: oldest ? Number(oldest.batch_created_at) : null,
+    pendingBytes: UNDELIVERED_STATES.reduce((sum, state) => sum + (by.get(state)?.bytes ?? 0), 0),
   };
 }
 
@@ -1101,7 +1091,7 @@ export function expiredBatchIds(
     .prepare(
       `SELECT dl.batch_id AS id FROM telemetry_delivery dl
          JOIN telemetry_batches b ON b.id = dl.batch_id
-        WHERE dl.state IN ('pending','retry','leased')
+        WHERE dl.state IN ${UNDELIVERED_STATES_SQL}
           -- A batch whose lease is still live is IN FLIGHT: a request carrying it is awaiting
           -- a response right now. Expiring it would delete the payload from under the sender,
           -- so its settlement would then update accounting for a batch that no longer exists.
@@ -1119,7 +1109,7 @@ export function purgeProfileQueue(d: DatabaseSync, profile: TelemetryProfileId):
   const ids = d
     .prepare(
       `SELECT batch_id AS id FROM telemetry_delivery
-        WHERE profile = ? AND state IN ('pending','retry','leased')`,
+        WHERE profile = ? AND state IN ${UNDELIVERED_STATES_SQL}`,
     )
     .all(profile) as unknown as Array<{ id: string }>;
   for (const { id } of ids) {
@@ -1318,14 +1308,10 @@ export function listGaps(
 
 // ---- capacity ----
 
-const PR_OBSERVATION_BYTES_SQL = `LENGTH(task_id) + LENGTH(pr_key) + LENGTH(pr_url)
-  + LENGTH(repo_key) + LENGTH(repo_role) + LENGTH(task_kind) + LENGTH(context_json)
-  + LENGTH(COALESCE(session_id,'')) + 24`;
-
 /** Charge a newly retained PR row to the same estimate used by capture admission. */
 export function notePrObservationBytesAdded(d: DatabaseSync, taskId: string, prKey: string): void {
   const row = d.prepare(
-    `SELECT ${PR_OBSERVATION_BYTES_SQL} AS bytes FROM telemetry_pr_observations WHERE task_id = ? AND pr_key = ?`,
+    `SELECT ${prObservationBytesSql()} AS bytes FROM telemetry_pr_observations WHERE task_id = ? AND pr_key = ?`,
   ).get(taskId, prKey) as { bytes: number } | undefined;
   if (row) noteBytesAdded(row.bytes);
 }
@@ -1338,57 +1324,14 @@ export function notePrObservationBytesAdded(d: DatabaseSync, taskId: string, prK
  * several times the number an operator was shown.
  */
 export function usedBytes(d: DatabaseSync): number {
-  const row = d
-    .prepare(
-      `SELECT
-         (SELECT COALESCE(SUM(bytes),0) FROM telemetry_journal WHERE payload_pruned_at IS NULL)
-         + (SELECT COALESCE(SUM(bytes),0) FROM telemetry_batches)
-         + (SELECT COALESCE(SUM(LENGTH(CAST(state_json AS BLOB))),0) FROM telemetry_projection_state)
-         + (SELECT COALESCE(SUM(bytes),0) FROM telemetry_source_state)
-         + (SELECT COALESCE(SUM(LENGTH(task_id) + LENGTH(interval_id) + 24),0) FROM telemetry_task_outcome_state)
-         + (SELECT COALESCE(SUM(${PR_OBSERVATION_BYTES_SQL}),0) FROM telemetry_pr_observations)
-         -- Delivery bookkeeping. Small per row, but one row per batch ever produced, and
-         -- docs/observability.md charges "both destination queues" to this budget.
-         + (SELECT COALESCE(SUM(LENGTH(COALESCE(last_error,'')) + 96),0) FROM telemetry_delivery)
-         + (SELECT COALESCE(SUM(
-             LENGTH(dimensions_json) + LENGTH(COALESCE(exported_histogram_json,'')) + 96
-           ),0) FROM telemetry_series)
-         -- Durable dedupe. Tiny per row and easy to forget, but it is the one table that keeps
-         -- growing AFTER payloads are pruned: it is retained for 30 days against the payload
-         -- window's 7, so on a busy installation it outlives everything it deduplicates. The
-         -- health view calls this figure exact, so it has to include it.
-         + (SELECT COALESCE(SUM(
-             LENGTH(source_kind) + LENGTH(source_id) + LENGTH(event_id) + 24
-           ),0) FROM telemetry_source_identities)
-         + (SELECT COALESCE(SUM(LENGTH(attributes_json)),0) FROM telemetry_contexts)
-         + (SELECT COALESCE(SUM(LENGTH(attributes_json)),0) FROM telemetry_resources)
-         + (SELECT COALESCE(SUM(LENGTH(profile) + LENGTH(series_digest) + 16),0) FROM telemetry_export_hours)
-         AS total`,
-    )
-    .get() as { total: number } | undefined;
-  return row?.total ?? 0;
+  return Number(d.prepare("SELECT bytes FROM telemetry_byte_total").get()!.bytes);
 }
 
 /**
  * The admission-control read of the same number, which is the one on the hot path.
  *
- * `usedBytes` combines unindexed aggregates, and no index can help: summing `LENGTH(...)` over
- * every live row is the question being asked. Running it inside the capture transaction meant
- * every accepted fact scanned tables the budget lets grow to hundreds of thousands of rows -
- * while holding the single writer lock that serializes every OTHER write in `harness.db`.
- * Sessions and tasks would have paid for telemetry's bookkeeping.
- *
- * So the total is cached and carried forward by the writers that know what they added. The
- * cache is allowed to be wrong; it is not allowed to be wrong in a way that matters:
- *
- *   - It is only ever RETURNED while the estimate sits below `RECHECK_FRACTION` of the cap.
- *     Every refusal decision is therefore made against a freshly computed number, never a
- *     remembered one. Approaching the cap costs a scan again, which is when it is worth paying.
- *   - Deletions are not subtracted, so retention and payload release leave it over-stating.
- *     Over-stating only ever buys an earlier recompute.
- *   - Writers that add bytes outside capture, including retained source rows, report what they
- *     added, and `MAX_CACHE_AGE_MS` bounds whatever is left (series, context and resource rows,
- *     each tens of bytes) to one interval's worth of drift.
+ * Reuse a recent total while well below capacity. Near the cap admission reads
+ * the transactional total so a stale estimate cannot refuse a capture.
  */
 let usedBytesCache: { value: number; addedSince: number; computedAt: number } | null = null;
 

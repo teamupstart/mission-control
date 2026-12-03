@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 import test from "node:test";
 
 const { parseRemoteConfig, pickCheckoutRepository } = await import("../src/shared/github-repository.mjs");
@@ -124,7 +123,7 @@ test("the Inspector re-exports the shared URL parser rather than keeping a copy"
 });
 
 function checkout(): { dir: string; git: (...args: string[]) => void } {
-  const dir = mkdtempSync(join(tmpdir(), "github-repository-"));
+  const dir = tempDir("github-repository-");
   execFileSync("git", ["init", "-q", dir]);
   return { dir, git: (...args) => void execFileSync("git", ["-C", dir, ...args]) };
 }

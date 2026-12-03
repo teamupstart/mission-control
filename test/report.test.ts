@@ -1,14 +1,16 @@
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import assert from "node:assert/strict";
 import { buildReport, renderReportMarkdown } from "../src/server/report.ts";
 import { reportBucket } from "../src/shared/session.ts";
-import type { PipelineCommission } from "../src/shared/pipeline.ts";
-import type { Session, SessionState, Task, TaskSummary } from "../src/shared/types.ts";
+import { EVENT_STREAM_HEARTBEAT_MS } from "../src/shared/daemon-protocol.ts";
+import type { PipelineCommission, PipelineRun } from "../src/shared/pipeline.ts";
+import type { MissionReport, Session, SessionState, Task, TaskSummary } from "../src/shared/types.ts";
 
 function mkSession(over: Partial<Session> = {}): Session {
   return {
     blocker: null,
+    awaiting: null,
     id: "s",
     agent: "claude",
     name: "sess",
@@ -157,6 +159,15 @@ test("buildReport buckets sessions the same way the shared helper does", () => {
   assert.equal(r.recentTruncated, false);
 });
 
+test("buildReport uses the presented reason for a session that needs input", () => {
+  const session = mkSession({ state: "awaiting_input" });
+  const report = buildReport({ sessions: [session], tasks: [] }, 0,
+    (text) => text === "needs input" ? "Waiting for operator input" : text);
+
+  assert.equal(report.needsYou[0]?.sessionId, session.id);
+  assert.equal(report.needsYou[0]?.reason, "Waiting for operator input");
+});
+
 test("reportBucket: working is confirmed-running, idle is everything else that's open", () => {
   // Working = an agent we can confirm is running. Hooks are one source.
   assert.equal(reportBucket(mkSession({ state: "working", instrumented: true })), "working");
@@ -221,10 +232,278 @@ test("provider lifecycle attention replaces the host bucket and covers a hostles
   assert.match(renderReportMarkdown(withoutHost), /GitHub authentication is required/);
 });
 
+test("counts HTTP and SSE match the full report without snapshots, title presentation, or SQLite reads", { timeout: 15_000 }, async t => {
+  const { AsyncLocalStorage } = await import("node:async_hooks");
+  const { DatabaseSync } = await import("node:sqlite");
+  const { Hono } = await import("hono");
+  const { openDb } = await import("../src/server/db.ts");
+  const { TaskTitlePresenter } = await import("../src/server/task-titles.ts");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const registry = new Registry();
+  const app = buildApp({
+    registry, tasks: new TaskManager(registry), reviews: new ReviewManager(registry), queues: new QueueManager(registry),
+  });
+  const countsRequest = new AsyncLocalStorage<boolean>();
+  const observedApp = new Hono()
+    .use("*", async (_context, next) => countsRequest.run(true, next))
+    .route("/", app);
+  const call = (path: string) => observedApp.request(path, { headers: { host: "127.0.0.1:7317" } });
+  const backlog = mkTask({ id: "q-count", status: "backlog" });
+  const commissionTask = mkTask({ id: "task-run", status: "running", repoRoot: "/repo/demo" });
+  const failedCommission = pipelineCommission({ lifecycle: "failed" });
+  t.after(() => {
+    registry.removeTask(backlog.id);
+    registry.removeTask(commissionTask.id);
+    registry.removeTask("q-live");
+  });
+  registry.upsertTask(backlog);
+  registry.upsertTask(commissionTask);
+  registry.registerSdkSession({ id: "sdk:idle-count", name: "Idle", agent: "claude", cwd: "/repo" });
+  registry.upsertPipelineCommission(failedCommission);
+  const full = await call("/api/report");
+  assert.equal(full.status, 200);
+  const { counts } = await full.json() as ReturnType<typeof buildReport>;
+  assert.deepEqual(counts, { sessions: 1, working: 0, idle: 1, needsYou: 1, exited: 0, backlog: 1 });
+
+  const snapshot = t.mock.method(registry, "snapshot", () => { throw new Error("heavy snapshot"); });
+  const statementPrototype = Object.getPrototypeOf(openDb().prepare("SELECT 1"));
+  const titleCalls: string[] = [];
+  const sqliteCalls: string[] = [];
+  function observe(target: object, names: string[], calls: string[]) {
+    const methods = target as Record<string, (...args: unknown[]) => unknown>;
+    for (const name of names) {
+      const original = methods[name]!;
+      t.mock.method(methods, name, function (this: object, ...args: unknown[]) {
+        if (countsRequest.getStore()) calls.push(name);
+        return Reflect.apply(original, this, args);
+      });
+    }
+  }
+  // Request context includes the SSE writer across awaits and excludes fixture mutations
+  // and their independent subscribers, which may read and persist registry data.
+  observe(TaskTitlePresenter.prototype, ["snapshot", "event", "session", "review", "text"], titleCalls);
+  observe(DatabaseSync.prototype, ["prepare", "exec"], sqliteCalls);
+  observe(statementPrototype, ["get", "all", "iterate"], sqliteCalls);
+  const assertCountsOnly = () => {
+    assert.deepEqual(titleCalls, [], "counts must skip title presentation");
+    assert.deepEqual(sqliteCalls, [], "counts must skip SQLite");
+  };
+  const response = await call("/api/report/counts");
+  assert.equal(response.status, 200);
+  const body = await response.text();
+  assertCountsOnly();
+  assert.ok(Buffer.byteLength(body) < 100);
+  assert.deepEqual(JSON.parse(body), counts);
+
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const stream = await call("/events?report_counts=1");
+  assert.equal(stream.status, 200);
+  const reader = stream.body!.getReader();
+  const decoder = new TextDecoder();
+  const frame = async () => {
+    const result = decoder.decode((await reader.read()).value);
+    assertCountsOnly();
+    return result;
+  };
+  try {
+    assert.equal(await frame(), `event: report_counts\ndata: ${body}\n\n`);
+    // Let the stream arm its heartbeat before moving the clocks. No registry event wakes it.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    let receivedIdleFrame = false;
+    const idleFrame = frame().then(value => {
+      receivedIdleFrame = true;
+      return value;
+    });
+    now += EVENT_STREAM_HEARTBEAT_MS - 1;
+    t.mock.timers.tick(EVENT_STREAM_HEARTBEAT_MS - 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(receivedIdleFrame, false);
+    now += 1;
+    t.mock.timers.tick(1);
+    assert.equal(await idleFrame, "event: ping\ndata: \n\n");
+
+    registry.upsertTask({ ...backlog, title: "Renamed, same count" });
+    // Give the subscriber a turn to suppress the rename before changing a count.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    registry.removePipelineCommission("commission-1");
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, needsYou: 0 })}\n\n`);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    now += EVENT_STREAM_HEARTBEAT_MS;
+    registry.upsertTask({ ...backlog, title: "Heartbeats survive unchanged counts" });
+    assert.equal(await frame(), "event: ping\ndata: \n\n");
+    const added = mkTask({ id: "q-live", status: "backlog" });
+    registry.upsertTask(added);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, needsYou: 0, backlog: 2 })}\n\n`);
+    registry.removeTask(added.id);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, needsYou: 0, backlog: 1 })}\n\n`);
+    registry.upsertPipelineCommission(failedCommission);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, needsYou: 1 })}\n\n`);
+    registry.applyDriverEvent("sdk:idle-count", { kind: "exited", reason: "finished", resumable: false });
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, sessions: 0, idle: 0, exited: 1 })}\n\n`);
+    // The exit frame drops the live counts. Eviction must also clear the linger count.
+    t.mock.timers.tick(8_000);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...counts, sessions: 0, idle: 0, exited: 0 })}\n\n`);
+
+    const linkedRun = { provider: failedCommission.provider, repoRoot: failedCommission.repoRoot, slug: "finished-implementation" };
+    const run: PipelineRun = {
+      ...linkedRun,
+      worktree: null,
+      tier: null,
+      track: null,
+      steps: [],
+      lastStep: null,
+      halt: null,
+      group: "processed",
+      prUrl: null,
+      costTokens: null,
+      updatedAt: 1,
+    };
+    registry.upsertTask({ ...commissionTask, status: "done" });
+    registry.upsertPipelineCommission(pipelineCommission({ linkedRun }));
+    // A done task still needs attention without its processed run. Drain the setup
+    // invalidations before changing only the run so they cannot mask a missing subscription.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const afterEviction = { ...counts, sessions: 0, idle: 0 };
+    registry.upsertPipelineRun(run);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...afterEviction, needsYou: 0 })}\n\n`);
+    registry.removePipelineRun(run.provider, run.repoRoot, run.slug);
+    assert.equal(await frame(), `event: report_counts\ndata: ${JSON.stringify({ ...afterEviction, needsYou: 1 })}\n\n`);
+    assert.equal(snapshot.mock.callCount(), 0);
+  } finally {
+    await reader.cancel();
+  }
+});
 
 
 
 
+
+
+test("counts stream sends only the final counts after mutations during a pending write", { timeout: 5000 }, async t => {
+  const { Hono } = await import("hono");
+  const { SSEStreamingApi } = await import("hono/streaming");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { sseHandler } = await import("../src/server/sse.ts");
+  const registry = new Registry();
+  const initial = registry.reportCountsNow();
+  let resumeWrite = () => {};
+  const pending = new Promise<void>(resolve => { resumeWrite = resolve; });
+  const write = SSEStreamingApi.prototype.writeSSE;
+  const backlogs: number[] = [];
+  t.mock.method(SSEStreamingApi.prototype, "writeSSE", async function (
+    this: InstanceType<typeof SSEStreamingApi>,
+    message: Parameters<typeof write>[0],
+  ) {
+    assert.equal(typeof message.data, "string");
+    backlogs.push(JSON.parse(message.data as string).backlog);
+    if (backlogs.length === 1) await pending;
+    await write.call(this, message);
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const app = new Hono().get("/events", sseHandler(registry));
+  const response = await app.request("/events?report_counts=1");
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const frame = async () => decoder.decode((await reader.read()).value);
+  const expected = (backlog: number) => `event: report_counts\ndata: ${JSON.stringify({ ...initial, backlog })}\n\n`;
+  try {
+    assert.deepEqual(backlogs, [initial.backlog]);
+    registry.upsertTask(mkTask({ id: "q-burst-first" }));
+    registry.upsertTask(mkTask({ id: "q-burst-second" }));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(backlogs, [initial.backlog]);
+
+    resumeWrite();
+    assert.equal(await frame(), expected(initial.backlog));
+    assert.equal(await frame(), expected(initial.backlog + 2));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(backlogs, [initial.backlog, initial.backlog + 2]);
+  } finally {
+    resumeWrite();
+    await reader.cancel();
+  }
+});
+
+async function countsStreamCleanupFixture(t: TestContext) {
+  const { Hono } = await import("hono");
+  const { Registry } = await import("../src/server/registry.ts");
+  const { sseHandler } = await import("../src/server/sse.ts");
+  const { openEndedRequests } = await import("../src/server/http-shutdown.ts");
+  const registry = new Registry();
+  const listeners = registry.listenerCount("event");
+  const add = openEndedRequests.add.bind(openEndedRequests);
+  let released = false;
+  t.mock.method(openEndedRequests, "add", (end: () => void) => {
+    const release = add(end);
+    return () => {
+      release();
+      released = true;
+    };
+  });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  const app = new Hono().get("/events", sseHandler(registry));
+  const openReader = async () => {
+    const response = await app.request("/events?report_counts=1");
+    assert.equal(response.status, 200);
+    return response.body!.getReader();
+  };
+  return { registry, listeners, openReader, isReleased: () => released };
+}
+
+test("cancelling an idle counts stream releases its registry subscription and shutdown registration", async t => {
+  const { registry, listeners, openReader, isReleased } = await countsStreamCleanupFixture(t);
+  const reader = await openReader();
+  try {
+    const first = await reader.read();
+    assert.match(new TextDecoder().decode(first.value), /^event: report_counts\n/);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(registry.listenerCount("event"), listeners + 1);
+    assert.equal(isReleased(), false);
+  } finally {
+    await reader.cancel();
+  }
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(registry.listenerCount("event"), listeners);
+  assert.equal(isReleased(), true, "cancellation must wake the idle stream and finish its handler");
+});
+
+test("a rejected counts write releases the subscription and shutdown registration without a client abort", { timeout: 5000 }, async t => {
+  const { SSEStreamingApi } = await import("hono/streaming");
+  const { registry, listeners, openReader, isReleased } = await countsStreamCleanupFixture(t);
+  const failure = new Error("counts write rejected");
+  const log = t.mock.method(console, "error", () => {});
+  const abort = t.mock.method(SSEStreamingApi.prototype, "abort");
+  const write = SSEStreamingApi.prototype.writeSSE;
+  let rejectWrite = false;
+  t.mock.method(SSEStreamingApi.prototype, "writeSSE", async function (
+    this: InstanceType<typeof SSEStreamingApi>,
+    message: Parameters<typeof write>[0],
+  ) {
+    if (rejectWrite) throw failure;
+    await write.call(this, message);
+  });
+  const reader = await openReader();
+  const first = await reader.read();
+  assert.match(new TextDecoder().decode(first.value), /^event: report_counts\n/);
+  assert.equal(registry.listenerCount("event"), listeners + 1);
+  assert.equal(isReleased(), false);
+
+  rejectWrite = true;
+  registry.upsertTask(mkTask({ id: "q-rejected-write" }));
+  assert.equal((await reader.read()).done, true);
+  assert.equal(abort.mock.callCount(), 0);
+  assert.equal(registry.listenerCount("event"), listeners);
+  assert.equal(isReleased(), true);
+  assert.deepEqual(log.mock.calls.map(call => call.arguments), [[failure]]);
+});
 
 test("renderReportMarkdown reflects sections, counts, and outcomes", () => {
   const r = buildReport(
@@ -315,4 +594,45 @@ test("report: a sessionless task its Pipeline run owns is listed apart from the 
   const text = renderReportMarkdown(buildReport({ tasks, sessions: [] }));
   assert.match(text, /Lost tasks \(1\)\n- "Lost binding"/);
   assert.match(text, /Pipeline runs without sessions \(1\)\n- "Provider run" \(pipeline\) - running; its Pipeline run still owns it/);
+});
+
+test("both report routes preserve titled activity, lost tasks and sessionless pipeline runs without building a dashboard snapshot", async t => {
+  const { Registry } = await import("../src/server/registry.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { QueueManager } = await import("../src/server/queue.ts");
+  const { ReviewManager } = await import("../src/server/reviews.ts");
+  const registry = new Registry();
+  const task = mkTask({ id: "86e824f0-2652-4958-8ac8-b78651743347", title: "Measure daemon latency" });
+  registry.upsertTask(task);
+  registry.upsertTask(mkTask({ id: "lost", title: "Restore the missing session", status: "running", dispatchedAt: 1 }));
+  const link = { provider: "ai-conductor" as const, repoRoot: "/repo/successor", slug: "verify-storage" };
+  registry.upsertTask(mkTask({ id: "owned", title: "Verify storage", kind: "pipeline", status: "running",
+    dispatchedAt: 2, repoRoot: "/repo/demo", pipelineRun: link }));
+  // A linked run from a different repository contributes a commission attention
+  // item. Dropping either the commissions or the runs would hide that item.
+  registry.upsertPipelineCommission(pipelineCommission({ taskId: "owned", linkedRun: link }));
+  registry.upsertPipelineRun({ ...link, worktree: "/repo/wt", tier: "L", track: "technical",
+    steps: [{ name: "build", state: "in_progress" }], lastStep: "build", halt: null, group: "building", prUrl: null, costTokens: null, updatedAt: 1 });
+  t.mock.method(registry, "sessionList", () => [mkSession({ state: "working", activity: "Reviewing " + task.id })]);
+  const full = t.mock.method(registry, "snapshot", () => assert.fail("report built the full dashboard snapshot"));
+  const app = buildApp({ registry, tasks: new TaskManager(registry), queues: new QueueManager(registry), reviews: new ReviewManager(registry) });
+  const request = (path: string) => app.request(path, { headers: { host: "127.0.0.1" } });
+  const json = await request("/api/report");
+  const md = await request("/api/report.md");
+  assert.equal(json.status, 200);
+  assert.equal(md.status, 200);
+  const report: MissionReport = await json.json();
+  assert.equal(report.working[0]?.activity, 'Reviewing "Measure daemon latency"');
+  assert.deepEqual(report.sessionless.map(t => [t.title, t.pipelineRun]), [
+    ["Restore the missing session", null], ["Verify storage", link],
+  ]);
+  assert.equal(report.needsYou[0]?.sessionId, "pipeline:commission-1");
+  assert.match(report.needsYou[0]!.reason, /Pipeline successor drift/);
+  const markdown = await md.text();
+  assert.match(markdown, /Reviewing "Measure daemon latency"/);
+  assert.match(markdown, /Lost tasks \(1\)\n- "Restore the missing session"/);
+  assert.match(markdown, /Pipeline runs without sessions \(1\)\n- "Verify storage"/);
+  assert.match(markdown, /Needs you \(1\)\n- "Verify storage" \(pipeline\) - Pipeline successor drift/);
+  assert.equal(full.mock.callCount(), 0);
 });

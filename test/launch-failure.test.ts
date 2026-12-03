@@ -3,13 +3,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import type { Task } from "../src/shared/types.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { QueueManager } from "../src/server/queue.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // A dispatch that never started, from the record the dispatcher writes to the routes that act
 // on it. What is at stake is the failure the operator could not see: the placeholder tile left
@@ -20,7 +20,7 @@ import type { QueueManager } from "../src/server/queue.ts";
 //  - the record is cleared by the next attempt and answered when the same work later starts;
 //  - one reason is one report, and the report's facts are built by the daemon.
 
-const home = mkdtempSync(join(tmpdir(), "mission-launch-failure-"));
+const home = tempDir("mission-launch-failure-");
 process.env.HARNESS_HOME = home;
 // A binary that exists, so bin resolution is not what fails the dispatches below.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
@@ -280,9 +280,11 @@ function setup() {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   const dispatched: string[] = [];
-  (tasks as unknown as { dispatcher: { dispatch(id: string): Promise<void> } }).dispatcher = {
-    dispatch: async (id: string) => {
+  const operatorRequests = new Set<string>();
+  (tasks as unknown as { dispatcher: Pick<InstanceType<typeof Dispatcher>, "dispatch"> }).dispatcher = {
+    dispatch: async (id, options) => {
       dispatched.push(id);
+      if (options?.operatorRequest) operatorRequests.add(id);
     },
   };
   const app = buildApp({
@@ -291,15 +293,15 @@ function setup() {
     tasks,
     queues: {} as unknown as QueueManager,
   });
-  const post = async (path: string, body: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const post = async (path: string, body: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> => {
     const res = await app.request(path, {
       method: "POST",
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", ...headers },
       body: JSON.stringify(body),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
   };
-  return { registry, tasks, dispatched, post };
+  return { registry, tasks, dispatched, operatorRequests, post };
 }
 
 function wrangler(id: string, at: number): Task {
@@ -359,6 +361,32 @@ test("Report bug starts one Claude chat with a daemon-built brief, and a second 
   assert.equal((await post("/api/launch-failures/report", { taskId: "nope", repoRoot: repo })).status, 404);
 });
 
+test("creation, saved dispatch and both retry paths attribute operator requests by caller", async () => {
+  const repoRoot = mkRepo("caller-attribution");
+  const { ensureToken } = await import("../src/server/auth.ts");
+  for (const operator of [true, false]) {
+    const { post, registry, dispatched, operatorRequests } = setup();
+    const headers: Record<string, string> = operator ? {} : { "x-harness-token": ensureToken() };
+    const created = await post("/api/tasks", { repoRoot, title: "Inspect the build", intent: "Inspect the build", kind: "chat" }, headers);
+    assert.equal(created.status, 200, JSON.stringify(created.body));
+    const expected = [String(created.body.id)];
+    for (const kind of ["chat", "ship"] as const) {
+      const task = mkTask({ id: kind + "-" + operator, kind, repoRoot, status: "failed", title: kind, launchFailure: failure() });
+      registry.upsertTask(task);
+      const retry = await post("/api/launch-failures/retry", { taskId: task.id }, headers);
+      assert.equal(retry.status, 200, JSON.stringify(retry.body));
+      expected.push((retry.body.task as Task).id);
+    }
+    const saved = mkTask({ id: "saved-" + operator, kind: "ship", repoRoot, status: "backlog" });
+    registry.upsertTask(saved);
+    const launch = await post(`/api/tasks/${saved.id}/dispatch`, { overridePauseHold: false }, headers);
+    assert.equal(launch.status, 200, JSON.stringify(launch.body));
+    expected.push(saved.id);
+    assert.deepEqual(dispatched, expected);
+    assert.deepEqual([...operatorRequests], operator ? expected : []);
+  }
+});
+
 test("Retry dispatches a backlog kind as the same task, files a chat again, and refuses a resident", async () => {
   const { registry, dispatched, post } = setup();
   const repo = mkRepo("retry-repo");
@@ -369,6 +397,10 @@ test("Retry dispatches a backlog kind as the same task, files a chat again, and 
   const ship = await post("/api/launch-failures/retry", { taskId: "ship-f" });
   assert.equal(ship.status, 200, JSON.stringify(ship.body));
   assert.equal((ship.body.task as Task).id, "ship-f");
+  // Both fixtures predate the work unit column. The retried ship is the same row, given its
+  // id by the dispatch; the chat is given one when its replacement inherits from it.
+  assert.ok(registry.getTask("ship-f")!.workUnitId);
+  assert.equal(registry.getTask("ship-f")!.workUnitId, db.getTask("ship-f")!.workUnitId);
 
   const chat = await post("/api/launch-failures/retry", { taskId: "chat-f" });
   assert.equal(chat.status, 200, JSON.stringify(chat.body));
@@ -377,6 +409,9 @@ test("Retry dispatches a backlog kind as the same task, files a chat again, and 
   assert.equal(clone.kind, "chat");
   assert.equal(clone.intent, "Talk it over");
   assert.equal(lf.launchWorkKey(clone), lf.launchWorkKey(registry.getTask("chat-f")!), "the same work, so its start answers the failure");
+  assert.ok(clone.workUnitId, "the replacement has a work unit");
+  assert.equal(clone.workUnitId, registry.getTask("chat-f")!.workUnitId, "the same work, so the same work unit");
+  assert.equal(db.getTask("chat-f")!.workUnitId, clone.workUnitId, "the source's id was saved, not only shown");
 
   assert.deepEqual(dispatched, ["ship-f", clone.id]);
   const resident = await post("/api/launch-failures/retry", { taskId: "w1" });

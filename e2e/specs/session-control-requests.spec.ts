@@ -6,18 +6,14 @@ import { buildSync } from "esbuild";
 import type { Page } from "@playwright/test";
 import type { Session } from "../../src/shared/types.ts";
 import { test, expect } from "../fixtures/test.ts";
+import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { api, connect, dispatch } from "../fixtures/session-control.ts";
 
-const FLAG = "session-control-requests";
 const REASON = "Read the Target session and answer its open linter question for you.";
 /** Long enough to overflow the reason's own capped box on the default viewport. */
 const LONG_REASON = [REASON, ...Array.from({ length: 25 }, (_, i) => `Step ${i + 1}: inspect the next blocked session and answer it.`)].join("\n");
-
-async function setFlag(daemon: DaemonHandle, enabled: boolean): Promise<void> {
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: FLAG, enabled }, "PUT");
-}
 
 async function session(daemon: DaemonHandle, id: string): Promise<Session> {
   return (await api(daemon, "/api/sessions") as Session[]).find((s) => s.id === id)!;
@@ -33,8 +29,19 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: join(artifactsDir("session-control-requests"), `${name}.png`) });
 }
 
-test("a session's ask shows as a card; the browser cannot accept it, Decline answers the agent, and the flag hides it", async ({ dashboard, daemon }) => {
-  await setFlag(daemon, true);
+async function openRequestInbox(page: Page, surface: "browser" | "desktop") {
+  const button = page.getByRole("button", { name: /1 to answer/ });
+  await expect(button).toBeVisible();
+  await expect(page.getByRole("region", { name: "Session control request" })).toHaveCount(0);
+  await shoot(page, `${surface}-conversation-pending`);
+  await button.click();
+  const inbox = page.getByRole("dialog", { name: "Attention inbox" });
+  await expect(inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("group", { name: "Session control requests" })).toBeVisible();
+  await expectContentClearsBorder(inbox);
+  return inbox.getByRole("region", { name: "Session control request" });
+}
+
+test("a session's ask appears only in the inbox; the browser cannot accept it, and Decline answers the agent", async ({ dashboard, daemon }) => {
   const asker = await dispatch(daemon, "Asker");
   const client = await connect(daemon, asker);
   try {
@@ -42,7 +49,7 @@ test("a session's ask shows as a card; the browser cannot accept it, Decline ans
     await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").filter({ hasText: "Asker" }).click();
     const asked = client.callTool({ name: "request_session_control", arguments: { reason: LONG_REASON } }, undefined, { timeout: 120_000 });
 
-    const card = dashboard.getByRole("region", { name: "Session control request" });
+    const card = await openRequestInbox(dashboard, "browser");
     await expect(card.getByRole("heading", { name: "Asker asks to control your other sessions" })).toBeVisible();
     await expect(card).toContainText(REASON);
     const accept = card.getByRole("button", { name: "Accept", exact: true });
@@ -74,6 +81,7 @@ test("a session's ask shows as a card; the browser cannot accept it, Decline ans
 
     await decline.click();
     await expect(card).toHaveCount(0);
+    await expect(dashboard.getByRole("dialog", { name: "Attention inbox" })).toContainText("Nothing to answer");
     const answer = await asked;
     expect(answer.isError).toBe(false);
     expect(toolText(answer)).toContain("Declined: the operator chose not to let this session control other sessions.");
@@ -98,17 +106,9 @@ test("a session's ask shows as a card; the browser cannot accept it, Decline ans
     expect((await session(daemon, asker.id)).sessionControlRequest!.id).not.toBe(secondAsk.id);
     await expect(card.getByRole("alert")).toHaveCount(0);
     await expect(decline).toBeEnabled();
-
-    // With the preview off, nothing is shown and the agent is told why: switching it off also
-    // withdraws the pending ask and tells its waiting agent.
-    await setFlag(daemon, false);
-    const withdrawn = await third;
-    expect(withdrawn.isError).toBe(true);
-    expect(toolText(withdrawn)).toContain("session control requests were turned off");
-    const refused = await client.callTool({ name: "request_session_control", arguments: { reason: REASON } }, undefined, { timeout: 60_000 });
-    expect(refused.isError).toBe(true);
-    expect(toolText(refused)).toContain("session control requests are turned off");
+    await decline.click();
     await expect(card).toHaveCount(0);
+    expect(toolText(await third)).toContain("Declined");
     expect((await session(daemon, asker.id)).sessionControlRequest ?? null).toBeNull();
   } finally {
     await client.close();
@@ -132,7 +132,6 @@ test("only the operator's own click on Accept in the desktop app grants a sessio
       const response = await fetch(`${daemon.baseURL}/api/health`).catch(() => null);
       return response?.ok ? (await response.json()).pid : null;
     }).toBe(daemonPid);
-    await setFlag(daemon, true);
     await dashboard.goto(`${daemon.baseURL}/#/fleet`);
     const asker = await dispatch(daemon, "Asker");
     const target = await dispatch(daemon, "Target");
@@ -144,7 +143,7 @@ test("only the operator's own click on Accept in the desktop app grants a sessio
       expect((await client.callTool({ name: "read_sessions", arguments: {} })).isError).toBe(true);
       const asked = client.callTool({ name: "request_session_control", arguments: { reason: REASON } }, undefined, { timeout: 120_000 });
 
-      const card = dashboard.getByRole("region", { name: "Session control request" });
+      const card = await openRequestInbox(dashboard, "desktop");
       await expect(card).toContainText(REASON);
       const accept = card.getByRole("button", { name: "Accept", exact: true });
       await expect(accept).toBeEnabled();
@@ -168,6 +167,7 @@ test("only the operator's own click on Accept in the desktop app grants a sessio
       const list = await client.callTool({ name: "read_sessions", arguments: {} });
       expect(list.isError).toBe(false);
       expect(JSON.stringify(list)).toContain(target.id);
+      await dashboard.getByRole("button", { name: "Close (esc)" }).click();
       await expect(dashboard.getByRole("button", { name: "Session control: On" })).toBeVisible();
       await shoot(dashboard, "desktop-granted");
 

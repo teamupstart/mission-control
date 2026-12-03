@@ -265,6 +265,7 @@ function appendGpt6Version(
   versions: BuiltinWorkflowSource["versions"],
 ): BuiltinWorkflowSource["versions"] {
   const previous = versions.at(-1);
+  // oxlint-disable-next-line repository/agent-comparison -- The migration applies to persisted Codex runner defaults.
   if (!previous || previous.personaExecution?.default?.runner !== "codex") {
     throw new Error("GPT-6 workflow upgrade requires a Codex-routed previous version");
   }
@@ -274,6 +275,7 @@ function appendGpt6Version(
       "gpt-5.6-terra": "gpt-6-sol",
       "gpt-5.6-luna": "gpt-6-luna",
     }[execution.model];
+    // oxlint-disable-next-line repository/agent-comparison -- The migration applies to persisted Codex runner defaults.
     if (!model || execution.runner !== "codex") {
       throw new Error(`unexpected built-in workflow model ${execution.runner}/${execution.model}`);
     }
@@ -295,6 +297,29 @@ function appendGpt6Version(
   }];
 }
 
+/**
+ * Publish current routing that pins no provider or model.
+ *
+ * Every earlier version froze a Codex model into each Persona snapshot, which outranks the
+ * Persona's own choice and the app-wide runner. A pinned id also fails every call once the
+ * provider retires it, as `gpt-6-sol` did for ChatGPT-account Codex. This version keeps the
+ * previous graph, guidance and policies and drops only the execution pin, so each reviewer
+ * resolves through `resolvePersonaExecution` like any unpinned Persona. Applied last, so
+ * every version before it stays byte-identical for the bindings that pinned it.
+ */
+function appendInheritedRoutingVersion(
+  versions: BuiltinWorkflowSource["versions"],
+): BuiltinWorkflowSource["versions"] {
+  const previous = versions.at(-1);
+  if (!previous) throw new Error("inherited routing upgrade requires a previous version");
+  const snapshotOverrides = previous.personaExecution?.snapshotOverrides;
+  return [...versions, {
+    ...previous,
+    personaExecution: snapshotOverrides ? { default: null, snapshotOverrides } : null,
+    sourceDraftRevision: previous.sourceDraftRevision + 1,
+  }];
+}
+
 /** Append after all existing transformations so historical hashes/guidance stay intact. */
 function appendCodeRabbitVersion(versions: BuiltinWorkflowSource["versions"]): BuiltinWorkflowSource["versions"] {
   const previous = versions.at(-1)!;
@@ -303,6 +328,31 @@ function appendCodeRabbitVersion(versions: BuiltinWorkflowSource["versions"]): B
       previous.pipeline.stages[0]!,
       { kind: "evaluation", joinId: null, members: [check("nmr-check-coderabbit", "coderabbit")] },
       ...previous.pipeline.stages.slice(1),
+    ] },
+  }];
+}
+
+/**
+ * Version 23: the Local Inspector runs last before the Pull Request action.
+ *
+ * Appended after every other transformation for the reason `appendCodeRabbitVersion` is: the
+ * versions before it keep their hashes, guidance and node ids exactly as shipped. The stage
+ * reviews what every other reviewer already accepted, so it sits immediately before the
+ * action, and the completion policy stays version 22's `inspector` gate so the step after the
+ * pull request can confirm the pushed content is the content the local review passed.
+ */
+function appendLocalInspectorVersion(versions: BuiltinWorkflowSource["versions"]): BuiltinWorkflowSource["versions"] {
+  const previous = versions.at(-1)!;
+  const stages = previous.pipeline.stages;
+  const pullRequest = stages.at(-1);
+  if (pullRequest?.kind !== "session_action") {
+    throw new Error("Local Inspector upgrade requires a Pull Request action as the last stage");
+  }
+  return [...versions, { ...previous, sourceDraftRevision: previous.sourceDraftRevision + 1,
+    pipeline: { ...previous.pipeline, stages: [
+      ...stages.slice(0, -1),
+      { kind: "evaluation", joinId: null, members: [check(NO_MISTAKES_REVIEW_NODES.localInspector, "inspector")] },
+      pullRequest,
     ] },
   }];
 }
@@ -413,6 +463,7 @@ const NO_MISTAKES_REVIEW_NODES = {
   evidenceDocumentation: "nmr-evidence-documentation-join",
   pullRequest: "nmr-pull-request",
   end: "nmr-end",
+  localInspector: "nmr-check-local-inspector",
 } as const;
 
 const reviewer = (nodeId: string, slug: string): Extract<StageMember, { kind: "persona" }> =>
@@ -1118,8 +1169,8 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       "Typecheck, test, lint, optional YAML-enabled CodeRabbit review, then eight review roles: Intent Conformance and Test Coverage; Code "
       + "Risk, Quality and Design; then Test Evidence, Documentation and Slop Filter. Configured checks run; "
       + "unconfigured slots skip and pass. Failures return for repair. The current version runs "
-      + "every reviewer with Codex, using Sol for Code Design and Terra for the others, then opens and verifies "
-      + "the pull request before the final GitHub Inspector gate.",
+      + "reviewers with each Persona's own provider and model, then the Local Inspector when local review is on, then opens and verifies "
+      + "the pull request before the final Inspector gate.",
     // Versions 1 and 2 remain addressable exactly as shipped. Version 2 changed only the
     // binding posture; version 3 appends the deterministic gate and retains Live delivery.
     // Version 4 keeps that graph but repairs Inspector findings by repushing, then checking
@@ -1128,7 +1179,7 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
     // 6 makes Foreman Complete the default trigger without rewriting any prior binding posture.
     // Version 7 turns on engine-owned resumption, so a parked repair round no longer waits on
     // a human click; versions 1-6 keep the `manual` posture they were published with.
-    versions: appendCodeRabbitVersion(appendDocumentationGuidanceVersion(appendGpt6Version([
+    versions: appendInheritedRoutingVersion(appendLocalInspectorVersion(appendCodeRabbitVersion(appendDocumentationGuidanceVersion(appendGpt6Version([
       {
         pipeline: NO_MISTAKES_REVIEW_V1,
         personaExecution: LEGACY_INTENT_PERSONA_EXECUTION,
@@ -1420,13 +1471,13 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
         bindingDefaults: NO_MISTAKES_REVIEW_LIVE_DEFAULTS,
         sourceDraftRevision: 18,
       },
-    ]))),
+    ]))))),
   }),
   builtinWorkflow({
     slug: GENERAL_REVIEW_WORKFLOW_SLUG,
     name: "General Review",
     description: "Typecheck, test, and lint, then balanced review for ordinary changes: Intent, Risk, Quality, Coverage, Evidence, and Slop Filter, followed by a verified pull request.",
-    versions: appendGpt6Version([{
+    versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "gr-session",
         endId: "gr-end",
@@ -1519,13 +1570,13 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       evidenceReadinessPolicy: "criterion_mapped_v1",
       bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
-    }]),
+    }])),
   }),
   builtinWorkflow({
     slug: BUG_FIX_REVIEW_WORKFLOW_SLUG,
     name: "Bug Fix Review",
     description: "Typecheck, test, and lint, then focused bug review: Intent, Root Cause & Regression, Risk, Coverage, Evidence, and Slop Filter, followed by a verified pull request.",
-    versions: appendGpt6Version([{
+    versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "bfr-session",
         endId: "bfr-end",
@@ -1618,13 +1669,13 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       evidenceReadinessPolicy: "criterion_mapped_v1",
       bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
-    }]),
+    }])),
   }),
   builtinWorkflow({
     slug: PLAN_VALIDATION_WORKFLOW_SLUG,
     name: "Plan Validation",
     description: "Reviews intent, consistency across plan files, phase dependencies, and technical feasibility. Validates single-phase and multi-phase plans, then opens a verified pull request without code checks.",
-    versions: appendGpt6Version([{
+    versions: appendInheritedRoutingVersion(appendGpt6Version([{
       pipeline: {
         sessionId: "pv-session",
         endId: "pv-end",
@@ -1685,13 +1736,13 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       evidenceReadinessPolicy: "off",
       bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 2,
-    }]),
+    }])),
   }),
   builtinWorkflow({
     slug: LOCAL_PLAN_VALIDATION_WORKFLOW_SLUG,
     name: "Local Plan Validation",
     description: "Reviews an approved, exact local plan bundle and ends successfully without a pull request. Code still uses its normal shipping workflow.",
-    versions: [{
+    versions: appendInheritedRoutingVersion([{
       pipeline: { sessionId: "lpv-session", endId: "lpv-end", endOutcome: "Complete", stages: [
         { kind: "evaluation", joinId: null, members: [reviewer("lpv-intent", "intent-conformance-judge")] },
         { kind: "evaluation", joinId: "lpv-join", members: [
@@ -1704,13 +1755,13 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       completionPolicy: { kind: "none" }, resumptionPolicy: "auto", evidenceReadinessPolicy: "off",
       bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
-    }],
+    }]),
   }),
   builtinWorkflow({
     slug: DOCUMENTATION_REVIEW_WORKFLOW_SLUG,
     name: "Documentation Review",
     description: "Checks documentation, then reviews intent, accuracy, consistency, and concise references before a verified pull request. Judges review every repair.",
-    versions: appendDocumentationGuidanceVersion([{
+    versions: appendInheritedRoutingVersion(appendDocumentationGuidanceVersion([{
       pipeline: {
         sessionId: "dr-session", endId: "dr-end", endOutcome: "Complete",
         stages: [
@@ -1732,6 +1783,6 @@ export const BUILTIN_WORKFLOWS: readonly BuiltinWorkflow[] = [
       evidenceReadinessPolicy: "off",
       bindingDefaults: { triggerMode: "foreman_complete", deliveryMode: "live", maxRepairRounds: 5 },
       sourceDraftRevision: 1,
-    }]),
+    }])),
   }),
 ];

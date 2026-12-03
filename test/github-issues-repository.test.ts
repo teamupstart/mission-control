@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tempDir } from "./temp-root.mjs";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 
@@ -21,7 +21,7 @@ import { GRAPHQL_SSO_STDERR, REST_SSO_STDERR, SSO_AUTHORIZE_URL } from "./helper
 // enforcement"). These run each verb in a real fork-shaped checkout against a fake `gh` that
 // records its argv, so what is pinned is the argv the daemon actually spawns.
 
-const dir = mkdtempSync(join(tmpdir(), "mission-gh-issues-repo-"));
+const dir = tempDir("mission-gh-issues-repo-");
 const calls = join(dir, "calls.jsonl");
 /** While this file exists, every `gh issue` call prints its contents to stderr and fails. */
 const refusal = join(dir, "refusal.txt");

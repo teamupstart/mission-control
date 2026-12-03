@@ -21,6 +21,9 @@ const DISCOVERED_ONLY = "gpt-5.4";
 const ASTRA = "gpt-6-astra";
 const SOL = "gpt-6-sol";
 const LUNA = "gpt-6-luna";
+/** The current shipped Sol and Astra rows, which lead the fallback and back the Codex default. */
+const SHIPPED_ASTRA = "gpt-6.2-astra";
+const SHIPPED_SOL = "gpt-6.2-sol";
 const EVIDENCE = artifactsDir("codex-model-catalog");
 
 interface CodexProbeRecord {
@@ -37,7 +40,6 @@ async function shoot(page: Page, target: Locator): Promise<void> {
     path: `${EVIDENCE}sol-dispatch-fallback.png`,
     animations: "disabled",
   });
-  // oxlint-disable-next-line no-console
   console.log("CAPTURED e2e/.artifacts/codex-model-catalog/sol-dispatch-fallback.png");
 }
 
@@ -120,6 +122,8 @@ test("Codex pickers show its discovered catalog and retain selection through dis
   await expect(retained.locator(`option[value="${ASTRA}"]`)).toHaveText("GPT-6 Astra");
   await expect(retained.locator(`option[value="${SOL}"]`)).toHaveText("GPT-6 Sol");
   await expect(retained.locator(`option[value="${LUNA}"]`)).toHaveText("GPT-6 Luna");
+  await expect(retained.locator(`option[value="${SHIPPED_ASTRA}"]`)).toHaveText("GPT-6.2 Astra");
+  await expect(retained.locator(`option[value="${SHIPPED_SOL}"]`)).toHaveText("GPT-6.2 Sol");
 
   // Harness Settings suppresses hints to keep every card the same width. Dispatch has room
   // for them, so verify the built-in fallback copy on the surface from the reported defect.
@@ -127,11 +131,14 @@ test("Codex pickers show its discovered catalog and retain selection through dis
   await dashboard.getByRole("button", { name: "Dispatch" }).click();
   await dialog.getByLabel("Agent").selectOption("codex");
   const fallbackModel = dialog.getByLabel("Model");
-  await expect(fallbackModel.locator(`option[value="${ASTRA}"]`)).toHaveText(
-    "GPT-6 Astra - most capable, hardest end-to-end work",
+  await expect(fallbackModel.locator(`option[value="${SHIPPED_ASTRA}"]`)).toHaveText(
+    "GPT-6.2 Astra - most capable, hardest end-to-end work",
   );
-  await fallbackModel.selectOption(SOL);
-  await expect(fallbackModel).toHaveValue(SOL);
+  await expect(fallbackModel.locator(`option[value="${ASTRA}"]`)).toHaveText(
+    "GPT-6 Astra - previous generation",
+  );
+  await fallbackModel.selectOption(SHIPPED_SOL);
+  await expect(fallbackModel).toHaveValue(SHIPPED_SOL);
   await shoot(dashboard, dialog);
   await dashboard.keyboard.press("Escape");
   await openHarnesses(dashboard, daemon.baseURL);

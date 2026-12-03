@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { FOREMAN_MODEL_ROLES, FOREMAN_MODEL_SPECS } from "@shared/foreman-models.ts";
 import type { ForemanModelRole } from "@shared/foreman-models.ts";
-import { INSPECTOR_MODEL_SPEC } from "@shared/inspector.ts";
-import { LLM_JOB_IDS, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
+import { INSPECTOR_MODEL_SPEC, inspectorEffortShown } from "@shared/inspector.ts";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { liveLlmJobIds, LLM_JOB_SPECS } from "@shared/llm-jobs.ts";
 import type { LlmJobId } from "@shared/llm-jobs.ts";
 import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import type { ForemanConfigPatch, InspectorConfigPatch } from "@shared/protocol.ts";
@@ -12,7 +13,8 @@ import type { LlmProviderView } from "@shared/types.ts";
 import type { LlmState } from "../useLlm.ts";
 import type { HarnessesState } from "../useHarnesses.ts";
 import { TaskKindDefaultsGroup } from "./TaskKindDefaults.tsx";
-import { modelSlotRow, ProviderSelect, SettingsMatrix } from "./SettingsMatrix.tsx";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { modelSlotColumns, modelSlotRow, ProviderSelect, SettingsMatrix } from "./SettingsMatrix.tsx";
 
 // The Models category: which provider does the app's OWN offline work, and on which model.
 //
@@ -67,6 +69,9 @@ export function LlmSettingsPanel({
   inspector: InspectorState;
 }): React.JSX.Element {
   const { config, status, update, error } = state;
+  const flags = useContext(FeatureFlagsContext);
+  const jobs = liveLlmJobIds((flag) => resolveFeatureFlag(flag, flags));
+  const columns = modelSlotColumns();
   const runners = status?.runners ?? [];
   /**
    * What a row's own provider change just reset, per job.
@@ -119,15 +124,13 @@ export function LlmSettingsPanel({
         </p>
         <SettingsMatrix
           caption="Background jobs, and what each one runs on"
-          columns={[
-            { key: "provider", label: "Provider" },
-            { key: "model", label: "Model" },
-          ]}
-          rows={LLM_JOB_IDS.map((job) =>
+          columns={columns}
+          rows={jobs.map((job) =>
             modelSlotRow({
               key: `llm-${job}`,
               anchor: `models/job-${job}`,
               spec: LLM_JOB_SPECS[job],
+              fixedModels: LLM_JOB_SPECS[job].fixedModels,
               providers: runners,
               runnerValue: config?.runners[job] ?? "",
               runnerResolved: status?.jobRunners[job],
@@ -138,6 +141,10 @@ export function LlmSettingsPanel({
               modelResolved: status?.models[job],
               disabled: !config,
               reset: reset[job] ?? null,
+              effort: !LLM_JOB_SPECS[job].fixedThinking ? {
+                value: config?.efforts?.[job] ?? null,
+                onCommit: (value) => void update({ efforts: { [job]: value } }),
+              } : undefined,
               onCommit: (patch) => {
                 const dropped =
                   patch.model === "" && patch.runner !== undefined
@@ -163,16 +170,21 @@ export function LlmSettingsPanel({
           )}
         />
         <p className="settings-hint foreman-models-hint">
-          Model choices come from the provider selected in each row.
+          Model choices come from the provider selected in each row. Reasoning effort applies to
+          the selected model. Provider default lets the provider choose.
         </p>
       </div>
 
       {/* The rest of what this app spends on its own account, in the order the page's copy
           names them: the background jobs above, then Foreman's four roles, then the
           Inspector's one review. */}
-      <ForemanModelsGroup foreman={foreman} providers={runners} appWide={status?.runner} />
+      <ForemanModelsGroup
+        foreman={foreman} providers={runners} appWide={status?.runner}
+      />
 
-      <InspectorModelGroup inspector={inspector} providers={runners} appWide={status?.runner} />
+      <InspectorModelGroup
+        inspector={inspector} providers={runners} appWide={status?.runner}
+      />
 
       <p className="settings-hint llm-elsewhere">
         A Persona's model, and an Ensemble judge's, stay on the Persona - there is one per row
@@ -205,7 +217,7 @@ function ForemanModelsGroup({
   /** What the app-wide provider default resolved to - what Foreman's OWN Inherit option means. */
   appWide: ResolvedLlmRunner | undefined;
 }): React.JSX.Element {
-  const { config, status, update } = foreman;
+  const { config, status, update, error } = foreman;
   const [reset, setReset] = useState<Partial<Record<ForemanModelRole, string>>>({});
   /**
    * What a role's Inherit option resolves to: Foreman's group-level answer.
@@ -235,10 +247,7 @@ function ForemanModelsGroup({
       </p>
       <SettingsMatrix
         caption="Foreman's four model roles, and what each one runs on"
-        columns={[
-          { key: "provider", label: "Provider" },
-          { key: "model", label: "Model" },
-        ]}
+        columns={modelSlotColumns()}
         rows={[
           {
             key: "foreman-group",
@@ -294,6 +303,10 @@ function ForemanModelsGroup({
               modelResolved: status?.models?.[role],
               disabled: !config,
               reset: reset[role] ?? null,
+              effort: {
+                value: config?.efforts?.[role] ?? null,
+                onCommit: (value) => void update({ efforts: { [role]: value } }),
+              },
               onCommit: (patch) => {
                 const dropped =
                   patch.model === "" && patch.runner !== undefined
@@ -317,6 +330,7 @@ function ForemanModelsGroup({
           }),
         ]}
       />
+      {error && <p className="settings-error" role="alert">{error}</p>}
     </div>
   );
 }
@@ -337,7 +351,7 @@ function InspectorModelGroup({
   providers: LlmProviderView[];
   appWide: ResolvedLlmRunner | undefined;
 }): React.JSX.Element {
-  const { config, model, runner, update } = inspector;
+  const { config, model, runner, update, error } = inspector;
   const [reset, setReset] = useState<string | null>(null);
   return (
     <div className="foreman-models" data-anchor="models/inspector">
@@ -350,10 +364,7 @@ function InspectorModelGroup({
       </p>
       <SettingsMatrix
         caption="GitHub Inspector's review call, and what it runs on"
-        columns={[
-          { key: "provider", label: "Provider" },
-          { key: "model", label: "Model" },
-        ]}
+        columns={modelSlotColumns()}
         rows={[
           modelSlotRow({
             key: "inspector",
@@ -368,6 +379,13 @@ function InspectorModelGroup({
             modelResolved: model ?? undefined,
             disabled: !config,
             reset,
+            effort: {
+              // Never chosen is not "Provider default" here: a review then runs at the
+              // Inspector's own default where this model offers it, and the control shows
+              // what will be used.
+              value: config ? inspectorEffortShown(config.effort, runner?.id, model?.id) : null,
+              onCommit: (effort) => void update({ effort }),
+            },
             onCommit: (patch) => {
               const dropped =
                 patch.model === "" && patch.runner !== undefined ? (config?.model ?? "") : "";
@@ -384,6 +402,7 @@ function InspectorModelGroup({
           }),
         ]}
       />
+      {error && <p className="settings-error" role="alert">{error}</p>}
     </div>
   );
 }

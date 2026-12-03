@@ -2,7 +2,7 @@ import type { JiraConfig, SweepContext, WritebackNotice, WritebackResult } from 
 import { PR_URL_RE } from "@shared/pr-command.mjs";
 import { acliBin } from "../config.ts";
 import { run, type RunResult } from "../util/exec.ts";
-import { scrubSecrets } from "../inspector/scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { repoRootGone } from "./repo-root.ts";
 import {
   commentBodyAdf, currentStatusFrom, issuesFrom, MAX_SWEEP_ISSUES, NO_TARGET_STATUS,

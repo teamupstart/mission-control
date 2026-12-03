@@ -22,6 +22,7 @@ import { executableChildEnv } from "../server/executables/locator.ts";
 import { serveProductIssueAuthorization } from "./product-issue-authorization.ts";
 import { serveSessionControlAuthorization } from "./session-control-authorization.ts";
 import { superviseUtilityProcess } from "./utility-supervisor.ts";
+import { serveDesktopVoiceVerifier } from "../server/voice/desktop-verifier.ts";
 
 export interface DaemonController {
   /** True when an existing daemon was reused rather than spawned by us. */
@@ -61,12 +62,18 @@ export async function daemonHealthy(timeoutMs = 800, signal?: AbortSignal): Prom
 export interface StartDaemonOptions {
   /** Absolute path to the bundled server entry (dist/server/index.mjs). */
   serverEntry: string;
+  voiceVerifier?: () => string | undefined;
   /** A committed relocation must start its own assets, never adopt the old daemon. */
   requireFresh?: boolean;
   /** Absolute path to the built web UI the daemon should serve. */
   webDir: string;
   /** Where to append the daemon's stdout/stderr. */
   logPath: string;
+  /**
+   * The packaged app this daemon belongs to. The daemon cannot work this out for itself (a utility
+   * process runs a helper binary), and the `mctl` command shim needs the app's own binary.
+   */
+  app?: { executable: string; appRoot: string };
 }
 
 /**
@@ -87,14 +94,23 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     );
   }
 
+  // Electron requires string values and these launch-specific settings must not be inherited.
+  const env = executableChildEnv(process.env, ["MISSION_VOICE_DESKTOP_VERIFIER", "MISSION_APP_EXECUTABLE", "MISSION_APP_ROOT"]);
+  env.MISSION_WEB_DIR = opts.webDir;
+  if (opts.voiceVerifier) env.MISSION_VOICE_DESKTOP_VERIFIER = "1";
+  if (opts.app) {
+    env.MISSION_APP_EXECUTABLE = opts.app.executable;
+    env.MISSION_APP_ROOT = opts.app.appRoot;
+  }
   const controller = superviseUtilityProcess({
     entry: opts.serverEntry,
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
-    env: executableChildEnv({ ...process.env, MISSION_WEB_DIR: opts.webDir }),
+    env,
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {
+      if (opts.voiceVerifier) serveDesktopVoiceVerifier(child, opts.voiceVerifier);
       serveProductIssueAuthorization(child);
       serveSessionControlAuthorization(child);
     },

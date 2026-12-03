@@ -2,9 +2,9 @@ import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: an embedded session is the one kind of session the OS cannot rebuild.
 // Its row is the ONLY record that its harness-native thread id, its checkout and the task it
@@ -21,7 +21,7 @@ import { join } from "node:path";
 // back `null`, never the nearest thing we do know, and the restore sweep must leave such a
 // row alone rather than failing a session a newer daemon could resume.
 
-const home = mkdtempSync(join(tmpdir(), "mission-sdk-db-"));
+const home = tempDir("mission-sdk-db-");
 // MISSION_HOME *is* the state dir, so the db lands at <home>/harness.db - the file db.ts
 // opens below. Set before importing anything that resolves it.
 process.env.MISSION_HOME = home;
@@ -108,6 +108,8 @@ test("the table reaches a database that already had rows", () => {
       "resident_compaction_token_limit",
       "advisor_model",
       "resume_deferrals",
+      "extra_dirs_json",
+      "driver_instance", "observed_boot", "retired_child_earliest", "retired_child_latest", "retired_owner_json", "runtime_closed_at", "tracked_child_daemon",
     ],
   );
   // The id is the registry's map key as well as this primary key, which is what lets a
@@ -124,12 +126,44 @@ test("the table reaches a database that already had rows", () => {
     1,
   );
   assert.equal(getSdkSession("sdk:pre-continuation")?.turnInProgress, false);
+  assert.equal(getSdkSession("sdk:pre-continuation")?.extraDirs, undefined);
   // Null, not "": a row written before the column existed was named by derivation, and that is
   // exactly what null means here - so an upgraded database keeps deriving rather than coming
   // back with every card blank-titled.
   assert.equal(getSdkSession("sdk:pre-continuation")?.displayName, null);
   assert.equal(getSdkSession("sdk:pre-continuation")?.residentCompactionTokenLimit, undefined,
     "upgrading an old session does not invent a measured native compaction limit");
+});
+
+test("SDK child records retain only unresolved children before adoption, across replacement and after a driver receipt", async () => {
+  const {createSdkChildOwner} = await import("../src/server/sdk/child-lifetime.ts");
+  const {recordSdkRuntimeClosed} = await import("../src/server/sdk/store.ts");
+  const id = "sdk:many-children";
+  const owner = createSdkChildOwner(id);
+  const abandoned = createSdkChildOwner(id);
+  abandoned.record(process.pid)();
+  owner.record(process.pid)();
+  const rows = () => db.prepare("SELECT driver_instance FROM sdk_child_lifetimes WHERE session_id=? ORDER BY id").all(id).map(row => row.driver_instance);
+  assert.deepEqual(rows(), [], "a failed launch leaves no closed records");
+  const write = {id, agent: "claude" as const, agentSessionId: null,
+    cwd: home, taskId: null, model: null, effort: null, permissionMode: null, status: "running" as const, turnInProgress: false};
+  upsertSdkSession({...write, driverInstance: owner.driverInstance, trackedChildDaemon: owner.trackedChildDaemon});
+  assert.equal(db.prepare("SELECT tracked_child_daemon FROM sdk_sessions WHERE id=?").get(id)?.tracked_child_daemon, owner.trackedChildDaemon);
+  assert.ok(owner.trackedChildDaemon);
+  const lateClose = owner.record(process.pid);
+  for (let i = 0; i < 4; i++) owner.record(process.pid)();
+  assert.deepEqual(rows(), [owner.driverInstance]);
+  const replacement = createSdkChildOwner(id);
+  upsertSdkSession({...write, driverInstance: replacement.driverInstance});
+  const replacementClose = replacement.record(process.pid);
+  recordSdkRuntimeClosed(id, owner.driverInstance);
+  assert.deepEqual(rows(), [owner.driverInstance, replacement.driverInstance]);
+  lateClose();
+  assert.deepEqual(rows(), [replacement.driverInstance]);
+  recordSdkRuntimeClosed(id, replacement.driverInstance);
+  assert.deepEqual(rows(), [replacement.driverInstance]);
+  replacementClose();
+  assert.deepEqual(rows(), []);
 });
 
 test("a row round-trips, and the id is upserted rather than duplicated", () => {

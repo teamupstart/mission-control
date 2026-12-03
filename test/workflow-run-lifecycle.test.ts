@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -36,6 +35,7 @@ import {
   type WorkflowInspectorGateState,
   type WorkflowJson,
 } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a run states its lifecycle in three columns that vary independently, and
 // three subsystems act on them. Every combination these tests admit is one the daemon can be
@@ -188,6 +188,10 @@ const VALID_STATES: Record<WorkflowRunPhase, { detail: WorkflowJson | null; kind
     detail: asJson({ priorNoteKey: "a", noteKey: "b" }),
     kind: "opaque",
   },
+  resumption_failed: {
+    detail: asJson({ submissionId: "s", round: 1, attempts: 8, code: "Error", error: "boom" }),
+    kind: "opaque",
+  },
   session_action: {
     detail: asJson({ nodeId: "n", attemptId: "a", deliveryId: "d", action: "Open PR" }),
     kind: "opaque",
@@ -282,8 +286,24 @@ test("the same three keys are a withheld retry or an exhausted node, by phase al
   );
   assert.deepEqual(
     workflowCheckCleanupBlock(record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail)),
-    { nodeId: "check-1", attempts: 3, error: "lease unresolved" },
+    { nodeId: "check-1", attempts: 3, error: "lease unresolved", attention: null },
   );
+});
+
+test("a cleanup block carries what a person must do once the reclamation pass cannot finish", () => {
+  const detail = asJson({
+    nodeId: "check-1",
+    attempts: 1,
+    error: "the worktree could not be handed back",
+    attention: "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  });
+  const blocked = record("blocked", WORKFLOW_CHECK_CLEANUP_UNRESOLVED_PHASE, detail);
+  assert.equal(
+    workflowCheckCleanupBlock(blocked)?.attention,
+    "Move it out of /tmp/check; the next reclamation pass then settles the lease.",
+  );
+  // A declared key of this phase, so the run stays storable with it.
+  assert.equal(workflowRunLifecycleViolation(blocked), null);
 });
 
 test("a round-limit block keeps the gate the run was reviewing under", () => {
@@ -603,7 +623,7 @@ test("the sticky gate rides beside a phase detail without becoming it", () => {
 // The two defects the model above exists to close, through the real store.
 // ---------------------------------------------------------------------------
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-lifecycle-"));
+const home = tempDir("mission-workflow-lifecycle-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -1124,7 +1144,7 @@ test("every blocked-capable phase has a clause that beats the fallback", () => {
   // from the registry cannot quietly shrink what this test walks.
   const blockedCapable = WORKFLOW_RUN_PHASES
     .filter((phase) => WORKFLOW_RUN_PHASE_STATUSES[phase].includes("blocked"));
-  assert.equal(blockedCapable.length, 30);
+  assert.equal(blockedCapable.length, 31);
 
   // One-directional, and deliberately so. The map also serves the triage column's PARKED rows,
   // which are `waiting_for_session`, so it legitimately holds keys that are not blocked-capable.

@@ -1,8 +1,8 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 
 /**
  * The fabricated demonstration run the Follow the review tour seeds on an empty machine.
@@ -15,7 +15,7 @@ import { join } from "node:path";
  * store's own `WorkflowRowError` makes explicit.
  */
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-tour-demo-"));
+const home = tempDir("mission-workflow-tour-demo-");
 process.env.HARNESS_HOME = join(home, "state");
 
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
@@ -97,6 +97,7 @@ test("seeding is idempotent, and the run appears once in the summaries the fleet
 
 test("retention compaction thirty days later accepts the fabricated snapshots", () => {
   const result = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: NOW + 31 * 24 * 60 * 60 * 1000,
     completedRunsBefore: 0,
     maxCompletedRuns: 1000,
@@ -113,6 +114,7 @@ test("after retention deletes the run, reseeding reuses the surviving orphaned b
   // no demo run at all, which is exactly the state this test forces.
   const later = NOW + 31 * 24 * 60 * 60 * 1000;
   const wiped = store.runRetention({
+    mode: "legacy",
     rawEvidenceBefore: 0,
     completedRunsBefore: later,
     maxCompletedRuns: 0,

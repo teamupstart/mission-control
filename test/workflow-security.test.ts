@@ -26,6 +26,30 @@ test("structured workflow logs reject payload fields and classify free-form erro
   assert.doesNotMatch(lines[0]!, /secret|prompt|diff|payload|transcript|packet/i);
 });
 
+test("the message field is the one free-text log value: quoted, one line, bounded", () => {
+  const lines: string[] = [];
+  const original = console.error;
+  console.error = (value?: unknown) => { lines.push(String(value)); };
+  try {
+    workflowLog("error", {
+      event: "resumption_failed",
+      error: "Error",
+      message: `boom "quoted"\nsecond line event=forged ${"x".repeat(400)}`,
+      attempt: 1,
+    });
+  } finally {
+    console.error = original;
+  }
+  assert.equal(lines.length, 1);
+  const match = /^\[workflow\] event=resumption_failed error=Error message=(".*") attempt=1$/.exec(lines[0]!);
+  assert.ok(match, lines[0]);
+  const message = JSON.parse(match[1]!) as string;
+  // Quoted, so an `event=` inside it cannot read as a second field; no line break survives.
+  assert.ok(message.startsWith('boom "quoted" second line event=forged x'), message);
+  assert.equal(message.length, 200);
+  assert.doesNotMatch(lines[0]!, /\n/);
+});
+
 test("workflow routes keep all mutations schema-parsed and exports explicitly read-only", () => {
   const routes = readFileSync(new URL("../src/server/routes.ts", import.meta.url), "utf8");
   const mutationBlocks = [...routes.matchAll(

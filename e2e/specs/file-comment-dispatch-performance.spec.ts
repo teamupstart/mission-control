@@ -112,7 +112,7 @@ async function createComments(
   }
 }
 
-async function useConsoleLayout(page: Page, daemon: DaemonHandle): Promise<void> {
+async function selectConsoleLayout(page: Page, daemon: DaemonHandle): Promise<void> {
   const response = await fetch(`${daemon.baseURL}/api/ui/config`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -143,7 +143,6 @@ async function shoot(page: Page, name = "dispatch-over-comments.png"): Promise<v
   mkdirSync(EVIDENCE, { recursive: true });
   await page.mouse.move(0, 0);
   await page.screenshot({ path: `${EVIDENCE}${name}`, animations: "disabled" });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/file-comment-dispatch-performance/${name}`);
 }
 
@@ -252,7 +251,7 @@ test("comment index stays usable while Dispatch types and attaches under session
   const active = await activeSession(daemon);
   writeFileSync(join(active.cwd, SOURCE), SOURCE_LINES.join("\n"));
   await createComments(daemon, active.id);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
 
   const comments = await openCommentedFile(page, COMMENT_COUNT);
   await comments.click();
@@ -338,7 +337,7 @@ test("comment index keeps renderer CPU and Dispatch responsiveness near the clos
   const active = await activeSession(daemon);
   writeFileSync(join(active.cwd, SOURCE), SOURCE_LINES.join("\n"));
   await createComments(daemon, active.id, PROFILE_COMMENT_COUNT);
-  await useConsoleLayout(page, daemon);
+  await selectConsoleLayout(page, daemon);
   await openCommentedFile(page, PROFILE_COMMENT_COUNT);
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("Performance.enable", { timeDomain: "timeTicks" });
@@ -373,7 +372,6 @@ test("comment index keeps renderer CPU and Dispatch responsiveness near the clos
   };
   // This line is the retained measurement artifact. It reports renderer main-thread CPU,
   // not wall time, so host scheduling noise cannot manufacture or hide the redraw spike.
-  // eslint-disable-next-line no-console
   console.log(`FILE_COMMENT_DISPATCH_PROFILE ${JSON.stringify(result)}`);
 
   expect(

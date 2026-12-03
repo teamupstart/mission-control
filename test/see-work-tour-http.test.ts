@@ -13,6 +13,7 @@ import { enableExperience, experienceFacts } from "./helpers/experience-assertio
 function tourTask(overrides: Partial<Task> = {}): Task {
   return {
     id: "tour-task",
+    workUnitId: null,
     title: "Tour demo",
     intent: "[Mission Control See the work tour demo]\n\nWait and ask.",
     kind: "ship",
@@ -22,7 +23,7 @@ function tourTask(overrides: Partial<Task> = {}): Task {
     dependencies: [],
     backlogRank: null,
     enabled: true,
-    model: "gpt-6-sol",
+    model: "gpt-6.2-sol",
     effort: null,
     advisorModel: null,
     personaId: null,
@@ -85,7 +86,7 @@ test("the tour route fixes Sol, the harmless prompt, and request_input at the se
   });
   assert.equal(response.status, 200);
   assert.equal(captured.created?.agent, "codex");
-  assert.equal(captured.created?.model, "gpt-6-sol");
+  assert.equal(captured.created?.model, "gpt-6.2-sol");
   assert.equal(captured.created?.workflowId, null);
   assert.equal(captured.created?.backlog, true);
   assert.match(String(captured.created?.intent), /Do not edit files/);
@@ -366,7 +367,7 @@ test("the See the work recipes stay byte-for-byte what they were", () => {
   assert.equal(tour.operations.dispatch?.outcome, "Tour demo");
   assert.equal(tour.operations.preview?.outcome, "Tour conversation");
   assert.equal(tour.operations.dispatch?.create.title, "Tour demo");
-  assert.equal(tour.operations.dispatch?.create.model, "gpt-6-sol");
+  assert.equal(tour.operations.dispatch?.create.model, "gpt-6.2-sol");
   assert.deepEqual(tour.operations.dispatch?.dispatch, {
     overrideDisabled: true,
     missionMcp: { tools: ["request_input"] },

@@ -34,7 +34,7 @@ function failedPersona(attempt: WorkflowNodeAttempt | undefined): boolean {
  * re-run after an action within the same round ends the round on that later answer.
  */
 export function repeatOffenders(
-  submissions: WorkflowSubmission[],
+  submissions: readonly Pick<WorkflowSubmission, "id" | "round" | "segment" | "createdAt">[],
   attempts: WorkflowNodeAttempt[],
 ): WorkflowRepeatOffender[] {
   const ordered = [...submissions].sort((left, right) =>

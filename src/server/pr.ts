@@ -1,6 +1,7 @@
 import { onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { pollBranchUpdates } from "./github/branch-update.ts";
 import { PR_POLL_MS, ghBin } from "./config.ts";
+import { recordManagedPrObservation } from "./db.ts";
 import type { PrMatch, Registry } from "./registry.ts";
 import type { PrChecks, PrState } from "@shared/types.ts";
 import { unref } from "./util/timers.ts";
@@ -150,10 +151,11 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
       const result = await run(ghBin(), prListArgs(branch, repo.repo, search), { cwd, timeoutMs: 8000 });
       if (result.code !== 0) return "error";
       try {
+        const observedAt = Date.now();
         const rows: unknown = JSON.parse(result.stdout || "[]");
         if (!Array.isArray(rows)) return "error";
         for (const row of rows) {
-          const candidate = parsePrCandidate(row, null);
+          const candidate = parsePrCandidate(row, null, observedAt);
           if (candidate && !candidates.some(pr => pr.url === candidate.url)) candidates.push(candidate);
         }
       } catch { return "error"; }
@@ -161,10 +163,10 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
     // Prefer landed evidence when more than one PR belongs to an episode.
     return candidates.sort((a, b) => Number(b.state === "merged") - Number(a.state === "merged"));
   }
-  const [res, head] = await Promise.all([
+  const [{ res, observedAt }, head] = await Promise.all([
     checkoutGitHubRepository(cwd).then((repo) =>
       repo.ok ? run(ghBin(), prListArgs(branch, repo.repo), { cwd, timeoutMs: 8000 }) : null,
-    ),
+    ).then(res => ({ res, observedAt: Date.now() })),
     run("git", ["rev-parse", "HEAD"], { cwd, timeoutMs: 8000 }),
   ]);
   const worktreeHeadSha = head.stdout.trim();
@@ -178,7 +180,7 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
     const match = open ?? arr.find((p) => prStateOf(p) === "merged")
       ?? arr.find((p) => prStateOf(p) === "closed");
     if (!match) return null;
-    const candidate = parsePrCandidate(match, worktreeHeadSha);
+    const candidate = parsePrCandidate(match, worktreeHeadSha, observedAt);
     if (!candidate) return "error";
     return { ...candidate, checks: await confirmRetriedChecks(cwd, candidate, match) };
   } catch {
@@ -186,7 +188,7 @@ export async function queryPr(cwd: string, branch: string, episode?: EpisodeSear
   }
 }
 
-function parsePrCandidate(value: unknown, worktreeHeadSha: string | null): PrCandidate | null {
+function parsePrCandidate(value: unknown, worktreeHeadSha: string | null, observedAt: number): PrCandidate | null {
   if (!value || typeof value !== "object") return null;
   const { url, number, createdAt, mergedAt, headRefOid } = value as Record<string, unknown>;
   const state = prStateOf(value);
@@ -197,7 +199,7 @@ function parsePrCandidate(value: unknown, worktreeHeadSha: string | null): PrCan
   return { url, number: typeof number === "number" ? number : null, state, checks: checksOf(value),
     checkDetails: checkDetails((value as Record<string, unknown>).statusCheckRollup),
     createdAt: createdAtMs, mergedAt: state === "merged" ? mergedAtMs : null,
-    headSha: headRefOid, worktreeHeadSha };
+    headSha: headRefOid, worktreeHeadSha, observedAt };
 }
 
 function preferredPr(result: PrLookup): Exclude<PrLookup, PrCandidate[]> {
@@ -443,11 +445,12 @@ export async function pollAndReconcilePrs(
   const byCwd = new Map<string, string>();
   for (const t of queryable) byCwd.set(t.cwd, t.branch as string);
   for (const t of repoQueryable) byCwd.set(t.cwd, t.branch);
-  const results = new Map<string, PrLookup>();
+  const results = new Map<string, ReturnType<typeof preferredPr>>();
   const heads = new Map<string, string | null>();
   await Promise.all([
     ...[...byCwd].map(async ([cwd, branch]) => {
-      results.set(cwd, await lookup(cwd, branch));
+      const match = preferredPr(await lookup(cwd, branch));
+      results.set(cwd, match && match !== "error" ? { ...match, observedAt: match.observedAt ?? Date.now() } : match);
     }),
     forEachConcurrent(workHeadTargets, PR_URL_CONCURRENCY, async (target) => {
       const sha = await lookupHead(target.cwd, target.binding.branch!);
@@ -463,7 +466,7 @@ export async function pollAndReconcilePrs(
   if (headTargets.length > 0) registry.recordWorktreeHeads(heads, repoEvidenceTargets);
 
   for (const t of queryable) {
-    const r = preferredPr(results.get(t.cwd) ?? null);
+    const r = results.get(t.cwd);
     if (r === "error") skip.add(t.id);
     else if (r) {
       if (r.state === "merged") sawMerged.add(r.url);
@@ -495,7 +498,7 @@ export async function pollAndReconcilePrs(
     // r === null (no matching PR) -> omitted from both -> reconcile clears the chip
   }
   for (const t of repoQueryable) {
-    const r = preferredPr(results.get(t.cwd) ?? null);
+    const r = results.get(t.cwd);
     if (r === "error") repoSkip.add(t.key);
     else if (r) {
       repoFound.set(t.key, {
@@ -513,14 +516,18 @@ export async function pollAndReconcilePrs(
   /** Merged, but held by the stacked-merge gate: nothing records them as a merge. */
   const heldUrls = new Set<string>();
   const closedUrls = new Set<string>();
+  function observeLinkedPr(url: string, match: PrStateMatch): void {
+    if (match.state === "merged") {
+      if (match.mergedAt !== null) mergedUrls.set(url, match.mergedAt);
+    } else {
+      if (operationalUrls.has(url)) recordManagedPrObservation(url, match.state);
+      if (match.state === "closed") closedUrls.add(url);
+    }
+  }
   const dueUrls = urlState.due(linkedUrls, now);
   for (const url of linkedUrls) {
     const match = observed.get(url);
-    if (!match) continue;
-    if (match.state === "merged" && match.mergedAt !== null) {
-      mergedUrls.set(url, match.mergedAt);
-    }
-    if (match.state === "closed") closedUrls.add(url);
+    if (match) observeLinkedPr(url, match);
   }
   await forEachConcurrent(
     dueUrls.filter((url) => !observed.has(url)),
@@ -532,10 +539,7 @@ export async function pollAndReconcilePrs(
       const held = merged && await holdsMerge(url, null, null);
       if (held) heldUrls.add(url);
       urlState.record(url, held ? { state: "open", mergedAt: null } : result, now);
-      if (result !== "error" && result?.state === "closed") closedUrls.add(url);
-      if (result !== "error" && result?.state === "merged" && result.mergedAt !== null) {
-        mergedUrls.set(url, result.mergedAt);
-      }
+      if (result && result !== "error") observeLinkedPr(url, result);
     },
   );
   registry.reconcilePrs(found, skip);
@@ -567,6 +571,7 @@ export async function pollAndReconcilePrs(
       from: first.startedAt, until: first.endedAt, headSha: first.binding.workHeadSha ?? null,
     });
     if (!result || result === "error") return;
+    const readAt = Date.now();
     for (const match of Array.isArray(result) ? result : [result]) {
       if (match.state === "merged") sawMerged.add(match.url);
       for (const target of group) {
@@ -575,7 +580,7 @@ export async function pollAndReconcilePrs(
         // refuses a merge without an instant).
         const held = match.state === "merged" && await holdsMerge(match.url, first.cwd, target.taskId);
         registry.reconcileCompletedDependencyPr(target, {
-          ...match, mergedAt: held ? null : match.mergedAt, branch: target.binding.branch!,
+          ...match, observedAt: match.observedAt ?? readAt, mergedAt: held ? null : match.mergedAt, branch: target.binding.branch!,
           episodeId: target.binding.episodeId, agentSessionId: target.binding.agentSessionId,
         });
       }

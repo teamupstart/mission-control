@@ -69,7 +69,7 @@ test("workflow limits are finite front-door contracts", () => {
     eventPayloadBytes: 64_000,
     canvasCoordinateAbs: 100_000,
     repairRoundsMin: 1,
-    repairRoundsMax: 20,
+    repairRoundsMax: 40,
     feedbackFieldBytes: 4_000,
     feedbackPayloadBytes: 8_000,
     readinessOverrideReason: 2_000,
@@ -87,7 +87,7 @@ test("workflow limits are finite front-door contracts", () => {
     // is `repairRoundsMax` so that a budget set there can never be spent - which is the only
     // honest way to say "run it every round, as it always did".
     commandMaxRunsMin: 1,
-    commandMaxRunsMax: 21,
+    commandMaxRunsMax: 41,
     checkCommandArgs: 32,
     checkCommandArg: 1_000,
     checkCommandLength: 4_000,

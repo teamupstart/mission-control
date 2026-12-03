@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { mkTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
@@ -11,8 +10,9 @@ import type { LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowEvidenceCoverageClaim, WorkflowHumanDecision } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
 
-const home = mkdtempSync(join(tmpdir(), "mission-workflow-evidence-preflight-"));
+const home = tempDir("mission-workflow-evidence-preflight-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -29,7 +29,6 @@ const { normalizePersonaName, normalizeWorkflowName, WORKFLOW_TEXT_EVIDENCE_LIMI
 const { workflowCaptureFailure } = await import("../src/shared/workflow-lifecycle.ts");
 const { openDb } = await import("../src/server/db.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
 
 const repositoryRoot = process.cwd();
 setWorkflowPolicy({ liveEnabled: true, repoAllowlist: [repositoryRoot] });
@@ -92,6 +91,7 @@ async function harness(
     evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
     head?: { sha: string };
     cwd?: string;
+    repositoryAccess?: "read";
     readContextRaw?: typeof readWorkflowContextRaw;
     resumptionPolicy?: "auto" | "manual";
     deliveryMode?: "live" | "preview";
@@ -114,6 +114,7 @@ async function harness(
     normalizedName: normalizePersonaName(`Preflight ${id}`),
     description: "",
     guidanceMarkdown: "Review.",
+    repositoryAccess: options.repositoryAccess,
     runner: "claude",
     model: "fake",
     createdAt: 1,
@@ -260,6 +261,35 @@ async function harness(
   if (!binding.ok) throw new Error("binding was refused");
   return { registry, store, manager, binding: binding.value, injected };
 }
+
+test("a cancelled submission keeps its capture result when candidate cleanup fails", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "persona-repository-access", enabled: false }));
+  const root = realpathSync(mkdtempSync(join(home, "cancel-candidate-")));
+  execFileSync("git", ["init", "-q", "-b", "main", root]);
+  writeFileSync(join(root, "submitted.txt"), "captured");
+  const h = await harness(t, "cancel-candidate", undefined, {
+    cwd: root, repositoryAccess: "read", deliveryMode: "preview", readContextRaw: readWorkflowContextRaw,
+  });
+  const service = h.manager.repositoryArtifacts;
+  const stillCurrent = service.stillCurrent.bind(service);
+  t.mock.method(service, "stillCurrent", async (...args: Parameters<typeof stillCurrent>) => {
+    const current = await stillCurrent(...args);
+    assert.equal(current, true);
+    h.store.cancelRun(h.store.activeRunForBinding(h.binding.id)!.id, "Operator cancelled");
+    return current;
+  });
+  const discard = service.discard.bind(service);
+  const cleanup = t.mock.method(service, "discard", async (...args: Parameters<typeof discard>) => {
+    await discard(...args);
+    throw Object.assign(new Error("Candidate cleanup failed"), { code: "EIO" });
+  });
+  const result = await h.manager.submit(h.binding.id, { requestId: "cancel-during-seal" });
+  assert.equal(cleanup.mock.callCount(), 1);
+  assert.ok(!result.ok && result.reason === "conflict", JSON.stringify(result));
+  assert.equal(h.store.submissionByTrigger(`manual:${h.binding.id}:cancel-during-seal`)?.status, "cancelled");
+});
 
 for (const limit of ["count", "bytes"] as const) {
   test(`a full reserved text ${limit} budget leaves local reports required without failing capture`, async (t) => {
@@ -734,11 +764,14 @@ test("automatic readiness sweep does not join a live manual preflight capture", 
     replay.then(() => true),
     new Promise<false>((resolve) => setImmediate(() => resolve(false))),
   ]);
+  const fullRunReads = t.mock.method(h.store, "getRun");
   const sweep = h.manager.sweepResumptions(Date.now() + 60_000);
   const settledWhileCaptureWasLive = await Promise.race([
     sweep.then(() => true),
     new Promise<false>((resolve) => setImmediate(() => resolve(false))),
   ]);
+  const hydratedDuringSweep = fullRunReads.mock.callCount();
+  fullRunReads.mock.restore();
   releaseCapture();
   const [retried, replayed] = await Promise.all([retry, replay, sweep]);
 
@@ -755,6 +788,7 @@ test("automatic readiness sweep does not join a live manual preflight capture", 
   assert.equal(retried.ok, true);
   assert.equal(replayed.ok, true);
   if (replayed.ok) assert.equal(replayed.idempotent, true);
+  assert.equal(hydratedDuringSweep, 0, "the sweep hydrated a frozen intent while capture was owned");
   assert.equal(liveCaptureCalls, 1, "only the first request may enter evidence capture");
 });
 
@@ -1158,11 +1192,11 @@ for (const phase of ["waiting", "blocked", "activating"] as const) {
     // A sent-but-unconfirmed packet must settle before recovery can take ownership.
     for (const state of ["sending", "uncertain"]) {
       openDb().prepare("UPDATE workflow_deliveries SET state = ? WHERE id = ?").run(state, delivery.id);
-      assert.equal(reopened.continueExhaustedEvidenceReadiness(h.submissionId, Date.now()), false);
+      assert.equal(reopened.continueExhaustedEvidenceReadiness(h.runId, h.submissionId, Date.now()), false);
     }
     openDb().prepare("UPDATE workflow_deliveries SET state = 'prepared' WHERE id = ?").run(delivery.id);
     if (phase === "activating") {
-      assert.equal(reopened.continueExhaustedEvidenceReadiness(h.submissionId, Date.now()), true);
+      assert.equal(reopened.continueExhaustedEvidenceReadiness(h.runId, h.submissionId, Date.now()), true);
       assert.equal(reopened.getRun(h.runId)?.currentPhase, "activating");
       assert.equal(reopened.listAttempts(h.submissionId).length, 0);
     }
@@ -1175,7 +1209,7 @@ for (const phase of ["waiting", "blocked", "activating"] as const) {
     await h.manager.sweepResumptions();
     assert.equal(h.store.listAttempts(h.submissionId).filter((attempt) => attempt.nodeId === "persona").length, 1);
     assert.equal(h.store.listEvents(h.runId).filter((event) => event.kind === "evidence_preflight_exhausted_continued").length, 1);
-    assert.equal(reopened.continueExhaustedEvidenceReadiness(h.submissionId, Date.now()), false);
+    assert.equal(reopened.continueExhaustedEvidenceReadiness(h.runId, h.submissionId, Date.now()), false);
   });
 }
 
@@ -1311,7 +1345,7 @@ test("a Persona failing a submission the preflight passed records an operator-vi
     .filter((event) => event.kind === "readiness_review_disagreement");
   assert.equal(advisoryDisagreements.length, 1);
   assert.equal(
-    (advisoryDisagreements[0]?.payload as { policy: string }).policy,
+    (advisoryDisagreements[0]?.payload as { policy: string })?.policy,
     "off",
     "the advisory disagreement records the policy that did not enforce it",
   );
@@ -1693,7 +1727,6 @@ test("sequential A and B preflight repairs retain A's winner through real frozen
   assert.deepEqual(submissionCoverageSelection(h.store, h.store.getSubmission(current.id)!)?.criteria.map((row) => row.matchedClientCriterionIds), [["a1"], ["b1"]]);
 });
 
-
 async function captureFailureHarness(t: TestContext, id: string, options: Parameters<typeof harness>[3] & {
   failure?: "changed" | "missing" | "invalid_utf8";
   coverage?: WorkflowEvidenceCoverageClaim[];
@@ -2001,8 +2034,6 @@ test("capture repair holds a session with an outstanding request_input question 
   await waitFor(() => h.store.listDeliveries(h.run.id).some((d) => d.state === "delivered"), "repair was not delivered");
   h.registry.getSession(id)!.state = "idle";
   await h.register("replacement-handoff");
-  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: true }).ok, true);
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id: "async-input", enabled: false }); });
   const reviews = new ReviewManager(h.registry);
   // Message mode, snoozed: in neither count and not amber, so only the completion hold sees it.
   const question = reviews.create(id, "input", "Which linter?", "Which linter?", [
@@ -2053,6 +2084,19 @@ test("capture repair is bounded and cancellation cannot revive it", async (t) =>
   assert.equal(h.store.getRun(h.run.id)?.status, "cancelled");
 });
 
+async function assertPreparationSkipsPayload(t: TestContext, work: () => Promise<void>) {
+  const db = openDb();
+  const reads = t.mock.method(db, "prepare");
+  try {
+    await work();
+    const submissionReads = reads.mock.calls.map(call => call.arguments[0])
+      .filter(sql => /^\s*SELECT/i.test(sql) && /FROM workflow_submissions\b/i.test(sql));
+    assert.doesNotMatch(submissionReads.join("\n"), /SELECT\s+(?:\w+\.)?\*|context_json|evidence_json/i);
+  } finally {
+    reads.mock.restore();
+  }
+}
+
 for (const succeeds of [false, true]) test(`automatic mapping recovery ${succeeds ? "succeeds" : "exhausts"} with a durable delay and frozen evidence`, async (t) => {
   let calls = 0;
   const id = `automatic-mapping-${succeeds}`;
@@ -2081,10 +2125,25 @@ for (const succeeds of [false, true]) test(`automatic mapping recovery ${succeed
   const first = recovery()!;
   assert.equal(first.attempts, 0);
   assert.equal(calls, 2);
-  await h.manager.sweepResumptions(first.retryAt! - 1);
+  await assertPreparationSkipsPayload(t, async () => {
+    const now = first.retryAt! - 1;
+    assert.equal(h.store.reserveEvidenceRecovery({ id: "early-child", runId: run.id, parentId: submission.id,
+      requestId: "early", reason: "automatic_mapping_recovery", automatic: true, now }), null);
+    await h.manager.sweepResumptions(now);
+  });
   assert.equal(calls, 2);
   await h.manager.stop(); h.manager.start();
   assert.deepEqual(recovery(), first, "restart cannot reset the delay or allowance");
+  if (succeeds) {
+    // A newer malformed gate is visited before the healthy recovery on this sweep.
+    const db = openDb();
+    const malformed = run.id + "-malformed";
+    db.prepare(`INSERT INTO workflow_runs(id,binding_id,workflow_version_id,status,current_phase,max_repair_rounds,
+      trigger_source,trigger_key,started_at,updated_at,gate_state_json)
+      SELECT ?,binding_id,workflow_version_id,'blocked','evidence_reconciliation_error',max_repair_rounds,
+        trigger_source,?,started_at,updated_at+1,'{' FROM workflow_runs WHERE id=?`).run(malformed, malformed, run.id);
+    t.after(() => db.prepare("DELETE FROM workflow_runs WHERE id=?").run(malformed));
+  }
   await h.manager.sweepResumptions(first.retryAt! + 60_000);
   if (succeeds) {
     await waitFor(() => h.store.getRun(run.id)?.status === "completed", "mapping recovery did not activate reviewers");
@@ -2107,7 +2166,6 @@ for (const succeeds of [false, true]) test(`automatic mapping recovery ${succeed
     h.store.listSubmissionTextArtifacts(submission.id).map((v) => v.sha256));
 });
 
-
 test("uncertain capture repair cannot recapture until the operator confirms delivery", async (t) => {
   const id = "capture-uncertain";
   const h = await captureFailureHarness(t, id, { uncertainDelivery: true });
@@ -2127,18 +2185,28 @@ test("uncertain capture repair cannot recapture until the operator confirms deli
   assert.equal(h.injected.length, 1);
 });
 
-test("idle capture repair without new proof becomes an explicit stalled block", async (t) => {
+test("unchanged, busy and stalled capture repairs keep multi-MB submissions unopened", async (t) => {
   const id = "capture-no-progress";
   const h = await captureFailureHarness(t, id);
   await waitFor(() => h.store.listDeliveries(h.run.id).some((d) => d.state === "delivered"), "no delivery");
-  h.registry.getSession(id)!.state = "idle";
+  openDb().prepare(`UPDATE workflow_submissions SET context_json=context_json || printf('%1200000s',''),
+    evidence_json=evidence_json || printf('%1200000s','')
+    WHERE run_id=?`).run(h.run.id);
+  const session = h.registry.getSession(id)!;
   const idleAt = Date.now() + 60_000;
-  await h.manager.sweepResumptions(idleAt);
+  session.state = "working";
+  await assertPreparationSkipsPayload(t, () => h.manager.sweepResumptions(idleAt - 1));
+  session.state = "idle";
+  await assertPreparationSkipsPayload(t, () => h.manager.sweepResumptions(idleAt));
   await h.manager.stop(); h.manager.start();
   await h.manager.sweepResumptions(idleAt + 15 * 60_000 - 1);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"pending"/);
   await h.manager.sweepResumptions(idleAt + 15 * 60_000);
   assert.match(JSON.stringify(h.store.getRun(h.run.id)?.gateState), /"state":"stalled"/);
+  await assertPreparationSkipsPayload(t, async () => {
+    await h.manager.sweepResumptions(idleAt + 16 * 60_000);
+    await h.manager.sweepResumptions(idleAt + 17 * 60_000);
+  });
   assert.equal(h.store.listSubmissions(h.run.id).length, 1);
   assert.equal(h.injected.length, 1);
 });
@@ -2248,7 +2316,6 @@ test("restart resumes an atomically reserved capture child without spending a se
   assert.equal(h.injected.length, 1);
 });
 
-
 test("restaging the already-correct registration repairs capture without changing its bytes or generation", async (t) => {
   const id = "capture-restage-identical";
   const h = await captureFailureHarness(t, id);
@@ -2264,7 +2331,6 @@ test("restaging the already-correct registration repairs capture without changin
   assert.equal(h.store.listSubmissionTextArtifacts(child.id).length, 1);
   assert.equal(h.store.listReservedWorkflowEvidence(child.id).some((v) => v.clientItemId === "original-handoff"), false);
 });
-
 
 test("registration rejects unknown ids atomically and freezes an authoritative repair id", async (t) => {
   const id = "authoritative-registration";
@@ -2382,7 +2448,6 @@ for (const publicationAction of [true, false]) {
     }
   });
 }
-
 
 for (const priorOverride of [false, true]) test(`existing eight-criterion run recovers publication timing without repeated overrides (prior override: ${priorOverride})`, async (t) => {
   const id = `legacy-publication-${priorOverride}`;

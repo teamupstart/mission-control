@@ -1,11 +1,12 @@
+import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: which of two completely different things a dispatch launches.
 //
@@ -20,11 +21,13 @@ import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 // A real git repo and a real worktree, so the branch is reached the way a dispatch reaches
 // it - the SDK spec and the supervisor are the only things faked.
 
-const home = mkdtempSync(join(tmpdir(), "mission-dispatch-runtime-"));
+const home = tempDir("mission-dispatch-runtime-");
 process.env.HARNESS_HOME = home;
 // A binary that exists, so bin resolution can never be what fails here.
 process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_CODEX_BIN = "/bin/echo";
+process.env.MISSION_CODEX_HOOK = join(home, "codex-hook.mjs");
+writeFileSync(process.env.MISSION_CODEX_HOOK, "// Launch fixture.\n");
 process.env.MISSION_PI_BIN = "/bin/echo";
 // No MCP bundle, which is what lets the terminal case below refuse a dispatch that
 // REQUIRES our tools - and refuse it while assembling the argv, before it would open a
@@ -59,7 +62,6 @@ const { HARNESS_CAPABILITIES, resolveSessionRuntime } = await import(
 );
 
 type SdkSupervisor = import("../src/server/sdk/supervisor.ts").SdkSupervisor;
-type Session = import("../src/shared/types.ts").Session;
 type SessionRuntime = import("../src/shared/types.ts").SessionRuntime;
 
 after(() => {
@@ -88,14 +90,15 @@ function fakeSupervisor(registry: InstanceType<typeof Registry>) {
   const supervisor = {
     starts,
     stopped,
-    async start(input: Parameters<SdkSupervisor["start"]>[0]): Promise<Session> {
+    async start(input: Parameters<SdkSupervisor["start"]>[0]) {
       starts.push(input);
-      return registry.registerSdkSession({
+      const session = registry.registerSdkSession({
         id: `sdk:${starts.length}`,
         agent: input.agent,
         name: input.name,
         cwd: input.cwd,
       });
+      return { ...session, acceptedPromptFingerprint: null };
     },
     async stop(id: string): Promise<void> {
       stopped.push(id);
@@ -171,6 +174,24 @@ test("a runtime the harness does not offer still falls back, and says which one"
 test("a fresh config uses the Agent SDK for harnesses that declare an embedded driver", () => {
   const config = HarnessesConfigSchema.parse({});
   assert.deepEqual(config.sessionRuntime, { claude: "sdk", codex: "sdk", pi: "terminal" });
+});
+
+test("the dispatcher leaves a task untouched when cleanup holds a checkout", async () => {
+  const registry = new Registry();
+  const path = join(home, "cleanup-reserved-dispatch");
+  const task = mkTask({ id: "cleanup-reserved-dispatch", status: "backlog", worktreePath: path });
+  registry.upsertTask(task);
+  const before = registry.getTask(task.id);
+  const supervisor = fakeSupervisor(registry);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    supervisor,
+    resolveBases: async () => assert.fail("cleanup must prevent worktree provisioning"),
+  });
+  using cleanup = reserveWorktreeCleanup([path]);
+  assert.ok(cleanup);
+  await dispatcher.dispatch(task.id);
+  assert.deepEqual(registry.getTask(task.id), before);
+  assert.deepEqual(supervisor.starts, []);
 });
 
 test("with both toggles on, Claude and Codex dispatch through the supervisor without a home", async () => {
@@ -407,6 +428,37 @@ test("a launch is refused when the BUILT bundle does not publish a tool it requi
   // MCP bundle is missing a tool" sends someone hunting through source that already has it.
   assert.match(task?.error ?? "", /submit_scout_artifacts/);
   assert.match(task?.error ?? "", /npm run build/);
+});
+
+test("dispatch refuses a question-only MCP bundle before starting Claude or Codex", async (t) => {
+  const prior = process.env.MISSION_MCP_SERVER;
+  process.env.MISSION_MCP_SERVER = writeMcpFixture(join(home, "question-only.mjs"), ["request_input"]);
+  t.after(() => {
+    if (prior === undefined) delete process.env.MISSION_MCP_SERVER;
+    else process.env.MISSION_MCP_SERVER = prior;
+  });
+
+  for (const agent of ["claude", "codex"] as const) {
+    const repo = seedRepo(`question-only-${agent}`);
+    for (const runtime of ["terminal", "sdk"] as const) {
+      const registry = new Registry();
+      const id = `question-only-${agent}-${runtime}`;
+      registry.upsertTask(mkTask({ id, repoRoot: repo, agent, kind: "ship", status: "dispatching" }));
+      const supervisor = fakeSupervisor(registry);
+      let spawned = false;
+      await new Dispatcher(registry, async () => {}, {
+        supervisor,
+        resolveRuntime: () => runtime,
+        readCodexTerminalConfig: async () => ({ config: { mcp_servers: { "mission-control": { default_tools_approval_mode: "approve" } } }, layers: [] }),
+        spawn: async () => { spawned = true; throw new Error("unexpected spawn"); },
+      }).dispatch(id);
+      assert.equal(spawned, false, `${agent} terminal must not spawn`);
+      assert.equal(supervisor.starts.length, 0, `${agent} SDK must not start`);
+      const task = registry.getTask(id);
+      assert.equal(task?.status, "failed");
+      assert.match(task.error ?? "", /does not publish request_plan_decisions/);
+    }
+  }
 });
 
 // A plan task's contract POINTS AT the two planning skills rather than restating them, so the

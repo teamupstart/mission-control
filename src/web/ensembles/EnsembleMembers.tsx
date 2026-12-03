@@ -235,11 +235,10 @@ function MemberCard({
     >
       <div className="ensemble-member-head">
         {sessionState && (
-          <Tooltip label={`Session ${sessionState.label}`}>
+          <Tooltip label={`Session ${sessionState.label}`} focusable>
             <span
               className={`ensemble-lane-tone ensemble-lane-tone-${sessionState.tone}`}
               aria-label={`Session ${sessionState.label}`}
-              tabIndex={0}
             />
           </Tooltip>
         )}
@@ -375,7 +374,7 @@ function MemberCard({
           <h6>Candidate {member.ordinal} asks</h6>
           <div className="ensemble-lane-protocols">
             {live?.reviews.map((review) => (
-              <ReviewCard key={review.id} review={review} note={session.note} />
+              <ReviewCard key={review.id} review={review} session={session} note={session.note} />
             ))}
             {dialog && <PaneDialogPrompt sessionId={session.id} dialog={dialog} note={session.note} />}
           </div>

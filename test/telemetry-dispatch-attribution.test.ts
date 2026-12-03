@@ -1,13 +1,13 @@
 import { MISSION_TEST_MCP_DEPS } from "./helpers/mission-mcp-deps.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
+import { mkMuxHandle, mkTask, openedResource } from "./helpers/session-fixture.ts";
 import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
 
 // The dispatcher's OWN telemetry branches, driven through `Dispatcher.dispatch` rather than by
 // calling the observation helper.
@@ -26,7 +26,7 @@ import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 // so each branch is reached the way a dispatch reaches it; only the spawn, the pane and the
 // provider launch are faked.
 
-const home = mkdtempSync(join(tmpdir(), "mission-telemetry-dispatch-"));
+const home = tempDir("mission-telemetry-dispatch-");
 // Set before importing anything that resolves the state dir.
 process.env.MISSION_HOME = home;
 // Binaries that exist, so bin resolution is never what fails a launch here.
@@ -172,7 +172,7 @@ for (const [tier, taskModel, launchModel, kindModel, defaultModel, expectedModel
           transcriptPath: null,
           env: { tmuxPane: (discovered.terminals[0] as { paneId: string }).paneId },
         });
-        return { homeName: "home-terminal", homeBackend: "tmux", terminalResourceId: null };
+        return { homeName: "home-terminal", homeBackend: "tmux", terminalResourceId: openedResource(discovered) };
       },
       inject: async (_session, text) => {
         registry.applyHook({
@@ -413,4 +413,28 @@ test("a failure after resolution carries the model that launch resolved", async 
   assert.equal(JSON.parse(later.facts_json).origin, "discovered");
   assert.equal(JSON.parse(later.refs_json).task_id, undefined);
   detach();
+});
+
+test("a failed launch's dispatch span carries that launch's work unit decision", async (t) => {
+  const WU = "wu_01JD00000000000000000000DD";
+  const repo = seedRepo("failed-work-unit");
+  const registry = new Registry();
+  const detach = attachSessionTelemetry(registry);
+  t.after(detach);
+  const dispatcher = new Dispatcher(registry, async () => {}, {
+    resolveRuntime: () => "terminal",
+    ...MISSION_TEST_MCP_DEPS,
+    // Thrown at the spawn: no agent ever starts, and the attempt is still reported.
+    spawn: async () => {
+      throw new Error("no terminal backend could start a session");
+    },
+  });
+  registry.upsertTask(mkTask({
+    id: "task-wu", workUnitId: WU, status: "dispatching", repoRoot: repo, title: "Work unit", intent: "fail at spawn",
+    agent: "claude", kind: "scout",
+  }));
+  await dispatcher.dispatch("task-wu");
+  assert.equal(registry.getTask("task-wu")?.status, "failed");
+  const failed = dispatches().map(({ facts, refs }) => [refs.task_id, facts.outcome, refs.work_unit_id ?? null]);
+  assert.deepEqual(failed, [["task-wu", "failed", WU]]);
 });

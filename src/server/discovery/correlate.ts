@@ -14,6 +14,7 @@ import { annotatePaneState } from "./pane-mode.ts";
 import { annotateCodexRollouts } from "./codex-rollouts.ts";
 import {
   hasMissionLaunchAncestor,
+  missionLaunchAncestor,
   missionLaunchMarkers,
   type MissionLaunchMarkers,
 } from "../terminal/launch-process.ts";
@@ -54,6 +55,13 @@ export interface DiscoveredSession {
    * hand-built sweep in a test need not state it; `correlate` always sets it.
    */
   missionLaunched?: boolean;
+  /**
+   * The private state home of the Mission Control launch the agent runs beneath
+   * (`missionLaunchAncestorHome`), or null. Names the launch exactly, so a launch's work unit
+   * hand-over (`terminal-launch-work-units.ts`) is taken only by the agent that launch started.
+   */
+  missionLaunchHome?: string | null;
+  missionLaunchOwner?: {pid:number; startMs:number};
   /** Exact passive identity evidence, when the agent process holds its rollout open. */
   agentSessionId?: string | null;
   transcriptPath?: string | null;
@@ -125,9 +133,11 @@ export interface DiscoveryInput {
  * that the same reading answers both the gate and the correlation, instead of an adapter
  * growing a private second way to ask whether its app is up.
  */
-export async function gatherDiscoveryInput(): Promise<DiscoveryInput> {
+export async function gatherDiscoveryInput(
+  emulators?: Parameters<typeof enumerateTerminals>[1],
+): Promise<DiscoveryInput> {
   const procs = await listProcesses();
-  const terminals = await enumerateTerminals(procs);
+  const terminals = await enumerateTerminals(procs, emulators);
   return { procs, terminals };
 }
 
@@ -332,7 +342,7 @@ export function chooseAgentRoot(group: Proc[]): Proc | null {
  * `correlate`, which builds the cards, and `representativeAgentPids`, which resolves their
  * cwds - cannot come to different answers about what is on the dashboard.
  *
- * The three conditions are three different claims. Being an agent is `processes.ts`'s
+ * Only a live process can represent the session. Being an agent is `processes.ts`'s
  * question. Having a tty is what makes it somebody's INTERACTIVE session rather than a
  * headless run. Not being ours (`daemonOwnedPids`) is what stops an embedded session's own
  * CLI subprocess - which inherits the daemon's controlling terminal, because the vendor SDK
@@ -343,7 +353,7 @@ function groupAgentsByTty(procs: Proc[]): Map<string, Proc[]> {
   const ours = daemonOwnedPids(procs);
   const byTty = new Map<string, Proc[]>();
   for (const p of procs) {
-    if (!p.agent || !p.tty || ours.has(p.pid)) continue;
+    if (p.zombie || !p.agent || !p.tty || ours.has(p.pid)) continue;
     let g = byTty.get(p.tty);
     if (!g) byTty.set(p.tty, (g = []));
     g.push(p);
@@ -440,6 +450,7 @@ export function correlate(
       .filter((c) => c !== undefined)
       .map(handleOf);
 
+    const launch = missionLaunched ? missionLaunchAncestor(root.pid, byPid, markers) : null;
     const git = readGit(cwd);
     sessions.push({
       syntheticId,
@@ -455,6 +466,8 @@ export function correlate(
       terminals,
       startedAt: root.startMs,
       missionLaunched,
+      missionLaunchHome: launch?.home ?? null,
+      ...(launch && {missionLaunchOwner:{pid:launch.pid,startMs:launch.startMs}}),
     });
   }
 

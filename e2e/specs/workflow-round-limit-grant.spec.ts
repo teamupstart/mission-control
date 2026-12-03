@@ -1,10 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
+import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 
 const EVIDENCE = artifactsDir("workflow-round-limit-grant");
 
@@ -19,7 +23,6 @@ async function shoot(target: Page | Locator, name: string): Promise<void> {
   if (!process.env.MC_E2E_EVIDENCE) return;
   mkdirSync(EVIDENCE, { recursive: true });
   await target.screenshot({ path: `${EVIDENCE}${name}.png` });
-  // eslint-disable-next-line no-console
   console.log(`CAPTURED e2e/.artifacts/workflow-round-limit-grant/${name}.png`);
 }
 
@@ -100,19 +103,8 @@ async function dispatch(page: Page, daemon: DaemonHandle): Promise<void> {
 const statusOf = async (daemon: DaemonHandle, runId: string): Promise<string> =>
   (await api<{ run: { status: string } }>(daemon, `/api/workflow-runs/${runId}`)).run.status;
 
-/**
- * A run driven to `blocked`/`round_limit` the way production reaches it.
- *
- * The budget is set to ONE on the binding, so the run's own snapshot is one, and then the
- * operator's resubmit button spends it: round 2 is affordable, and the request after that
- * is the one the manager refuses with `workflow_round_limit` while writing the block. No
- * hand-written row - the refusal that blocks the run is the same code path the reported run
- * went through.
- */
-async function seedRoundLimitedRun(
-  page: Page,
-  daemon: DaemonHandle,
-): Promise<string> {
+/** A real Persona failure parks round one with exactly one full repair available. */
+async function seedParkedRun(page: Page, daemon: DaemonHandle, inspector = false) {
   await dispatch(page, daemon);
   let sessionId = "";
   await expect
@@ -130,6 +122,7 @@ async function seedRoundLimitedRun(
   });
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "E2E round limit",
+    ...(inspector ? { completionPolicy: { kind: "inspector", onFindings: "inspector_only", missingPrAction: "wait" } } : {}),
     draft: {
       nodes: [
         { id: "session-node", kind: "session", position: { x: 0, y: 0 } },
@@ -167,13 +160,17 @@ async function seedRoundLimitedRun(
         .poll(async () => statusOf(daemon, runId), { message: why, timeout: 40_000 })
         .toBe("waiting_for_session");
     } catch (caught) {
-      // eslint-disable-next-line no-console
       console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-60).join("\n")}`);
       throw caught;
     }
   };
 
   await parked("round 1 should park on the scripted fail verdict");
+  return { runId, sessionId, parked };
+}
+
+async function seedRoundLimitedRun(page: Page, daemon: DaemonHandle): Promise<string> {
+  const { runId, parked } = await seedParkedRun(page, daemon);
   // Round 2 is the last one a budget of 1 affords: `round > maxRepairRounds` is what the
   // guard tests, so the round EQUAL to the budget is still spendable.
   // `resubmitUnchanged`, because the scripted reviewer fails without the session changing a
@@ -197,6 +194,74 @@ async function seedRoundLimitedRun(
     .toBe("blocked");
   return runId;
 }
+
+test.describe("first Inspector repair", () => {
+  test.use({ daemonEnv: { MISSION_INSPECTOR_POLL_MS: "1500" } });
+
+  test("ordinary Resubmit passes the Persona and a grant resumes its exhausted Inspector gate", async ({ dashboard, daemon }) => {
+    test.setTimeout(180_000);
+    await api(daemon, "/api/inspector/config", {
+      enabled: true, mode: "live", runner: "claude", repoAllowlist: [daemon.repo],
+    }, "PUT");
+    const { runId, sessionId } = await seedParkedRun(dashboard, daemon, true);
+    const runPath = `/api/workflow-runs/${runId}`;
+    const detail = () => api<WorkflowRunDetail>(daemon, runPath);
+    const session = (await api<Array<{ id: string; agent: string; agentSessionId: string; cwd: string }>>(
+      daemon, "/api/sessions")).find(item => item.id === sessionId)!;
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: session.cwd, encoding: "utf8" }).trim();
+    const base = git("rev-parse", "HEAD");
+    const change = (line: string) => {
+      writeFileSync(join(session.cwd, "review.txt"), line + "\n");
+      git("add", "review.txt");
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", line);
+      return git("rev-parse", "HEAD");
+    };
+    const failed = change("E2E_INSPECTOR_GRANT_FINDING");
+    await api(daemon, runPath + "/set-persona-directive", {
+      requestId: "pass-review", nodeId: "reviewer", feedback: "E2E_DIRECTIVE_PASS_VERDICT",
+    });
+    await api(daemon, runPath + "/resubmit", { requestId: "resubmit-changed-checkout" });
+    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("waiting_for_pr");
+    const parent = (await detail()).submissions.find(s => s.round === 2)!;
+    expect(parent).toMatchObject({ mode: "full_workflow", status: "completed" });
+
+    const number = 613;
+    const url = `https://github.com/owner/repo/pull/${number}`;
+    const createdAt = new Date().toISOString();
+    const publish = (headRefOid: string) => writeGhPullRequests(daemon.home, [{
+      cwd: session.cwd, number, url, state: "OPEN", mergedAt: null, createdAt,
+      headRefOid, headRefName: git("branch", "--show-current"), diff: git("diff", base, headRefOid),
+    }]);
+    publish(failed);
+    const hook = await dashboard.request.post(daemon.baseURL + "/hooks/Stop", {
+      headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+      data: { agent: session.agent, sessionId: session.agentSessionId ?? session.id,
+        cwd: session.cwd, prCreated: true, prUrl: url },
+    });
+    expect(hook.ok()).toBe(true);
+    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("waiting_for_new_head");
+    const repaired = change("E2E_INSPECTOR_GRANT_FIXED");
+    publish(repaired);
+    await expect.poll(async () => (await detail()).run.currentPhase, { timeout: 45_000 }).toBe("round_limit");
+    expect((await detail()).submissions).toHaveLength(2);
+    await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+    const header = dashboard.locator("header.wf-run-head");
+    await expect(header).toBeVisible();
+    const request = { requestId: "grant-first-inspector-repair", rounds: 2 };
+    await api(daemon, runPath + "/grant-rounds", request);
+    await api(daemon, runPath + "/grant-rounds", request);
+    await expect.poll(async () => (await detail()).run.status, { timeout: 45_000 }).toBe("completed");
+    const result = await detail();
+    expect(result.inspectorGate?.inspection).toMatchObject({ headSha: repaired, cleanReviewHeadSha: repaired, reviewPosture: "live" });
+    expect(result.inspectorGate?.findings).toEqual([expect.objectContaining({ status: "resolved", path: "review.txt" })]);
+    expect(result.submissions.find(s => s.round === 3)).toMatchObject({ mode: "inspector_only", prHeadSha: repaired,
+      context: { failedHeadSha: failed, priorFindingFingerprints: [expect.any(String)] } });
+    expect(result.submissions.find(s => s.round === 2)).toEqual(parent);
+    expect(result.events.filter(e => e.kind === "repair_rounds_granted")).toHaveLength(1);
+    await expect(header.getByText("Completed", { exact: true }).first()).toBeVisible();
+    await shoot(dashboard, "first-inspector-repair-completed");
+  });
+});
 
 test("a run out of repair rounds offers the grant, and the grant revives it", async ({
   dashboard,
@@ -421,32 +486,6 @@ async function seedCleanSpentInspectorGate(
   return fixture;
 }
 
-/** Stand in for the next normal Inspector observation after the operator grants the path. */
-function observeGrantedHead(
-  daemon: DaemonHandle,
-  runId: string,
-  currentHead: string,
-): void {
-  withDaemonDb(daemon, (db) => {
-    const row = db.prepare(
-      "SELECT gate_state_json FROM workflow_runs WHERE id = ?",
-    ).get(runId) as { gate_state_json: string } | undefined;
-    if (!row) throw new Error(`missing granted run ${runId}`);
-    const state = JSON.parse(row.gate_state_json) as Record<string, unknown>;
-    db.prepare(
-      "UPDATE workflow_runs SET gate_state_json = ?, updated_at = ? WHERE id = ?",
-    ).run(
-      JSON.stringify({
-        ...state,
-        lastObservedAt: Date.now(),
-        observedHeadSha: currentHead,
-      }),
-      Date.now(),
-      runId,
-    );
-  });
-}
-
 test("a clean current Inspector head is adopted through the audited grant evaluator", async ({
   dashboard,
   daemon,
@@ -500,6 +539,11 @@ test("a clean current Inspector head is adopted through the audited grant evalua
   await expect(confirm).toContainText("existing audited path");
   await expect(confirm).toContainText("browser does not pass the gate");
   await expect(confirm).toContainText("immutable Inspector-only submission");
+  writeGhPullRequests(daemon.home, [{
+    cwd: daemon.repo, number: fixture.prNumber, url: `https://github.example/owner/repo/pull/${fixture.prNumber}`,
+    state: "OPEN", createdAt: new Date().toISOString(), mergedAt: null,
+    headRefName: "feat/spent-inspector-gate", headRefOid: fixture.currentHead,
+  }]);
   const responsePromise = dashboard.waitForResponse((response) =>
     response.request().method() === "POST"
     && response.url().endsWith(`/api/workflow-runs/${runId}/grant-rounds`));
@@ -512,17 +556,6 @@ test("a clean current Inspector head is adopted through the audited grant evalua
   expect((await response.json()).run.status).toBe("waiting_for_new_head");
   await expect(confirm).toBeHidden();
 
-  observeGrantedHead(daemon, runId, fixture.currentHead);
-  // Recheck wakes an evaluator still waiting. A session update may already have evaluated
-  // the observed head; in that ordering only the terminal refusal with completed state is
-  // valid. Both paths must still prove the exact-head submission and single audit events.
-  const recheck = await post(daemon, `/api/workflow-runs/${runId}/recheck-inspector`, {
-    requestId: "e2e-adopt-clean-head-recheck",
-  });
-  if (recheck.status !== 200) {
-    expect(recheck).toEqual({ status: 409, code: "workflow_run_not_waiting" });
-    expect(await statusOf(daemon, runId)).toBe("completed");
-  }
   try {
     await expect
       .poll(async () => statusOf(daemon, runId), {
@@ -536,13 +569,11 @@ test("a clean current Inspector head is adopted through the audited grant evalua
       run: { status: string; currentPhase: string; gateState: unknown };
       events: Array<{ kind: string; payload: unknown }>;
     }>(daemon, `/api/workflow-runs/${runId}`);
-    // eslint-disable-next-line no-console
     console.log(`FAILED ADOPTION DETAIL:\n${JSON.stringify({
       summary: detail.summary,
       run: detail.run,
       events: detail.events.slice(-8),
     }, null, 2)}`);
-    // eslint-disable-next-line no-console
     console.log(`DAEMON LOG TAIL:\n${daemon.readLog().split("\n").slice(-80).join("\n")}`);
     throw caught;
   }

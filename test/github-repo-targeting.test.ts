@@ -80,6 +80,7 @@ const GH_CALLS: Readonly<Record<string, readonly GhCall[]>> = {
     { fn: "update", argv: '["api", "--method", "PUT", `repos/${pr.owner}/${pr.repo}/pulls/${pr.number}/update-branch`, "-f", `expected_head_sha=${head}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
   ],
   "src/server/inspector/github.ts": [
+    { fn: "readRecoveryApi", argv: '["api", "--hostname", "github.com", "-H", "Cache-Control: no-cache", endpoint, ...args]', how: "explicit", why: "PR recovery reads name the repository in the REST endpoint or GraphQL variables" },
     { fn: "authenticatedLogin", argv: '["api", "user", "--jq", ".login"]', how: "none", why: "the token's own login" },
     { fn: "fetchPr", argv: '["api", "graphql", "-f", `query=${PR_QUERY(includeCodeRabbitComments)}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`]', how: "explicit", why: "owner and name parsed from the PR URL" },
     { fn: "fetchReviewPage", argv: '["api", "graphql", "-f", `query=${REVIEW_PAGE_QUERY}`, "-F", `owner=${owner}`, "-F", `name=${repo}`, "-F", `number=${number}`, "-F", `before=${before}`]', how: "explicit", why: "owner and name parsed from the PR URL" },

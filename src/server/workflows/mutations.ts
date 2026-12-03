@@ -16,6 +16,7 @@ export interface WorkflowMutationView {
   getWorkflow(id: string): WorkflowDefinition | null;
   getWorkflowVersionById(id: string): WorkflowVersion | null;
   getBinding(id: string): WorkflowBinding | null;
+  getRunMetadata(id: string): Pick<WorkflowRun, "id" | "bindingId" | "workflowVersionId" | "status" | "currentPhase" | "gateState" | "startedAt"> | null;
   getRun(id: string): WorkflowRun | null;
   getSubmission(id: string): WorkflowSubmission | null;
   latestSubmissionForRun(runId: string): WorkflowSubmission | null;

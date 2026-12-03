@@ -111,11 +111,13 @@ test("the Codex SDK resumes the captured review ID with the original tool restri
     }),
   });
   try {
-    let captured: string | undefined;
-    await codexRunner.run("frozen review", { role: "inspector:review", reviewConversation: { capture(value) { captured = value; } } });
-    assert.equal(captured, id);
-    assert.equal(await codexRunner.run("review correction", { role: "inspector:review", reviewConversation: { resume: captured } }), "corrected");
-    assert.deepEqual(reports, [[id, 20], [id + ":correction", 5]]);
+    await withProcessEnv({ MISSION_CODEX_BIN: process.execPath }, async () => {
+      let captured: string | undefined;
+      await codexRunner.run("frozen review", { role: "inspector:review", reviewConversation: { capture(value) { captured = value; } } });
+      assert.equal(captured, id);
+      assert.equal(await codexRunner.run("review correction", { role: "inspector:review", reviewConversation: { resume: captured } }), "corrected");
+      assert.deepEqual(reports, [[id, 20], [id + ":correction", 5]]);
+    });
   } finally {
     setLlmSpendSink(previousSink);
     restore();

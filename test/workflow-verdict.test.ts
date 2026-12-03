@@ -98,6 +98,32 @@ test("malformed model output is an infrastructure parse failure, never a fail ve
   })), null);
 });
 
+test("invalid citation values are rejected without serializing arbitrary input", () => {
+  const cyclic = { path: {} };
+  cyclic.path = cyclic;
+  for (const path of [1n, cyclic, { toJSON() { throw new Error("unexpected serialization"); } }]) {
+    for (const kind of ["artifact", "image", "check"]) {
+      assert.equal(normalizePersonaVerdict({ verdict: "pass", summary: "Reviewed", confidence: 1,
+        approvalDetails: { reason: "Verified", evidence: [{ kind, path, quote: "ok" }] } }), null);
+    }
+  }
+});
+
+test("a citation correction identifies both a rejected path and an oversized verdict", () => {
+  const citations = personaCitations([], ["txt_proof"]);
+  const reply = (path: string, quote: string) => JSON.stringify({ verdict: "pass", summary: "Reviewed", confidence: 1,
+    approvalDetails: { reason: "Verified", evidence: [path, "A1", "A1", "A1"].map(path => ({ kind: "artifact", path, quote })) } });
+  const quote = "x".repeat(3500);
+  const miss = parsePersonaVerdictReply(reply("foreign.txt", quote), citations);
+  assert.ok(miss instanceof ModelReplyMiss);
+  assert.match(miss.issues.join("\n"), /Invalid artifact citation "foreign\.txt".*Allowed artifact labels: A1/);
+  assert.match(miss.issues.join("\n"), /Persona verdict exceeds 12000 UTF-8 bytes/);
+  assert.ok(parsePersonaVerdictReply(reply("A1", quote), citations) instanceof ModelReplyMiss);
+  const corrected = parsePersonaVerdictReply(reply("A1", "verified"), citations);
+  assert.ok(!(corrected instanceof ModelReplyMiss) && corrected.verdict === "pass");
+  assert.ok(corrected.approvalDetails.evidence.every(ref => ref.path === "txt_proof"));
+});
+
 test("clipped recovery unwraps the provider envelope once and validates its result as verdict text", t => {
   const verdict = JSON.stringify({
     verdict: "pass", summary: "Reviewed", confidence: 1,

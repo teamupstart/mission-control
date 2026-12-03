@@ -1227,11 +1227,12 @@ export class WorkflowEngine {
       this.handleInfrastructureFailure(claimed, run.id, `Workflow evidence unavailable: ${String(error)}`);
       return;
     }
+    const reviewContext = { ...context.data, evidence: reviewEvidence };
     const citations = frozenPersonaCitations(reviewEvidence,
       new Set(images.map(image => image.id)));
     const renderPrompt = (evidenceNotes: "full" | "brief") => buildPersonaPrompt(
       node.persona,
-      { ...context.data, evidence: reviewEvidence },
+      reviewContext,
       claimed.operatorDirective ?? null,
       claimed.checkEvidence ?? [],
       claimed.reviewInput,
@@ -1614,7 +1615,7 @@ export class WorkflowEngine {
         claimed.id,
       ),
       submission,
-      context: context.data,
+      context: reviewContext,
       verdict,
       checkEvidence: claimed.checkEvidence ?? [],
       operatorDirective: claimed.operatorDirective?.feedback ?? null,

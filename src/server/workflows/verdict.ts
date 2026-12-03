@@ -179,6 +179,13 @@ function* reviewedReferences(input: unknown): Generator<{ field: string; kind: "
   }
 }
 
+function citationLocator(path: unknown): string {
+  if (typeof path === "string") return JSON.stringify(path);
+  if (path === undefined) return "(missing)";
+  if (path === null || typeof path === "number" || typeof path === "boolean") return String(path);
+  return `(${typeof path})`;
+}
+
 function verdictMiss(issues: z.ZodIssue[], input: unknown, citations: PersonaCitations, checkIds: ReadonlySet<string>): PersonaVerdictMiss {
   const byEntry = new Map<string, z.ZodIssue[]>();
   for (const issue of issues) {
@@ -201,7 +208,7 @@ function verdictMiss(issues: z.ZodIssue[], input: unknown, citations: PersonaCit
   for (const { field, kind, path, line, quote } of reviewedReferences(input)) {
     if (kind === "check") {
       const normalized = typeof path === "string" ? clipped(path, WORKFLOW_EXECUTION_LIMITS.verdictPath) : undefined;
-      if (!normalized || !checkIds.has(normalized)) rejectedChecks.add(JSON.stringify(path) ?? "(missing)");
+      if (!normalized || !checkIds.has(normalized)) rejectedChecks.add(citationLocator(path));
       continue;
     }
     const shapeErrors = byEntry.get(field) ?? [];
@@ -229,7 +236,7 @@ function verdictMiss(issues: z.ZodIssue[], input: unknown, citations: PersonaCit
     if (!reasons.length && !pathRejected) continue;
     let issue = submittedPaths[kind].get(path);
     if (!issue) {
-      issue = { kind, submittedPath: typeof path === "string" ? path : undefined, locator: JSON.stringify(path) ?? "(missing)",
+      issue = { kind, submittedPath: typeof path === "string" ? path : undefined, locator: citationLocator(path),
         field, allowed: allowed[kind], fieldErrors: new Map(), pathRejected, omitLine: false };
       submittedPaths[kind].set(path, issue);
       diagnostics.push(issue);
@@ -267,18 +274,6 @@ function normalizeValidatedVerdict(
   currentCheckAttemptIds: ReadonlySet<string>,
   submitted: unknown = input,
 ): PersonaVerdict | ModelReplyMiss {
-  // Check every submitted reference before applying output collection limits.
-  const groups = input.verdict === "pass"
-    ? [input.approvalDetails]
-    : input.requestedChanges;
-  for (const { evidence } of groups) {
-    for (const ref of evidence) {
-      if (ref.kind !== "artifact" && ref.kind !== "image") continue;
-      if (ref.path === undefined || !citations[ref.kind].paths.has(ref.path)) {
-        return verdictMiss([], submitted, citations, currentCheckAttemptIds);
-      }
-    }
-  }
   const confidence = Math.max(0, Math.min(1, input.confidence));
   const normalized: PersonaVerdict = input.verdict === "pass"
     ? {
@@ -301,6 +296,21 @@ function normalizeValidatedVerdict(
         confidence,
       };
   const strict = PersonaVerdictSchema.safeParse(normalized);
+  // The strict schema only sees the bounded output. Check membership on all submitted references.
+  const groups = input.verdict === "pass"
+    ? [input.approvalDetails]
+    : input.requestedChanges;
+  for (const { evidence } of groups) {
+    for (const ref of evidence) {
+      if (ref.kind !== "artifact" && ref.kind !== "image") continue;
+      if (ref.path === undefined || !citations[ref.kind].paths.has(ref.path)) {
+        // Citation diagnostics use the submitted paths and fields. Include any verdict-wide
+        // error, such as its UTF-8 budget, from the bounded, normalized result.
+        const issues = strict.success ? [] : strict.error.issues.filter(issue => issue.path.length === 0);
+        return verdictMiss(issues, submitted, citations, currentCheckAttemptIds);
+      }
+    }
+  }
   if (!strict.success) return verdictMiss(strict.error.issues, submitted, citations, currentCheckAttemptIds);
   const refs = strict.data.verdict === "pass"
     ? strict.data.approvalDetails.evidence

@@ -3081,7 +3081,7 @@ test(`restart retains Persona input and ${scenario ?? "transport"} correction wi
   const reordered = scenario === "reordered pinned images" || scenario === "reordered legacy images";
   const priorBasis = legacy || missing || reordered || missingImage ? "parse" : scenario;
   const id = `contract-restart-${priorCalls}-${scenario ?? "transport"}`;
-  const reviewer = persona("p", "Contract reviewer", "claude", "Review");
+  const reviewer = persona("p", scenario === "reordered pinned images" ? "Test Evidence Auditor" : "Contract reviewer", "claude", "Review");
   const executionGraph: PublishedWorkflowGraph = {
     nodes: [{ id: "session", kind: "session", position: { x: 0, y: 0 } }, { id: "p", kind: "persona", persona: reviewer, position: { x: 100, y: 0 } }, { id: "end", kind: "end", outcome: "Done", position: { x: 200, y: 0 } }],
     edges: [{ id: "start", source: "session", sourcePort: "submitted", target: "p", targetPort: "activate" }, { id: "pass", source: "p", sourcePort: "pass", target: "end", targetPort: "terminal" }, { id: "fail", source: "p", sourcePort: "fail", target: "session", targetPort: "return_for_changes" }],
@@ -3191,6 +3191,12 @@ test(`restart retains Persona input and ${scenario ?? "transport"} correction wi
     const completed = store.listAttempts(`submission-${id}`).find(row => row.nodeId === "p" && row.verdict);
     assert.deepEqual(completed?.verdict, { verdict: "pass", summary: "Pass", confidence: 1,
       approvalDetails: { reason: "Proven", evidence: [{ kind: corrected.kind, path: reordered ? imageX : "txt_restart", quote: "ok" }] } });
+  }
+  if (scenario === "reordered pinned images") {
+    const audit = store.listEvents(`run-${id}`).find(event => event.kind === "test_evidence_audit");
+    assert.ok(audit);
+    assert.equal(later.evidence.images?.length, 3);
+    assert.partialDeepStrictEqual(audit.payload, { evidenceReadiness: { imageCount: 2 } });
   }
   assert.deepEqual(store.getAttempt(`attempt-${id}`)?.reviewInput, input);
   for (const row of store.listAttempts(`submission-${id}`).filter((a) => a.persona)) {

@@ -202,6 +202,23 @@ test("automatic report citations distinguish repositories, survive linked worktr
   const old = first.artifacts.map(item => ({ ...item, id: "local-report-" + sha(item.displayName) }));
   const legacy = await captureSubmissionTextArtifacts(store, submission.id, 3, old);
   assert.notEqual(legacy.find(item => item.displayName === path)!.id, first.log.id);
+  await t.test("same-submission recapture of unchanged legacy reports preserves the frozen manifest and citations", async () => {
+    const { artifacts } = await captureWorkflowPublication(one);
+    assert.deepEqual(artifacts.map(item => [item.displayName, item.sha256]), old.map(item => [item.displayName, item.sha256]));
+    const stored = store.listInheritableSubmissionEvidence(submission.id);
+    assert.deepEqual(stored.map(row => row.stagingId), old.map(item => item.id));
+    for (const [index, item] of artifacts.entries()) assert.notEqual(item.id, old[index]!.id);
+
+    const recaptured = await captureSubmissionTextArtifacts(store, submission.id, 4, artifacts);
+    assert.deepEqual(recaptured, legacy);
+    assert.deepEqual(store.listInheritableSubmissionEvidence(submission.id), stored);
+    const manifest = store.listSubmissionTextArtifacts(submission.id);
+    assert.deepEqual(manifest, legacy);
+    const verdict = citationVerdict(manifest, legacy);
+    assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+    assert.deepEqual(verdict.approvalDetails.evidence,
+      legacy.map(item => ({ kind: "artifact", path: item.id, quote: item.content })));
+  });
   const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
     triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 4 });
   const restaged = await captureSubmissionTextArtifacts(store, repair.id, 5, worktree.artifacts);

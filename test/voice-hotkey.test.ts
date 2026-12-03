@@ -124,7 +124,7 @@ test("tap toggles, hold during auto-mute publishes physical edges, other holds d
   hardware.stop();
 });
 
-test("an in-call hold expires 330 seconds from key-down and a late key-up cannot deliver", t => {
+test("an in-call hold expires 120 seconds from key-down and a late key-up cannot deliver", t => {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 1000 });
   const clock = () => Date.now() * 1000;
   let edge!: (down: boolean, at: number) => void;
@@ -135,7 +135,7 @@ test("an in-call hold expires 330 seconds from key-down and a late key-up cannot
   edge(true, clock());
   t.mock.timers.tick(350);
   assert.ok(hardware.report().pushToTalk);
-  t.mock.timers.tick(329_649);
+  t.mock.timers.tick(119_649);
   assert.ok(hardware.report().pushToTalk);
   t.mock.timers.tick(1);
   assert.equal(hardware.report().pushToTalk, false);
@@ -150,7 +150,7 @@ test("dedicated holds start immediately, expire without delivery on lost key-up,
   const hardware = new VoiceHardware({ value: { register(_, cb) { edge = cb; return true; }, unregister() {} } },
     { reason: "Unavailable" }, () => -1, () => assert.fail("dedicated key toggled mute"), () => {}, clock);
   t.after(() => hardware.stop());
-  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID());
+  hardware.update("ctrl+k", "waiting-for-key", false, undefined, undefined, crypto.randomUUID(), true);
   edge(true, clock());
   assert.equal(hardware.report().pushToTalk, true);
   t.mock.timers.tick(330_000);

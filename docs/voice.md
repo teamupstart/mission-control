@@ -91,8 +91,8 @@ after the pause stay together, in order, and nothing reaches Recently heard, a c
 or a session until key-up. Each hold is a new message, routed on its own words, so two holds can
 address two agents. The safeguards below still end a hold without sending it. A missing shortcut
 or disconnected desktop keeps capture off. A missing key-up discards the hold
-after 330 seconds, and speech a hold loses to an input gap or to the capture limit discards the
-whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
+after 330 seconds with configurable macOS capture, or 120 seconds with an older peer.
+An input gap or capture overflow also discards the whole hold. Tap-to-mute, manual mute, call auto-mute, the automatic
 end-of-speech delay and the separator word apply to Always-on. Switching back restores their saved values.
 
 In Always-on, a **Separator word** (`separatorWord`, default **bagel**) ends one message and
@@ -333,7 +333,8 @@ Late samples for the closed hold are ignored.
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
 no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than 330 seconds. A new hold's key-down must be strictly after
+submission must be less than the negotiated hold watchdog (330 seconds with configurable capture,
+otherwise 120 seconds). A new hold's key-down must be strictly after
 the most recent direct key-up the daemon has recorded. The daemon advances this boundary
 when it validates the release, before it checks the audio cutoff or accepts the utterance
 for delivery.
@@ -546,8 +547,10 @@ the daemon cancels the reserved message and displays the retry notice. Other rec
 speech releases the message for delivery.
 For other dropped or interrupted segments, the listener promptly reports completion
 so the daemon can release the reservation.
-If no completion arrives, the reservation expires after the negotiated capture duration plus 30 seconds or 35 seconds for older FluidAudio listeners and Sherpa. An onset inside a
-push-to-talk hold adds the 330-second hold limit to that budget, because the hold's transcript
+If no completion arrives, the reservation expires after the negotiated capture duration plus
+30 seconds. A fixed one-minute listener gets 90 seconds. Older FluidAudio listeners and Sherpa
+get 35 seconds. An onset inside a push-to-talk hold adds its 330- or 120-second hold watchdog
+to that budget, because the hold's transcript
 arrives only after key-up: the countdown does not deliver a message the hold reserved while the
 key is still down, and a Cancel the hold carries still reaches it. Send now still claims the
 message immediately, during a hold or not.
@@ -1641,8 +1644,8 @@ Token routes live under `/voice/` and check `x-harness-token`, as the hook inges
 Choose the hotkey row in **Settings > Voice**, then press a chord. Escape cancels recording.
 In Always-on mode, a tap toggles manual mute from any app. If the daemon refuses the toggle or its reply is lost,
 the tray opens with the result of a fresh status check. During call auto-mute, hold for 350 ms
-to talk and release to resume auto-mute. If key-up is lost, capture closes 330 seconds after
-the press and the unfinished utterance is discarded. Manual mute takes priority. When macOS refuses a shortcut,
+to talk and release to resume auto-mute. If key-up is lost, capture closes when the negotiated hold watchdog expires
+and the unfinished utterance is discarded. Manual mute takes priority. When macOS refuses a shortcut,
 the warning names the chord still registered, or says when none is in force. Settings saves a
 replacement only after the desktop confirms registration. While waiting, the row shows the
 proposed chord. If confirmation takes longer than 15 seconds, the row identifies the edit
@@ -2445,5 +2448,5 @@ shortcut available while the desktop reconnects to the same pinned daemon. A sav
 mute takes effect again when switching back to Always-on. During a direct hold, the listener
 can reserve a spoken Cancel before the daemon receives the shell key-down. Delivery still
 requires the physical key-up and the daemon's grant, destination and audio checks. Losing
-the private pipe, losing speech during capture or missing the release for 330 seconds
+the private pipe, losing speech during capture or missing the release before the hold watchdog expires
 discards the hold. **Settings > Feature flags > Advanced** lets you turn off Direct push-to-talk to use daemon-directed capture.

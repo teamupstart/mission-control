@@ -1738,14 +1738,18 @@ test("a pre-release cancel onset arriving after key-up reserves the countdown un
   assert.deepEqual(queued("Will"), []);
 });
 
-async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION, reconcilesDirectOnsets = false) {
+async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION, reconcilesDirectOnsets = false, configurableCapture = false) {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
   const hostUs = voiceStateStore.hostNowUs();
   t.mock.method(voiceStateStore, "hostNowUs", () => hostUs + (Date.now() - now) * 1000);
+  if (configurableCapture) {
+    assert.equal((await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({ captureSeconds: 300 }) })).status, 200);
+  }
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version,
     devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true,
-    ...(reconcilesDirectOnsets && { reconcilesDirectOnsets: true }) }, token);
+    ...(configurableCapture && { configurableCapture: true }), ...(reconcilesDirectOnsets && { reconcilesDirectOnsets: true }) }, token);
   assert.deepEqual(await hello.json(), { accepted: true, protocol: VOICE_LISTENER_PROTOCOL_VERSION });
   return { hostUs, revision: voiceStateStore.directive().revision };
 }
@@ -1973,7 +1977,7 @@ test("a hold that outlasts the decode budget keeps its reserved countdown until 
 });
 
 test("a held reservation that never gets its transcript releases the message at the hold limit plus the decode budget", async t => {
-  await setupOnsetCountdown(t);
+  await setupOnsetCountdown(t, "4.3", false, true);
   const id = "abandoned-hold-target";
   await say("Will check the build", id);
   assert.equal(cards.at(-1)?.state, "pending");
@@ -1990,7 +1994,7 @@ test("a held reservation that never gets its transcript releases the message at 
   const started = await post("/voice/listener/speech?revision=" + held,
     { phase: "start", speechStartUs: voiceStateStore.hostNowUs() }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  const deadline = 330_000 + 90_000; // VOICE_MAX_HOLD_MS plus the long-capture decode budget, from the onset.
+  const deadline = 330_000 + 330_000; // VOICE_MAX_HOLD_MS plus the long-capture decode budget, from the onset.
   for (let i = 0; i < 11; i++) {
     t.mock.timers.tick(10_000);
     await reportKey(true);
@@ -2002,23 +2006,24 @@ test("a held reservation that never gets its transcript releases the message at 
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(registry.snapshot().voiceCards?.map(card => card.id), [id], "the reservation holds until its combined deadline");
   assert.deepEqual(queued("Will"), []);
-  t.mock.timers.tick(2);
+  t.mock.timers.tick(1);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "at the deadline the unanswered reservation lets the message go");
   assert.equal(queued("Will").length, 1);
 });
 
-test("an Always-on onset still releases its reserved countdown after the 90-second decode budget", async t => {
-  const { revision } = await setupOnsetCountdown(t);
+test("an Always-on onset still releases its reserved countdown after the negotiated 300 seconds plus decode margin", async t => {
+  const { revision } = await setupOnsetCountdown(t, "4.2", false, true);
   const id = "automatic-budget-target";
   await say("Will check the build", id);
   t.mock.timers.tick(100);
   const speechStartUs = voiceStateStore.hostNowUs();
   const started = await post("/voice/listener/speech?revision=" + revision, { phase: "start", speechStartUs }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  t.mock.timers.tick(89_000);
+  t.mock.timers.tick(329_999);
+  await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(registry.snapshot().voiceCards?.map(card => card.id), [id], "the countdown waits for the phrase's result");
-  t.mock.timers.tick(2_000);
+  t.mock.timers.tick(1);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "an unanswered automatic phrase stops holding the message at the budget");
   assert.equal(queued("Will").length, 1);

@@ -4,8 +4,6 @@ import Security
 
 enum CaptureError: Error { case device, format, listenerInUse }
 
-// Matches VOICE_MAX_HOLD_MS. Leave time for key-down before speech and release after it.
-private let maxHoldUs: Int64 = 330_000_000
 private let hasHoldPipe = ProcessInfo.processInfo.environment["MISSION_VOICE_HOLD_PIPE"] == "1"
 
 enum SpeechDrop { case interrupted, queueFull, captureLimit }
@@ -53,6 +51,12 @@ struct HoldEdge: Codable {
 struct Directive: Decodable {
     var localHold: LocalHoldGrant?
     static let defaultEndOfSpeechMs = 2000
+    func limit(fallback: CaptureLimit) throws -> CaptureLimit {
+        guard let captureSeconds else { return fallback }
+        guard let limit = CaptureLimit(configuredSeconds: captureSeconds) else { throw CaptureError.format }
+        return limit
+    }
+
     let revision: String
     let captureRevision: String?
     let capture: Bool
@@ -652,6 +656,8 @@ protocol SegmentTranscriber {
             return
         }
         guard edge.session == grant.session else { return }
+        // Match the host watchdog, including a host that predates configurable capture.
+        let maxHoldUs: Int64 = armed.captureSeconds == nil ? 120_000_000 : 330_000_000
         let revision = "\(grant.grant):\(edge.press)"
         switch edge.action {
         case .start:
@@ -818,11 +824,7 @@ protocol SegmentTranscriber {
         // Push-to-talk previews are never held: a hold shows its words as before.
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
         current = batch
-        let limit: CaptureLimit
-        if let seconds = next.captureSeconds {
-            guard let configured = CaptureLimit(configuredSeconds: seconds) else { throw CaptureError.format }
-            limit = configured
-        } else { limit = captureLimit }
+        let limit = try next.limit(fallback: captureLimit)
         let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon] onset in
             daemon.startSpeech(onset, revision: captureRevision, direct: direct)
         }, { [daemon] onset, reason in

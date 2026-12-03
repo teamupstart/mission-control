@@ -21,7 +21,7 @@ import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
-import { awaitingVoiceHold, voiceCaptures, VOICE_MAX_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import { awaitingVoiceHold, voiceCaptures, voiceHoldLimitMs, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
 import type { VoiceDecider } from "./decide.ts";
 
@@ -373,7 +373,7 @@ export class VoiceRouter {
   private readonly resolutions = new Map<string, Promise<void>>();
 
   constructor(
-    private readonly state: () => Pick<VoiceState, "mode" | "roster"> & {
+    private readonly state: () => Pick<VoiceState, "mode" | "roster" | "extendedHold"> & {
       backend: VoiceBackend | null; reportsSpeechOnset?: boolean; captureSeconds?: number;
       /** The Always-on separator word. Absent or null routes every capture whole. */
       separatorWord?: string | null;
@@ -531,6 +531,9 @@ export class VoiceRouter {
   speechStarted(key: string, onsetUs: number, options: { held?: boolean; direct?: boolean } = {}): void {
     const ageMs = (this.hostNowUs() - onsetUs) / 1000;
     if (this.dictationCaptures.has(key) || onsetUs <= this.expiredDictationThroughUs || ageMs < -MAX_CAPTURE_CLOCK_SKEW_MS) return;
+    const { captureSeconds, extendedHold } = this.state();
+    const holdLimit = voiceHoldLimitMs(extendedHold);
+    const resultTimeout = captureSeconds ? captureSeconds * 1000 + FLUID_DECODE_MARGIN_MS : SPEECH_RESULT_TIMEOUT_MS;
     // Keep each active phrase independently. A missing finish expires after a
     // full hold plus the decoder budget since its last probe.
     const timeout = setTimeout(() => {
@@ -538,24 +541,22 @@ export class VoiceRouter {
         this.expiredDictationThroughUs = Math.max(this.expiredDictationThroughUs, onsetUs);
       }
       this.dictationCaptures.delete(key);
-    }, VOICE_MAX_HOLD_MS + SPEECH_RESULT_TIMEOUT_MS);
+    }, holdLimit + resultTimeout);
     timeout.unref();
     this.dictationCaptures.set(key, { boundSequence: 0, timeout });
-    if (ageMs < 0 || ageMs > (options.direct ? VOICE_MAX_HOLD_MS : ONSET_TRANSIT_MS) || this.speechCaptures.has(key) || this.speechCaptures.size >= HISTORY_LIMIT) return;
+    if (ageMs < 0 || ageMs > (options.direct ? holdLimit : ONSET_TRANSIT_MS) || this.speechCaptures.has(key) || this.speechCaptures.size >= HISTORY_LIMIT) return;
     const time = { openedAt: Date.now() - ageMs, openedAtHostUs: onsetUs };
     for (const action of this.actionsAt(time)) {
       const item = this.open.get(action.id);
       if (!item?.speechDeadlineUs) return;
       if (onsetUs >= item.speechDeadlineUs) continue;
-      const { captureSeconds } = this.state();
-      const resultTimeout = captureSeconds ? captureSeconds * 1000 + FLUID_DECODE_MARGIN_MS : SPEECH_RESULT_TIMEOUT_MS;
       const timeout = setTimeout(() => {
         this.expiredSpeechKeys.add(key);
         if (this.expiredSpeechKeys.size > EXPIRED_SPEECH_LIMIT) {
           this.expiredSpeechKeys.delete(this.expiredSpeechKeys.values().next().value!);
         }
         this.releaseSpeechReservation(key);
-      }, resultTimeout + (options.held ? VOICE_MAX_HOLD_MS : 0));
+      }, resultTimeout + (options.held ? holdLimit : 0));
       timeout.unref();
       this.speechCaptures.set(key, { cardId: action.id, timeout });
       return;

@@ -215,6 +215,22 @@ struct SpeechGate {
             voicedSamples = 0
         }
         if active { lead.removeAll(keepingCapacity: true) }
+        // Legacy daemons reserve a pending action for only 35 seconds. Count the
+        // whole buffer and settle at 30 seconds, including lead-in and closing silence.
+        let capacity = holdDeadlineNs.map { max(0, Int(($0 - startNs) / Segment.sampleNs)) }
+            ?? (limit.samples + (limit != .legacy ? firstVoicedSample : 0))
+        // VAD labels a whole frame. At the duration boundary, speech in its in-budget
+        // prefix must not make a quiet suffix count as speech beyond the limit.
+        let room = max(0, capacity - samples.count)
+        if limit != .legacy, active, !discarding, room < frame.count,
+           !frame.dropFirst(room).contains(where: { abs($0) > Self.activityFloor }) {
+            if room > 0 {
+                samples.append(contentsOf: frame.prefix(room))
+                voicedSamples += room
+                quiet = 0
+            }
+            return feed(Array(frame.dropFirst(room)), active: false, endNs: endNs, toUnixMs: toUnixMs, onSpeechStart: onSpeechStart)
+        }
         // Keep only enough trailing quiet to reach the configured silence boundary.
         let count = active ? frame.count : min(frame.count, silenceSamples - quiet)
         quiet = active ? 0 : quiet + count
@@ -224,10 +240,6 @@ struct SpeechGate {
             lead = Array(lead.suffix(frame.count - count))
         }
 
-        // Legacy daemons reserve a pending action for only 35 seconds. Count the
-        // whole buffer and settle at 30 seconds, including lead-in and closing silence.
-        let capacity = holdDeadlineNs.map { max(0, Int(($0 - startNs) / Segment.sampleNs)) }
-            ?? (limit.samples + (limit != .legacy ? firstVoicedSample : 0))
         if !discarding && ((limit != .legacy && !active) || count <= capacity - samples.count) {
             samples.append(contentsOf: frame.prefix(count))
             if active { voicedSamples += count }

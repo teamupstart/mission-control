@@ -14,13 +14,13 @@ final class HeldMessageTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     }
 
-    private func microphone(held: Bool, onSpeechStart: @escaping (Int64) -> Void,
+    private func microphone(held: Bool, limit: CaptureLimit = .oneMinute, onSpeechStart: @escaping (Int64) -> Void,
                             onSegmentDropped: @escaping SegmentDropped = { _, _ in }) throws -> Microphone {
         let engine = TapFixtureEngine()
         try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
         XCTAssertTrue(engine.inputNode.setManualRenderingInputPCMFormat(format) { _ in nil })
         engine.connect(engine.inputNode, to: engine.mainMixerNode, format: format)
-        return try Microphone(selection: "system-default", held: held, endOfSpeechMs: 800, devices: [], engine: engine,
+        return try Microphone(selection: "system-default", held: held, endOfSpeechMs: 800, limit: limit, devices: [], engine: engine,
                               onSpeechStart: onSpeechStart, onSegmentDropped: onSegmentDropped, onQueueFull: {})
     }
 
@@ -35,6 +35,66 @@ final class HeldMessageTests: XCTestCase {
             mic.consume(frame, at: AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: Double(position) / 16_000),
                                                sampleTime: Int64(position), atRate: 16_000))
         }
+    }
+
+    func testTapKeepsExactFiveMinuteSpanWhenFinalActiveFrameEndsInQuiet() async throws {
+        // Offset onset within the VAD frame so the frame crossing the limit contains both
+        // strong speech and quiet. The last audible sample is exactly 300 seconds from onset.
+        let lead = 161
+        let count = 300 * 16_000
+        let clip = try speech()
+        let first = try XCTUnwrap(clip.firstIndex { abs($0) > 0.05 })
+        let last = try XCTUnwrap(clip.lastIndex { abs($0) > 0.05 })
+        let loop = Array(clip[first...last])
+        for excess in [0, 1] {
+            var drops: [SpeechDrop] = []
+            var onsets: [Int64] = []
+            let mic = try microphone(held: false, limit: .fiveMinutes, onSpeechStart: { onsets.append($0) },
+                                     onSegmentDropped: { _, reason in drops.append(reason) })
+            var pcm = Array(repeating: Float.zero, count: lead)
+            while pcm.count < lead + count { pcm += loop }
+            pcm.removeLast(pcm.count - lead - count)
+            pcm.replaceSubrange((pcm.count - 320)..<pcm.count, with: repeatElement(Float(0.4), count: 320 + excess))
+            pcm += Array(repeating: 0, count: 16_000)
+            try feed(mic, pcm, at: 0)
+            mic.stop()
+            var received: [Segment] = []
+            for await segment in mic.segments { received.append(segment) }
+            XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
+            if excess == 0 {
+                XCTAssertEqual(received.count, 1)
+                let segment = try XCTUnwrap(received.first)
+                let lastVoiced = try XCTUnwrap(segment.samples.lastIndex { abs($0) > SpeechGate.activityFloor })
+                XCTAssertEqual(lastVoiced - segment.firstVoicedSample + 1, count)
+                XCTAssertEqual(drops, [])
+            } else {
+                XCTAssertEqual(received.count, 0)
+                XCTAssertEqual(drops, [.captureLimit])
+            }
+        }
+    }
+
+    func testNegotiatedMinuteDiscardsWholeHoldOnFirstExcessSampleAfterPause() throws {
+        let json = #"{"revision":"hold","capture":true,"inputDevice":"system-default","roster":[],"captureSeconds":60}"#
+        let directive = try JSONDecoder().decode(Directive.self, from: Data(json.utf8))
+        var drops: [SpeechDrop] = []
+        var onsets: [Int64] = []
+        let mic = try microphone(held: true, limit: directive.limit(fallback: .oneMinute),
+                                 onSpeechStart: { onsets.append($0) }, onSegmentDropped: { _, reason in drops.append(reason) })
+        let lead = 161
+        let clip = try speech()
+        let first = try XCTUnwrap(clip.firstIndex { abs($0) > 0.05 })
+        let last = try XCTUnwrap(clip.lastIndex { abs($0) > 0.05 })
+        let voiced = Array(clip[first...last])
+        var pcm = Array(repeating: Float.zero, count: lead) + voiced + Array(repeating: 0, count: 16_000)
+        while pcm.count < lead + 960_001 { pcm += voiced }
+        pcm.removeLast(pcm.count - lead - 960_001)
+        pcm.replaceSubrange((pcm.count - 320)..<pcm.count, with: repeatElement(Float(0.4), count: 320))
+        pcm += Array(repeating: 0, count: 320)
+        try feed(mic, pcm, at: 0)
+        XCTAssertEqual(onsets, [Int64(lead) * Segment.sampleNs / 1000])
+        XCTAssertTrue(mic.stop(releasedAt: Int64(pcm.count / 16)).isEmpty)
+        XCTAssertEqual(drops, [.captureLimit])
     }
 
     func testHeldSpeechNamesTheHoldByItsFirstOnsetAndDiscardsAHoldThatLostSpeech() {

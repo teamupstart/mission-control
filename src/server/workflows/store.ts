@@ -5,7 +5,12 @@ import type { ReviewComparison } from "./review-comparison.ts";
 import type { EvidenceRef } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema } from "@shared/protocol.ts";
-import { WORKFLOW_RUN_STATUSES, workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowNodeReadsRepository, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { previousEvidenceSubmission, submissionCoverageSelection } from "./coverage-selection.ts";
+import {
+  evaluateWorkflowEvidenceReadiness, isVerdictNode, workflowHasPendingPullRequestAction, WORKFLOW_RUN_STATUSES,
+  workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
+  workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
+} from "@shared/workflow.ts";
 import { RepositoryEvidenceHandleSchema, RepositoryQueryAuditMetadataSchema } from "@shared/repository-access.ts";
 import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
@@ -9019,6 +9024,48 @@ export class WorkflowStore {
     });
   }
 
+  /** Recovery eligibility from the frozen evidence. Also used while the session is offline. */
+  evidenceRecoveryForSubmission(run: WorkflowRun, submission: WorkflowSubmission): WorkflowRunDetail["evidenceRecovery"] {
+    const parsed = WorkflowContextSnapshotSchema.safeParse(submission.context);
+    if (!parsed.success) return null;
+    const version = this.getWorkflowVersionById(run.workflowVersionId);
+    if (run.criteria?.canonicalCriteria.some((criterion) => criterion.fulfilledByAction === undefined)
+        && version && workflowHasPendingPullRequestAction(version.graph, submission.continuationNodeId)) {
+      return { submissionId: submission.id, kind: "publication", label: "Classify publication criteria" };
+    }
+    if (run.currentPhase === "evidence_reconciliation_error" || submission.readiness?.gapCodes.includes("missing_coverage")) {
+      let cursor: WorkflowSubmission | null = submission;
+      for (let depth = 0; cursor && depth < 128; depth++) {
+        const context = WorkflowContextSnapshotSchema.safeParse(cursor.context);
+        if (context.success && context.data.reconciliation?.status === "complete") break;
+        if (context.success && context.data.reconciliation?.status === "failed"
+            || this.failedCriterionReconciliation(cursor.id)) {
+          return { submissionId: submission.id, kind: "mapping", label: "Retry criterion mapping" };
+        }
+        cursor = previousEvidenceSubmission(this, cursor);
+      }
+    }
+    const selection = submission.readiness?.gapCodes.includes("ambiguous_mapping")
+      ? submissionCoverageSelection(this, submission) : undefined;
+    if (selection) {
+      const readiness = evaluateWorkflowEvidenceReadiness({
+        canonicalCriteria: parsed.data.canonicalCriteria, criterionMappings: parsed.data.criterionMappings,
+        coverage: this.listSubmissionCoverage(submission.id), selection,
+        evidence: this.submissionFrozenEvidenceIdentities(submission.id),
+      });
+      if (readiness.criteria.some((row) => row.matchedClientCriterionId && !row.gaps.includes("ambiguous_mapping")
+          && submission.readiness?.criteria.find((old) => old.criterionId === row.criterionId)?.gaps.includes("ambiguous_mapping"))) {
+        return { submissionId: submission.id, kind: "selection", label: "Recover inherited coverage" };
+      }
+    }
+    if (submission.readiness?.status === "ready" && this.listAttempts(submission.id).some((attempt) => {
+      const verdict = PersonaVerdictSchema.safeParse(attempt.verdict);
+      return verdict.success && verdict.data.verdict === "fail"
+        && verdict.data.requestedChanges.some((change) => change.basis === undefined || change.basis === "coverage_registration");
+    })) return { submissionId: submission.id, kind: "review", label: "Re-review evidence decision" };
+    return null;
+  }
+
   /** A recovery child reviews the parent's frozen checkout even if the workspace has moved. */
   inheritRepositoryClaim(submissionId: string): string {
     return transaction(this.db, () => {
@@ -9260,55 +9307,59 @@ export class WorkflowStore {
     return new Set(pending.filter(row => !readers || readers.has(String(row.node_id))).map(row => String(row.submission_id)));
   }
 
-  private releaseRunRepositoryClaims(runId: string, now: number, reason: "completion" | "retention") {
-    const run = this.getRun(runId);
-    const version = run && this.getWorkflowVersionById(run.workflowVersionId);
+  private releaseFinishedRoundClaims(run: WorkflowRunMetadata, now: number, throughRound: number | null) {
+    const runId = run.id;
+    const version = this.getWorkflowVersionById(run.workflowVersionId);
     const readers = version ? this.repositoryReaderNodes(version) : null;
-    if (run?.status === "completed" && readers?.size) {
+    if (!workflowRunIsOpen(run.status) && readers?.size) {
       // The scheduler cannot dispatch a retry after End. Settle only undispatched retries.
-      this.db.prepare(`UPDATE workflow_node_attempts SET state='cancelled', error='run_completed',
+      this.db.prepare(`UPDATE workflow_node_attempts SET state='cancelled', error=?,
         retry_at=NULL, finished_at=COALESCE(finished_at,?), updated_at=?
         WHERE state='retry_wait' AND submission_id IN (SELECT id FROM workflow_submissions WHERE run_id=?)
-          AND node_id IN (SELECT value FROM json_each(?))`).run(now, now, runId, JSON.stringify([...readers]));
+          AND node_id IN (SELECT value FROM json_each(?))`).run(`run_${run.status}`, now, now, runId, JSON.stringify([...readers]));
     }
     const retained = this.submissionsWithActiveReaders(runId, readers);
-    if (reason === "completion") {
-      // Completing the graph does not override a failed review. The durable
-      // pass path below can still release a claim superseded by a passing retry.
-      const failures = this.db.prepare(`SELECT DISTINCT a.submission_id FROM workflow_node_attempts a
-        JOIN workflow_submissions s ON s.id=a.submission_id
-        WHERE s.run_id=? AND json_extract(a.output_json,'$.localInspector.status') IN ('failed','blocked')`).all(runId);
-      for (const row of failures) retained.add(String(row.submission_id));
-    }
     this.db.prepare(`UPDATE workflow_repository_snapshot_claims SET state='released', released_at=?
-      WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id=?) AND state!='released'
-        AND submission_id NOT IN (SELECT value FROM json_each(?))`).run(now, runId, JSON.stringify([...retained]));
-    return retained;
+      WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id=? AND (? IS NULL OR round<=?)) AND state!='released'
+        AND submission_id NOT IN (SELECT value FROM json_each(?))`).run(now, runId, throughRound, throughRound, JSON.stringify([...retained]));
   }
 
-  /** Completion releases unused claims across every round. A durable review may release them earlier. */
   releaseUnusedRepositoryClaims(runId: string): void {
     this.transact(db => {
-      let claims = db.prepare(`SELECT s.id, s.round, s.segment, r.status AS run_status FROM workflow_submissions s
-        JOIN workflow_runs r ON r.id=s.run_id
+      let claims = db.prepare(`SELECT s.id, s.round, s.segment FROM workflow_submissions s
         JOIN workflow_repository_snapshot_claims c ON c.submission_id=s.id
         WHERE s.run_id=? AND c.state!='released' ORDER BY s.round, s.segment`).all(runId);
-      if (claims[0]?.run_status === "completed") {
-        const retained = this.releaseRunRepositoryClaims(runId, Date.now(), "completion");
-        claims = claims.filter(claim => retained.has(String(claim.id)));
+      if (!claims.length) return;
+      const run = this.getRunMetadata(runId);
+      if (!run) return;
+      if (!workflowRunIsOpen(run.status)) {
+        this.releaseFinishedRoundClaims(run, Date.now(), null);
+        return;
       }
+      const current = this.latestSubmissionMetadata(runId)!;
+      // A new round always captures the checkout. Segments within the current
+      // round, including a pending recovery child, can still inherit its input.
+      const returned = current.status === "waiting_for_session";
+      const recoverable = returned
+        && this.evidenceRecoveryForSubmission(this.mustRun(runId), this.mustSubmission(current.id));
+      const finished = current.status === "completed" || (returned && !recoverable);
+      const throughRound = finished ? current.round : current.round - 1;
+      if (Number(claims[0]!.round) <= throughRound) {
+        this.releaseFinishedRoundClaims(run, Date.now(), throughRound);
+        claims = claims.filter(claim => Number(claim.round) > throughRound);
+      }
+      if (recoverable || (current.refinementReason === "evidence_recovery"
+        && (current.status === "capturing" || current.status === "failed"))) return;
       const first = claims[0];
       if (!first) return;
-      // Older databases can have moved on to a new head or failed a later review before
-      // this cleanup existed. A pass covers only that submission and its predecessors.
+      // A durable Inspector pass may also release the current round before End.
       const candidates = db.prepare(`SELECT s.id FROM workflow_submissions s WHERE run_id=?
         AND mode='full_workflow' AND (round,segment)>=(?,?)
         AND (refinement_reason='session_action' OR EXISTS (SELECT 1 FROM workflow_node_attempts a
           WHERE a.submission_id=s.id AND a.state='completed' AND json_extract(a.output_json,'$.localInspector.status')='passed'))
         ORDER BY round DESC, segment DESC`).all(runId, first.round!, first.segment!);
       if (!candidates.length) return;
-      const run = this.getRun(runId);
-      const version = run && this.getWorkflowVersionById(run.workflowVersionId);
+      const version = this.getWorkflowVersionById(run.workflowVersionId);
       if (!version) return;
       let reviewed: WorkflowSubmission | null = null;
       for (const candidate of candidates) {
@@ -9332,8 +9383,11 @@ export class WorkflowStore {
         if (id === latest.id && latest.refinementReason === "session_action"
           && !["running", "completed", "waiting_for_session", "cancelled"].includes(latest.status)) continue;
         if (retained.has(id)) continue;
-        if (id === latest.id && latest.status !== "completed" && latest.status !== "cancelled"
-          && this.hasRemainingRepositoryReader(latest, version, this.listAttempts(id), readers)) continue;
+        if (id === latest.id && latest.status !== "completed" && latest.status !== "cancelled") {
+          if (this.hasRemainingRepositoryConsumer(latest, version, this.listAttempts(id), readers)) continue;
+          // The Persona verdict may already be durable while its return to Session is pending.
+          if (this.evidenceRecoveryForSubmission(this.mustRun(runId), latest)) continue;
+        }
         db.prepare("UPDATE workflow_repository_snapshot_claims SET state='released', released_at=? WHERE submission_id=?")
           .run(Date.now(), id);
       }
@@ -9348,7 +9402,7 @@ export class WorkflowStore {
     return rows.map(row => String(row.digest));
   }
 
-  private hasRemainingRepositoryReader(
+  private hasRemainingRepositoryConsumer(
     submission: WorkflowSubmission,
     version: WorkflowVersion,
     attempts: WorkflowNodeAttempt[],
@@ -9371,8 +9425,11 @@ export class WorkflowStore {
       if (visited.has(target)) continue;
       visited.add(target);
       const completed = latest.get(target)?.state === "completed";
-      if (readers.has(target) && !completed) return true;
       const node = nodes.find(n => n.id === target);
+      // A pending verdict on ready evidence may qualify for same-round re-review,
+      // which inherits this input even when the node itself has no repository access.
+      const canRequestRecovery = submission.readiness?.status === "ready" && node && isVerdictNode(node);
+      if (!completed && (readers.has(target) || canRequestRecovery)) return true;
       if (node?.kind === "session" || node?.kind === "session_action") continue;
       const port = completed ? selected.get(target) : undefined;
       for (const edge of edges) {
@@ -12226,7 +12283,7 @@ export class WorkflowStore {
             updates.push({ id: row.id, context: parsed });
           }
 
-          this.releaseRunRepositoryClaims(runId, input.now, "retention");
+          this.releaseFinishedRoundClaims(run, input.now, null);
           this.appendEvent(runId, "evidence_pruned", {
             submissions: updates.length,
             diffBytes,

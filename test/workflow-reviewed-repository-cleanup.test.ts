@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { inflateSync } from "node:zlib";
+import type { ProviderLaunch } from "./helpers/local-inspector-accounting-fixture.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -17,8 +18,19 @@ const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
-const { WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
+const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
+const { WorkflowCheckOutcomeSchema, WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 const { createRepositoryReader } = await import("../src/server/workflows/persona-workload/reader.ts");
+
+async function submittedText(launch: ProviderLaunch, signal: AbortSignal) {
+  const prefix = "REPOSITORY_MCP_DESCRIPTOR=";
+  const path = launch.mcp.args.find(arg => arg.startsWith(prefix))!.slice(prefix.length);
+  const descriptor = JSON.parse(readFileSync(path, "utf8"));
+  const reader = createRepositoryReader({ ...descriptor, signal: signal, audit: async () => {} });
+  const read = await reader.query("read", { path: "submitted.txt" });
+  assert.equal(read.status, "ok");
+  return read.items[0]!.text!;
+}
 
 async function until(condition: () => boolean) {
   const deadline = Date.now() + 15_000;
@@ -123,13 +135,7 @@ test("Inspector pass promptly releases this run, and re-run and rebind readers s
     boundaryChanged: async () => false,
     engine: { repositoryExecutor: localExecutor(store, async launch => {
       seen.push(launch.request.artifact.digest);
-      const prefix = "REPOSITORY_MCP_DESCRIPTOR=";
-      const path = launch.mcp.args.find(arg => arg.startsWith(prefix))!.slice(prefix.length);
-      const descriptor = JSON.parse(readFileSync(path, "utf8"));
-      const reader = createRepositoryReader({ ...descriptor, signal: t.signal, audit: async () => {} });
-      const read = await reader.query("read", { path: "submitted.txt" });
-      assert.equal(read.status, "ok");
-      contents.push(read.items[0]!.text!);
+      contents.push(await submittedText(launch, t.signal));
       await audit(launch);
       return { verdict: clean, usage };
     }) },
@@ -293,6 +299,280 @@ test("recovery retains a failed Inspector, an older waiting reader and a downstr
   assert.equal(service.activeSnapshot(next)?.digest, newest.digest);
 });
 
+async function parkAfterEvidenceDecision(t: TestContext, name: string, inspectorStatus: "passed" | "skipped",
+  basis: "coverage_registration" | "substantive" = "coverage_registration") {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const reviewer = { sourcePersonaId: "reviewer", sourceRevision: 1, name: "Reviewer",
+    description: "", guidanceMarkdown: "Review.", runner: null, model: null, repositoryAccess: "none" as const };
+  const store = seed(name, source.repo, {
+    nodes: graph.nodes.map(node => node.id === "inspect-again" ? { id: node.id, position: node.position,
+      kind: "persona", persona: reviewer } : node),
+    edges: graph.edges,
+  });
+  const parent = `submission-${name}`, runId = `run-${name}`;
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, parent, source);
+  store.setRunState(runId, "running", "persona_review", null);
+  const original = service.activeSnapshot(parent)!;
+  const submission = store.getSubmission(parent)!;
+  store.updateSubmissionCapture(parent, { context: submission.context, evidence: submission.evidence,
+    readiness: { evaluatorVersion: "criterion_mapped_v1", status: "ready", criteria: [],
+      gapCodes: [], warningCodes: [], unavailableReason: null } });
+  const inspector = store.insertAttempt({ id: `${name}-pass`, submissionId: parent, nodeId: "inspect",
+    attempt: 1, state: "running", persona: null, inputFingerprint: "frozen", now: Date.now() });
+  store.finishAttemptWithReceipts(inspector.id, { verdict: { verdict: "pass" },
+    output: { status: inspectorStatus, slot: "inspector", exitCode: 0, command: null, output: "", truncatedBytes: 0,
+      note: inspectorStatus, localInspector: { status: inspectorStatus, publicationTree: source.tree, baseRef: "origin/main",
+        mergeBase: source.base, blockingSeverity: "major", findingCount: 0 } },
+    receipts: [{ edgeId: "again", payload: { outcome: "pass" } }] });
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(parent)?.digest, original.digest, "evidence Persona has yet to decide");
+  const feedback = store.insertAttempt({ id: `${name}-feedback`, submissionId: parent, nodeId: "inspect-again",
+    attempt: 1, state: "running", persona: reviewer, inputFingerprint: "frozen", now: Date.now() });
+  const change = basis === "substantive"
+    ? { title: "Correct the submitted file", rationale: "The submitted value is incorrect" }
+    : { title: "Register proof", rationale: "Missing coverage" };
+  store.finishAttemptWithReceipts(feedback.id, { verdict: { verdict: "fail", summary: change.title,
+    requestedChanges: [{ basis, ...change,
+      evidence: [{ kind: "goal", quote: "Review" }] }], confidence: 1 }, output: {},
+    receipts: [{ edgeId: "repair-again", payload: { outcome: "fail" } }] });
+  // For a recoverable verdict, also reconcile in the gap before its return to Session.
+  if (basis === "coverage_registration") await service.reconcile();
+  store.setSubmissionState(parent, "waiting_for_session");
+  store.setRunState(runId, "waiting_for_session", "persona_feedback", { outcome: "fail", requestedChanges: [] });
+  assert.equal(service.activeSnapshot(parent)?.digest, original.digest);
+  await service.reconcile();
+  writeFileSync(join(source.repo, "submitted.txt"), "author repair\n");
+  return { store, service, original, source, parent, runId, baseline };
+}
+
+async function readClaimedFile(service: ReturnType<typeof WorkflowRepositoryArtifactService.forRoot>, id: string, signal: AbortSignal) {
+  const snapshot = service.activeSnapshot(id);
+  assert.ok(snapshot);
+  const request = { ...snapshot, workloadId: id, attemptId: id };
+  service.setActiveRequestLookup(() => request);
+  try {
+    const lease = await service.materialize(request, signal);
+    try {
+      const reader = createRepositoryReader({ view: lease.descriptor, objectDirectory: lease.objectDirectory,
+        gitBinary: "git", workloadId: id, attemptId: id, budgets: {}, signal, audit: async () => {} });
+      const read = await reader.query("read", { path: "submitted.txt" });
+      assert.equal(read.status, "ok");
+      return read.items[0]?.text;
+    } finally {
+      await lease.release();
+    }
+  } finally {
+    service.setActiveRequestLookup(undefined);
+  }
+}
+
+test("a substantive failure on ready evidence releases the snapshot and byte charge while parked for repairs", async t => {
+  const { store, service, original, parent, runId, baseline } =
+    await parkAfterEvidenceDecision(t, "substantive-feedback", "passed", "substantive");
+  assert.equal(store.getRun(runId)?.status, "waiting_for_session");
+  assert.equal(store.getSubmission(parent)?.status, "waiting_for_session");
+  assert.equal(store.evidenceRecoveryForSubmission(store.getRun(runId)!, store.getSubmission(parent)!), null);
+  assert.equal(service.activeSnapshot(parent), null);
+  assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
+  assert.equal(service.status().bytes, baseline);
+});
+
+for (const mappingFailed of [true, false]) test(mappingFailed
+  ? "a parked submission with failed criterion mapping retains its readable original digest"
+  : "missing coverage without a mapping failure releases the parked round's snapshot and byte charge", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const name = `parked-mapping-${mappingFailed}`;
+  const store = seed(name, source.repo);
+  const id = `submission-${name}`;
+  const baseline = WorkflowRepositoryArtifactService.forRoot(store).status().bytes;
+  await capture(store, id, source);
+  const submission = store.getSubmission(id)!;
+  const frozen = WorkflowContextSnapshotSchema.parse(submission.context);
+  const criterion = { id: "submitted-file", text: "Review the submitted file", material: true, suggestedProofClass: null };
+  const { workflowJson } = await import("../src/server/workflows/store.ts");
+  if (mappingFailed) {
+    frozen.reconciliation = { version: 1, status: "failed", method: "semantic", fingerprint: "f".repeat(64),
+      attempts: 2, cause: "transport", error: "Mapping provider unavailable" };
+  }
+  store.updateSubmissionCapture(id, { evidence: submission.evidence,
+    context: workflowJson({ ...frozen, canonicalCriteria: [criterion] }),
+    readiness: { evaluatorVersion: "criterion_mapped_v1", status: "gaps", criteria: [{
+      criterionId: criterion.id, criterion: criterion.text, material: true, matchedClientCriterionId: null,
+      authorProofClass: null, suggestedProofClass: null, links: [], gaps: ["missing_coverage"], warnings: [],
+    }], gapCodes: ["missing_coverage"], warningCodes: [], unavailableReason: null },
+  });
+  await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, mappingFailed ? "mapping" : null);
+});
+
+async function verifyParkedRecoveryInput(t: TestContext, store: ReturnType<typeof seed>, checkout: string,
+  id: string, baseline: number, recovery: "mapping" | "publication" | "selection" | null) {
+  const runId = store.getSubmission(id)!.runId;
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const original = service.activeSnapshot(id)!;
+  assert.equal(service.status().bytes, baseline + original.artifact.byteCount);
+  store.setSubmissionState(id, "waiting_for_session");
+  store.setRunState(runId, "waiting_for_session", "persona_feedback", { outcome: "fail", requestedChanges: [] });
+  writeFileSync(join(checkout, "submitted.txt"), "changed during repairs\n");
+  await service.reconcile();
+  const run = store.getRun(runId)!;
+  const parked = store.getSubmission(id)!;
+  assert.equal(run.status, "waiting_for_session");
+  assert.equal(parked.status, "waiting_for_session");
+  assert.equal(store.evidenceRecoveryForSubmission(run, parked)?.kind ?? null, recovery);
+  if (recovery) {
+    assert.equal(service.activeSnapshot(id)?.digest, original.digest);
+    assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
+  } else {
+    assert.equal(service.activeSnapshot(id), null);
+    assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
+    assert.equal(service.status().bytes, baseline);
+  }
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
+}
+
+for (const pending of [true, false]) test(pending
+  ? "a parked round awaiting publication classification retains its readable original digest"
+  : "an unclassified criterion releases its snapshot while parked without a pending Pull Request action", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const name = `parked-publication-${pending}`;
+  const store = seed(name, source.repo, pending ? {
+    nodes: [...graph.nodes.filter(n => n.id !== "inspect-again"),
+      { id: "pr", kind: "session_action", position: { x: 400, y: 0 }, action: {
+        sourceSessionActionId: "builtin:pull-request", sourceRevision: 1, name: "Pull Request",
+        description: "", promptMarkdown: "Open the pull request", requiredSkillId: null,
+        completion: { kind: "pull_request" },
+      } }],
+    edges: [...graph.edges.filter(edge => edge.target === "inspect" || edge.id === "repair"),
+      { id: "publish", source: "inspect", sourcePort: "pass", target: "pr", targetPort: "activate" },
+      { id: "end", source: "pr", sourcePort: "complete", target: "end", targetPort: "terminal" }],
+  } : graph);
+  const id = `submission-${name}`, runId = `run-${name}`;
+  const baseline = WorkflowRepositoryArtifactService.forRoot(store).status().bytes;
+  await capture(store, id, source);
+  // Both graphs have the same pre-classification criterion without fulfillment timing.
+  const text = "Open the pull request";
+  store.freezeRunCriteria(runId, { intentFingerprint: store.getRun(runId)!.intent!.fingerprint,
+    constraints: [], acceptanceCriteria: [text],
+    canonicalCriteria: [{ id: "publish", text, material: true, suggestedProofClass: null }],
+    compaction: { status: "model", runner: "claude", model: "fixture", error: null },
+    compactedFromSubmissionId: id, compactedAt: Date.now() });
+  await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, pending ? "publication" : null);
+});
+
+for (const resolves of [true, false]) test(resolves
+  ? "a parked round with recoverable ambiguous inherited coverage retains its readable original digest"
+  : "an unresolved inherited selection releases its snapshot and byte charge while parked", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
+  const { stageAgentWorkflowEvidence, captureSubmissionTextArtifacts, inheritSubmissionEvidence } =
+    await import("../src/server/workflows/images.ts");
+  const name = `parked-selection-${resolves}`, parent = `submission-${name}`, runId = `run-${name}`;
+  const criterion = { id: "submitted-file", text: "Review the submitted file", material: true, suggestedProofClass: null };
+  const candidates = ["file-review", "other-review"];
+  await stageAgentWorkflowEvidence({ store: new WorkflowStore(), noteKey: `note-${name}`, fallbackRoot: source.repo,
+    task: { repoRoot: source.repo, worktreePath: source.repo, baseSha: source.base, extraRepos: [] },
+    images: [], commandOutputs: [{ kind: "command", clientItemId: "proof", command: "check-file", exitCode: 0,
+      output: "passed", caption: "Submitted file check", repositoryScope: "all" }],
+    coverage: candidates.map(clientCriterionId => ({ clientCriterionId, criterion: criterion.text,
+      proofClass: "focused_execution", repositoryScope: "all", links: [{ clientItemId: "proof", role: "execution" }] })),
+  });
+  const store = seed(name, source.repo);
+  await captureSubmissionTextArtifacts(store, parent);
+  const mappings = (ids: string[]) => [{ criterionId: criterion.id, matchedClientCriterionIds: ids }];
+  const parentChoices = resolves ? ["file-review"] : candidates;
+  const childMappings = mappings(resolves ? candidates : []);
+  const reviewContext = { ...context, canonicalCriteria: [criterion] };
+  store.updateSubmissionCapture(parent, { evidence: workflowJson(context.evidence),
+    context: workflowJson({ ...reviewContext, criterionMappings: mappings(parentChoices) }), status: "waiting_for_session" });
+  const id = `${name}-round-2`;
+  const round = store.createRepairSubmission({ id, runId, round: 2, triggerKey: id, triggerSource: "manual",
+    context: {}, evidence: {}, now: Date.now() });
+  await inheritSubmissionEvidence(store, round.submission);
+  assert.deepEqual(store.listSubmissionCoverage(id).map(c => [c.clientCriterionId, c.inheritedFromSubmissionId]).sort(),
+    candidates.map(candidate => [candidate, parent]));
+  const baseline = WorkflowRepositoryArtifactService.forRoot(store).status().bytes;
+  await capture(store, id, source);
+  const frozen = store.getSubmission(id)!;
+  // The old evaluator recorded ambiguity. Replay carries the parent's selection.
+  // a child with no matching mapping cannot use either competing declaration.
+  store.updateSubmissionCapture(id, { evidence: frozen.evidence,
+    context: workflowJson({ ...WorkflowContextSnapshotSchema.parse(frozen.context), canonicalCriteria: [criterion],
+      criterionMappings: childMappings }),
+    readiness: { evaluatorVersion: "criterion_mapped_v1", status: "gaps", gapCodes: ["ambiguous_mapping"],
+      warningCodes: [], unavailableReason: null, criteria: [{ criterionId: criterion.id, criterion: criterion.text,
+        material: true, matchedClientCriterionId: null, authorProofClass: null, suggestedProofClass: null,
+        links: [], gaps: ["ambiguous_mapping"], warnings: [] }] },
+  });
+  const { submissionCoverageSelection } = await import("../src/server/workflows/coverage-selection.ts");
+  const selection = submissionCoverageSelection(store, store.getSubmission(id)!);
+  assert.ok(selection);
+  assert.deepEqual(selection.criteria, mappings(parentChoices));
+  if (!resolves) {
+    const { evaluateWorkflowEvidenceReadiness } = await import("../src/shared/workflow.ts");
+    const replay = evaluateWorkflowEvidenceReadiness({ canonicalCriteria: [criterion], criterionMappings: childMappings,
+      coverage: store.listSubmissionCoverage(id), evidence: store.submissionFrozenEvidenceIdentities(id), selection });
+    assert.deepEqual(replay.criteria[0]?.contestedClientCriterionIds, candidates);
+    assert.ok(replay.warningCodes.includes("ambiguous_mapping"));
+    assert.equal(replay.criteria[0]?.matchedClientCriterionId, null);
+  }
+  await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, resolves ? "selection" : null);
+});
+
+test("Inspector pass protects a pending evidence decision and its recovery child reads the original digest after capture retry", async t => {
+  const { store, service, parent, runId, original } = await parkAfterEvidenceDecision(t, "recover-return", "passed");
+  assert.equal(service.activeSnapshot(parent)?.digest, original.digest);
+  const child = "recovered-feedback";
+  assert.ok(store.reserveEvidenceRecovery({ id: child, runId, parentId: parent, reason: "review",
+    requestId: child, now: Date.now() }));
+  await service.reconcile();
+  // Interrupt before inheritance, when only the parent can supply the child's input.
+  store.setSubmissionState(child, "failed");
+  store.setRunState(runId, "blocked", "capture_interrupted", { error: "Restart" });
+  await service.reconcile();
+  assert.equal(await readClaimedFile(service, parent, t.signal), "submitted");
+  assert.ok(store.resumeCapture(runId, child, ["capture_interrupted"]));
+  assert.equal(store.inheritRepositoryClaim(child), original.digest);
+  const frozen = store.getSubmission(parent)!;
+  store.commitRepositoryCaptureActivation({ submissionId: child, digest: original.digest, capture: {
+    context: frozen.context, evidence: frozen.evidence, readiness: frozen.readiness ?? null,
+    fingerprint: frozen.evidenceFingerprint, repositoryFingerprint: frozen.repositoryFingerprint!,
+  } });
+  assert.equal(await readClaimedFile(service, child, t.signal), "submitted");
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
+  assert.equal(service.artifacts().some(row => row.digest === original.digest), false);
+});
+
+test("a fresh round releases the previously recoverable claim while its own distinct snapshot stays readable", async t => {
+  // No Inspector pass can reclaim this claim. Starting round two supersedes it.
+  const { store, service, source, original, parent, runId, baseline } =
+    await parkAfterEvidenceDecision(t, "fresh-after-recovery", "skipped");
+  assert.equal(service.activeSnapshot(parent)?.digest, original.digest);
+  const id = "fresh-instead-of-recovery";
+  store.createRepairSubmission({ id, runId, round: 2, triggerKey: id, triggerSource: "manual",
+    context: {}, evidence: {}, now: Date.now() });
+  await capture(store, id, source);
+  store.setRunState(runId, "running", "persona_review", null);
+  const fresh = service.activeSnapshot(id)!;
+  assert.notEqual(fresh.digest, original.digest);
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(parent), null);
+  assert.equal(existsSync(join(home, "workflow-repositories", "digests", original.digest)), false);
+  assert.equal(service.status().bytes, baseline + fresh.artifact.byteCount);
+  assert.equal(store.getRun(runId)?.status, "running");
+  assert.equal(store.getSubmission(id)?.status, "running");
+  assert.equal(await readClaimedFile(service, id, t.signal), "author repair");
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
+});
+
 test("a pass on one of two mutually exclusive Inspector branches reclaims the snapshot when the final downstream reader finishes before End", async t => {
   enableLocalInspector();
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
@@ -366,7 +646,67 @@ test("a pass on one of two mutually exclusive Inspector branches reclaims the sn
   await until(() => store.getRun(runId)?.status === "completed");
 });
 
-test("a failed Local Inspector routed to a completed End keeps its snapshot through restart", async t => {
+test("consecutive requests for changes read distinct checkouts and release each snapshot while idle awaiting repair", async t => {
+  enableLocalInspector();
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  setWorkflowPolicy({ checksEnabled: true, repoAllowlist: [source.repo] });
+  const store = seed("changes", source.repo);
+  const runId = "run-changes";
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  const seen: string[] = [];
+  const contents: string[] = [];
+  const manager = new WorkflowManager(new Registry(), store, {
+    commandArtifacts: new WorkflowCommandArtifactService(),
+    engine: { repositoryExecutor: localExecutor(store, async launch => {
+      seen.push(launch.request.artifact.digest);
+      contents.push(await submittedText(launch, t.signal));
+      await audit(launch);
+      return { verdict: { summary: "Changes required", findings: [{ path: "submitted.txt", line: 1,
+        severity: "major", title: "Missing check", body: "Review this change." }] }, usage };
+    }) },
+  });
+  manager.engine.start();
+  t.after(() => manager.engine.stop());
+  for (const round of [1, 2]) {
+    const id = round === 1 ? "submission-changes" : "changes-round-2";
+    if (round === 2) {
+      writeFileSync(join(source.repo, "submitted.txt"), "repair applied\n");
+      const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+        "commit", "-qam", "repair");
+      source.head = git("rev-parse", "HEAD");
+      source.tree = git("rev-parse", "HEAD^{tree}");
+      store.createRepairSubmission({ id, runId, round, triggerKey: id, triggerSource: "manual",
+        context: {}, evidence: {}, now: Date.now() });
+    }
+    await capture(store, id, source);
+    const snapshot = service.activeSnapshot(id)!;
+    assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
+    const evidence = store.getSubmission(id)!.evidence;
+    manager.engine.activateSubmission(id);
+    await until(() => store.getRun(runId)?.status === "waiting_for_session");
+    assert.equal(service.activeSnapshot(id), null);
+    await until(() => service.status().bytes === baseline);
+    assert.equal(existsSync(join(home, "workflow-repositories", "digests", snapshot.digest)), false);
+    assert.equal(seen[round - 1], snapshot.digest);
+    assert.equal(store.repositoryQueries(runId, 0, 20)?.items.at(-1)?.audit.snapshotDigest, snapshot.digest);
+    const attempt = store.latestAttemptForNode(id, "inspect")!;
+    const review = WorkflowCheckOutcomeSchema.parse(attempt.output).localInspector!;
+    assert.equal(review.status, "failed");
+    assert.equal(review.findingCount, 1);
+    assert.equal(review.publicationTree, source.tree);
+    assert.equal(review.mergeBase, source.base);
+    assert.match(JSON.stringify(attempt.output), /Missing check/);
+    assert.deepEqual(store.getSubmission(id)?.evidence, evidence);
+    t.diagnostic(`Round ${round}, digest ${snapshot.digest}, captured ${snapshot.artifact.byteCount} bytes, retained above baseline while parked ${service.status().bytes - baseline} bytes`);
+  }
+  assert.equal(new Set(seen).size, 2);
+  assert.deepEqual(contents, ["submitted", "repair applied"]);
+});
+
+test("a failed Local Inspector routed to a completed End releases its snapshot and preserves its verdict", async t => {
   enableLocalInspector();
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
@@ -381,7 +721,6 @@ test("a failed Local Inspector routed to a completed End keeps its snapshot thro
   const id = "submission-fail-to-end";
   await capture(store, id, source);
   const original = service.activeSnapshot(id)!;
-  const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
   const manager = new WorkflowManager(new Registry(), store, {
     commandArtifacts: new WorkflowCommandArtifactService(),
     engine: { repositoryExecutor: localExecutor(store, async launch => {
@@ -397,14 +736,9 @@ test("a failed Local Inspector routed to a completed End keeps its snapshot thro
   assert.equal(WorkflowCheckOutcomeSchema.parse(store.latestAttemptForNode(id, "inspect")?.output).localInspector?.status, "failed");
   assert.ok(store.listReceipts(id).some(r => r.edgeId === "failed-review"));
   assert.ok(store.listReceipts(id).some(r => r.edgeId === "complete"));
-  assert.equal(service.activeSnapshot(id)?.digest, original.digest);
-  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
-    import { WorkflowStore } from "./src/server/workflows/store.ts";
-    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
-    await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile("startup");
-  `]);
-  assert.equal(service.activeSnapshot(id)?.digest, original.digest);
-  assert.ok(await service.verify(original, new AbortController().signal));
+  assert.equal(service.activeSnapshot(id), null);
+  await until(() => !service.artifacts().some(row => row.digest === original.digest));
+  assert.match(JSON.stringify(store.latestAttemptForNode(id, "inspect")?.output), /Missing check/);
 });
 
 test("completion with Local Inspector disabled releases every round before retention and respects shared claims and leases", async t => {
@@ -450,6 +784,10 @@ test("completion with Local Inspector disabled releases every round before reten
   service.setActiveRequestLookup(() => request);
   const lease = await service.materialize(request, new AbortController().signal);
   store.setSubmissionState(first, "waiting_for_session");
+  await service.reconcile();
+  assert.equal(service.activeSnapshot(first), null);
+  assert.equal(service.activeSnapshot(other)?.digest, shared.digest);
+  assert.ok(existsSync(lease.objectDirectory));
   store.createRepairSubmission({ id: last, runId, round: 2, triggerKey: last, triggerSource: "manual",
     context: {}, evidence: {}, now: Date.now() });
   writeFileSync(join(source.repo, "submitted.txt"), "repaired\n");
@@ -486,11 +824,12 @@ test("completion with Local Inspector disabled releases every round before reten
   assert.equal(existsSync(digestPath(shared.digest)), false);
 });
 
-test("completion cancels the older last reader in retry_wait and promptly removes its snapshot and charge", async t => {
+for (const terminal of ["completed", "failed"] as const) test(`a ${terminal} run cancels the older last reader in retry_wait and reclaims its snapshot and charge`, async t => {
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
-  const store = seed("last-retry", source.repo);
-  const runId = "run-last-retry", older = "submission-last-retry", latest = "last-retry-round-2";
+  const name = `last-retry-${terminal}`;
+  const store = seed(name, source.repo);
+  const runId = `run-${name}`, older = `submission-${name}`, latest = `${name}-round-2`, reader = `${name}-reader`;
   const service = WorkflowRepositoryArtifactService.forRoot(store);
   const baseline = service.status().bytes;
   await capture(store, older, source);
@@ -498,9 +837,9 @@ test("completion cancels the older last reader in retry_wait and promptly remove
   const path = join(home, "workflow-repositories", "digests", snapshot.digest);
   assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
   const retryAt = Date.now() + 60_000;
-  store.insertAttempt({ id: "last-retry-reader", submissionId: older, nodeId: "inspect", attempt: 1,
+  store.insertAttempt({ id: reader, submissionId: older, nodeId: "inspect", attempt: 1,
     state: "retry_wait", retryAt, persona: null, inputFingerprint: "retry", now: Date.now() });
-  assert.equal(store.getAttempt("last-retry-reader")?.retryAt, retryAt);
+  assert.equal(store.getAttempt(reader)?.retryAt, retryAt);
   store.setSubmissionState(older, "waiting_for_session");
   store.createRepairSubmission({ id: latest, runId, round: 2, triggerKey: latest, triggerSource: "manual",
     context: {}, evidence: {}, now: Date.now() });
@@ -509,14 +848,22 @@ test("completion cancels the older last reader in retry_wait and promptly remove
   assert.notEqual(service.activeSnapshot(latest)?.digest, snapshot.digest);
   assert.ok(existsSync(path));
   assert.ok(await service.verify(snapshot, new AbortController().signal));
-  const manager = new WorkflowManager(new Registry(), store);
-  manager.engine.start();
-  t.after(() => manager.engine.stop());
-  manager.engine.activateSubmission(latest);
-  await until(() => store.getRun(runId)?.status === "completed");
-  const settled = store.getAttempt("last-retry-reader")!;
+  if (terminal === "completed") {
+    const manager = new WorkflowManager(new Registry(), store);
+    manager.engine.start();
+    t.after(() => manager.engine.stop());
+    manager.engine.activateSubmission(latest);
+    await until(() => store.getRun(runId)?.status === "completed");
+  } else {
+    // Replay a failed End committed before the terminal run notification.
+    store.setSubmissionState(latest, "failed");
+    store.setRunState(runId, "failed", "failed_outcome", { outcome: "fail" });
+    assert.equal(store.getAttempt(reader)?.state, "retry_wait");
+    await service.reconcile();
+  }
+  const settled = store.getAttempt(reader)!;
   assert.equal(settled.state, "cancelled");
-  assert.equal(settled.error, "run_completed");
+  assert.equal(settled.error, `run_${terminal}`);
   assert.equal(settled.retryAt, null);
   assert.equal(service.activeSnapshot(older), null);
   await until(() => !existsSync(path) && service.status().bytes === baseline);
@@ -612,7 +959,7 @@ test("evidence pruning retains an older waiting repository reader and releases t
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", held.digest)), false);
 });
 
-test("startup promptly reclaims a completed run without an Inspector node and retains a failed run", async t => {
+test("startup reclaims parked, completed and failed rounds without an Inspector node", async t => {
   const source = repository();
   t.after(() => rmSync(source.repo, { recursive: true, force: true }));
   const version = { nodes: graph.nodes.filter(n => n.kind !== "check"),
@@ -625,7 +972,12 @@ test("startup promptly reclaims a completed run without an Inspector node and re
   writeFileSync(join(source.repo, "submitted.txt"), "different\n");
   seed("failed-before-restart", source.repo, version);
   await capture(store, failed, source, false);
-  const retained = service.activeSnapshot(failed)!;
+  const failedSnapshot = service.activeSnapshot(failed)!;
+  seed("parked-before-restart", source.repo, version);
+  const parked = "submission-parked-before-restart";
+  await capture(store, parked, source, false);
+  store.setSubmissionState(parked, "waiting_for_session");
+  store.setRunState("run-parked-before-restart", "waiting_for_session", "persona_feedback", { outcome: "fail", requestedChanges: [] });
   store.setSubmissionState(failed, "failed");
   store.setRunState("run-failed-before-restart", "failed", "failed_outcome", { outcome: "fail" });
   store.setSubmissionState(completed, "completed");
@@ -640,7 +992,8 @@ test("startup promptly reclaims a completed run without an Inspector node and re
   assert.equal(service.artifacts().some(a => a.digest === old.digest), false);
   assert.equal(existsSync(join(home, "workflow-repositories", "digests", old.digest)), false);
   assert.equal(store.getRun("run-completed-before-restart")?.evidencePrunedAt, null);
-  assert.equal(service.activeSnapshot(failed)?.digest, retained.digest);
-  assert.ok(await service.verify(retained, new AbortController().signal));
+  assert.equal(service.activeSnapshot(parked), null);
+  assert.equal(service.activeSnapshot(failed), null);
+  assert.equal(existsSync(join(home, "workflow-repositories", "digests", failedSnapshot.digest)), false);
   assert.equal((await service.reconcile()).deleted, 0);
 });

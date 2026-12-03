@@ -64,11 +64,18 @@ export interface WorktreeInspection {
 
 export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
 
+export interface SelectiveReset {
+  preservePaths: readonly string[];
+  omittedPaths?: readonly string[];
+  installedProof?: string | null;
+  invalidateClaim?: () => void;
+}
+
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
   inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string, preservePaths?: readonly string[], omittedPaths?: readonly string[]): Promise<GitResult<void>>;
+  reset(path: string, commit: string, selective?: SelectiveReset): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -396,7 +403,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     let ordinary = untracked;
     if (!tracked && untracked.length && preservePaths) {
       try {
-        ordinary = await untrackedDependencyInventory(path, oid, preservePaths, false);
+        ordinary = (await untrackedDependencyInventory(path, oid, preservePaths, false)).cleanable;
       } catch (error) {
         return inventoryFailure(`Could not verify untracked dependencies: ${String(error)}`);
       }
@@ -432,7 +439,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string, preservePaths?: readonly string[], omittedPaths?: readonly string[]): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, selective?: SelectiveReset): Promise<GitResult<void>> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -464,6 +471,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     // move the failure one line later. The branch REF is left exactly where it was: the
     // commits under it are somebody's finished work, and dropping the name here would be a
     // deletion nothing asked for and nothing recorded.
+    const omittedPaths = selective?.omittedPaths;
     if (omittedPaths?.length) {
       try {
         await verifyArchiveOmissions(path, commit, omittedPaths);
@@ -489,8 +497,9 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy
       // and must not have its branch yanked out from under it.
-      const cleanable = preservePaths && (async () => {
-        const paths = await untrackedDependencyInventory(path, commit, preservePaths);
+      const cleanable = selective && (async () => {
+        const { cleanable: paths, displacesInstall } = await untrackedDependencyInventory(path, commit,
+          selective.preservePaths, true, selective.installedProof);
         if (omittedPaths?.length && paths.length) {
           // Git cleans whole directories. Check both a cleanable parent of an
           // omitted file and a cleanable child of an omitted nested repository.
@@ -505,6 +514,7 @@ export class NativeWorktreeGit implements WorktreeGit {
           const conflict = [...kept].find(entry => overlaps(entry, removed)) ?? paths.find(entry => overlaps(entry, kept));
           if (conflict) throw new DependencyInventoryError(`Selective clean overlaps a dependency omitted from the archive: ${conflict}`);
         }
+        if (paths.length && displacesInstall) selective.invalidateClaim?.();
         return paths;
       });
       await resetWorktreeToCommit(path, commit, cleanable);

@@ -128,7 +128,7 @@ function world(t: TestContext, options: WorldOptions = {}) {
           state.order.push("reset");
           const retained = extensions?.retainedUnder?.get(checkout);
           if (retained) {
-            const result = await new NativeWorktreeGit().reset(checkout, retained.sha, retained.preservePaths, retained.omittedPaths);
+            const result = await new NativeWorktreeGit().reset(checkout, retained.sha, retained);
             assert.equal(result.ok, true, JSON.stringify(result));
           } else {
             gitIn(checkout, "reset", "--hard", "-q");

@@ -2041,40 +2041,51 @@ test("a stale dependency claim installs the incoming workspace after the sweep c
 });
 
 
-test("a cached claim reinstalls when cleanup retires its dependency root", async (t) => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-  const { clone, sha } = repository("mission-check-retired-install-");
-  let preservePaths = ["deps"];
-  let installs = 0;
-  const claim = steps(({ cwd }) => {
-    mkdirSync(join(cwd, "deps"), { recursive: true });
-    writeFileSync(join(cwd, "deps/installed"), String(++installs));
-    return ok;
+for (const ignored of [true, false]) {
+  const name = ignored ? "a cached claim reinstalls when cleanup retires its dependency root"
+    : "selective clean invalidates the cached claim before cleaning an ordinary dependency root";
+  test(name, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-check-retired-install-");
+    if (!ignored) {
+      writeFileSync(join(origin, ".gitignore"), "");
+      gitIn(origin, "commit", "-qam", "leave the installed files ordinary");
+      gitIn(clone, "fetch", "origin");
+    }
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    let preservePaths = ["deps"];
+    let installs = 0;
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/installed"), String(++installs));
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
+    });
+    async function check(expectedInstall: number) {
+      const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "check" } });
+      assert.equal(result.outcome, "acquired", JSON.stringify(result));
+      assert.equal(readFileSync(join(result.lease.path, "deps/installed"), "utf8"), String(expectedInstall));
+      return result.lease;
+    }
+    const first = await check(1);
+    assert.deepEqual(await manager.release(first), { outcome: "released" });
+    const warm = await check(1);
+    preservePaths = [];
+    assert.deepEqual(await manager.release(warm), { outcome: "released" });
+    assert.equal(existsSync(join(warm.path, "deps/installed")), false);
+    assert.equal(manager.store.slot(first.slotId)?.depsFingerprint, null);
+    if (!ignored) preservePaths = ["deps"];
+    const cold = await check(2);
+    assert.equal(cold.slotId, first.slotId);
+    assert.deepEqual(await manager.release(cold), { outcome: "released" });
+    assert.deepEqual(await manager.release(await check(ignored ? 3 : 2)), { outcome: "released" });
   });
-  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
-  });
-  async function check(expectedInstall: number) {
-    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "check" } });
-    assert.equal(result.outcome, "acquired", JSON.stringify(result));
-    assert.equal(readFileSync(join(result.lease.path, "deps/installed"), "utf8"), String(expectedInstall));
-    return result.lease;
-  }
-  const first = await check(1);
-  assert.deepEqual(await manager.release(first), { outcome: "released" });
-  const warm = await check(1);
-  preservePaths = [];
-  assert.deepEqual(await manager.release(warm), { outcome: "released" });
-  assert.equal(existsSync(join(warm.path, "deps/installed")), false);
-  const cold = await check(2);
-  assert.equal(cold.slotId, first.slotId);
-  assert.deepEqual(await manager.release(cold), { outcome: "released" });
-  assert.deepEqual(await manager.release(await check(3)), { outcome: "released" });
-});
-
+}
 
 for (const extraOutput of [false, true]) {
   test(`disabling the sweep reuses the legacy fingerprint with preview-only output: ${extraOutput}`, async t => {
@@ -2113,42 +2124,56 @@ for (const extraOutput of [false, true]) {
   });
 }
 
-test("a reset collision inside a warm install invalidates the cached claim", async t => {
-  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
-  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
-  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
-  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
-  const { origin, clone, sha } = repository("mission-displaced-install-");
-  const claim = steps(({ cwd }) => {
-    mkdirSync(join(cwd, "deps"), { recursive: true });
-    writeFileSync(join(cwd, "deps/tool"), "installed");
-    writeFileSync(join(cwd, "deps/sibling"), "sibling");
-    return ok;
+for (const ignored of [true, false]) {
+  test(`a reset collision inside a warm install invalidates the cached claim (ignored=${ignored})`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-displaced-install-");
+    if (!ignored) {
+      writeFileSync(join(origin, ".gitignore"), "");
+      gitIn(origin, "commit", "-qam", "make the dependency ordinary untracked");
+      gitIn(clone, "fetch", "origin");
+    }
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/tool"), "installed");
+      writeFileSync(join(cwd, "deps/sibling"), "sibling");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire();
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    const path = first.lease.path;
+    const inode = statSync(join(path, "deps")).ino;
+    const sibling = statSync(join(path, "deps/sibling")).ino;
+    assert.equal(gitIn(path, "ls-files", "--others", "--exclude-standard").includes("deps/tool"), !ignored);
+    assert.ok(manager.store.slot(first.lease.slotId)?.depsInstalledRoots);
+    mkdirSync(join(origin, "deps"));
+    writeFileSync(join(origin, "deps/tool"), "tracked");
+    gitIn(origin, "add", "-f", "deps/tool");
+    gitIn(origin, "commit", "-qm", "replace one installed file");
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "tracked");
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, "deps/tool"), "utf8"), "installed");
+    assert.equal(statSync(join(path, "deps/sibling")).ino, sibling);
+    assert.equal(manager.store.slot(first.lease.slotId)?.depsFingerprint, null);
+    const next = await acquire();
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, first.lease.slotId);
+    assert.equal(claim.ran.length, 2);
+    assert.equal(statSync(join(path, "deps")).ino, inode);
+    assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "installed");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
   });
-  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
-  });
-  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
-  const first = await acquire();
-  assert.equal(first.outcome, "acquired", JSON.stringify(first));
-  const path = first.lease.path;
-  const inode = statSync(join(path, "deps")).ino;
-  assert.ok(manager.store.slot(first.lease.slotId)?.depsInstalledRoots);
-  mkdirSync(join(origin, "deps"));
-  writeFileSync(join(origin, "deps/tool"), "tracked");
-  gitIn(origin, "add", "-f", "deps/tool");
-  gitIn(origin, "commit", "-qm", "replace one installed file");
-  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
-  assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "tracked");
-  assert.equal(manager.store.slot(first.lease.slotId)?.depsFingerprint, null);
-  const next = await acquire();
-  assert.equal(next.outcome, "acquired", JSON.stringify(next));
-  assert.equal(next.lease.slotId, first.lease.slotId);
-  assert.equal(claim.ran.length, 2);
-  assert.equal(statSync(join(path, "deps")).ino, inode);
-  assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "installed");
-  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
-});
+}
 
 test("a .bin alias to a renamed tracked executable is archived and reinstalled", async t => {
   const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");

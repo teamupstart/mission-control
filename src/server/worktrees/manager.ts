@@ -715,6 +715,12 @@ export class WorktreeManager {
     return { mode, preservePaths: (policy ?? this.deps.resolvePolicy(pool.gitCommonDirectory)).preservePaths ?? [] };
   }
 
+  private selectiveReset(slot: WorktreeSlotRow, policy?: SweepPolicy, omittedPaths?: readonly string[]) {
+    if (!policy) return undefined;
+    return { preservePaths: policy.preservePaths, omittedPaths, installedProof: slot.depsInstalledRoots,
+      invalidateClaim: () => { if (slot.depsFingerprint) this.store.invalidateClaim(slot.id, slot.version); } };
+  }
+
   private sweepSlot(slot: WorktreeSlotRow, pool: WorktreePoolRow, sha: string, policy: SweepPolicy,
     attribution: { lease: string | null; owner: string | null; kind: string | null }, phase: "beforeReset" | "afterReset", beforeMove: () => Promise<string | null>) {
     return sweepIgnored({ path: slot.path, pool: pool.poolPath, commonDirectory: pool.gitCommonDirectory, sha, preservePaths: policy.preservePaths,
@@ -1257,7 +1263,7 @@ export class WorktreeManager {
           // Serialize only creation, separately from the short pool reservation lock.
           ? await this.withLock(`git-add:${identity.gitCommonDirectory}`, () =>
               this.deps.git.add(identity, reservation.path, input.baseSha))
-          : await this.deps.git.reset(reservation.path, input.baseSha, sweepPolicy?.preservePaths);
+          : await this.deps.git.reset(reservation.path, input.baseSha, this.selectiveReset(reservation, sweepPolicy));
         if (!mutation.ok) {
           this.quarantineGitFailure(reservation, mutation, created ? "worktree creation failed" : "worktree reset failed");
           return { outcome: "outcomeUnknown", reason: mutation.reason };
@@ -1827,7 +1833,7 @@ export class WorktreeManager {
     if (!returning) return { outcome: "outcomeUnknown", reason: "return intent could not be persisted" };
     let reset: Awaited<ReturnType<WorktreeGit["reset"]>>;
     try {
-      reset = await this.deps.git.reset(slot.path, target.value, sweepPolicy?.preservePaths, expected?.omittedPaths);
+      reset = await this.deps.git.reset(slot.path, target.value, this.selectiveReset(returning, sweepPolicy, expected?.omittedPaths));
     } catch (error) {
       const reason = bounded(String(error));
       this.quarantine(returning, "transition", "return reset failed", reason);

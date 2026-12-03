@@ -1625,6 +1625,88 @@ test("return archives ignored dependency entries the incoming tree would overwri
   assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
 });
 
+test("an installed alias follows the retargeted tracked hop on check reuse", async () => {
+  const { origin, path, lease, manager, acquire } = await fixture();
+  symlinkSync(".local/old", join(origin, "workspace-link"));
+  gitIn(origin, "add", "workspace-link");
+  gitIn(origin, "commit", "-qm", "link outgoing workspace");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, ".local/old/package", "previous");
+  put(path, ".local/new/package", "incoming");
+  const inode = statSync(join(path, ".local/new/package")).ino;
+  mkdirSync(join(path, "node_modules"));
+  symlinkSync("../workspace-link", join(path, "node_modules/ui"));
+  assert.equal(readFileSync(join(path, "node_modules/ui/package"), "utf8"), "previous");
+  rmSync(join(origin, "workspace-link"));
+  symlinkSync(".local/new", join(origin, "workspace-link"));
+  gitIn(origin, "commit", "-qam", "retarget workspace hop");
+  gitIn(path, "fetch", "-q", "origin");
+  const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(path, "node_modules/ui/package"), "utf8"), "incoming");
+  assert.equal(statSync(join(path, "node_modules/ui/package")).ino, inode);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, ".local/old/package"), "utf8"), "previous");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+test("an installed alias survives its target moving to evidence before tracked replacement", async () => {
+  const { origin, path, lease, manager } = await fixture();
+  put(path, "node_modules/pkg/tool", "installed");
+  mkdirSync(join(path, "node_modules/.bin"), { recursive: true });
+  symlinkSync("../pkg/tool", join(path, "node_modules/.bin/tool"));
+  const inode = lstatSync(join(path, "node_modules/.bin/tool")).ino;
+  put(origin, "node_modules/pkg/tool", "tracked");
+  gitIn(origin, "add", "-f", "node_modules/pkg/tool");
+  gitIn(origin, "commit", "-qm", "track the tool backing an installed alias");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "node_modules/pkg/tool"), "utf8"), "installed");
+  assert.equal(lstatSync(join(path, "node_modules/.bin/tool")).ino, inode);
+  assert.equal(readFileSync(join(path, "node_modules/.bin/tool"), "utf8"), "tracked");
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+});
+
+test("the final sweep refuses an unrelated missing alias target beside a planned replacement", async () => {
+  let armed = false;
+  const { origin, path, lease, manager } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      // Remove a second target only after the batch has preserved its sole candidate.
+      if (armed && args.includes("--ignored") && !existsSync(join(cwd, "node_modules/pkg/tool"))) {
+        armed = false;
+        rmSync(join(cwd, "unchanged-tool"));
+      }
+      return isolatedGit(args, cwd);
+    },
+  });
+  put(origin, "unchanged-tool", "tracked");
+  gitIn(origin, "add", "unchanged-tool");
+  gitIn(origin, "commit", "-qm", "track the independent target");
+  gitIn(path, "fetch", "origin");
+  gitIn(path, "checkout", "-q", "--detach", "origin/main");
+  put(path, "node_modules/pkg/tool", "installed");
+  mkdirSync(join(path, "node_modules/.bin"));
+  symlinkSync("../pkg/tool", join(path, "node_modules/.bin/tool"));
+  symlinkSync("../../unchanged-tool", join(path, "node_modules/.bin/other"));
+  put(origin, "node_modules/pkg/tool", "replacement");
+  gitIn(origin, "add", "-f", "node_modules/pkg/tool");
+  gitIn(origin, "commit", "-qm", "track only the planned replacement");
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  armed = true;
+  const result = await manager.release(lease);
+  assert.equal(armed, false);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /ENOENT.*unchanged-tool/);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "node_modules/pkg/tool"), "utf8"), "installed");
+});
+
 test("a retargeted workspace link keeps the incoming package and sweeps the retired one", async () => {
   const { origin, path, lease, manager, acquire } = await fixture();
   const link = "node_modules/workspace";

@@ -109,7 +109,7 @@ for (const throughAlias of [false, true]) {
     assert.deepEqual(work.files.map(file => file.path), ["old-package/index.js"]);
     assert.deepEqual(work.retainedUnder, { sha: incoming, preservePaths: [],
       omittedPaths: ["new-package/index.js", ...(throughAlias ? ["node_modules/workspace"] : [])] });
-    const reset = await new NativeWorktreeGit().reset(path, incoming, []);
+    const reset = await new NativeWorktreeGit().reset(path, incoming, { preservePaths: [] });
     assert.equal(reset.ok, true, JSON.stringify(reset));
     assert.equal(existsSync(join(path, "old-package/index.js")), false);
     assert.equal(readFileSync(join(path, "node_modules/workspace/index.js"), "utf8"), "new-package");

@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
@@ -165,13 +166,43 @@ test("an unknown Codex model preserves tokens but makes the whole summary unpric
     "a known subtotal must not masquerade as the complete fleet estimate");
 });
 
-test("pruning is by age alone and leaves newer rows untouched", () => {
+test("pruning is by age alone and leaves newer rows untouched", async () => {
   upsertUsageCell(cell("k-old", "4000000000000000001", 1_000), "costUsd", 3);
   upsertUsageCell(cell("k-old", "4000000000000000002", 100_000), "costUsd", 4);
-  const removed = pruneUsageLedger(50_000);
+  const removed = await pruneUsageLedger(50_000);
   assert.ok(removed >= 1, "the row older than the cutoff goes");
   const cost = sessionCostFor("k-old");
   assert.equal(cost?.costUsd, 4, "the newer one stays, whatever session it belonged to");
+});
+
+test("ledger expiry yields between committed indexed batches and preserves refreshed rows", async t => {
+  const db = openDb();
+  const cutoff = -1;
+  db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<257)
+    INSERT INTO usage_ledger(note_key,window_end_ns,ts,input,cost_usd)
+    SELECT 'expiry-backlog',i,-i-1,1,0.1 FROM n`);
+  const remaining = () => Number(db.prepare("SELECT COUNT(*) n FROM usage_ledger WHERE ts < ?").get(cutoff)!.n);
+  const prepare = db.prepare.bind(db);
+  const plans: string[] = [];
+  t.mock.method(db, "prepare", (sql: string) => {
+    if (sql.startsWith("DELETE FROM usage_ledger")) {
+      plans.push(...prepare("EXPLAIN QUERY PLAN " + sql).all(cutoff, 32).map(row => String(row.detail)));
+    }
+    return prepare(sql);
+  });
+  const progress = nextTurn().then(() => {
+    const count = remaining();
+    assert.equal(db.isTransaction, false);
+    db.prepare("UPDATE usage_ledger SET ts=? WHERE note_key='expiry-backlog' AND window_end_ns='1'").run(cutoff);
+    return count;
+  });
+  const done = pruneUsageLedger(cutoff);
+  const intermediate = await progress;
+  assert.ok(intermediate > 0 && intermediate < 257);
+  assert.equal(await done, 256);
+  assert.equal(remaining(), 0);
+  assert.equal(sessionCostFor("expiry-backlog")?.input, 1);
+  assert.match(plans.join("\n"), /SEARCH usage_ledger USING COVERING INDEX idx_ledger_ts/);
 });
 
 test("a newly verified price recovers only unpriced usage and preserves history and cursors", async () => {

@@ -79,7 +79,12 @@ export const RECENT_TASKS_CAP = 20;
  * daemon ranks it, not because of anything this function does.
  */
 export function backlogTasks(tasks: Task[]): Task[] {
-  return tasks.filter((t) => t.status === "backlog").sort(byBacklogRank);
+  return tasks.filter(isBacklogTask).sort(byBacklogRank);
+}
+
+/** Backlog membership, usable without sorting when only the count is needed. */
+export function isBacklogTask(task: Task): boolean {
+  return task.status === "backlog";
 }
 
 /**

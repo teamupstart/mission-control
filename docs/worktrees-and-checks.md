@@ -1052,14 +1052,56 @@ What a Command gets:
   subdirectory command runs in that subdirectory *of the leased tree*.
 - **Ignored Go source contamination.** Before a reused native slot is reset or its dependency
   claim runs for a check, Mission Control lists ignored, untracked `*.go` files through Git.
-  If any are present, it quarantines the slot without changing its files and stops that attempt
-  as infrastructure trouble, not a source failure. The diagnostic names the checkout, file
-  count and a bounded sample of paths. An incomplete scan also blocks the attempt. A later
-  attempt can use another slot or the existing disposable fallback; it cannot reuse the
-  quarantined slot. Inspect and preserve its artifacts before manually recovering or destroying
-  it. This is conservative: ignored generated or vendored Go source also blocks reuse, because
-  an ignore rule cannot prove it belongs to the next task. Tracked Go source and ignored
-  non-Go caches are unaffected. So are the Go files that known Node package versions ship,
+  When Git reports an ignored nested repository as a directory, Mission Control walks its
+  working files, skipping symlinks and pruning the entry that resolves as `.git`, including
+  alternate casing on case-insensitive filesystems. It resolves the checkout's parent path
+  and opens the checkout and each directory component below it relative to held directory
+  descriptors with `O_NOFOLLOW`. The Git launcher enters the checkout and records its
+  device and inode before handing that same working directory to Git. The opened checkout must match that
+  identity. The guard checks it again on a separate thread before accepting
+  any result, including an empty Git result. Nested walks and shipped-file verification use
+  dedicated threads. A pool can hold one such worker. The daemon allows two nested workers and
+  two shipped-file workers, including their respective final proof checks. A timed-out worker
+  keeps its permits until its filesystem operation returns and its handles close. One stalled
+  worker leaves room for another pool. When both permits of a scan type are held, further scans
+  of that type wait for admission. Shaping lookups use separate capacity.
+  Git launches and identity probes share two admission slots independent of shaping and nested walks.
+  A check that runs out of time waiting for that capacity fails as infrastructure trouble
+  and returns its unused reservation to the pool. An admitted scan gets a fresh deadline.
+  Entries are opened using their original
+  filename bytes and count against a shared 50,000-entry budget. The walk holds at most 32
+  directory descriptors across recursive visits, plus one for native enumeration.
+  The walk uses each nested repository's Git index to exclude tracked Go files. It reads
+  directory entries and Git metadata without reading Go source contents. Before accepting the
+  result, the guard verifies the nested roots, scanned descendant directories, and tracked
+  paths it excluded through the same bounded, descriptor-relative traversal. It resolves the Git directory and index
+  paths without following symlinks. After every nested Git check, it verifies the Git directory
+  identity, any `.git` pointer, and the bytes and identity of the index files behind tracked
+  exclusions, including shared files used by split indexes. It confirms the outer ignored Go
+  inventory from the held checkout directory before and after checking the directory, index,
+  and shipped-file stamps. It checks those stamps again after the last Git invocation.
+  A changed inventory or nested proof invalidates the scan.
+  Index reads are capped at 16 MiB per file and use the scan deadline.
+  A changed directory or incomplete walk stops
+  the attempt and quarantines the slot as an **observation**.
+
+  A finding quarantines the slot as **state** and stops the attempt as infrastructure trouble.
+  A failed quarantine transition reports that the quarantine could not be confirmed.
+  The diagnostic names the checkout, file count and a bounded, quoted sample of paths. For five
+  minutes after a quarantine, a check with the same sorted repository-relative paths in the
+  same pool fails as infrastructure trouble and names the first quarantined slot and a sample
+  of the paths in the duplicate checkout. It cancels the duplicate reservation and preserves
+  the checkout for inspection. If the earlier quarantine has cleared, the diagnostic directs
+  the operator to clear the residue from the duplicate checkout before retrying. This covers immediate
+  retries and bursts of checks while allowing a later finding to be handled normally. The
+  breaker is daemon-local retry state and clears on restart. Quarantines remain in the slot
+  store. Inspect the paths and preserve any needed artifacts before clearing the residue. In
+  **Settings > Worktrees**, preview **Recover** on each unleased slot and execute it once all
+  checks pass. **Reconcile** does not recover a **state** quarantine.
+
+  Ignored generated or vendored Go source also blocks reuse, because an ignore rule cannot
+  prove it belongs to the next task. Git excludes tracked Go in the outer and nested checkouts from the
+  scan. Known Node package versions can ship exempt Go files,
   such as `node_modules/flatted/golang/pkg/flatted/flatted.go` from `flatted` 3.4.4 and the
   `cdk init` Go templates from `aws-cdk` 2.1149.0, because a fresh checkout with the same
   dependencies installed holds the same bytes. A file counts as shipped only when all of these
@@ -1067,7 +1109,13 @@ What a Command gets:
   regular `package.json` declares a `name` and exact `version` pinned in
   `src/server/worktrees/check-inputs.ts`; that version lists the file's exact path inside the
   package; and the file is a regular file whose SHA-256 matches the digest taken from that
-  version's registry tarball. Being inside a package directory, or at a listed path, is not
+  version's registry tarball. A bounded worker verifies the checkout identity and reads the
+  manifest and Go files relative to the same held package directory. After nested verification,
+  it checks that the package directory, manifest, and Go file still match what it read.
+  It closes each intermediate directory after opening the next component, so a deep package
+  path does not exhaust the descriptor budget. File opens are nonblocking and only regular files
+  can qualify.
+  Being inside a package directory, or at a listed path, is not
   enough: a listed file that was edited, Go added beside a package's shipped sources, a listed
   path under an unpinned version, and Go anywhere else in `node_modules` still quarantine the
   slot. The diagnostic lists only those unexplained files and counts the shipped files it left

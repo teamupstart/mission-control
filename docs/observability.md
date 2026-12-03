@@ -469,7 +469,11 @@ later sighting or the shared poll cadence retries a pending association using it
 time, author and creation evidence, even if the merge has already been captured. Retries
 remain bounded by the same retention horizon and 500-row poll limit.
 Retained PR URLs, frozen context and row metadata count toward the total telemetry byte
-budget, including the cached admission estimate immediately after insertion.
+budget, including the cached admission estimate immediately after insertion. Settings and health
+read the exact logical byte total from a counter maintained in the same transaction as each
+charged row. Delivery state changes also maintain per-profile counts and byte totals. Settings
+looks up the oldest undelivered payload in timestamp order by profile. Upgrading an existing
+database seeds these totals from its retained rows.
 Expiry removes settled observations without reporting a gap. Only an uncaptured association
 or a missing merge verdict counts as incomplete coverage at the late-outcome horizon.
 Changing collection consent retires retained PR observation windows in the same transaction.

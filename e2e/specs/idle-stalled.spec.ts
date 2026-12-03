@@ -82,6 +82,24 @@ const idleColumn = (page: Page) => page.locator("main.board section.board-col.to
 const facts = (page: Page, session: Session) => page.getByRole("group", { name: `Why ${session.name} stalled` });
 const toAnswer = (page: Page) => page.locator("button.pulse-seg", { hasText: "to answer" });
 
+test.describe("Away stall clock", () => {
+  // Schedule the change-triggered pass beyond the end of this test. Only the
+  // fallback clock can detect the idle session crossing the threshold.
+  test.use({ daemonEnv: { MISSION_AWAY_POLL_MS: "600000" } });
+
+  test("a quiet task appears in Stalled when the clock crosses its threshold", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(210_000);
+    await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");
+    const { session } = await dispatch(daemon, "Quiet clock task");
+    await useBoardLayout(page, daemon);
+    await expect(facts(page, session)).toHaveCount(0);
+
+    await stalled(daemon, session);
+    await expect(facts(page, session)).toBeVisible({ timeout: 15_000 });
+    await capture(facts(page, session), "quiet-clock-stall", page);
+  });
+});
+
 test("an active workflow moves an idle task from Stalled to Held until the run ends", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   await api(daemon, "/api/away", { detectStalls: true, stallUnfinishedMinutes: 1 }, "PUT");

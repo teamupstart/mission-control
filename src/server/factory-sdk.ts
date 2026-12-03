@@ -239,9 +239,14 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
 
     busy = true;
     const turnId = randomUUID();
-    const outcome = Promise.withResolvers<FactoryTurnOutcome>();
+    let resolveOutcome!: (result: FactoryTurnOutcome) => void;
+    let rejectOutcome!: (error: Error) => void;
+    const outcome = new Promise<FactoryTurnOutcome>((resolve, reject) => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
+    });
     let completed = false;
-    const abort = () => outcome.reject(new Error(UNCONFIRMED_TURN));
+    const abort = () => rejectOutcome(new Error(UNCONFIRMED_TURN));
     transport.signal.addEventListener("abort", abort, { once: true });
     options.signal?.addEventListener("abort", transport.invalidate, { once: true });
     const timer = setTimeout(transport.invalidate, TURN_TIMEOUT_MS);
@@ -261,7 +266,7 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
         if (notification.turnId !== turnId) return;
         completed = true;
         const reason = notification.reason;
-        outcome.resolve(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
+        resolveOutcome(reason === "completed" ? "completed" : reason === "cancelled" ? "interrupted" : "failed");
       }
     });
     try {
@@ -270,7 +275,7 @@ function factoryTextSender(transport: FactoryTransport, sessionId: string): Fact
         transport.request("droid.add_user_message", {
           messageId: turnId, text, queuePlacement: "end_of_turn",
         }).then((ack) => turnAcknowledgmentSchema.parse(ack)),
-        outcome.promise,
+        outcome,
       ]);
       return result;
     } catch {

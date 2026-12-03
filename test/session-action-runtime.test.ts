@@ -17,10 +17,11 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { Source as InspectorCheckout } from "./helpers/local-inspector-accounting-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-import type { LlmRunner } from "../src/shared/llm.ts";
+import { isLlmRunnerId, type LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowEvidenceProbe } from "../src/server/workflows/context.ts";
@@ -39,6 +40,8 @@ process.env.MISSION_HOME = home;
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
 after(() => rmSync(home, { recursive: true, force: true }));
 
+const { localExecutor, audit, clean, usage, repository: inspectorRepository, enableLocalInspector } =
+  await import("./helpers/local-inspector-accounting-fixture.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { sessionMessages } = await import("../src/server/harness/index.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
@@ -65,16 +68,16 @@ const FULL_COMMIT = /^[0-9a-f]{40}$/;
 /** Far past every `lastActivity` this file writes, so `settledIdle` is satisfied. */
 const SETTLED = () => Date.now() + 600_000;
 
-function discovered(id: string): DiscoveredSession {
+function discovered(id: string, root = "/repo"): DiscoveredSession {
   return {
     syntheticId: id,
     agent: "claude",
     name: id,
     nameSource: "process",
-    cwd: "/repo",
+    cwd: root,
     gitBranch: "feature",
-    gitRoot: "/repo",
-    repoRoot: "/repo",
+    gitRoot: root,
+    repoRoot: root,
     pid: 6000 + id.length,
     tty: `tty-${id}`,
     terminals: [mkMuxHandle({ paneId: `%${id.length}` })],
@@ -161,6 +164,7 @@ interface HarnessOptions {
    * arranging one on GitHub.
    */
   pullRequest?: boolean;
+  inspectedCheckout?: InspectorCheckout;
   unchangedRepository?: boolean;
   unchangedRepositoryProblem?: string;
   beforeReadContext?: () => Promise<void> | void;
@@ -186,7 +190,7 @@ interface HarnessOptions {
   readPublishedCheckout?: WorkflowManagerOptions["readPublishedCheckout"];
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
   /** A reviewer AFTER the last action, so downstream activation is observable. */
-  downstream?: boolean;
+  downstream?: boolean | "nonreader";
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   verdict?: () => "pass" | "fail";
@@ -215,13 +219,14 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
           { id: "second", prompt: "# Second\n\nDo the second thing.\n" },
         ]
       : [{ id: "act", prompt: "# Tidy\n\nRun the tidy pass.\n" }]);
+  const root = options.inspectedCheckout?.repo ?? "/repo";
   let registry = new Registry();
-  registry.applyDiscovery([discovered(sessionId)]);
+  registry.applyDiscovery([discovered(sessionId, root)]);
   const personas = new PersonaManager(registry);
   const store = personas.store;
   const actionsManager = new SessionActionManager(registry, store);
   const injected: string[] = [];
-  const head = { sha: "head-1" };
+  const head = { sha: options.inspectedCheckout?.head ?? "head-1" };
   /**
    * The repository and the adoption ledger, as facts a test states rather than arranges.
    *
@@ -230,11 +235,11 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
    * 40-character object id, so the fixture keeps the two spellings of one commit distinct and
    * `resolveCommit` maps between them exactly as `resolveCapturedCommit` does against git.
    */
-  const full = (sha: string): string =>
+  const full = (sha: string): string => options.inspectedCheckout && FULL_COMMIT.test(sha) ? sha :
     ([...sha].map((char) => char.charCodeAt(0).toString(16)).join("") + "0".repeat(40)).slice(0, 40);
-  const contentTree = { oid: full("reviewed-tree") };
+  const contentTree = { oid: options.inspectedCheckout?.tree ?? full("reviewed-tree") };
   const commitTrees = new Map<string, string>();
-  const repository = { root: "/repo", branch: "feature" as string | null };
+  const repository = { root, branch: "feature" as string | null };
   /**
    * The commit evidence capture records, when it must differ from the one the PROOF read.
    *
@@ -246,6 +251,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   const captureHead: { sha: string | null } = { sha: null };
   const adopted: SessionActionAdoptedPullRequest[] = [];
   let verdictChoice: () => "pass" | "fail" = options.verdict ?? (() => "pass");
+  const reviewedDigests: string[] = [];
   const managerOptions: WorkflowManagerOptions = {
     trackCiFailures: options.trackCiFailures,
     readIntentSnapshot: options.readIntentSnapshot,
@@ -368,6 +374,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       };
       return {
         raw,
+        ...(options.inspectedCheckout ? { repositoryCapture: { checkout: root, sourceBase: options.inspectedCheckout.base } } : {}),
         context: fallbackWorkflowContext(raw, null),
         boundary: {
           noteKey: binding.noteKey,
@@ -397,6 +404,11 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
         }
       : fallbackWorkflowContext(raw, null),
     engine: {
+      repositoryExecutor: options.inspectedCheckout ? localExecutor(store, async launch => {
+        reviewedDigests.push(launch.request.artifact.digest);
+        await audit(launch);
+        return { verdict: clean, usage };
+      }) : undefined,
       runnerFor: () => runner(() => verdictChoice()),
       resolveExecution: () => ({
         runner: { id: "claude", source: "config", unknown: null },
@@ -446,7 +458,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   }));
   const nodes: unknown[] = [
     { id: "session", kind: "session", position: { x: 0, y: 0 } },
-    { id: "upstream", kind: "persona", personaId: upstreamId, position: { x: 150, y: 0 } },
+    { id: "upstream", ...(options.inspectedCheckout ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: upstreamId }), position: { x: 150, y: 0 } },
     ...chain.map((entry, index) => ({
       id: entry.node,
       kind: "session_action",
@@ -454,7 +466,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       position: { x: 300 + index * 150, y: 0 },
     })),
     ...(options.downstream
-      ? [{ id: "downstream", kind: "persona", personaId: downstreamId, position: { x: 700, y: 0 } }]
+      ? [{ id: "downstream", ...(options.inspectedCheckout && options.downstream !== "nonreader" ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: downstreamId }), position: { x: 700, y: 0 } }]
       : []),
     { id: "end", kind: "end", outcome: "Approved", position: { x: 900, y: 0 } },
   ];
@@ -527,7 +539,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
     agent: "claude",
     event: "PreToolUse",
     sessionId: `agent-${sessionId}`,
-    cwd: "/repo",
+    cwd: root,
     transcriptPath: null,
     env: { tmuxPane: `%${sessionId.length}` },
     prCreated: false,
@@ -539,7 +551,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       agent: "claude",
       event: "Stop",
       sessionId: `agent-${sessionId}`,
-      cwd: "/repo",
+      cwd: root,
       transcriptPath,
       env: { tmuxPane: `%${sessionId.length}` },
       prCreated: false,
@@ -575,7 +587,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       agent: "claude",
       event: "PreToolUse",
       sessionId: `agent-${sessionId}`,
-      cwd: "/repo",
+      cwd: root,
       transcriptPath: null,
       env: { tmuxPane: `%${sessionId.length}` },
       prCreated: false,
@@ -593,7 +605,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
     const entered = Date.now();
     while (Date.now() <= entered) { /* distinguish successive prompt receipts */ }
     registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: `agent-${sessionId}`,
-      cwd: "/repo", transcriptPath: null, env: { tmuxPane: `%${sessionId.length}` }, prompt, ...(ts === undefined ? {} : { ts }) });
+      cwd: root, transcriptPath: null, env: { tmuxPane: `%${sessionId.length}` }, prompt, ...(ts === undefined ? {} : { ts }) });
   };
 
   /** State that an open pull request for this branch now sits at the given captured head. */
@@ -605,7 +617,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       key: "owner/repo#7",
       url: "https://github.com/owner/repo/pull/7",
       number: 7,
-      repositoryRoot: "/repo",
+      repositoryRoot: root,
       branch: "feature",
       observedHeadOid: full(atHead ?? head.sha),
       observedState: "OPEN",
@@ -642,7 +654,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
     restartDaemon: async () => {
       await manager.stop();
       registry = new Registry();
-      registry.applyDiscovery([discovered(sessionId)]);
+      registry.applyDiscovery([discovered(sessionId, root)]);
       const queues = new QueueManager(registry);
       const restartedPersonas = new PersonaManager(registry);
       manager = new WorkflowManager(registry, restartedPersonas.store, managerOptions);
@@ -653,6 +665,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       });
     },
     injected,
+    reviewedDigests,
     head,
     captureHead,
     contentTree,
@@ -3677,6 +3690,127 @@ test("a Code Quality Judge repair must pass before the verified pull request act
     await h.stop();
   }
 });
+
+for (const [downstream, outcome] of [
+  ["paused", "rejects a stale seal when the binding pauses after proof validation"],
+  [false, "reseals its end-only child with the recorded review"],
+  ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
+  ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
+  [true, "captures a fresh snapshot for its downstream reader"],
+] as const) {
+  test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
+    const { execFileSync } = await import("node:child_process");
+    const { featureEnabled, applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { getInspectorConfig, setInspectorConfig } = await import("../src/server/inspector/config.ts");
+    const { WorkflowCheckOutcomeSchema } = await import("../src/shared/protocol.ts");
+    const source = inspectorRepository();
+    const policy = getWorkflowPolicy();
+    const config = getInspectorConfig();
+    const preview = featureEnabled("local-inspector-opt-in");
+    enableLocalInspector();
+    setWorkflowPolicy({ checksEnabled: true, repoAllowlist: [...policy.repoAllowlist, source.repo] });
+    t.after(() => {
+      setWorkflowPolicy(policy);
+      setInspectorConfig({ ...config, runner: config.runner && isLlmRunnerId(config.runner) ? config.runner : "" });
+      applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
+      rmSync(source.repo, { recursive: true, force: true });
+    });
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream) });
+    try {
+      const runId = await runToAction(h);
+      const attempt = waitingAttempt(h, runId)!;
+      await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "missing PR packet");
+      const parent = h.store.getSubmission(attempt.submissionId)!;
+      assert.equal(h.reviewedDigests.length, 1);
+      const digestRoot = join(home, "workflow-repositories", "digests");
+      await waitFor(() => !existsSync(join(digestRoot, h.reviewedDigests[0]!)), "parent digest survived its review");
+      assert.equal(h.store.hasActiveRepositoryClaim(parent.id), false);
+      const review = WorkflowCheckOutcomeSchema.parse(h.store.latestAttemptForNode(parent.id, "upstream")?.output).localInspector;
+      assert.equal(review?.status, "passed");
+      assert.equal(review.publicationTree, source.tree);
+      assert.equal(review.baseRef, "refs/remotes/origin/main");
+      assert.equal(review.mergeBase, source.base);
+
+      const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
+      const service = WorkflowRepositoryArtifactService.forRoot(h.store);
+      await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
+      const prepare = t.mock.method(service, "prepare");
+      if (downstream === "disabled") setInspectorConfig({ localReview: false });
+      const parentSnapshot = h.store.runDetail(runId)?.repositoryReview?.snapshot;
+      assert.equal(parentSnapshot?.digest, h.reviewedDigests[0]);
+      const git = (...args: string[]) => execFileSync("git", ["-C", source.repo, ...args], { encoding: "utf8" }).trim();
+      // Publication can produce a new commit with the same reviewed tree.
+      git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false",
+        "commit", "--allow-empty", "-qm", "publish");
+      h.head.sha = git("rev-parse", "HEAD");
+      h.runActionTurn();
+      h.adoptPr({ atHead: h.head.sha });
+      // Stop at the durable capture / action receipt boundary. On restart a
+      // segment without readers may seal this captured context without an active claim.
+      const seal = t.mock.method(h.store, "completeSessionActionContinuation", () => null);
+      await h.manager.sweepSessionActions(SETTLED());
+      await waitFor(() => seal.mock.callCount() > 0, "the PR proof never reached the receipt transaction");
+      await h.manager.stop();
+      const validated = seal.mock.calls[0]!.arguments[0]!;
+      seal.mock.restore();
+      const child = h.store.listSubmissions(runId)[1]!;
+      assert.equal(child.parentSubmissionId, parent.id);
+      assert.equal(h.store.hasActiveRepositoryClaim(child.id), false);
+      assert.equal(h.store.listReceipts(child.id).length, 0);
+      assert.equal(child.status, downstream === true ? "capturing" : "running");
+      if (downstream === "paused") {
+        h.store.pauseBinding(h.store.getRun(runId)!.bindingId, "conversation_changed");
+        assert.equal(h.store.getSubmission(child.id)?.status, "cancelled");
+        assert.equal(h.store.completeSessionActionContinuation(validated), null);
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "waiting");
+        assert.deepEqual(h.store.listReceipts(child.id), []);
+        assert.ok(!h.store.listEvents(runId).some(event => event.kind === "session_action_completed"));
+        return;
+      }
+      if (downstream === true) {
+        // Move the submitted tree after the interrupted capture. A reused snapshot
+        // would return the parent's publication tree to the downstream Inspector.
+        writeFileSync(join(source.repo, "continuation.txt"), "fresh capture\n");
+        git("add", "continuation.txt");
+        h.contentTree.oid = git("write-tree");
+      }
+      h.manager.start();
+      await waitFor(() => h.store.getRun(runId)?.status === "completed", "the recovered PR continuation never reached End");
+      assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
+      assert.equal(h.store.listReceipts(child.id).filter(r => r.edgeId === "e-act").length, 1);
+      const resealed = h.store.listEvents(runId).some(e => e.kind === "session_action_continuation_resealed");
+      assert.equal(resealed, downstream !== true);
+      if (downstream === true) {
+        assert.equal(h.reviewedDigests.length, 2);
+        assert.notEqual(h.reviewedDigests[0], h.reviewedDigests[1]);
+        const fresh = WorkflowCheckOutcomeSchema.parse(h.store.latestAttemptForNode(child.id, "downstream")?.output).localInspector;
+        assert.equal(fresh?.status, "passed");
+        assert.notEqual(h.contentTree.oid, source.tree);
+        assert.equal(fresh.publicationTree, h.contentTree.oid);
+        await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[1]), "child digest survived its review");
+        assert.equal(h.store.runDetail(runId)?.repositoryReview?.snapshot?.digest, h.reviewedDigests[1]);
+      } else {
+        assert.equal(h.reviewedDigests.length, 1);
+        if (downstream === "disabled") {
+          assert.equal(WorkflowContextSnapshotSchema.parse(h.store.getSubmission(child.id)?.context).evidence.localInspectorEnabled, false);
+          const outcome = WorkflowCheckOutcomeSchema.parse(h.store.latestAttemptForNode(child.id, "downstream")?.output);
+          assert.equal(outcome.localInspector?.status, "skipped");
+          assert.equal(prepare.mock.callCount(), 0);
+          assert.equal(service.activeSnapshot(child.id), null);
+        }
+        if (downstream === "nonreader") assert.equal(h.store.latestAttemptForNode(child.id, "downstream")?.state, "completed");
+        assert.deepEqual(h.store.runDetail(runId)?.repositoryReview?.snapshot, { ...parentSnapshot, state: "released" });
+        if (downstream !== "disabled") {
+          const result = h.store.localReviewState(runId, h.store.getWorkflowVersionById(h.versionId)!);
+          assert.equal(result.kind, "passed");
+          assert.equal(result.match.treeOid, source.tree);
+          assert.equal(result.match.baseRef, review.baseRef);
+          assert.equal(result.match.submissionId, parent.id);
+        }
+      }
+    } finally { await h.stop(); }
+  });
+}
 
 test("a terminal pull request continuation reaches End without starting a new readiness cycle", async () => {
   const h = await harness("terminal-pr-readiness", {

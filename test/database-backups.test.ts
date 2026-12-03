@@ -431,6 +431,8 @@ test("startup captures the WAL-consistent database before schema creation and mi
   const sourcePath = join(home, "harness.db");
   const source = openWalDatabase(sourcePath);
   t.after(() => source.close());
+  // The last version before repository removal journals and released summaries.
+  source.exec("PRAGMA user_version=84");
 
   const openArgs = [
     "--import",
@@ -462,6 +464,7 @@ test("startup captures the WAL-consistent database before schema creation and mi
     0,
     "the recovery point must precede current schema creation",
   );
+  assert.equal(recovery.prepare("PRAGMA user_version").get()?.user_version, 84);
   recovery.close();
 
   const migrated = new DatabaseSync(sourcePath, { readOnly: true });

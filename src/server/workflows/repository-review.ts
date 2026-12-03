@@ -168,7 +168,10 @@ export class RepositoryReview {
       ...workload, version: 1, workloadId: id, idempotencyKey: id,
       requiredCapability: REPOSITORY_EVIDENCE_CAPABILITY, cancellationGeneration: 0,
       artifact: { locator: snapshot.locator, digest: snapshot.digest },
-      policy: { version: 1, operations: REPOSITORY_OPERATION_IDS }, budgets: REPOSITORY_DEFAULT_BUDGETS,
+      policy: { version: 1, operations: REPOSITORY_OPERATION_IDS },
+      budgets: input.accounting.purpose === "inspector_review"
+        ? { ...REPOSITORY_DEFAULT_BUDGETS, attemptMs: Math.max(1, input.deadline - Date.now()) }
+        : REPOSITORY_DEFAULT_BUDGETS,
     });
     service.setActiveRequestLookup(key => this.current(key) ?? null);
     const executor = this.injected ?? await this.localExecutor(service);

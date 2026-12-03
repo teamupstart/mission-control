@@ -1446,6 +1446,21 @@ trigger its same-round child after confirmed delivery and a settled session. Res
 detach anything from the submission that reserved it: that submission's frozen bytes are
 immutable. Registering genuinely different content under a reserved id is still refused.
 
+In a draft PR description, cite a registered command output or text log by its manifest
+`txt_` ID. Personas resolve the ID against the submission they review. Carrying an output
+forward preserves its citation. Restaging an output preserves a legacy citation only if
+the repair’s designated source submission retains an artifact with the same staging ID and
+SHA-256 digest. If the source artifact was pruned or the matching record exists only in an
+older submission, cite the ID in the new repair manifest. A replacement with the same
+filename and different contents also needs its own citation. For automatically captured
+local reports and their companion files, each fresh publication capture determines which
+files enter the manifest. New report citations are scoped to the Git repository and work
+across its linked worktrees. Once an edited report is committed, cite the reviewed Git path.
+If the publication changed while reconciliation was interrupted, a fresh submission is
+required. The interrupted submission keeps its original frozen evidence.
+Retrying evidence reconciliation reuses the parent snapshot, including its retained report
+bytes and citations.
+
 A repair round's first submission and an `evidence_preflight` refinement child both start from
 what they staged themselves and then carry forward what the previous submission of the run
 froze and this one did not supply. When the previous round ended with a completed Pull Request
@@ -2408,14 +2423,14 @@ snapshots its budget when its row is created, and editing the binding changes wh
 run may spend.
 
 What the grant does depends on what stopped the run, and the difference is not cosmetic.
-Every arm restores a status something watches, because nothing polls a blocked run.
+The grant itself does not spend a round.
 
-- A **parked repair round on a self-resuming review** - `auto` resumption and `Live`
-  delivery - is put back in `waiting_for_session` at the phase it was parked in, which the
-  round-limit block records when it writes itself. That is the arm the grant used to be
-  missing, and its absence is what made the button look broken: it raised the number and left
-  the run `blocked`, a status `sweepResumptions` does not look at, so the rounds it had just
-  bought could only be spent by a human clicking the resume.
+- A **self-resuming review** with `auto` resumption and `Live` delivery returns to
+  `waiting_for_session` when the recorded phase supports that status. For example, a grant
+  from parked Persona feedback lets the session observer pick up the next repair.
+- **Blocked-only phases**, including `capture_error` and `resumption_failed`, stay blocked
+  after the grant. Use **Resubmit** to capture the current checkout on the same run and
+  send it through the review gates.
 - A **parked round on any other posture** keeps the number alone and stays blocked, correctly:
   a `manual` version or a `Preview` binding has no observer to be handed back to, so the next
   round is the operator's to start and the header says so.
@@ -2910,6 +2925,25 @@ commit ID before the checkout probe and again when it spends the handoff. A diff
 commit starts a fresh review even if it has the same tree. Another pending observation
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
+
+Without an Inspector head, the published head comes from the completed Pull Request action. That
+action completes on adoption and keeps the head the adoption ledger held at that moment. The
+Inspector reads GitHub about every ninety seconds, so that head is often missing or still the
+previous push when Foreman claims the author's next idle a few seconds after End. Before such a
+claim, the daemon requires the checkout to still be at the exact commit the publication's
+continuation captured. A commit made after the action, even with the same tree, keeps its fresh
+review. The daemon then reads the ledger row for that same pull request. An observation
+qualifies only when it names that commit, belongs to the same session, repository and branch, is
+open, and was observed no earlier than the action's own reading. A matching commit alone is not
+enough. When the row has no qualifying observation, the daemon asks GitHub once, bounded to ten
+seconds, and concurrent claims share that one read. The ordinary comparison still
+requires the checkout to sit at that head with the accepted content. When the claim is written,
+the daemon reads the row again and applies every one of those conditions. Its observation must
+also be no earlier than the one the readback used: a poll stamps the row with its sweep's start
+time and replaces the whole observation, so a delayed poll, or a cleared time, can no longer prove
+the commit, while a newer poll of the same head can. The claim receipt records the readback it
+used. A failed, timed out, closed, merged, foreign or
+different-head readback leaves the head unproven, and the claim starts a fresh review as before.
 
 **Foreman complete** lets an active binding claim Foreman's existing queue-drain or prompted
 completion proof. Foreman still runs as a separate HTTP-only worker and never reads workflow

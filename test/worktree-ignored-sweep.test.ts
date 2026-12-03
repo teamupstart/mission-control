@@ -1824,20 +1824,28 @@ test("Git stderr during selective reset inventory records observation quarantine
   assert.equal(readFileSync(join(path, "node_modules/pkg/index.js"), "utf8"), "installed bytes");
 });
 
-test("selective reset holds the returning lease when dependency inventory fails before cleanup", async () => {
+test("selective reset holds the returning lease when dependency inventory fails before cleanup", async t => {
   const { origin, path, manager, lease } = await fixture();
   const installed = "node_modules/pkg/index.js";
   const link = "node_modules/pkg/manifest";
   put(path, installed, "installed bytes");
   put(path, "ordinary.txt", "ordinary bytes");
-  symlinkSync("../../Package.swift", join(path, link));
-  assert.equal(readFileSync(join(path, link), "utf8"), "Package.swift");
+  put(path, "node_modules/pkg/backing", "manifest bytes");
+  symlinkSync("backing", join(path, link));
+  assert.equal(readFileSync(join(path, link), "utf8"), "manifest bytes");
   const inode = statSync(join(path, installed)).ino;
 
-  // The installed link is readable during the pre-reset scan. Only the target
-  // commit removes its backing file, so the clean inventory encounters ENOENT.
-  gitIn(origin, "rm", "Package.swift");
-  gitIn(origin, "commit", "-qm", "remove tracked manifest");
+  // Simulate a filesystem change after the pre-reset scan. Git cannot restore
+  // this ignored backing file, so selective cleanup must stop at inventory.
+  const reset = NativeWorktreeGit.prototype.reset;
+  t.mock.method(NativeWorktreeGit.prototype, "reset", function (this: NativeWorktreeGit, ...args: Parameters<typeof reset>) {
+    assert.equal(args[0], path);
+    rmSync(join(path, "node_modules/pkg/backing"));
+    return reset.apply(this, args);
+  });
+  put(origin, "next-target");
+  gitIn(origin, "add", "next-target");
+  gitIn(origin, "commit", "-qm", "advance reset target");
   const target = gitIn(origin, "rev-parse", "HEAD");
   assert.notEqual(gitIn(path, "rev-parse", "HEAD"), target);
   const result = await manager.release(lease);

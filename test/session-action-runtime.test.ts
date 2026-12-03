@@ -210,6 +210,8 @@ interface HarnessOptions {
   /** The GitHub re-read a Recheck makes of a closed or retired pull request. */
   reobservePullRequest?: WorkflowManagerOptions["reobservePullRequest"];
   publicationReadbackTimeoutMs?: number;
+  /** Runs inside every checkout HEAD read, so a test can change state during that await. */
+  onReadRepositoryHead?: () => void;
 }
 
 async function harness(sessionId: string, options: HarnessOptions = {}) {
@@ -283,13 +285,16 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       return options.unchangedRepository
         ? { headOid, baseOid: headOid, baseRef: "origin/main", treeOid: contentTree.oid } : null;
     }),
-    readRepositoryHead: async () => ({
+    readRepositoryHead: async () => {
+      options.onReadRepositoryHead?.();
+      return {
       repositoryId: repository.root,
       root: repository.root,
       branch: repository.branch,
       headOid: full(head.sha),
       headCommittedAt: null,
-    }),
+      };
+    },
     adoptedPullRequests: options.realLedger ? undefined : () => adopted,
     readRepositoryId: options.readRepositoryId ?? (async root => root),
     // A full id short-circuits, exactly as `resolveCapturedCommit` does: an Inspector-only
@@ -3103,6 +3108,7 @@ const READBACK_SCENARIOS = [
   "pull request changes branch before the claim is written",
   "pull request is retargeted to another checkout before the claim is written",
   "new commit with the published tree", "stale head, then a new commit with the published tree",
+  "reobserved head is not the captured commit",
 ] as const;
 for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
   test(`Foreman idle handoff after a publication readback gap: ${scenario}`, async t => {
@@ -3145,6 +3151,11 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       readRepositoryId: async root => repositoryMoved && root === h.repository.root ? "/another-repository" : root,
       // A head-pinned revision read would also refuse an abbreviated head. Accept a prefix here
       // so this scenario proves the readback's own full-object-ID check refuses it.
+      // The head-pinned revision read would also refuse another head. Accept any head here so
+      // this scenario proves the readback itself never offers a commit other than the captured one.
+      ...(scenario === "reobserved head is not the captured commit" ? {
+        publicationCheckoutRevision: () => h.contentTree.oid,
+      } : {}),
       ...(scenario === "readback names an abbreviated head" ? {
         publicationCheckoutRevision: (_cwd: string, _retained: readonly unknown[], _deadline?: number, expectedHead?: string) =>
           expectedHead && !h.full(h.head.sha).startsWith(expectedHead) ? null : h.contentTree.oid,
@@ -3207,7 +3218,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         state: scenario === "readback reports merged" ? "MERGED" : "OPEN",
         headRefName: scenario === "readback names another branch" ? "another-branch" : "feature",
         headRefOid: recommitted ? h.full("republished")
-          : scenario === "readback names another head" ? h.full("someone-elses-push")
+          : scenario === "readback names another head" || scenario === "reobserved head is not the captured commit"
+            ? h.full("someone-elses-push")
           : scenario === "readback names an abbreviated head" ? published.slice(0, 12) : published,
         isDraft: false,
       };
@@ -3349,6 +3361,9 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         assert.equal(readbacks, 0, "a commit after publication is never offered a readback");
         assert.equal(githubReads(), 0);
         assert.equal(getInspectorPr(key)?.observedHeadSha, stale ? h.full("previous-push") : null);
+      } else if (scenario === "reobserved head is not the captured commit") {
+        assert.equal(readbacks, 1);
+        assert.equal(getInspectorPr(key)?.observedHeadSha, h.full("someone-elses-push"), "GitHub's other head was recorded, not offered");
       } else if (scenario === "readback names an abbreviated head") {
         assert.equal(readbacks, 1);
         assert.equal(getInspectorPr(key)?.observedHeadSha, published.slice(0, 12), "GitHub's abbreviated answer was recorded, not accepted");
@@ -3370,6 +3385,74 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
     } finally { await h.stop(); }
   });
 }
+
+// The readback awaits Git and GitHub before the claim reaches the store. A claim whose
+// publication offers no comparison probe used to reach the store with the targets it read
+// before that await, so a repository that became a target meanwhile was never reviewed.
+test("a repository target that changes during the publication readback fails the claim closed", async () => {
+  const { adoptInspectorPr } = await import("../src/server/db.ts");
+  const sibling = "/readback-sibling-checkout";
+  let duringHeadRead: (() => void) | undefined;
+  const options: HarnessOptions = {
+    pullRequest: true, realLedger: true, probeEvidence: true,
+    onReadRepositoryHead: () => { const change = duringHeadRead; duringHeadRead = undefined; change?.(); },
+  };
+  const h = await harness("readback-target-race", options);
+  try {
+    h.repository.root = "/repo/readback-target-race";
+    const base = h.full("base");
+    const task = mkTask({
+      id: h.sessionId, sessionId: h.sessionId, status: "running", worktreePath: "/repo",
+      branch: "feature", baseSha: base, provider: "git",
+      extraRepos: [{ repoRoot: sibling, worktreePath: sibling, branch: "feature", provider: "git",
+        worktreeLeaseId: null, baseSha: base, prUrl: null, prState: null, mergedAt: null }],
+    });
+    h.registry.upsertTask(task);
+    h.registry.bindTaskToWorkEpisode(task.id, h.sessionId);
+    // Only the primary changed, so the sibling is not a target yet.
+    h.registry.recordWorktreeHeads(new Map([["/repo", h.full("primary")], [sibling, base]]));
+    const runId = await runToAction(h, true);
+    await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "no PR action");
+    h.head.sha = "published";
+    // The continuation records no content tree, so the completed publication offers the later
+    // claim no comparison probe while its handoff, built from the reviewed parent, stays due.
+    options.omitContentTree = true;
+    h.runActionTurn();
+    const now = Date.now();
+    adoptInspectorPr({
+      key: "owner/repo#2190", url: "https://github.com/owner/repo/pull/2190", owner: "owner", repo: "repo",
+      number: 2190, repoRoot: h.repository.root, cwd: "/repo", sessionId: h.sessionId, source: "hook",
+      state: "open", headSha: null, reviewPosture: null, round: 0, lastReviewedAt: null, lastError: null,
+      failCount: 0, lastFailKind: null, nextAttemptAt: null, lastAttemptSha: null, mergedAt: null,
+      mergeBlock: null, observedHeadSha: null, observedState: null, observedAt: null, headRefName: null,
+      title: null, adoptedAt: now, updatedAt: now,
+    });
+    await h.manager.sweepSessionActions(SETTLED());
+    await waitFor(() => h.store.getRun(runId)?.status === "completed", "publication did not complete");
+    assert.ok(h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation + 1)
+      ?? h.store.publicationHandoff(runId, h.registry.getSession(h.sessionId)!.workCycle!.generation), "the handoff is due");
+    h.runActionTurn();
+    const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
+    const claim = {
+      completionKind: "prompted" as const, marker: "d".repeat(64), summary: "Author finished follow-through",
+      evidenceFingerprint: "later-transcript", expectedWorkCycle: { logicalKey, generation },
+      expectedIntent: { objective: "Publish the reviewed plan", objectiveVersion: 1, promptRevision: 1, episodeKey: "intent:1:1" },
+    };
+    let headReads = 0;
+    // While the readback reads the checkout's HEAD, the sibling's worktree changes, which makes
+    // it a repository this conversation must now review.
+    duringHeadRead = () => {
+      headReads++;
+      h.registry.recordWorktreeHeads(new Map([[sibling, h.full("sibling-changed")]]));
+    };
+    const runsBefore = h.store.listRuns().length;
+    await assert.rejects(h.manager.claimCompletion(h.sessionId, claim), /repository ownership changed/);
+    assert.equal(headReads, 1, "the readback awaited the checkout HEAD read");
+    assert.equal(h.store.listRuns().length, runsBefore, "no run was created against the stale targets");
+    assert.notEqual(h.registry.getQueue(h.sessionId)?.promptedConsumedGeneration, generation, "the generation stays armed for a fresh claim");
+    assert.notEqual(h.store.publicationHandoffTree(runId, generation), null, "the handoff stays unspent");
+  } finally { await h.stop(); }
+});
 
 // ---- the same handoff across a full daemon restart, claimed by the real Foreman worker -----------
 //

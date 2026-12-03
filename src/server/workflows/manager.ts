@@ -4528,13 +4528,28 @@ export class WorkflowManager {
     // independently, then revalidate ownership before spending the shared generation.
     const primaryCheckout = workflowCheckoutPath(anchor, session);
     const latestRuns = claim.completionKind === "prompted" ? targets.map(target => this.store.latestRunForBinding(target.id)) : [];
+    // Every repository target, including a secondary worktree, must still belong to this
+    // conversation's binding after any await, or the store would act on a stale checkout.
+    const assertTargetsCurrent = (current: Session) => {
+      const binding = this.store.activeBindingForNote(noteKeyFor(current));
+      const currentTargets = binding && binding.id === anchor.id && binding.triggerMode === "foreman_complete"
+        ? this.repoRunTargets(current, binding, true) : [];
+      if (primaryCheckout !== workflowCheckoutPath(anchor, current) || targets.length !== currentTargets.length || targets.some((target, i) =>
+        target.id !== currentTargets[i]?.id || target.workflowVersionId !== currentTargets[i]?.workflowVersionId
+        || target.sessionId !== currentTargets[i]?.sessionId || target.sessionCwd !== currentTargets[i]?.sessionCwd)) {
+        throw new Error("Foreman completion repository ownership changed during publication comparison");
+      }
+    };
     // A completed publication whose action kept no usable published head gets one bounded
-    // readback first. It awaits GitHub, so it runs before the synchronous budget starts and
-    // the session is re-read afterwards.
+    // readback first. It awaits Git and GitHub, so it runs before the synchronous budget starts,
+    // and the session and every target's ownership are re-read afterwards on every path.
     const readbacks = latestRuns.length
       ? await Promise.all(targets.map((target, i) => this.publicationReadback(target, latestRuns[i] ?? null, session, claim)))
       : [];
-    if (readbacks.some(Boolean)) session = this.currentCompletionSession(sessionId, claim);
+    if (latestRuns.length) {
+      session = this.currentCompletionSession(sessionId, claim);
+      assertTargetsCurrent(session);
+    }
     const deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS;
     const probes = targets.flatMap((target, i) =>
       this.publicationComparison(target, latestRuns[i] ?? null, session, claim, deadline, readbacks[i] ?? null) ?? []);
@@ -4549,14 +4564,7 @@ export class WorkflowManager {
       if (session.state !== "idle" || hasBlocker(session) || isAwaiting(session)) {
         throw new Error("Foreman completion session is no longer idle for handoff");
       }
-      const current = this.store.activeBindingForNote(noteKeyFor(session));
-      const currentTargets = current && current.id === anchor.id && current.triggerMode === "foreman_complete"
-        ? this.repoRunTargets(session, current, true) : [];
-      if (primaryCheckout !== workflowCheckoutPath(anchor, session) || targets.length !== currentTargets.length || targets.some((target, i) =>
-        target.id !== currentTargets[i]?.id || target.workflowVersionId !== currentTargets[i]?.workflowVersionId
-        || target.sessionId !== currentTargets[i]?.sessionId || target.sessionCwd !== currentTargets[i]?.sessionCwd)) {
-        throw new Error("Foreman completion repository ownership changed during publication comparison");
-      }
+      assertTargetsCurrent(session);
     }
     // One conversation supplies the frozen ask and one generation to all its repositories.
     const intent = this.freezeRunIntent(anchor, now);
@@ -4727,8 +4735,10 @@ export class WorkflowManager {
     if (await this.capturedContinuationHead(completed.terminal, head.root) !== head.headOid) return null;
     const ledger = await this.ledgerPublicationReadback(handoff, session.id, head.branch);
     if (ledger?.headSha === head.headOid) return ledger;
-    return await this.reobservePublication(handoff.prKey)
-      ? this.ledgerPublicationReadback(handoff, session.id, head.branch) : null;
+    if (!await this.reobservePublication(handoff.prKey)) return null;
+    // Only the captured commit is ever offered; a different reobserved head proves nothing here.
+    const reobserved = await this.ledgerPublicationReadback(handoff, session.id, head.branch);
+    return reobserved?.headSha === head.headOid ? reobserved : null;
   }
 
   /** The ledger's current published head for the action's own pull request, when it qualifies. */

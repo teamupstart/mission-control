@@ -80,9 +80,8 @@ still passes the separate MCP bundle `initialize` and `tools/list` verification.
 From a source checkout with dependencies installed, export `FACTORY_API_KEY` in the
 current shell and run `node --import tsx scripts/probe-factory-sdk.ts`. Install the
 Droid CLI separately. Pass its absolute path as the script's first argument to
-select a specific binary. Factory documents CLI 1.21.0 with SDK 0.11.0.
-[Factory SDK reference](https://docs.factory.com/sdk/typescript) ·
-[Documented version pair](https://docs.factory.com/sdk/openai-compatible-proxy)
+select a specific binary. The probe uses the CLI's streaming JSON-RPC transport,
+which Factory also uses in its Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
 
 The probe asks Droid for its model catalog, then opens, closes and resumes a
 session in an empty scratch directory. It sends no model prompts and removes

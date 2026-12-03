@@ -7,7 +7,7 @@ import { tempDir } from "./temp-root.mjs";
 
 const testKey = "synthetic-factory-key";
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd") {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "oversized") {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -38,9 +38,14 @@ const models = [{
 
 createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params, factoryApiVersion, factoryProtocolVersion } = JSON.parse(line);
+  assert.equal(factoryApiVersion, "1.0.0");
   const envelope = { type: "response", jsonrpc: "2.0", id, factoryApiVersion, factoryProtocolVersion };
   assert.ok(!line.includes(process.env.FACTORY_API_KEY));
   appendFileSync(${JSON.stringify(tracePath)}, JSON.stringify({ method, params, pid: process.pid }) + "\\n");
+  if (mode === "oversized") {
+    process.stdout.write("x".repeat(1024 * 1024 + 1));
+    return;
+  }
   if (mode === "vendor-error") {
     console.log(JSON.stringify({ ...envelope, error: {
       code: -32603, message: process.env.FACTORY_API_KEY,
@@ -50,6 +55,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   let result;
   switch (method) {
     case "droid.list_models":
+      console.log(JSON.stringify({ ...envelope, id: "another-request", result: { models: [] } }));
+      console.log(JSON.stringify({ jsonrpc: "2.0", method: "droid.session_notification", params: {} }));
       result = { models };
       break;
     case "droid.initialize_session":
@@ -80,7 +87,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   };
 }
 
-test("discovers models and opens and resumes through the real SDK transport", async (t) => {
+test("discovers models and opens and resumes through Droid's stdio protocol", async (t) => {
   const before = process.env.MISSION_FACTORY_FIXTURE_SECRET;
   process.env.MISSION_FACTORY_FIXTURE_SECRET = "do-not-inherit";
   t.after(() => {
@@ -125,4 +132,12 @@ test("rejects a resumed session in another directory and closes its child", asyn
   const resumed = requests.find(({ method }) => method === "droid.load_session");
   assert.ok(resumed);
   assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
+});
+
+test("refuses an oversized incomplete response and closes its child", async () => {
+  const { options, calls } = await fixture("oversized");
+  await assert.rejects(listFactoryModels(options), /Factory model discovery failed/);
+  const [request] = await calls();
+  assert.ok(request);
+  assert.throws(() => process.kill(request.pid, 0), { code: "ESRCH" });
 });

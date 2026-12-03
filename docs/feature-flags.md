@@ -280,7 +280,8 @@ The original conversation and directory grants, including directories attached w
 History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
 Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
 review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
-outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes. If an enrolled
+outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
+Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
 session later gains a task, its attached checkouts still pass through the provider admission check.
 Production checkout providers currently lack guarded recovery admission, so tasks with
 owned checkouts retain their existing completion and retention behavior.

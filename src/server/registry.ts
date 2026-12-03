@@ -1,4 +1,4 @@
-import { managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
+import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
@@ -5591,6 +5591,11 @@ export class Registry extends EventEmitter {
     let existing = sessionWorkEpisodeFor(session.id);
     if (!existing) {
       if (awaitingReceiptAdoption(session.id)) return null;
+      // Leave the successor unbound until the coordinator verifies the launch and
+      // moves the original episode, including its PR observations and checkout grants.
+      const transfer = session.runtime === "terminal" ? transferForNote(session.agentSessionId) : null;
+      if (transfer && transfer.sourceSessionId !== session.id && managedTransferSource(transfer)
+          && transferScopeMatches(transfer.facts, session)) return null;
       const episode = this.startWorkEpisode(
         session.id,
         session.agentSessionId,
@@ -5882,12 +5887,12 @@ export class Registry extends EventEmitter {
   }
 
   /** Owner-only synchronous portion of runtime adoption; publish after the outer commit. */
-  persistRuntimeTransferTask(task: Task, session: Session, home: SpawnedHome): { task: Task; displaced: string[] } {
+  persistRuntimeTransferTask(task: Task, session: Session, home: SpawnedHome, prior: TaskWorkEpisodeBinding | null): { task: Task; displaced: string[] } {
     const episode = sessionWorkEpisodeFor(session.id);
     if (!episode || episode.awaitingAgentRebind) throw new Error("Successor work episode is not ready");
     const at = Date.now();
     // The conversation moves runtimes and keeps what it was given at launch.
-    const shaping = this.carryShapingToSuccessor(task.id, session.id, episode.episodeId);
+    const shaping = this.carryShapingToSuccessor(task.id, session.id, episode.episodeId, prior);
     const next = { ...task, ...(shaping ? { shaping } : {}),
       ...homeRecord(home), sessionId: session.id,
       terminalLaunch: home.terminalResourceId?.startsWith("emulator:")
@@ -5923,7 +5928,7 @@ export class Registry extends EventEmitter {
 
   publishRuntimeTransferSession(sessionId: string, home: SpawnedHome): void {
     if (home.terminalResourceId) this.verifiedLaunchesSinceDiscovery.add(home.terminalResourceId);
-    this.resyncSessionTask(sessionId);
+    this.resyncSessionTask(sessionId, true);
   }
 
   publishRuntimeTransferTask(task: Task, displaced: string[]): void {
@@ -8602,8 +8607,8 @@ export class Registry extends EventEmitter {
    * is left alone and the task is marked: its next publish, after the commit, reads the record
    * back from the database (see `withShaping`).
    */
-  private carryShapingToSuccessor(taskId: string, toSessionId: string, episodeId: string): TaskShaping | null {
-    const prior = taskWorkEpisodeForTask(taskId);
+  private carryShapingToSuccessor(taskId: string, toSessionId: string, episodeId: string,
+    prior = taskWorkEpisodeForTask(taskId)): TaskShaping | null {
     if (!prior || prior.episodeId !== episodeId || prior.sessionId === toSessionId) return null;
     const live = this.tasks.get(taskId);
     const record = live ? live.shaping ?? null : dbTaskShapingRecord(taskId);
@@ -9533,7 +9538,7 @@ export class Registry extends EventEmitter {
    * Per-session rather than per-worktree because an assigned task binds to a single
    * session id, not to a directory that may hold several agents.
    */
-  private resyncSessionTask(id: string): void {
+  private resyncSessionTask(id: string, forcePublish = false): void {
     const observed = this.sessions.get(id);
     if (!observed) return;
     const s = { ...observed, terminals: this.launchedEmulatorTerminals(id, observed.terminals) };
@@ -9544,7 +9549,7 @@ export class Registry extends EventEmitter {
     // arrived or moved re-resolves it in the same frame.
     const foremanInvite = this.foremanInviteFor({ ...s, task: summary });
     if (
-      terminalsEqual(observed.terminals, s.terminals) &&
+      !forcePublish && terminalsEqual(observed.terminals, s.terminals) &&
       (!s.managedEpisode || managedEpisode(s.managedEpisode.id)?.deliveryOutcome === s.managedEpisode.deliveryOutcome) &&
       s.name === name &&
       JSON.stringify(s.task) === JSON.stringify(summary) &&

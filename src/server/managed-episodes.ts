@@ -19,6 +19,7 @@ import { confirmRetiredSdkProcessAbsence, retiredSdkChildrenDeparted } from "./s
 import { getSdkSession, getSdkSessionProcess, recoverRetiredSdkDrivers, sdkRuntimeClosed } from "./sdk/store.ts";
 import { providerOwnsTaskCompletion } from "@shared/task.ts";
 import { directoryIdentity, type DirectoryGrant } from "./terminal/directory-grant.ts";
+import { transferForSource, type SessionTransfer } from "./session-transfers/store.ts";
 
 function checkoutGenerations(task: Task): string[] {
   return taskCheckoutIdentities(task).map(identity => JSON.stringify([task.dispatchedAt, ...identity]));
@@ -112,6 +113,8 @@ function enrollManagedEpisode(s: Session, bound: Task | undefined, capability: (
       }
       return previous;
     }
+    // A handoff temporarily detaches the task before its source stops.
+    if (!bound && previous.taskId && transferForSource(s.id)?.taskId === previous.taskId) return previous;
     if (previous.state !== "live" || previous.disposition || previous.source.cwd !== s.cwd) return;
   }
   if (s.state === "exited" || bound?.status === "done" || !s.cwd) return;
@@ -313,13 +316,46 @@ export function adoptManagedReceipt(session: Session, home: string, observedOwne
   return inTransaction(() => {
     const task = e.taskId ? getTask(e.taskId) : null;
     if (sessionWorkEpisodeFor(e.sessionId)?.episodeId !== e.id || (e.taskId && (!task || episodeForTask(task)?.id !== e.id))) return null;
-    const db = openDb();
-    const changes = rebindWorkEpisodeSession(e.id, e.sessionId, session.id, nativeId, task ?? null);
-    const source = { ...e.source, id: session.id, runtime: session.runtime, pid: session.pid, startedAt: session.startedAt };
-    db.prepare(`UPDATE managed_episodes SET session_id=?,source=?,state=CASE WHEN disposition IS NULL THEN 'live' ELSE 'ending' END WHERE id=?`)
-      .run(session.id, JSON.stringify(source), e.id);
+    const changes = moveManagedEpisode(e, session, nativeId);
+    if (task) {
+      const updated = {...task, sessionId: session.id, updatedAt: Date.now()};
+      changes.push({updated, displaced: upsertTask(updated)});
+    }
     return { nativeId, changes };
   });
+}
+
+/** Only the verified transfer adopter or receipt owner may move a managed runtime. */
+function moveManagedEpisode(e: ManagedEpisode, successor: Session, nativeId: string) {
+  const changes = rebindWorkEpisodeSession(e.id, e.sessionId, successor.id, nativeId, e.taskId);
+  const source = {...e.source, id: successor.id, runtime: successor.runtime, pid: successor.pid, startedAt: successor.startedAt};
+  openDb().prepare(`UPDATE managed_episodes SET session_id=?,source=?,state=CASE WHEN disposition IS NULL THEN 'live' ELSE 'ending' END WHERE id=?`)
+    .run(successor.id, JSON.stringify(source), e.id);
+  return changes;
+}
+
+export function managedTransferSource(transfer: SessionTransfer): ManagedEpisode | null {
+  const episode = transfer.facts.sourceEpisodeId ? managedEpisode(transfer.facts.sourceEpisodeId) : null;
+  return episode && !episode.refusal && episode.sessionId === transfer.sourceSessionId ? episode : null;
+}
+
+export function adoptManagedTransfer(transfer: SessionTransfer, successor: Session) {
+  const episode = managedTransferSource(transfer);
+  if (!episode) return [];
+  // The transfer coordinator only detaches active tasks. A verified task can still
+  // own its episode and reserved checkout after delivery, until explicit Complete.
+  const settled = episode.taskId && !transfer.taskId ? getTask(episode.taskId) : null;
+  const carriesSettledTask = settled?.status === "done" && ownedGenerationsMatch(episode);
+  if (episode.receipt || episode.disposition || (episode.taskId !== transfer.taskId && !carriesSettledTask) ||
+      episode.source.agentSessionId !== successor.agentSessionId || sessionWorkEpisodeFor(successor.id)) {
+    throw new Error("The managed work episode changed before terminal adoption");
+  }
+  const changes = moveManagedEpisode(episode, successor, transfer.facts.nativeId);
+  if (carriesSettledTask) {
+    const updated = {...settled, sessionId: successor.id, updatedAt: Date.now()};
+    changes.push({updated, displaced: upsertTask(updated)});
+  }
+  return changes;
 }
 
 export function recordEpisodeDelivery(id: string, task: Task): void {

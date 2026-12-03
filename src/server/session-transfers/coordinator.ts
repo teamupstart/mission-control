@@ -1,3 +1,4 @@
+import { adoptManagedTransfer } from "../managed-episodes.ts";
 import { speakerStore } from "../voice/speakers.ts";
 import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import type { Session, Task, ReviewItem } from "@shared/types.ts";
@@ -417,21 +418,25 @@ export class SessionTransferCoordinator {
           this.registry.workEpisodeForSession(live.id);
           let persisted: { task: Task; displaced: string[] } | null = null;
           let requests: ReviewItem[] = [];
-          const adopted = inTransaction(() => {
+          const {adopted, dependents} = inTransaction(() => {
             const latest = getSessionTransfer(id)!;
             const changed = this.ownershipChanged(latest);
             if (latest.revision !== transfer!.revision || changed) throw new Error(changed ?? "Transfer changed");
-            if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home);
+            const prior = latest.taskId ? taskWorkEpisodeForTask(latest.taskId) : null;
+            const dependents = adoptManagedTransfer(latest, live);
+            if (latest.taskId) persisted = this.registry.persistRuntimeTransferTask(getTask(latest.taskId)!, live, home, prior);
             this.store.transferRuntimeBindings(latest.noteKey, latest.sourceSessionId, live.id, latest.facts.bindings);
             requests = this.options.reviews?.persistRuntimeTransfer?.(latest.sourceSessionId, live.id) ?? [];
             rebindQueuedOperatorTurns(latest.noteKey, latest.sourceSessionId, live.id);
             speakerStore.adoptSession(latest.sourceSessionId, live.id);
-            return updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
+            const adopted = updateSessionTransfer(latest, { state: "adopted", successorSessionId: live.id,
               reason: "Conversation, task and pinned workflows continued in terminal",
               facts: { ...latest.facts, home, canEnd: false } });
+            return {adopted, dependents};
           });
           this.options.reviews?.publishRuntimeTransfer?.(requests);
           this.options.workflows?.publishRuntimeTransfer(adopted.facts.bindings.map((b) => b.id));
+          for (const change of dependents) this.registry.publishPersistedTask(change.updated, change.displaced);
           if (persisted) {
             const { task, displaced } = persisted as { task: Task; displaced: string[] };
             this.registry.publishRuntimeTransferTask(task, displaced);

@@ -8755,13 +8755,13 @@ function invalidateTaskOwnershipInTransaction(
 
 /** Move a verified successor's bindings and open dependency edges in the caller's adoption transaction. */
 export function rebindWorkEpisodeSession(episodeId: string, sourceSessionId: string, successorId: string,
-  nativeId: string, task: Task | null) {
+  nativeId: string, taskId: string | null) {
   const db = openDb();
   if (!db.isTransaction) throw new Error("Work episode adoption requires a transaction");
   for (const table of ["session_work_episodes", "session_work_episode_prompts", "task_work_episode_bindings", "work_episode_prs"]) {
     db.prepare(`UPDATE ${table} SET session_id=? WHERE session_id=? AND episode_id=?`).run(successorId, sourceSessionId, episodeId);
   }
-  const changes = [];
+  const changes: {updated: Task; displaced: string[]}[] = [];
   const now = Date.now();
   const candidates = db.prepare("SELECT id FROM tasks WHERE instr(dependencies,?)>0").all(episodeId);
   for (const row of candidates) {
@@ -8769,15 +8769,11 @@ export function rebindWorkEpisodeSession(episodeId: string, sourceSessionId: str
     if (!dependent) continue;
     const belongs = (edge: Task["dependencies"][number]): edge is WorkDependency => isWorkDependency(edge) && edge.satisfiedAt === null &&
       edge.sessionId === sourceSessionId && edge.episodeId === episodeId && edge.agentSessionId === nativeId &&
-      (edge.type === "session" || edge.taskId === task?.id);
+      (edge.type === "session" || edge.taskId === taskId);
     if (!dependent.dependencies.some(belongs)) continue;
     const dependencies = dependent.dependencies.map(edge => belongs(edge) ? { ...edge, sessionId: successorId } : edge);
     writeTaskDependencyRewrites(db, [{taskId: dependent.id, dependencies, updatedAt: now}]);
     changes.push({ updated: { ...dependent, dependencies, updatedAt: now }, displaced: [] as string[] });
-  }
-  if (task) {
-    const updated = { ...task, sessionId: successorId, updatedAt: now };
-    changes.push({ updated, displaced: upsertTask(updated) });
   }
   recordAgentBinding(successorId, nativeId, now);
   return changes;

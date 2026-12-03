@@ -64,14 +64,19 @@ export function spawnAppServer(
   let launching = !!owner;
   let diagnostic = "";
   async function* frames() {
-    let received = false;
-    for await (const frame of readFrames(child, failure)) {
-      received = true;
-      launching = false;
-      diagnostic = "";
-      yield frame;
+    let pipeError: unknown;
+    try {
+      for await (const frame of readFrames(child, failure)) {
+        launching = false;
+        diagnostic = "";
+        yield frame;
+      }
+    } catch (error) {
+      // The initialize write can lose its pipe before the launcher's exit status arrives.
+      if (!launching || (error as NodeJS.ErrnoException).code !== "EPIPE") throw error;
+      pipeError = error;
     }
-    if (!owner || received) return;
+    if (!launching) return;
     // A gated spawn can start the shell successfully and fail at exec. EOF can
     // precede its exit status. Bound this startup check if a live server lost stdout.
     let timer: NodeJS.Timeout | undefined;
@@ -84,6 +89,7 @@ export function spawnAppServer(
       const missing = child.exitCode === 127 || /no such file|not found|bad interpreter/i.test(diagnostic);
       throw new Error(`Could not start Codex executable ${executable}: ${missing ? "executable or interpreter not found" : "execution refused"} (exit ${child.exitCode})`);
     }
+    if (pipeError) throw pipeError;
   }
   // Read and discard: the server logs to stderr, and a pipe nobody drains fills its buffer
   // and blocks the process that is writing to it. Kept out of the daemon's own log because

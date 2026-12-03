@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -2181,6 +2181,21 @@ test("a tracked app-server reports the executable when its interpreter is missin
   const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
   await assert.rejects(() => launch(transport, {cwd}),
     (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  await transport.runtimeClosed;
+});
+
+test("a rejected tracked launch reports its exit diagnostic when initialize loses the input pipe", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-closed-input-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, '#!/bin/sh\nexec 0<&-\n: > ready\nwhile [ ! -f finish ]; do sleep 0.01; done\nexit 127\n', {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  const finish = () => writeFileSync(join(cwd, "finish"), "");
+  t.after(async () => { finish(); await transport.close(); });
+  while (!existsSync(join(cwd, "ready"))) await settle();
+  const rejected = assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  finish();
+  await rejected;
   await transport.runtimeClosed;
 });
 

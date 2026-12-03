@@ -149,6 +149,7 @@ class PiSdkSession implements SdkSessionHandle {
   private unsubscribe: () => void = () => {};
   private session: PiSession;
   private stopped = false;
+  private stopping?: Promise<void>;
   runtimeClosed?: Promise<void>;
   /** Set while `clearContext` is in flight, so the rebind knows the binding is a clear. */
   private clearing = false;
@@ -434,8 +435,14 @@ class PiSdkSession implements SdkSessionHandle {
     this.ui.answer(id, answer);
   }
 
-  async stop(): Promise<void> {
-    if (this.runtimeClosed) return;
+  stop(): Promise<void> {
+    return this.stopping ??= this.disposeRuntime().catch(error => {
+      this.stopping = undefined;
+      throw error;
+    });
+  }
+
+  private async disposeRuntime(): Promise<void> {
     if (!this.stopped) {
       this.stopped = true;
       this.ui.close();
@@ -684,7 +691,7 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
           const first = opts.prompt || opts.standingInstructionsPrompt;
           if (first) await session.seed(first);
         } catch (err) {
-          await session.stop();
+          if (!signal.aborted) await session.stop();
           throw err;
         }
         return session;

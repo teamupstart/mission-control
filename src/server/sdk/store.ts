@@ -134,6 +134,7 @@ export interface SdkSessionRow {
 /** What the supervisor writes when it launches (or relaunches) a session. */
 export interface SdkSessionWrite {
   driverInstance?: string;
+  trackedChildDaemon?: string | null;
   residentCompactionTokenLimit?: number;
   id: string;
   agent: AgentType;
@@ -257,11 +258,27 @@ export function getSdkSession(id: string): SdkSessionRow | null {
 }
 
 export function recordSdkRuntimeClosed(id: string, instance: string): void {
+  openDb().prepare("UPDATE sdk_sessions SET runtime_closed_at=? WHERE id=? AND driver_instance=? AND runtime_closed_at IS NULL")
+    .run(Date.now(), id, instance);
+}
+
+/** A later authentication launch may be the first tracked child after adoption. */
+export function noteTrackedSdkDriver(id: string, instance: string, daemon: string): void {
+  openDb().prepare(`UPDATE sdk_sessions SET tracked_child_daemon=?
+    WHERE id=? AND driver_instance=? AND tracked_child_daemon IS NULL`).run(daemon, id, instance);
+}
+
+/** Replace the retired daemon's observed lifetimes with one driver receipt. A launch
+ * during the process sample, even one still awaiting adoption, fences this write. */
+export function confirmRetiredTrackedDriverClosed(id: string, instance: string, currentDaemon: string): boolean {
   const db = openDb();
-  inTransaction(() => {
-    db.prepare("UPDATE sdk_sessions SET runtime_closed_at=? WHERE id=? AND driver_instance=? AND runtime_closed_at IS NULL")
-      .run(Date.now(), id, instance);
-    db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=? AND driver_instance=? AND closed=1").run(id, instance);
+  return inTransaction(() => {
+    if (!db.prepare(`UPDATE sdk_sessions SET runtime_closed_at=COALESCE(runtime_closed_at,?)
+      WHERE id=? AND driver_instance=? AND NOT EXISTS (
+        SELECT 1 FROM sdk_child_lifetimes WHERE session_id=? AND daemon_instance=?
+      )`).run(Date.now(), id, instance, id, currentDaemon).changes) return false;
+    db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=?").run(id);
+    return true;
   });
 }
 
@@ -293,7 +310,7 @@ export function recoverRetiredSdkDrivers(sessionIds: readonly string[], inProces
     // The exclusive writer fixes the first takeover window. A later restart cannot widen it.
     db.prepare(`UPDATE sdk_sessions SET retired_child_latest=?, retired_owner_json=?, retired_child_earliest=CASE
       WHEN ? BETWEEN 1 AND created_at - 1 THEN ? WHEN ? BETWEEN 1 AND created_at - 1 THEN ? ELSE 0 END
-      WHERE ${selected} AND runtime_closed_at IS NULL AND retired_child_latest IS NULL AND recovery_process_json IS NULL
+      WHERE ${selected} AND runtime_closed_at IS NULL AND retired_child_latest IS NULL AND recovery_process_json IS NULL AND tracked_child_daemon IS NULL
       AND NOT EXISTS (SELECT 1 FROM sdk_child_lifetimes c WHERE c.session_id=sdk_sessions.id)`)
       .run(now, previous ? JSON.stringify({...previous, lastWriteAt}) : null,
         owner?.previousOwnerStartedAt ?? null, owner?.previousOwnerStartedAt ?? null,
@@ -301,12 +318,10 @@ export function recoverRetiredSdkDrivers(sessionIds: readonly string[], inProces
     if (!boot) return;
     // A reboot proves even a birthless child is gone. Retire its record in the same
     // transaction as its driver's receipt, before recovery consults current PID occupancy.
-    db.prepare(`UPDATE sdk_child_lifetimes SET closed=1 WHERE closed=0 AND session_id IN
+    db.prepare(`DELETE FROM sdk_child_lifetimes WHERE session_id IN
       (SELECT id FROM sdk_sessions WHERE ${selected} AND observed_boot <> ?)`).run(ids, boot);
     db.prepare(`UPDATE sdk_sessions SET runtime_closed_at=? WHERE ${selected}
       AND runtime_closed_at IS NULL AND observed_boot <> ?`).run(now, ids, boot);
-    db.prepare(`DELETE FROM sdk_child_lifetimes WHERE closed=1 AND session_id IN
-      (SELECT id FROM sdk_sessions WHERE ${selected} AND runtime_closed_at IS NOT NULL)`).run(ids);
     db.prepare(`UPDATE sdk_sessions SET observed_boot=? WHERE ${selected}
       AND runtime_closed_at IS NULL AND observed_boot IS NULL`).run(boot, ids);
   });
@@ -337,8 +352,8 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): stri
   openDb()
     .prepare(
       `INSERT INTO sdk_sessions (id, agent, agent_session_id, cwd, extra_dirs_json, task_id, model, effort, advisor_model,
-                                 permission_mode, status, turn_in_progress, resident_compaction_token_limit, created_at, updated_at, driver_instance)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                 permission_mode, status, turn_in_progress, resident_compaction_token_limit, created_at, updated_at, driver_instance, tracked_child_daemon)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          agent = excluded.agent,
          agent_session_id = excluded.agent_session_id,
@@ -352,7 +367,7 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): stri
          status = excluded.status,
          turn_in_progress = excluded.turn_in_progress,
          resident_compaction_token_limit = COALESCE(excluded.resident_compaction_token_limit, sdk_sessions.resident_compaction_token_limit),
-         recovery_process_json = NULL, driver_instance = excluded.driver_instance, runtime_closed_at = NULL, observed_boot = NULL,
+         recovery_process_json = NULL, driver_instance = excluded.driver_instance, tracked_child_daemon = excluded.tracked_child_daemon, runtime_closed_at = NULL, observed_boot = NULL,
          retired_child_earliest = NULL, retired_child_latest = NULL, retired_owner_json = NULL,
          updated_at = excluded.updated_at`,
     )
@@ -373,6 +388,7 @@ export function upsertSdkSession(write: SdkSessionWrite, now = Date.now()): stri
       now,
       now,
       instance,
+      write.trackedChildDaemon ?? null,
     );
   return instance;
 }

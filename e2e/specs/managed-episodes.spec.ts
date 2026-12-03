@@ -713,6 +713,7 @@ test.describe("child-process SDK recovery", () => {
             expect(db.prepare("SELECT runtime_closed_at FROM sdk_sessions WHERE id=?").get(id)?.runtime_closed_at).toBeNull();
             db.prepare("UPDATE sdk_sessions SET recovery_process_json=NULL WHERE id=?").run(id);
             if (legacy) {
+              db.prepare("UPDATE sdk_sessions SET tracked_child_daemon=NULL WHERE id=?").run(id);
               expect(db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=?").run(id).changes).toBe(1);
             }
           });
@@ -811,7 +812,7 @@ test.describe("child-process SDK recovery", () => {
       await old.orphan();
       withDaemonDb(daemon, db => {
         expect(db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=?").run(session.id).changes).toBe(1);
-        db.prepare("UPDATE sdk_sessions SET recovery_process_json=NULL WHERE id=?").run(session.id);
+        db.prepare("UPDATE sdk_sessions SET recovery_process_json=NULL, tracked_child_daemon=NULL WHERE id=?").run(session.id);
       });
       await daemon.restart({MC_E2E_MANUAL_CLOSURE_SWEEP: "1"});
       const fence = withDaemonDb(daemon, db => db.prepare("SELECT retired_child_latest,runtime_closed_at FROM sdk_sessions WHERE id=?").get(session.id))!;

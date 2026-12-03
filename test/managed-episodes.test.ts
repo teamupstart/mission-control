@@ -1566,6 +1566,8 @@ test("a retired SDK driver with two recorded children holds shutdown until the o
   await t.waitFor(() => assert.ok(processGone(pids[0]!)));
   await tasks.sweepMissionSessionClosures();
   assert.equal(managedEpisode(episode.id)?.state, "ended");
+  assert.equal(sdkRuntimeClosed(session.id), true);
+  assert.equal(openDb().prepare("SELECT 1 FROM sdk_child_lifetimes WHERE session_id=?").get(session.id), undefined);
 });
 
 test("a child-record write failure closes the launch gate and reports the original error", async t => {

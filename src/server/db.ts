@@ -4916,6 +4916,12 @@ function migrate(d: DatabaseSync): void {
     addColumn(d, "sdk_sessions", "retired_child_latest", "INTEGER");
     addColumn(d, "sdk_sessions", "retired_owner_json", "TEXT");
     addColumn(d, "sdk_sessions", "runtime_closed_at", "INTEGER");
+    if (addColumn(d, "sdk_sessions", "tracked_child_daemon", "TEXT")) {
+      // Save the current driver's tracking provenance before compacting historical closes.
+      d.exec(`UPDATE sdk_sessions AS s SET tracked_child_daemon=c.daemon_instance
+        FROM sdk_child_lifetimes c WHERE c.session_id=s.id AND c.driver_instance=s.driver_instance;
+        DELETE FROM sdk_child_lifetimes WHERE closed=1`);
+    }
     addColumn(d, "managed_episodes", "observed_pr_url", "TEXT");
     if (addColumn(d, "managed_episodes", "observed_pr_state", "TEXT")) {
       // Older bindings attest the URL and merge time, but cannot distinguish open from closed.

@@ -670,6 +670,7 @@ export class SdkSupervisor {
         launchPresentation: input.launchPresentation,
         durable: {
           driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: input.taskId,
           extraDirs,
           model: input.model,
@@ -740,6 +741,7 @@ export class SdkSupervisor {
      */
     durable: {
       driverInstance?: string;
+      trackedChildDaemon?: string | null;
       taskId: string | null;
       extraDirs?: readonly string[];
       model: string | null;
@@ -791,6 +793,7 @@ export class SdkSupervisor {
     }
     const instance = upsertSdkSession({
       driverInstance: durable.driverInstance,
+      trackedChildDaemon: durable.trackedChildDaemon,
       id: registration.id,
       agent: registration.agent,
       agentSessionId: durable.agentSessionId ?? null,
@@ -1887,6 +1890,7 @@ export class SdkSupervisor {
         stateHome,
         durable: {
           driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: row.taskId,
           extraDirs,
           model: row.model,

@@ -3,32 +3,32 @@ import { randomUUID } from "node:crypto";
 import type { SdkChildOwner } from "../harness/types.ts";
 import type { RetiredOwner } from "../state-ownership.ts";
 import type { Proc, listProcessesSnapshot } from "../discovery/processes.ts";
-import { lastSdkWriteDuringOwnership, confirmFencedSdkDriverClosed } from "./store.ts";
+import { lastSdkWriteDuringOwnership, noteTrackedSdkDriver, confirmFencedSdkDriverClosed, confirmRetiredTrackedDriverClosed } from "./store.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { processBirth, processGone } from "../util/process-birth.ts";
 
 const daemonInstance = randomUUID();
 
-export function createSdkChildOwner(sessionId: string): SdkChildOwner {
+export function createSdkChildOwner(sessionId: string): SdkChildOwner & {readonly trackedChildDaemon: string | null} {
   const driverInstance = randomUUID();
+  let tracked = false;
   return {
     driverInstance,
+    get trackedChildDaemon() { return tracked ? daemonInstance : null; },
     record(pid) {
       let birth: string | null = null;
       try { birth = processBirth(pid); } catch { /* A missing PID can still prove exit later. */ }
-      const row = openDb().prepare(`INSERT INTO sdk_child_lifetimes(session_id,driver_instance,daemon_instance,pid,birth)
-        VALUES(?,?,?,?,?)`).run(sessionId, driverInstance, daemonInstance, pid, birth);
+      const row = inTransaction(() => {
+        noteTrackedSdkDriver(sessionId, driverInstance, daemonInstance);
+        return openDb().prepare(`INSERT INTO sdk_child_lifetimes(session_id,driver_instance,daemon_instance,pid,birth)
+          VALUES(?,?,?,?,?)`).run(sessionId, driverInstance, daemonInstance, pid, birth);
+      });
+      // The supervisor carries this fact into adoption even if the child closes first.
+      tracked = true;
       return () => {
         try {
-          const db = openDb();
-          inTransaction(() => {
-            // One closed witness identifies a tracked driver across takeover.
-            // Its receipt supersedes that witness, including a late close callback.
-            db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=? AND driver_instance=? AND closed=1").run(sessionId, driverInstance);
-            if (db.prepare("SELECT 1 FROM sdk_sessions WHERE id=? AND driver_instance=? AND runtime_closed_at IS NOT NULL").get(sessionId, driverInstance)) {
-              db.prepare("DELETE FROM sdk_child_lifetimes WHERE id=?").run(row.lastInsertRowid);
-            } else db.prepare("UPDATE sdk_child_lifetimes SET closed=1 WHERE id=?").run(row.lastInsertRowid);
-          });
+          openDb().prepare("DELETE FROM sdk_child_lifetimes WHERE id=? AND session_id=? AND driver_instance=? AND pid=?")
+            .run(row.lastInsertRowid, sessionId, driverInstance, pid);
         } catch (error) {
           // The persisted PID can still be checked on the next sweep.
           console.warn("[sdk] child closure could not be recorded", sessionId, pid, error);
@@ -40,20 +40,27 @@ export function createSdkChildOwner(sessionId: string): SdkChildOwner {
 
 /** Null leaves the existing driver-close and process-inventory proofs in charge. */
 export async function retiredSdkChildrenDeparted(id: string, processSnapshot: typeof listProcessesSnapshot): Promise<boolean | null> {
-  const rows = openDb().prepare(`SELECT c.*, s.driver_instance AS current_driver FROM sdk_child_lifetimes c
-    JOIN sdk_sessions s ON s.id=c.session_id WHERE c.session_id=?`).all(id);
-  const unresolved = rows.filter(r => !r.closed && !processGone(Number(r.pid), typeof r.birth === "string" ? r.birth : undefined));
+  const db = openDb();
+  const driver = db.prepare("SELECT driver_instance,tracked_child_daemon,runtime_closed_at FROM sdk_sessions WHERE id=?").get(id);
+  if (!driver) return null;
+  const rows = db.prepare("SELECT * FROM sdk_child_lifetimes WHERE session_id=?").all(id);
+  if (!rows.length && driver.runtime_closed_at != null) return true;
+  const unresolved = rows.filter(r => !processGone(Number(r.pid), typeof r.birth === "string" ? r.birth : undefined));
   // A retired daemon cannot authorize another child. A live incarnation may still
   // be starting an authentication replacement, even after the first child exited.
-  const retired = rows.some(r => r.driver_instance === r.current_driver && r.daemon_instance !== daemonInstance);
-  if (!unresolved.length) return retired ? true : null;
-  if (!retired) return false;
-  // A liveness probe can still see an unreaped child, including one whose birth
-  // was unavailable at launch. Require positive exit evidence for every such PID.
-  const snapshot = await processSnapshot();
-  if (snapshot.unknownReason) return false;
-  const zombies = new Set(snapshot.processes.filter(p => p.zombie).map(p => p.pid));
-  return unresolved.every(r => zombies.has(Number(r.pid)));
+  const retired = driver.tracked_child_daemon != null ? driver.tracked_child_daemon !== daemonInstance :
+    rows.some(r => r.driver_instance === driver.driver_instance && r.daemon_instance !== daemonInstance);
+  if (!retired) return unresolved.length ? false : null;
+  if (unresolved.length) {
+    // A liveness probe can still see an unreaped child, including one whose birth
+    // was unavailable at launch. Require positive exit evidence for every such PID.
+    const snapshot = await processSnapshot();
+    if (snapshot.unknownReason) return false;
+    const zombies = new Set(snapshot.processes.filter(p => p.zombie).map(p => p.pid));
+    if (!unresolved.every(r => zombies.has(Number(r.pid)))) return false;
+  }
+  return typeof driver.driver_instance === "string" &&
+    confirmRetiredTrackedDriverClosed(id, driver.driver_instance, daemonInstance);
 }
 
 async function observeRetiredSdkProcesses(earliest: number, latest: number, owner: RetiredOwner | null,

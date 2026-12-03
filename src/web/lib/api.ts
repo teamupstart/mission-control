@@ -1,3 +1,4 @@
+import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
@@ -2148,6 +2149,11 @@ export const api = {
   /** End a session's declared wait. `awaitingId` refuses a wait the session re-declared since. */
   clearAwaiting: (id: string, awaitingId: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/awaiting/clear`, { awaitingId }),
+  managedHistory: () => fetchJson<import("@shared/types.ts").ManagedEpisodeView[]>("/api/managed-episodes"),
+  endEpisode: (episode: ManagedEpisodeView) => post(`/api/managed-episodes/${encodeURIComponent(episode.id)}/end`, {
+    expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
+  }),
+  resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
   /** Pause one session: freeze it now, or once its current turn ends. */
   pauseSession: (id: string, mode: SessionPauseMode = "now") =>

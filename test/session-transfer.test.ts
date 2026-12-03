@@ -129,6 +129,78 @@ test("adopting an unmuted source clears the previously opened successor's mute",
   assert.equal(speakerStore.voice(successorKey), sourceVoice);
 });
 
+for (const when of ["before preparation", "during preparation", "failed task", "cancelled task"] as const) {
+  test("managed handoff refuses before stopping or launching: " + when, async t => {
+    const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+    const {endManagedEpisode} = await import("../src/server/managed-episodes.ts");
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+    t.after(() => { applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false}); });
+    const f = transferFixture(t, {task: false});
+    t.after(() => { openDb().prepare("DELETE FROM sdk_sessions WHERE id=?").run(f.source.id); });
+    f.registry.renameSession(f.source.id, "Enrolled for handoff");
+    const id = f.registry.getSession(f.source.id)!.managedEpisode!.id;
+    if (when === "before preparation") endManagedEpisode(id);
+    if (when === "failed task" || when === "cancelled task") {
+      const task = mkTask({id: f.source.id + "-task", sessionId: f.source.id, status: "running"});
+      f.registry.upsertTask(task);
+      f.registry.bindTaskToWorkEpisode(task.id, f.source.id);
+      f.registry.renameSession(f.source.id, "Bound task");
+      const {managedDeparture} = await import("../src/server/managed-episodes.ts");
+      managedDeparture(f.source.id);
+      f.registry.upsertTask({...task, status: when === "failed task" ? "failed" : "cancelled"});
+    }
+    const result = await handOffToTerminal(f.registry, f.supervisor, f.source, {...f.deps, prepare: async session => {
+      assert.equal(when, "during preparation");
+      const prepared = await f.deps.prepare!(session);
+      endManagedEpisode(id);
+      return prepared;
+    }});
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.match(result.error, /already ending|binding is unavailable/);
+    assert.equal(f.counts().stops, 0);
+    assert.equal(f.counts().launches, 0);
+    assert.equal(transferForSource(f.source.id), null);
+  });
+}
+
+for (const delivered of [false, true]) {
+  test(`verified handoff preserves the ${delivered ? "delivered task" : "standalone"} managed episode`, async t => {
+    const {applyFeatureFlagIntent} = await import("../src/server/feature-flags/index.ts");
+    const {managedEpisode, recordEpisodeDelivery} = await import("../src/server/managed-episodes.ts");
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: true});
+    const f = transferFixture(t, {task: false});
+    f.registry.renameSession(f.source.id, "Enrolled source");
+    const episode = f.registry.getSession(f.source.id)!.managedEpisode!;
+    assert.equal(episode.refusal, null);
+    if (delivered) {
+      const task = mkTask({id: f.source.id + "-task", sessionId: f.source.id, status: "running"});
+      f.registry.upsertTask(task);
+      f.registry.bindTaskToWorkEpisode(task.id, f.source.id);
+      f.registry.renameSession(f.source.id, "Task bound");
+      const done = {...task, status: "done" as const, outcome: "Delivered", completedAt: Date.now()};
+      f.registry.upsertTask(done);
+      recordEpisodeDelivery(episode.id, done);
+    }
+    const before = managedEpisode(episode.id)!;
+    applyFeatureFlagIntent({kind: "flag", id: "managed-session-completion", enabled: false});
+    const result = await handOffToTerminal(f.registry, f.supervisor, f.registry.getSession(f.source.id)!, f.deps);
+    assert.ok(result.ok);
+    f.discover({pid: 100_002});
+    assert.notEqual((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+    assert.equal(managedEpisode(episode.id)?.sessionId, f.source.id);
+    f.discover();
+    assert.equal((await f.transfers.recheck(result.transfer.id)).state, "adopted");
+    const after = managedEpisode(episode.id)!;
+    assert.equal(after.sessionId, f.candidate.syntheticId);
+    assert.equal(after.source.runtime, "terminal");
+    assert.equal(after.source.pid, f.candidate.pid);
+    assert.deepEqual(after.grants, before.grants);
+    assert.equal(after.deliveryOutcome, before.deliveryOutcome);
+    if (delivered) assert.equal(f.registry.getTask(before.taskId!)?.sessionId, after.sessionId);
+    assert.equal(f.registry.getSession(after.sessionId)?.managedEpisode?.id, episode.id);
+  });
+}
+
 test("source lookup returns the durable adoption without adding resolved history to fleet pages", async (t) => {
   const f = transferFixture(t);
   const result = await handOffToTerminal(f.registry, f.supervisor, f.source, f.deps);

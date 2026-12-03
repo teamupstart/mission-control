@@ -405,6 +405,23 @@ async function pauseObjectRead(root: string, type: "blob" | "commit", oid: strin
   };
 }
 
+test("search times out without a cursor or cancellation scope before its first object read completes", async (t) => {
+  const f = await fixture(t);
+  const first = f.view.worktree[0]!.blob!;
+  const gate = await pauseObjectRead(f.root, "blob", first);
+  const reader = f.make({ gitBinary: gate.gitBinary, budgets: { ...REPOSITORY_DEFAULT_BUDGETS, callMs: PAUSED_CALL_MS } });
+  const result = await reader.query("search", { query: "one", caseSensitive: true });
+  assert.equal(await gate.reads(first), 1);
+  assert.equal(result.status, "failed");
+  assert.equal(result.code, "timeout");
+  assert.equal(result.nextCursor, null);
+  assert.deepEqual(result.items, []);
+  assert.equal(f.audit.length, 1);
+  assert.equal(f.audit[0]?.code, "timeout");
+  assert.equal(f.audit[0]?.cancellationScope, undefined);
+  assert.deepEqual(f.audit[0]?.handles, []);
+});
+
 test("search resumes a timed empty page at the next file, then paginates within its matches", async (t) => {
   const f = await fixture(t);
   const first = f.view.worktree[0]!;
@@ -455,6 +472,64 @@ test("path-filtered log preserves earlier commits on timeout and resumes at the 
   assert.deepEqual(end.items.map((item) => item.metadata?.revision), [parent.id]);
   assert.equal(await gate.reads(head), 1);
 });
+
+for (const scope of ["call", "workload"] as const) {
+  test(`reader records ${scope} cancellation when an empty read finishes normally`, async (t) => {
+    const f = await fixture(t, "");
+    const workload = new AbortController();
+    const call = new AbortController();
+    const controller = scope === "call" ? call : workload;
+    const reader = f.make({ signal: workload.signal });
+    const decode = TextDecoder.prototype.decode;
+    // The Git read has returned. Decoding the empty blob aborts the signal but
+    // yields no items, so the async iterator reaches its normal end.
+    const hook = t.mock.method(TextDecoder.prototype, "decode", function (
+      this: TextDecoder, ...args: Parameters<TextDecoder["decode"]>
+    ) {
+      const text = decode.apply(this, args);
+      if (text === "") controller.abort();
+      return text;
+    });
+    const result = await reader.query("read", { path: "src/a.txt" }, call.signal);
+    assert.equal(hook.mock.callCount(), 1);
+    assert.equal(result.status, "cancelled");
+    assert.equal(result.code, "cancelled");
+    assert.deepEqual(result.items, []);
+    assert.equal(f.audit.length, 1);
+    assert.equal(f.audit[0]?.cancellationScope, scope);
+    assert.deepEqual(f.audit[0]?.handles, []);
+  });
+}
+
+test("a cancelled search discards matches and handles collected before the abort", async (t) => {
+  const f = await fixture(t);
+  const path = "src/z-cancel.txt";
+  await writeFile(join(f.root, path), "one more match\n");
+  f.git("add", "--", path);
+  const last = f.git("rev-parse", `:${path}`);
+  f.view.worktree.push({ ...f.view.worktree[0]!, path, blob: last });
+  const gate = await pauseObjectRead(f.root, "blob", last);
+  const reader = f.make({ gitBinary: gate.gitBinary });
+  const call = new AbortController();
+  const result = reader.query("search", { query: "one", caseSensitive: true, glob: "src/*.txt" }, call.signal);
+  // Wait for the second object read, which follows the match in src/a.txt.
+  const deadline = Date.now() + 3_000;
+  try {
+    while ((await gate.reads(last).catch(() => 0)) === 0) {
+      assert.ok(Date.now() < deadline, "search reached the paused object");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  } finally {
+    call.abort();
+  }
+  const cancelled = await result;
+  assert.equal(cancelled.status, "cancelled");
+  assert.deepEqual(cancelled.items, []);
+  assert.equal(cancelled.nextCursor, null);
+  assert.equal(f.audit[0]?.cancellationScope, "call");
+  assert.deepEqual(f.audit[0]?.handles, []);
+});
+
 test("audit failure, cancellation and attempt limits never return evidence", async (t) => {
   const f = await fixture(t);
   const failed = await f
@@ -472,10 +547,11 @@ test("audit failure, cancellation and attempt limits never return evidence", asy
     (
       await f
         .make({ signal: controller.signal })
-        .query("read", { path: "src/a.txt" })
+        .query("read", { path: "src/a.txt" }, AbortSignal.abort())
     ).code,
     "cancelled",
   );
+  assert.equal(f.audit.at(-1)!.cancellationScope, "workload", "workload abort wins when both signals are cancelled");
   const r = f.make({
     budgets: { ...REPOSITORY_DEFAULT_BUDGETS, attemptCalls: 1 },
   });
@@ -488,7 +564,7 @@ test("queued requests beyond the call budget leave only the admitted audit recor
   const f = await fixture(t);
   const reader = f.make({ budgets: { ...REPOSITORY_DEFAULT_BUDGETS, attemptCalls: 2 } });
   const [cancelled, admitted, refused, lateCancel] = await Promise.all([
-    reader.query("read", { path: "src/a.txt" }, AbortSignal.abort()),
+    reader.query("read", { path: "src/a.txt" }, AbortSignal.abort(new DOMException("call deadline", "TimeoutError"))),
     reader.query("read", { path: "src/a.txt" }),
     reader.query("read", { path: "src/a.txt" }),
     reader.query("read", { path: "src/a.txt" }, AbortSignal.abort()),
@@ -501,6 +577,8 @@ test("queued requests beyond the call budget leave only the admitted audit recor
   assert.equal(lateCancel.code, "budget_exhausted");
   assert.deepEqual(lateCancel.items, []);
   assert.deepEqual(f.audit.map((row) => row.operationId), [cancelled.operationId, admitted.operationId]);
+  assert.equal(f.audit[0]!.cancellationScope, "call");
+  assert.deepEqual(f.audit[0]!.handles, []);
 });
 
 test("retained history handles root, retained parent and omitted first-parent frontiers", async (t) => {

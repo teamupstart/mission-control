@@ -91,11 +91,31 @@ napi_value ReadPublicationIntent(napi_env env, napi_callback_info info) {
   return ScheduleFilesystemWork(env, "read repository publication intent", job, ReadPublicationIntentExecute);
 }
 
+int RollbackPublication(const std::string& digest, int staging, const CleanupIdentity& source) {
+  // Before any rename, persist the identity to require at either end after a crash.
+  const std::string record = digest.substr(digest.rfind('/') + 1) + "/" + source.key();
+  if (symlinkat(record.c_str(), staging, "rollback-source") < 0 && errno != EEXIST) return errno;
+  char bytes[128];
+  const ssize_t size = readlinkat(staging, "rollback-source", bytes, sizeof(bytes));
+  if (size < 0) return errno;
+  if (static_cast<size_t>(size) != record.size() || record.compare(0, record.size(), bytes, size)) return ESTALE;
+  if (fsync(staging) < 0) return errno;
+  struct stat st;
+  if (lstat(digest.c_str(), &st) < 0) return errno;
+  if (!source.matches(st)) return ESTALE;
+  if (RenameEntriesAt(AT_FDCWD, digest, staging, "artifact", false) < 0) return errno;
+  if (fstatat(staging, "artifact", &st, AT_SYMLINK_NOFOLLOW) < 0) return ESTALE;
+  if (source.matches(st)) return 0;
+  // Return a raced entry only to a vacant name. If occupied, replay must keep both.
+  RenameEntriesAt(staging, "artifact", AT_FDCWD, digest, false);
+  return ESTALE;
+}
+
 // Both directions address staging through the same open directory. Compensation
 // can return a displaced digest through that descriptor even if staging moved.
 int MovePublicationEntry(const std::string& digest, const std::string& pending, int staging,
                          const CleanupIdentity& directory, const CleanupIdentity& owner,
-                         const std::string& operation) {
+                         const std::string& operation, const CleanupIdentity& source) {
   if (int error = CheckStagingOwner(staging, directory, owner)) return error;
   if (operation != "restore") {
     struct stat entry;
@@ -103,8 +123,9 @@ int MovePublicationEntry(const std::string& digest, const std::string& pending, 
     if (!directory.matches(entry)) return ESTALE;
   }
   int result;
-  if (operation == "displace" || operation == "rollback")
-    result = RenameEntriesAt(AT_FDCWD, digest, staging, operation == "displace" ? "previous" : "artifact", false);
+  if (operation == "rollback") return RollbackPublication(digest, staging, source);
+  if (operation == "displace")
+    result = RenameEntriesAt(AT_FDCWD, digest, staging, "previous", false);
   else if (operation == "install" || operation == "restore")
     result = RenameEntriesAt(staging, operation == "install" ? "artifact" : "previous", AT_FDCWD, digest, false);
   else return EINVAL;
@@ -113,6 +134,7 @@ int MovePublicationEntry(const std::string& digest, const std::string& pending, 
 
 struct PublicationMoveWork : StagingWork {
   std::string digest, operation;
+  CleanupIdentity source{};
   CleanupFd staging{-1};
 };
 
@@ -120,21 +142,23 @@ void PublicationMoveExecute(napi_env, void* data) {
   auto* job = static_cast<PublicationMoveWork*>(data);
   CleanupFd staging(job->staging.fd);
   job->staging.fd = -1;
-  job->error = MovePublicationEntry(job->digest, job->pending, staging.fd, job->directory, job->owner, job->operation);
+  job->error = MovePublicationEntry(job->digest, job->pending, staging.fd, job->directory, job->owner, job->operation, job->source);
 }
 
 napi_value MoveStagedPublicationAsync(napi_env env, napi_callback_info info) {
-  size_t argc = 8;
-  napi_value args[8];
+  size_t argc = 10;
+  napi_value args[10];
   int32_t staging;
   auto* job = new (std::nothrow) PublicationMoveWork{};
   if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate repository publication work");
-  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 8 ||
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || (argc != 8 && argc != 10) ||
       !ReadString(env, args[0], &job->digest) || job->digest.empty() || job->digest.find('\0') != std::string::npos ||
       !ReadString(env, args[1], &job->pending) || job->pending.empty() || job->pending.find('\0') != std::string::npos ||
       napi_get_value_int32(env, args[2], &staging) != napi_ok || staging < 0 || !ReadString(env, args[3], &job->operation) ||
       !ReadCleanupId(env, args[4], &job->directory.dev) || !ReadCleanupId(env, args[5], &job->directory.ino) ||
-      !ReadCleanupId(env, args[6], &job->owner.dev) || !ReadCleanupId(env, args[7], &job->owner.ino)) {
+      !ReadCleanupId(env, args[6], &job->owner.dev) || !ReadCleanupId(env, args[7], &job->owner.ino) ||
+      (job->operation == "rollback" && (argc != 10 ||
+        !ReadCleanupId(env, args[8], &job->source.dev) || !ReadCleanupId(env, args[9], &job->source.ino)))) {
     delete job;
     return ThrowTypeError(env, "invalid repository publication move arguments");
   }
@@ -211,6 +235,28 @@ int WithCleanupEntries(int parent, Operation operation) {
   return error;
 }
 
+struct CleanupAccessWork : FilesystemWork {
+  std::string parent;
+};
+
+void CheckCleanupAccessExecute(napi_env, void* data) {
+  auto* job = static_cast<CleanupAccessWork*>(data);
+  CleanupFd parent(open(job->parent.c_str(), kCleanupDirectory));
+  job->error = parent.fd < 0 ? errno : WithCleanupEntries(parent.fd, [](int) { return 0; });
+}
+
+napi_value CheckCleanupAccess(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value args[1];
+  auto* job = new (std::nothrow) CleanupAccessWork{};
+  if (!job) return ThrowSystemError(env, "ENOMEM", "could not allocate cleanup access check");
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 1 ||
+      !ReadString(env, args[0], &job->parent) || job->parent.empty() || job->parent.find('\0') != std::string::npos) {
+    delete job;
+    return ThrowTypeError(env, "expected an allocation namespace for the cleanup access check");
+  }
+  return ScheduleFilesystemWork(env, "check repository cleanup access", job, CheckCleanupAccessExecute);
+}
 enum class ReceiptSourceOperation { Prepare, Open, CheckSeal, Retire };
 int AccessReceiptSource(int work, const std::string& name, const struct stat& marker,
                         ReceiptSourceOperation operation, CleanupFd& source);
@@ -608,8 +654,10 @@ int CommitCleanupReceipt(const CleanupReceiptWork& job, int parent, int work) {
   if (present && !installed) return ESTALE;
   if (job.phase == "confirmed") {
     if (int error = RetirePayloadJournal(work, vault, seal, marker, job)) return error;
-    if (RenameEntriesAt(parent, ticket, parent, prefix + "retired", false) < 0 || fsync(parent) < 0) return errno;
+    if (RenameEntriesAt(parent, ticket, parent, prefix + "retired", false) < 0) return errno;
   }
+  // Retry the durability barrier even when a previous rename is already visible.
+  if (fsync(parent) < 0) return errno;
   // A replay of .retired already has positive deletion proof for the journal
   // and its payload. Only now may the source containing that proof be removed.
   for (const auto& name : {vault, vault + ".identity"}) {

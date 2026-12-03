@@ -914,6 +914,29 @@ test("promotion and cleanup ticket replay service heartbeats during slow staging
   }
 });
 
+// The native completion callback can only run after control returns to the
+// loop. A synchronous binding that already finished loses this check even on
+// a host fast enough for a real worker to finish between two timer samples.
+async function expectNativeWorkPending(work: Promise<void>) {
+  const pending = Symbol("pending");
+  assert.equal(await Promise.race([work, Promise.resolve(pending)]), pending);
+  await work;
+}
+
+test("cleanup withdraws an empty read-only payload directory before releasing its charge", async t => {
+  const storage = new RepositoryArtifactStorage();
+  const f = fixture(t, "sha1", storage);
+  const candidate = await f.prepare();
+  const pending = realpathSync(join(f.root, "pending", candidate.id));
+  const child = join(pending, "empty");
+  mkdirSync(child);
+  chmodSync(child, 0o555);
+  const release = t.mock.method(storage, "release");
+  await f.service.discard(candidate);
+  assert.deepEqual(readdirSync(dirname(pending)), []);
+  assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
+});
+
 test("recursive payload removal services heartbeats during the native walk", async t => {
   const storage = new RepositoryArtifactStorage();
   const f = fixture(t, "sha1", storage);
@@ -934,12 +957,11 @@ test("recursive payload removal services heartbeats during the native walk", asy
     const timer = setInterval(() => {
       if ((lstatSync(gate).mode & 0o777) === 0o600) ticks++;
     }, 1);
-    try { await remove(...args); } finally { clearInterval(timer); }
+    try { await expectNativeWorkPending(remove(...args)); } finally { clearInterval(timer); }
     t.diagnostic(`${ticks} heartbeats inside native recursive payload removal (${(performance.now() - start).toFixed(1)} ms)`);
   });
   const release = t.mock.method(storage, "release");
   const snapshot = await f.service.promote(candidate, f.submission());
-  assert.ok(ticks >= 2, "expected heartbeat progress during recursive payload removal");
   assert.deepEqual(readdirSync(dirname(pending)), []);
   assert.deepEqual(release.mock.calls.map(call => call.arguments), [[pending]]);
   await f.service.release(snapshot.submissionId);
@@ -964,7 +986,7 @@ for (const operation of ["promotion", "fresh restart"] as const) {
         // Only the running native worker closes the directory's search permissions.
         if ((lstatSync(gate).mode & 0o777) === 0o600) ticks++;
       }, 1);
-      try { return await finish(...args); }
+      try { await expectNativeWorkPending(finish(...args)); }
       finally {
         clearInterval(timer);
         measurements.push({ confirmed: args[6] === "confirmed", ticks, duration: performance.now() - start });
@@ -999,7 +1021,6 @@ for (const operation of ["promotion", "fresh restart"] as const) {
     for (const { confirmed, ticks, duration } of measurements) {
       const phase = confirmed ? "receipt retirement" : "original deletion";
       t.diagnostic(`${operation}: ${ticks} heartbeats inside native ${phase} (${duration.toFixed(1)} ms)`);
-      assert.ok(ticks >= 2, `expected heartbeat progress during native ${phase}`);
     }
     if (operation === "promotion") await f.service.reconcile();
   });
@@ -1835,6 +1856,85 @@ for (const mode of ["rollback", "repair"] as const) {
   });
 }
 
+test("rollback retains staging when the verified digest source is replaced before its rename", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = join(f.root, "pending", id), artifact = join(pending, "artifact");
+  const published = join(f.root, "digests", digest), original = join(f.root, "original");
+  mkdirSync(dirname(published));
+  renameSync(artifact, published);
+  writeFileSync(join(pending, "promotion"), digest);
+  const releases = t.mock.method(storage, "release");
+  const move = cleanup.moveStagedPublicationAsync;
+  const queued = t.mock.method(cleanup, "moveStagedPublicationAsync", (...args: Parameters<typeof move>) => {
+    renameSync(published, original);
+    mkdirSync(published);
+    writeFileSync(join(published, "keep"), "replacement");
+    return move(...args);
+  });
+  assert.equal((await f.service.reconcile()).deleted, 0);
+  assert.equal(queued.mock.callCount(), 1);
+  queued.mock.restore();
+  const replacement = lstatSync(published).ino;
+  assert.equal(existsSync(artifact), false);
+  assert.equal(readFileSync(join(published, "keep"), "utf8"), "replacement");
+  assert.ok(storage.hasCharge(realpathSync(pending)));
+  assert.equal(releases.mock.callCount(), 0);
+
+  // Recover the durable state of an exit between the rename and its identity check.
+  renameSync(published, artifact);
+  const output = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), process.argv[1]);
+    console.log(JSON.stringify(await service.reconcile()));
+  `, f.root], { encoding: "utf8" });
+  assert.deepEqual(JSON.parse(output.trimEnd().split("\n").at(-1)!), { deleted: 0, orphans: 1 });
+  assert.equal(lstatSync(artifact).ino, replacement);
+  assert.equal(readFileSync(join(artifact, "keep"), "utf8"), "replacement");
+  assert.equal(readFileSync(join(pending, "promotion"), "utf8"), digest);
+
+  renameSync(artifact, join(f.root, "preserved-replacement"));
+  renameSync(original, published);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(existsSync(pending), false);
+  assert.equal(lstatSync(join(f.root, "preserved-replacement")).ino, replacement);
+  assert.equal(releases.mock.callCount(), 1);
+});
+
+test("cleanup inventories the digest directory that rollback verified", async t => {
+  const storage = new RepositoryArtifactStorage(), f = fixture(t, "sha1", storage);
+  const { id, digest } = interruptedCapture(f);
+  const pending = realpathSync(join(f.root, "pending", id)), captured = withdrawnDirectory(pending);
+  const published = join(f.root, "digests", digest), saved = join(f.root, "rolled-back-original");
+  mkdirSync(dirname(published));
+  renameSync(join(pending, "artifact"), published);
+  const original = lstatSync(published).ino;
+  writeFileSync(join(pending, "promotion"), digest);
+  const releases = t.mock.method(storage, "release");
+  const artifact = join(captured, "artifact"), sealInventory = cleanup.sealCleanupInventory;
+  const swap = t.mock.method(cleanup, "sealCleanupInventory", (...args: Parameters<typeof sealInventory>) => {
+    assert.equal(lstatSync(artifact).ino, original);
+    renameSync(artifact, saved);
+    mkdirSync(artifact);
+    writeFileSync(join(artifact, "keep"), "replacement");
+    return sealInventory(...args);
+  });
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 1 });
+  assert.equal(swap.mock.callCount(), 1);
+  swap.mock.restore();
+  assert.equal(readFileSync(join(artifact, "keep"), "utf8"), "replacement");
+  assert.equal(lstatSync(saved).ino, original);
+  assert.ok(storage.hasCharge(pending));
+  assert.equal(releases.mock.callCount(), 0);
+
+  renameSync(artifact, join(f.root, "preserved-replacement"));
+  renameSync(saved, artifact);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[pending]]);
+  assert.deepEqual(readdirSync(dirname(pending)), []);
+});
+
 test("rollback reserves capacity across the queued rename and refunds a refused move", async t => {
   const limit = 160_000;
   const storage = new RepositoryArtifactStorage(limit, limit), f = fixture(t, "sha1", storage);
@@ -2074,6 +2174,65 @@ for (const boundary of ["before committing a new digest", "before displacing an 
     }
   });
 }
+
+test("verified publication recovery preserves an unresolved peer's reservation and resumes after digest restoration", async t => {
+  const storage = new RepositoryArtifactStorage(128_000, 160_000);
+  const f = fixture(t, "sha1", storage);
+  const holders = [f.submission(), f.submission()];
+  const allocations = holders.map(submissionId => {
+    f.write("file", submissionId);
+    const { id, digest } = interruptedCapture(f, submissionId);
+    f.activate({ submissionId, digest });
+    const path = realpathSync(join(f.root, "pending", id)), owner = join(path, "owner.json");
+    const proof = withdrawnDirectory(path).replace(/\.removing$/, ".recover");
+    const { nonce, createdAt } = JSON.parse(readFileSync(owner, "utf8"));
+    writeFileSync(owner, JSON.stringify({ kind: "pending", id, nonce, createdAt }));
+    writeFileSync(join(path, "promotion"), digest);
+    // Set both tickets up before this daemon's first scan. The second writer
+    // must not collect the first fixture or take its reservation during setup.
+    const parked = join(f.root, id);
+    renameSync(path, parked);
+    const manifest = join(f.root, "digests", digest, "manifest.json");
+    const saved = readFileSync(manifest);
+    chmodSync(manifest, 0o600);
+    writeFileSync(manifest, "damaged");
+    return { path, proof, manifest, saved, parked };
+  });
+  for (const { parked, path, proof } of allocations) {
+    renameSync(parked, path);
+    linkSync(join(path, "owner.json"), proof);
+  }
+  const [first, peer] = allocations;
+  assert.ok(first && peer);
+  const peerManifest = join(peer.path, "artifact", "manifest.json"), missing = join(f.root, "missing");
+  renameSync(peerManifest, missing);
+  const releases = t.mock.method(storage, "release");
+  await f.service.reconcile();
+  for (const { path, proof } of allocations) {
+    assert.ok(existsSync(proof));
+    assert.ok(storage.hasCharge(path));
+  }
+  assert.equal(releases.mock.callCount(), 0);
+  await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+    { code: "artifact_storage_limit" });
+
+  renameSync(missing, peerManifest);
+  writeFileSync(peer.manifest, peer.saved);
+  chmodSync(peer.manifest, 0o400);
+  // The peer no longer needs a displacement. Either scan order can now finish.
+  await f.service.reconcile();
+  await f.service.reconcile();
+  assert.deepEqual(releases.mock.calls.map(call => call.arguments[0]).sort(), allocations.map(a => a.path).sort());
+  for (const { path, proof } of allocations) {
+    assert.equal(existsSync(proof), false);
+    assert.equal(storage.hasCharge(path), false);
+  }
+  for (const holder of holders) {
+    await f.service.verify(f.service.activeSnapshot(holder)!, signal);
+    await f.service.release(holder);
+  }
+  await f.service.reconcile();
+});
 
 test("a legacy ticket surviving the old writer's rmdir needs explicit deletion confirmation", async t => {
   const storage = new RepositoryArtifactStorage(128_000, 160_000);
@@ -2771,7 +2930,8 @@ test("opening a pre-upgrade supervisor database preserves its outstanding reader
   f.db.prepare("VACUUM INTO ?").run(database);
   const old = new DatabaseSync(database);
   try {
-    old.exec(`ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_cleanup_claimed;
+    old.exec(`PRAGMA user_version=84;
+      ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_cleanup_claimed;
       ALTER TABLE workflow_repository_local_owners DROP COLUMN lease_deleted;`);
     old.prepare("INSERT INTO workflow_repository_local_owners(workload_id, lease_id, lease_nonce) VALUES(?,?,?)")
       .run(workload, id, nonce);
@@ -3125,6 +3285,33 @@ test("fresh replay retries the armed overwrite only after recovering its origina
   assert.deepEqual(releases.mock.calls.map(call => call.arguments), [[path]]);
   assert.deepEqual(readdirSync(work), []);
   assert.equal(storage.hasCharge(path), false);
+});
+
+test("capture, promotion and reader allocation require usable cleanup credentials", async t => {
+  const f = fixture(t);
+  const holder = await f.service.promote(await f.prepare(), f.submission());
+  f.activate(holder);
+  const candidate = await f.prepare(), submission = f.submission();
+  const gate = join(f.root, ".repository-cleanup");
+  const denial = process.platform === "darwin" ? undefined : t.mock.method(cleanup, "checkCleanupAccess", async () => {
+    throw Object.assign(new Error("cleanup gate is searchable"), { code: "EACCES" });
+  });
+  if (!denial) execFileSync("/bin/chmod", ["+a", "everyone allow search", gate]);
+  try {
+    await assert.rejects(f.prepare(), { code: "artifact_unavailable" });
+    await assert.rejects(f.service.promote(candidate, submission), { code: "artifact_unavailable" });
+    await assert.rejects(f.service.materialize(f.request(holder), signal), { code: "artifact_unavailable" });
+    assert.deepEqual(readdirSync(join(f.root, "pending")), [candidate.id]);
+    assert.deepEqual(readdirSync(join(f.root, "leases")), []);
+    assert.equal(existsSync(join(f.root, "pending", candidate.id, "promotion")), false);
+  } finally {
+    if (denial) denial.mock.restore();
+    else execFileSync("/bin/chmod", ["-N", gate]);
+  }
+  const published = await f.service.promote(candidate, submission);
+  await f.service.release(published.submissionId);
+  await f.service.release(holder.submissionId);
+  await f.service.reconcile();
 });
 
 test("cleanup checks whether the worker can traverse its 0600 gate", async t => {

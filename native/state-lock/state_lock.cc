@@ -989,6 +989,7 @@ NAPI_MODULE_INIT() {
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readPublicationIntent", nullptr, ReadPublicationIntent, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"moveStagedPublicationAsync", nullptr, MoveStagedPublicationAsync, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"checkCleanupAccess", nullptr, CheckCleanupAccess, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"bindCleanupJournal", nullptr, BindCleanupJournal, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"sealCleanupInventory", nullptr, SealCleanupInventory, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"removeCleanupPayload", nullptr, RemoveCleanupPayload, nullptr, nullptr, nullptr, napi_default_method, nullptr},

@@ -364,7 +364,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   }
   private async allocate(kind: Marker["kind"]) {
     const id = randomUUID();
-    const path = join(await this.namespace(kind), id);
+    const parent = await this.namespace(kind);
+    await cleanupBinding().checkCleanupAccess(parent);
+    const path = join(parent, id);
     mkdirSync(path, { mode: 0o700 });
     try {
       const dir = lstatSync(path, { bigint: true });
@@ -489,7 +491,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return this.measured("repository_seal", async () => {
       await this.start();
       signal.throwIfAborted();
-      const { marker, path } = await this.allocate("pending");
+      const { marker, path } = await this.exclusive(() => this.allocate("pending"));
       try {
         const { digest, boundary } = await seal(input, path, signal, { storage: this.storage });
         const candidate = Object.freeze({ id: marker.id, nonce: marker.nonce, digest, boundary });
@@ -596,13 +598,26 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const digest = await readPromotionIntent(pending, verifyAllocation);
     if (observedDigest !== undefined && observedDigest !== digest) unavailable();
     if (digest === undefined) return;
-    if (this.ownership.hasArtifact(digest)) {
-      const namespace = await this.namespace("digests", false);
-      const dest = namespace && join(namespace, digest);
+    const root = await this.namespace("digests", false);
+    const path = root && join(root, digest);
+    const published = path && await lstatIfPresent(path);
+    const artifact = await lstatIfPresent(join(pending, "artifact"));
+    const rollback = await fs.readlink(join(pending, "rollback-source")).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    const claimed = this.ownership.hasArtifact(digest);
+    if (rollback !== undefined) {
+      const source = artifact || published;
+      if (!source || !source.isDirectory() || rollback !== digest + "/" + source.dev + "." + source.ino ||
+          (!artifact && claimed)) {
+        throw Object.assign(new Error("Rollback source identity changed"), { code: "ESTALE" });
+      }
+    } else if (claimed) {
       // An earlier writer could record an intent before discovering foreign entries.
       // The untouched candidate and absence of a displaced directory prove no swap began.
-      if (dest && await lstatIfPresent(dest) && await lstatIfPresent(join(pending, "artifact")) &&
-          !await lstatIfPresent(join(pending, "previous")) && await publishedBytes(dest) === undefined) {
+      if (path && published && artifact && !await lstatIfPresent(join(pending, "previous")) &&
+          await publishedBytes(path) === undefined) {
         await verifyAllocation();
         this.ownership.unavailable(digest);
         return;
@@ -618,18 +633,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       await verifyAllocation();
       this.ownership.verified(digest);
       return;
+    } else if (published && artifact) {
+      if (!artifact.isDirectory()) unavailable();
+      return;
     }
-    const root = await this.namespace("digests", false);
-    const path = root && join(root, digest);
-    const needsMove = path && await lstatIfPresent(path);
-    if (needsMove) {
-      const artifact = await lstatIfPresent(join(pending, "artifact"));
-      if (artifact) {
-        if (!artifact.isDirectory()) unavailable();
-        return;
-      }
-      await verifyDirectory(path, digest, AbortSignal.timeout(600_000));
-    }
+    const needsMove = path && !artifact && published;
+    if (needsMove) await verifyDirectory(path, digest, AbortSignal.timeout(600_000));
     const checkMove = needsMove && reserved ? await this.storage.reservedPromotionMove(pending, "previous") : undefined;
     const identity = await verifyAllocation();
     const staging = await openVerifiedStaging(pending, identity);
@@ -641,7 +650,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         if (this.ownership.hasArtifact(digest)) unavailable();
         checkMove?.(bytes);
         await this.storage.reclaimPublished(pending, bytes,
-          () => cleanupBinding().moveStagedPublicationAsync(path, pending, staging.fd, "rollback", ...identity));
+          () => cleanupBinding().moveStagedPublicationAsync(path, pending, staging.fd, "rollback", ...identity,
+            needsMove.dev, needsMove.ino));
       }
       // A previous move may have succeeded while either flush failed. Retry both
       // barriers with the promotion intent and reservation still in place.
@@ -666,6 +676,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       this.measured("repository_promote", async () => {
         if (this.candidates.get(candidate.id) !== candidate) unavailable();
         const { path: pending } = await this.marked("pending", candidate.id, candidate.nonce);
+        await cleanupBinding().checkCleanupAccess(dirname(pending));
         const { manifest, publish } = await this.preparePublication(pending, candidate.digest);
         writeFileSync(join(pending, "promotion.tmp"), candidate.digest, { mode: 0o600, flush: true });
         renameSync(join(pending, "promotion.tmp"), join(pending, "promotion"));

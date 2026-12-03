@@ -371,7 +371,8 @@ let db: DatabaseSync | undefined;
 // 82: retain native request-to-final ancestry while scanning and stage replies with or without a receipt.
 // 83: retain the digest of a plain final proposed before a Codex turn received another input.
 // 84: maintain history aggregates and index workflow resumption and repository probe reads.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 84;
+// 85: persist supervisor lease cleanup claims and confirmed lease deletion.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 85;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

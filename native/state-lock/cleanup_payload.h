@@ -216,9 +216,12 @@ struct PayloadJournal {
     const std::string held = "d" + key;
     if (RenameEntriesAt(parent, name, fd, held, false) < 0) {
       if (errno != EACCES) return errno == ENOENT ? ESTALE : errno;
-      // Match file removal's permission repair on the held parent descriptor.
+      // Moving a directory across parents can also require write access to the
+      // directory itself on Linux. Repair only the descriptors already held.
       struct stat mode;
       if (fstat(parent, &mode) < 0 || fchmod(parent, mode.st_mode | S_IRWXU) < 0) return errno;
+      if (fstat(original, &mode) < 0) return errno;
+      if (!(mode.st_mode & S_IWUSR) && fchmod(original, mode.st_mode | S_IWUSR) < 0) return errno;
       if (RenameEntriesAt(parent, name, fd, held, false) < 0) return errno == ENOENT ? ESTALE : errno;
     }
     struct stat st;
@@ -316,6 +319,17 @@ int ProcessCleanupPayload(int records, int root, const std::string& name, bool l
   const auto key = PayloadKey(st);
   if (!create_inventory || !journal.observed.empty()) {
     if (int error = journal.checkInventory(key, false)) return error;
+  } else if (listing) {
+    // Carry a rollback's verified source into the inventory before observing
+    // staging. A replacement arriving after the rename cannot become its child.
+    char bytes[128];
+    const ssize_t n = readlinkat(root, "rollback-source", bytes, sizeof(bytes));
+    if (n >= 0) {
+      const std::string record(bytes, n);
+      const auto slash = record.find('/');
+      if (n == sizeof(bytes) || slash != 64 || !IsPayloadKey(record.substr(slash + 1))) return ESTALE;
+      if (int error = journal.remember(key, "artifact", record.substr(slash + 1))) return error;
+    } else if (errno != ENOENT) return errno;
   }
   if (int error = journal.checkParent(root, key)) return error;
   if (listing) {

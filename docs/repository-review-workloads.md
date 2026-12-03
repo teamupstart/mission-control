@@ -250,7 +250,8 @@ verifies what moved. A replacement or missing original keeps the ticket and char
 pending across restart. When a daemon inherits a cleanup ticket, it reserves the
 full temporary storage allowance before replay. New temporary writes wait until
 cleanup confirms deletion. A daemon retrying its own ticket retains the reservation
-it recorded before removal began.
+it recorded before removal began. If replay reports an identity mismatch
+(`ESTALE`), it reserves the full allowance because some original bytes may have moved.
 The worker creates a receipt exclusively in private storage and records its inode
 before moving it to `.receipt` in the staging directory. Publication refuses an
 occupied name. After interruption, only the recorded receipt can advance cleanup.
@@ -266,8 +267,10 @@ The deletion worker verifies the captured payload journal and moves the receipt
 behind a separate search-permission barrier. Before cleanup proceeds, the worker
 checks that its effective credentials cannot search the closed gate. It makes
 the same check when sealing a receipt source or relying on its seal during replay.
-If privileges or a filesystem ACL allow search through mode `0600`, the ticket
-and storage charge stay pending until cleanup runs with the barrier enforced.
+The daemon probes the same gate before allocating a candidate or reader lease and
+before promoting a candidate. Privileges or a filesystem ACL that allow search
+through mode `0600` prevent admission. Existing tickets and storage charges
+stay pending until cleanup runs with the barrier enforced.
 The worker links the ownership ticket into
 the journal and syncs that record before renaming the protected receipt over the
 verified original. If the daemon exits after the rename, replay checks the link
@@ -286,7 +289,10 @@ worker confirms the whole journal has drained. The worker syncs the journal's `.
 the worker renames a second issued receipt over the verified journal inode.
 Replay can verify the installed receipt and its authorization before opening
 the seal. Only then can the ticket advance to `.retired`. A missing journal
-without that proof keeps the ticket and charge pending.
+without that proof keeps the ticket and charge pending. When downgrading to a
+daemon that predates these tickets, stop the daemon and restore the workflow
+database and artifact store together from a consistent pre-upgrade backup.
+The older writer cannot finish pending cleanup in the new journal format.
 Older markers without a directory identity can still use an existing ticket that records
 the original device and inode. A filesystem worker reads the promotion intent relative to
 the verified staging directory and checks that the opened file is a regular file.
@@ -295,6 +301,9 @@ before acting on it. It awaits directory lookups and file-size checks in staging
 and the digest store. Moves between them run on a filesystem worker using the verified staging descriptor.
 Each move refuses occupied destinations. The service serializes publication and replay
 and reserves space before queuing a move into staging.
+Before rolling a digest back, the worker records the verified source directory's device
+and inode in staging and flushes the record. It checks the directory actually moved.
+Restart keeps the intent and reservation if the original cannot be identified.
 This includes restoring a displaced publication when installation fails. Replay awaits
 the staging and digest directory flushes before retiring the intent and releasing its
 charge. A failed rollback flush is retried even if the rename already succeeded. Periodic maintenance skips live candidates and leases.
@@ -344,6 +353,14 @@ lease, maintenance holds the reservation until the supervisor confirms the provi
 group is empty and releases the lease using its recorded nonce. A missing original,
 a replacement carrying the genuine marker, or a copied marker leaves the request
 pending and the bytes reserved.
+
+Two pending recovery proofs can each hold the full temporary allowance. If both
+publications need to move a damaged digest back into staging, both can remain
+pending. The proof identifies the original staging directory. Its snapshot
+manifest describes the candidate's files, but gives no byte count for a damaged
+publication previously moved to `previous`. If one published digest is restored
+from an independently verified copy, replay can verify that digest and finish
+its staging cleanup without reserving space for displacement.
 
 Startup also accounts for outstanding supervisor leases missing from the filesystem.
 Before issuing or replaying a removal ticket for a supervisor-owned lease, the

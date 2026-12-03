@@ -71,18 +71,18 @@ export class RepositoryArtifactStorage {
     }
   }
 
-  reserveUnmeasured(path: string) {
+  retainAllocation(path: string, minimum = this.temporaryLimit) {
     // Fail closed if the surviving payload cannot be measured. The next cleanup
     // can still remove it or replace this conservative charge with a precise one.
     const old = this.accounts.get(path)?.total ?? 0;
-    const reserved = Math.max(old, this.temporaryLimit);
+    const reserved = Math.max(old, minimum);
     this.temporaryBytes += reserved - old;
     this.accounts.set(path, { required: 0, total: reserved, displaced: 0 });
     return reserved;
   }
 
   async restoreAbandoned(path: string, kind: "pending" | "leases", rollback?: DigestRemoval | null) {
-    const reserved = this.reserveUnmeasured(path);
+    const reserved = this.retainAllocation(path);
     // A reserved first publication may still be in the digest namespace. Its
     // durable charge is independent of the temporary allowance for the move.
     const pendingBytes = async (entry: "previous" | "artifact") => {
@@ -123,6 +123,12 @@ export class RepositoryArtifactStorage {
     } finally {
       this.writingBytes -= blocks;
     }
+  }
+
+  allocationBytes(path: string) {
+    const account = this.accounts.get(path);
+    if (!account) throw new Error("Missing repository allocation");
+    return account.total;
   }
 
   release(allocation: string) {

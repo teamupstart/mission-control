@@ -124,6 +124,9 @@ digest can replace the published directory. Existing readers can open the replac
 The suspect directory keeps its own charge until its contents authenticate and removal
 completes. A surviving sealed candidate from an older rollback also goes through
 background file verification and removal before the pending allocation is released.
+Discarding a sealed candidate before publication records its directory identity and
+full temporary charge. A worker verifies and removes its files outside the publication
+queue. The charge survives restart until removal and the parent directory sync finish.
 If publication stopped before the first claim committed, recovery records the
 published directory and its verified files before moving it into a vacant pending
 slot. The same identity checks protect those files through disposal. Recovery

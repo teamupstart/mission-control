@@ -339,6 +339,14 @@ export class RepositoryOwnership {
       return ticket;
     });
   }
+  reserveCandidateDisposal(id: string, nonce: string, digest: string, dir: DirectoryIdentity, bytes: number) {
+    // The payload is already private to this allocation. It needs no publication
+    // replay or detach. The worker authenticates its leaves before the first move.
+    return this.store.transact(db => removal.parse(db.prepare(`INSERT INTO workflow_repository_digest_removals
+      (id,digest,device,inode,byte_count,detached,superseded,rollback_nonce,rollback_entry,rollback_phase)
+      VALUES(?,?,?,?,?,1,1,?,'artifact','ready') RETURNING *`)
+      .get(id, digest, String(dir.dev), String(dir.ino), bytes, nonce)));
+  }
   reserveRollback(id: string, nonce: string, digest: string, dir: DirectoryIdentity, files: Array<RemovalFile & { bytes: number }>,
     entry: DigestRemoval["rollback_entry"] = "previous") {
     return this.store.transact(db => {

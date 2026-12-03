@@ -161,7 +161,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private readonly ownership: RepositoryOwnership;
   private readonly live = new Set<string>();
   private readonly candidates = new Map<string, WorkflowRepositoryArtifactCandidate>();
-  private readonly checkouts = new WeakMap<WorkflowRepositoryArtifactCandidate, string>();
+  private readonly sealed = new WeakMap<WorkflowRepositoryArtifactCandidate, { checkout: string; dev: bigint; ino: bigint }>();
   private tail: Promise<void> = Promise.resolve();
   private readonly readerDigests = new Map<string, string>();
   private readonly removals = new Map<string, Promise<boolean>>();
@@ -292,7 +292,8 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         const { digest, boundary } = await seal(input, path, signal, { storage: this.storage });
         const candidate = Object.freeze({ id: marker.id, nonce: marker.nonce, digest, boundary });
         this.candidates.set(marker.id, candidate);
-        this.checkouts.set(candidate, input.checkout);
+        const { dev, ino } = lstatSync(join(path, "artifact"), { bigint: true });
+        this.sealed.set(candidate, { checkout: input.checkout, dev, ino });
         return candidate;
       } catch (error) {
         this.abandon(marker);
@@ -304,7 +305,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     return this.measured("repository_boundary", () => sampleCheckoutBoundary(checkout, signal, { storage: this.storage }));
   }
   async stillCurrent(candidate: WorkflowRepositoryArtifactCandidate, signal: AbortSignal) {
-    const checkout = this.checkouts.get(candidate);
+    const checkout = this.sealed.get(candidate)?.checkout;
     if (!checkout || this.candidates.get(candidate.id) !== candidate) return false;
     try {
       return await this.sampleBoundary(checkout, signal) === candidate.boundary;
@@ -576,11 +577,18 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   async discard(candidate: WorkflowRepositoryArtifactCandidate) {
     const rollback = await this.exclusive(async () => {
       if (this.candidates.get(candidate.id) !== candidate) return;
-      this.forget(candidate.id);
       const path = this.marked("pending", candidate.id, candidate.nonce);
-      const ticket = await this.recoverPromotion(path);
-      if (ticket) return ticket;
-      this.removeDirectory(path);
+      const hasIntent = existsSync(join(path, "promotion"));
+      let ticket = hasIntent ? await this.recoverPromotion(path) : null;
+      if (!ticket && (!hasIntent || existsSync(join(path, "artifact")))) {
+        if (existsSync(join(path, "previous"))) unavailable();
+        const identity = this.sealed.get(candidate) ?? unavailable();
+        ticket = this.ownership.reserveCandidateDisposal(candidate.id, candidate.nonce, candidate.digest, identity,
+          this.storage.allocationBytes(path));
+      }
+      this.forget(candidate.id);
+      if (!ticket) this.removeDirectory(path);
+      return ticket;
     });
     if (rollback && !await this.drainRemoval(rollback)) unavailable();
   }
@@ -789,7 +797,14 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     try {
       const directory = DetachedDigestDirectory.open(parent.fd, ticket.rollback_entry, ticket);
       try {
-        const inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
+        let inventory = this.ownership.removalFiles(ticket.id);
+        if (!inventory) {
+          if (!directory || ticket.rollback_entry !== "artifact" || ticket.device === null || ticket.inode === null) return unavailable();
+          const files = await this.inspectRemovalFiles(join(path, ticket.rollback_entry), ticket.digest,
+            { dev: BigInt(ticket.device), ino: BigInt(ticket.inode) });
+          this.ownership.recordRemovalFiles(ticket.id, files.map(({ name, identity }) => ({ name, identity })), true);
+          inventory = this.ownership.removalFiles(ticket.id) ?? unavailable();
+        }
         if (directory && inventory.phase === "reserved") await directory.checkInventory(inventory.files);
         await this.finalizeRemoval(parent, ticket, directory);
       } finally { directory?.close(); }
@@ -963,7 +978,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       await this.storage.restoreAbandoned(path, "leases");
       return true;
     } catch (error) {
-      this.storage.reserveUnmeasured(path);
+      this.storage.retainAllocation(path);
       workflowLog("warn", { event: "repository_orphan_accounting", error: workflowErrorCode(error) });
       return false;
     }
@@ -989,7 +1004,17 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         orphans++;
       };
       this.storage.setQuarantinedBytes(this.ownership.quarantineBytes());
-      if (!this.started) this.ownership.recoverProvisional();
+      if (!this.started) {
+        this.ownership.recoverProvisional();
+        // The allocation may be gone before its final namespace sync. Restore
+        // the durable charge before admitting a write or replaying a promotion.
+        for (const ticket of this.ownership.removals()) {
+          if (ticket.rollback_nonce && ticket.rollback_entry === "artifact"
+            && (ticket.rollback_phase === "ready" || ticket.rollback_phase === "synced")) {
+            this.storage.retainAllocation(join(this.root, "pending", ticket.id), ticket.byte_count);
+          }
+        }
+      }
       for (const kind of ["pending", "leases"] as const) {
         const directory = this.namespace(kind, false);
         if (!directory) continue;

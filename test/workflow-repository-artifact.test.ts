@@ -965,6 +965,91 @@ test("restart charges both abandoned publications while pending capacity defers 
   await f.service.discard(await f.prepare());
 });
 
+test("discarding a sealed candidate before publication keeps foreground operations available and charges failed removal until retry", { timeout: 20_000 }, async t => {
+  const limit = 2 * 1024 ** 2;
+  const storage = new RepositoryArtifactStorage(limit, limit);
+  const f = fixture(t, "sha1", storage);
+  f.write("file", "discarded candidate");
+  const discarded = await f.prepare();
+  const path = join(realpathSync(f.root), "pending", discarded.id);
+  const payload = join(path, "artifact");
+  const bytes = readdirSync(payload).reduce((sum, name) => sum + lstatSync(join(payload, name)).size, 0);
+  assert.ok(bytes > 0);
+  assert.equal(existsSync(join(path, "promotion")), false);
+  f.write("file", "other submission");
+  const other = await f.prepare();
+  const io = nativePlanFiles(), stalled = deferred(), resume = deferred();
+  t.signal.addEventListener("abort", resume.resolve, { once: true });
+  const restore = interceptRemovalIO(t, { async unlinkEntryAt(parent, name, expected) {
+    if (name.startsWith(discarded.id + ".file.")) {
+      stalled.resolve();
+      await resume.promise;
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return io.unlinkEntryAt(parent, name, expected);
+  } });
+  const ticket = () => f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(discarded.id);
+  const cleanup = f.service.discard(discarded);
+  try {
+    await Promise.race([stalled.promise, cleanup.then(() => { throw new Error("sealed payload bypassed the worker"); })]);
+    assert.equal(ticket()?.byte_count, bytes);
+    const published = await f.service.promote(other, f.submission());
+    f.activate(published);
+    const lease = await f.service.materialize(f.request(published), signal);
+    assert.ok(existsSync(lease.objectDirectory));
+    await lease.release();
+  } finally { resume.resolve(); restore(); }
+  await assert.rejects(cleanup, { code: "artifact_unavailable" });
+  assert.equal(ticket()?.cleanup_error, "deletion_failed");
+  assert.equal(storage.allocationBytes(path), bytes);
+  assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
+  const restoreSync = await interceptDigestSync(t, path, () => {
+    if (!existsSync(join(path, "artifact"))) throw Object.assign(new Error("pending directory sync failed"), { code: "EIO" });
+  });
+  try {
+    assert.equal((await f.service.reconcile()).orphans, 1);
+    assert.equal(ticket()?.byte_count, bytes);
+    assert.equal(storage.allocationBytes(path), bytes);
+  } finally { restoreSync(); }
+  const namespace = dirname(path);
+  const restoreParent = await interceptDigestSync(t, namespace, () => {
+    if (!existsSync(path)) throw Object.assign(new Error("pending namespace sync failed"), { code: "EIO" });
+  });
+  try {
+    assert.equal((await f.service.reconcile()).orphans, 1);
+    assert.equal(existsSync(path), false);
+    assert.equal(ticket()?.byte_count, bytes);
+  } finally { restoreParent(); }
+  // The allocation is gone. A fresh daemon must restore its budget from the
+  // ticket alone while the namespace still cannot be synced.
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import fs from "node:fs/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    import { WorkflowStore } from "./src/server/workflows/store.ts";
+    import { WorkflowRepositoryArtifactService } from "./src/server/workflows/repository-artifact/service.ts";
+    import { RepositoryArtifactStorage } from "./src/server/workflows/repository-artifact/storage.ts";
+    const [root, parent, bytes] = process.argv.slice(1);
+    const open = fs.open;
+    fs.open = async (...args) => {
+      const handle = await open(...args);
+      if (String(args[0]) === parent) handle.sync = async () => { throw Object.assign(new Error("sync"), { code: "EIO" }); };
+      return handle;
+    };
+    syncBuiltinESMExports();
+    const storage = new RepositoryArtifactStorage(2 ** 21, 2 ** 21);
+    const service = WorkflowRepositoryArtifactService.forRoot(new WorkflowStore(), root, storage);
+    assert.equal((await service.reconcile()).orphans, 1);
+    storage.checkTemporary(2 ** 21 - Number(bytes));
+    assert.throws(() => storage.checkTemporary(2 ** 21 - Number(bytes) + 1), { code: "artifact_storage_limit" });
+  `, f.root, namespace, String(bytes)]);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });
+  assert.equal(ticket(), undefined);
+  assert.equal(existsSync(path), false);
+  storage.checkTemporary(limit);
+  assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
+});
+
 test("a stalled rollback candidate unlink leaves publication and readers available and both generations charged", { timeout: 20_000 }, async t => {
   const f = fixture(t);
   f.write("file", "retained candidate");
@@ -1299,12 +1384,19 @@ for (const kind of ["pending", "leases"] as const) {
       const allocation = kind === "pending" ? await service.prepare({ checkout, sourceBase: null }, signal)
         : await service.materialize(request, signal);
       const path = kind === "pending" ? join(fs.realpathSync(root), kind, allocation.id) : allocation.objectDirectory;
-      const remove = fs.rmdirSync;
-      fs.rmdirSync = (...args) => {
-        if (args[0] !== path) return remove(...args);
-        if (kind === "leases") remove(...args);
-        process.exit(71);
-      };
+      if (kind === "pending") {
+        const remove = fs.promises.rmdir;
+        fs.promises.rmdir = async (...args) => {
+          if (args[0] === path) process.exit(71);
+          return remove(...args);
+        };
+      } else {
+        const remove = fs.rmdirSync;
+        fs.rmdirSync = (...args) => {
+          remove(...args);
+          if (args[0] === path) process.exit(71);
+        };
+      }
       syncBuiltinESMExports();
       if (kind === "pending") await service.discard(allocation);
       else await allocation.release();
@@ -4102,16 +4194,15 @@ test("capture discards stale candidates on retry and on boundary exceptions", as
 test("a discard filesystem failure preserves retry, exhaustion and the original guard error", async (t) => {
   const f = fixture(t);
   f.write("submitted", "stable bytes");
-  const fs = (await import("node:fs")).default;
-  const { syncBuiltinESMExports } = await import("node:module");
+  const fs = (await import("node:fs/promises")).default;
   const warnings = t.mock.method(console, "warn", () => {});
-  const original = fs.rmSync;
+  const original = fs.rmdir;
   for (const outcome of ["retry", "exhausted", "guard-error"]) {
     const stale = new Set<string>();
     let reads = 0;
     const guardError = new Error("guard rejected the submission");
-    const blocked = t.mock.method(fs, "rmSync", (...args: Parameters<typeof original>) => {
-      if (stale.has(dirname(String(args[0])))) throw Object.assign(new Error("private path"), { code: "EBUSY" });
+    const blocked = t.mock.method(fs, "rmdir", async (...args: Parameters<typeof original>) => {
+      if (stale.has(String(args[0]))) throw Object.assign(new Error("private path"), { code: "EBUSY" });
       return original(...args);
     });
     syncBuiltinESMExports();
@@ -4146,7 +4237,10 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
     assert.deepEqual(readdirSync(join(f.root, "pending")), accepted ? [accepted.id] : []);
     if (accepted) await f.service.discard(accepted);
   }
-  assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill("[workflow] event=repository_pending_cleanup error=EBUSY"));
+  assert.deepEqual(warnings.mock.calls.map(c => c.arguments[0]), Array(4).fill([
+    "[workflow] event=repository_digest_cleanup error=EBUSY",
+    "[workflow] event=repository_pending_cleanup error=artifact_unavailable",
+  ]).flat());
 });
 
 test("a sensitive alias found only in omitted history refuses capture before publication", async t => {

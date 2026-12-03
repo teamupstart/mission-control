@@ -486,6 +486,43 @@ test("completion with Local Inspector disabled releases every round before reten
   assert.equal(existsSync(digestPath(shared.digest)), false);
 });
 
+test("completion cancels the older last reader in retry_wait and promptly removes its snapshot and charge", async t => {
+  const source = repository();
+  t.after(() => rmSync(source.repo, { recursive: true, force: true }));
+  const store = seed("last-retry", source.repo);
+  const runId = "run-last-retry", older = "submission-last-retry", latest = "last-retry-round-2";
+  const service = WorkflowRepositoryArtifactService.forRoot(store);
+  const baseline = service.status().bytes;
+  await capture(store, older, source);
+  const snapshot = service.activeSnapshot(older)!;
+  const path = join(home, "workflow-repositories", "digests", snapshot.digest);
+  assert.equal(service.status().bytes, baseline + snapshot.artifact.byteCount);
+  const retryAt = Date.now() + 60_000;
+  store.insertAttempt({ id: "last-retry-reader", submissionId: older, nodeId: "inspect", attempt: 1,
+    state: "retry_wait", retryAt, persona: null, inputFingerprint: "retry", now: Date.now() });
+  assert.equal(store.getAttempt("last-retry-reader")?.retryAt, retryAt);
+  store.setSubmissionState(older, "waiting_for_session");
+  store.createRepairSubmission({ id: latest, runId, round: 2, triggerKey: latest, triggerSource: "manual",
+    context: {}, evidence: {}, now: Date.now() });
+  writeFileSync(join(source.repo, "later.txt"), "new round\n");
+  await capture(store, latest, source, false);
+  assert.notEqual(service.activeSnapshot(latest)?.digest, snapshot.digest);
+  assert.ok(existsSync(path));
+  assert.ok(await service.verify(snapshot, new AbortController().signal));
+  const manager = new WorkflowManager(new Registry(), store);
+  manager.engine.start();
+  t.after(() => manager.engine.stop());
+  manager.engine.activateSubmission(latest);
+  await until(() => store.getRun(runId)?.status === "completed");
+  const settled = store.getAttempt("last-retry-reader")!;
+  assert.equal(settled.state, "cancelled");
+  assert.equal(settled.error, "run_completed");
+  assert.equal(settled.retryAt, null);
+  assert.equal(service.activeSnapshot(older), null);
+  await until(() => !existsSync(path) && service.status().bytes === baseline);
+  assert.equal(store.getRun(runId)?.evidencePrunedAt, null);
+});
+
 test("completion of a newer round keeps an older waiting Inspector readable until its attempt settles", async t => {
   enableLocalInspector();
   const source = repository();

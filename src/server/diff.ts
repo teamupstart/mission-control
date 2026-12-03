@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { run } from "./util/exec.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
-import { clipUtf8Bytes, utf8Bytes } from "./util/utf8.ts";
+import { readPatchPrefix } from "./git/patch-prefix.ts";
+import { clipUtf8Bytes, decodeUtf8Whole, utf8Bytes } from "./util/utf8.ts";
 import type { SessionDiff } from "@shared/types.ts";
 
 // Computes a session's changes against its source branch (typically main) by
@@ -308,11 +309,33 @@ export async function mergeBaseWithSource(
     : { ok: false, reason: `${headSha.slice(0, 12)} has no merge base with ${ref}` };
 }
 
-/** Count added lines in a unified diff body (`+` lines, excluding the `+++` header). */
-function countAdded(patch: string): number {
-  let n = 0;
-  for (const line of patch.split("\n")) if (line.startsWith("+") && !line.startsWith("+++")) n++;
-  return n;
+/** Read one untracked file, including its full line count when only a prefix fits. */
+async function readUntracked(cwd: string, path: string, limit: number) {
+  const args = ["--no-index", "--no-color", "--output-indicator-new=+", "--", "/dev/null", path];
+  let atLineStart = true;
+  let inHunk = false;
+  let added = 0;
+  // Count unified hunk additions as Git writes them, even after the prefix fills.
+  // Only inspect the first byte of each line, carrying its boundary across pipe reads.
+  const result = await readPatchPrefix(cwd, args, limit, (chunk) => {
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (atLineStart) {
+        const first = chunk[offset];
+        if (first === 0x40) inHunk = true; // @@ hunk header
+        else if (first === 0x64) inHunk = false; // diff --git
+        else if (inHunk && first === 0x2b) added++;
+      }
+      const end = chunk.indexOf(0x0a, offset);
+      atLineStart = end >= 0;
+      if (!atLineStart) break;
+      offset = end + 1;
+    }
+  });
+  const hasOutput = result.prefix.length > 0 || result.truncated;
+  // --no-index exits 1 on differences. An empty exit 1 cannot prove a difference.
+  if (result.code !== 0 && !(result.code === 1 && hasOutput)) return null;
+  return { ...result, hasOutput, added };
 }
 
 /**
@@ -413,7 +436,9 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
   let filesChanged = 0;
   let insertions = 0;
   let deletions = 0;
-  let patch = "";
+  const prefixes: Buffer[] = [];
+  let remaining = MAX_PATCH_BYTES;
+  let truncated = false;
   // An UNBORN HEAD - a brand-new or orphan branch with no commit yet - has nothing
   // tracked to diff against, and `git diff HEAD` fails saying so. That is an empty
   // tracked half, not a broken command, so it is skipped rather than failed: the
@@ -432,8 +457,8 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
   const untrackedCwd = repoRoot ?? cwd;
   const [numstat, patchRes, untrackedRes] = await Promise.all([
     unborn ? null : git(cwd, ["diff", "--numstat", diffBase]),
-    unborn ? null : git(cwd, ["diff", diffBase]),
-    git(untrackedCwd, ["ls-files", "--others", "--exclude-standard"]),
+    unborn ? null : readPatchPrefix(cwd, [diffBase], remaining),
+    git(untrackedCwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
   ]);
   if (!unborn) {
     if (!numstat || numstat.code !== 0) {
@@ -449,7 +474,9 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
     if (!patchRes || patchRes.code !== 0) {
       return { ...base0, branch, headSha, repoRoot, base: base ?? null, baseSha, error: "could not read the diff" };
     }
-    patch = patchRes.stdout;
+    prefixes.push(patchRes.prefix);
+    remaining -= patchRes.prefix.length;
+    truncated = patchRes.truncated;
   }
 
   // Untracked files are worktree changes too - render them as new files. `--no-index`
@@ -475,22 +502,17 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
       error: "could not enumerate untracked files",
     };
   }
-  const untracked = untrackedRes.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+  const untracked = untrackedRes.stdout.split("\0").filter(Boolean);
   // Batch read-only commands, then consume in Git's original order. Completion order
   // must not change file navigation, truncation, or which failed path we report.
   const included = untracked.slice(0, MAX_UNTRACKED);
   for (let offset = 0; offset < included.length; offset += UNTRACKED_CONCURRENCY) {
     const paths = included.slice(offset, offset + UNTRACKED_CONCURRENCY);
     const results = await Promise.all(paths.map((path) =>
-      git(untrackedCwd, ["diff", "--no-index", "--", "/dev/null", path])));
+      readUntracked(untrackedCwd, path, remaining)));
     for (const [index, d] of results.entries()) {
       const path = paths[index]!;
-      if (
-        d.outcomeUnknown
-        || d.overflowed
-        || (d.code !== 0 && d.code !== 1)
-        || (d.code === 1 && !d.stdout)
-      ) {
+      if (!d) {
         return {
           ...base0,
           branch,
@@ -501,18 +523,22 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
           error: `could not read untracked file ${path}`,
         };
       }
-      if (!d.stdout) continue;
-      patch += d.stdout;
+      if (!d.hasOutput) continue;
+      const take = Math.min(remaining, d.prefix.length);
+      if (take > 0) prefixes.push(d.prefix.subarray(0, take));
+      remaining -= take;
+      truncated ||= d.truncated || take < d.prefix.length;
       filesChanged++;
-      insertions += countAdded(d.stdout);
+      insertions += d.added;
     }
   }
 
-  let truncated = untracked.length > MAX_UNTRACKED;
-  if (utf8Bytes(patch) > MAX_PATCH_BYTES) {
-    patch = clipUtf8Bytes(patch, MAX_PATCH_BYTES);
-    truncated = true;
-  }
+  truncated ||= untracked.length > MAX_UNTRACKED;
+  const bytes = Buffer.concat(prefixes);
+  const text = remaining === 0 && truncated ? decodeUtf8Whole(bytes) : bytes.toString("utf8");
+  // Malformed input can expand to three-byte replacement characters when decoded.
+  const patch = utf8Bytes(text) > MAX_PATCH_BYTES ? clipUtf8Bytes(text, MAX_PATCH_BYTES) : text;
+  truncated ||= patch.length < text.length;
 
   return {
     ok: true, error: null, base: base ?? null, baseSha, headSha, repoRoot, branch,

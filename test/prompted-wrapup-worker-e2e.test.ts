@@ -7,6 +7,8 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { computeSessionDiff } from "../src/server/diff.ts";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
 import type { Session, SessionQueue } from "../src/shared/types.ts";
@@ -1129,7 +1131,7 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
   assert.equal(queue.promptedConsumedGeneration, 1, out);
 });
 
-test("a direct shipping handoff fires once per human episode, and re-arms on the next", async () => {
+test("an oversized staged draft merge reaches verification and one direct shipping handoff per human episode", async () => {
   // THE REPORTED LOOP, end to end and across every real boundary it crossed.
   //
   // Human episode `intent:1:1` completes generation 1. Foreman verifies, consumes that
@@ -1145,7 +1147,22 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // last phase here proves it stops only THIS episode: a later accepted human prompt
   // resolving to `intent:2:2` must ship again.
   const repo = tmp("pw-repo-");
-  const fake = mkFakeClaude({ fail: false });
+  // Recreate a draft whose checkout includes incoming mainline changes during a merge.
+  seedGitRepo(repo, { branch: "main", files: { "up.ts": "upload();\n" } });
+  gitIn(repo, "checkout", "-qb", "feature");
+  writeFileSync(join(repo, "up.ts"), "retry();\n");
+  gitIn(repo, "commit", "-qam", "retry upload");
+  gitIn(repo, "checkout", "-q", "main");
+  writeFileSync(join(repo, "vendor.txt"), "x".repeat(9 * 1024 * 1024) + "\n");
+  gitIn(repo, "add", "vendor.txt");
+  gitIn(repo, "commit", "-qm", "main advanced");
+  gitIn(repo, "checkout", "-q", "feature");
+  gitIn(repo, "merge", "--no-commit", "main");
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.truncated, true);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [2, 2, 1]);
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "retry verified", gaps: [] });
   const session = mkSession(repo);
   let queue = mkQueue(repo);
   // `intent:1:1` until the human types again, at which point `intent:2:2`.
@@ -1204,17 +1221,7 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
             },
       };
     }
-    if (p === "/api/sessions/s1/diff") {
-      return {
-        status: 200,
-        json: {
-          ok: true,
-          patch: "diff --git a/up.ts b/up.ts\n+retry();\n",
-          truncated: false,
-          headSha: `sha-${generation}`,
-        },
-      };
-    }
+    if (p === "/api/sessions/s1/diff") return { status: 200, json: diff };
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: generation * 100 } };
     if (p === "/api/sessions/s1/transcript") {
       return {
@@ -1271,6 +1278,10 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
     until: () => firstInjectAt !== 0 && Date.now() - firstInjectAt >= IDLE_SETTLE_MS,
   });
 
+  const prompt = readFileSync(fake.prompt, "utf8");
+  assert.match(prompt, /The diff for this item \(TRUNCATED for length\)/);
+  assert.match(prompt, /\+retry\(\);/);
+  assert.ok(Buffer.byteLength(prompt) < 200_000, "the verifier receives bounded evidence");
   assert.equal(injectedPayloads.length, 1, `the direct instruction was typed twice\n${first}`);
   assert.equal(isWrapupPayload(injectedPayloads[0]!.trim()), true, first);
   assert.equal(generation, 2, "the injected instruction must complete a later generation");

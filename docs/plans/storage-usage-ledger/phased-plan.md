@@ -9,6 +9,7 @@ Submitted by the operator on 2026-11-30 and already applied in `plan.md`:
 - The change signal is FSEvents through `fs.watch` in a worker thread, with a rotation over leased units where no watcher runs.
 - The total stays in allocated bytes, as `du` counts them. A clone-aware figure is a follow-up issue, not part of these phases.
 - The full reconcile starts at 6 hours and backs off to 24 hours while recorded drift stays small. The operator's note: "this has already been pushed back to 6 hours, so lets start at 6 hours."
+- Where no watcher runs, the storage-limit warning deadline is relaxed: the 15-minute rotation stays as it is. Decided on 2026-11-30 in Plan Validation repair round 1, when the operator was offered a 4-minute rotation and chose "Relax it there: keep the 15-minute rotation and accept a later warning without a watcher".
 - A phased implementation plan with scheduled tasks.
 
 ## What the repository showed
@@ -29,7 +30,7 @@ Checked against `main` at `f5026f03b`.
 
 ## Sizing and phase count
 
-Estimated production code added or materially changed, tests excluded: **1,600 to 2,400 lines**. Assumptions: a pure ledger module and its store (about 300), monitor, route, schema and flag work (about 400), the unit queue, rotation and attach points (about 650), the worker, its supervisor and the dirty rules (about 350), back-off and telemetry (about 200).
+Estimated production code added or materially changed, tests excluded: **1,600 to 2,400 lines**. Assumptions: a pure ledger module and its store (about 300), monitor, route, schema and flag work (about 400), the unit queue, rotation and attach points (about 650), the worker with its growth estimate, its supervisor and the dirty rules (about 450), back-off and telemetry (about 200).
 
 That is far above the one-phase threshold, and the work crosses a migration, six lifecycle owners in controlled files and a new worker thread. Three phases:
 
@@ -84,15 +85,17 @@ Each contract is stated here once. A phase file refers to it by number and does 
 
 **C6. The flag.** `storage-ledger`, declared by Phase 1 as a preview flag that sessions can read and cannot change. With it off, the daemon behaves as it does on `main` today, except that each walk also writes its `storage_reconciles` row and `daemon.log` lines and, from Phase 3 and with telemetry enabled, its telemetry event. Every behavior a later phase adds is gated on it, and each phase keeps the flag-off tests passing.
 
-**C7. Touched during a walk.** When a reconcile is adopted, a unit whose entry was written or removed after the walk started keeps its ledger state. Phase 1 implements the rule for removals and newer entries in general; Phases 2 and 3 rely on it instead of pausing lifecycle walks. Removal times are held in memory for the length of a walk; a walk in flight ends with the daemon, so a restart loses nothing.
+**C7. Touched during a walk.** When a reconcile is adopted, a unit whose entry was written or removed after the walk started keeps its ledger state. Phase 1 implements the rule for removals and newer entries in general; Phases 2 and 3 rely on it instead of pausing unit walks while a reconcile runs. Removal times are held in memory for the length of a walk; a walk in flight ends with the daemon, so a restart loses nothing.
 
 **C8. The sink.** `StorageUnitSink.touched(path, reason)` with `reason` one of `"created"`, `"reset"`, `"released"`, `"removed"` (Phase 2). It never throws into its caller and does no I/O.
 
-**C9. The unit queue.** `src/server/storage-unit-queue.ts` (Phase 2) owns every unit walk. It takes requests of two kinds, `lifecycle` and `change`, holds at most one pending request per unit, runs one walk at a time, and applies the pacing table in `plan.md`. `pendingUnits` in C5 is the number of units queued or being walked. Phase 2 feeds `change` requests from the rotation. Phase 3 feeds them from events where the watcher is live and leaves the rotation in place everywhere else. Nothing outside the queue starts a unit walk.
+**C9. The unit queue.** `src/server/storage-unit-queue.ts` (Phase 2) owns every unit walk. Phase 2 builds it with two kinds of request. `lifecycle` requests come from the sink only, go first and start at most 10 seconds after the previous walk. `change` requests are held to the 10% bound in the pacing table in `plan.md`. Phase 3 adds a third kind, `deadline`, for the threshold rule of C12, and the queue treats it as it treats `lifecycle`. The queue holds at most one pending request per unit, the more urgent kind winning, and runs one walk at a time. `pendingUnits` in C5 is the number of units queued or being walked. Phase 2 feeds `change` requests from the rotation over leased units, which are what `leasedUnitPaths()` returns: slots that are `leased` or `provisioning`, checkouts of live sessions and live check worktrees. `storageThresholds()` gives the monitor the warning point and the limit, or null when no limit is set; the rotation uses it for the near-threshold rule. Phase 3 feeds requests from events where the watcher is live and leaves the rotation in place everywhere else. Nothing outside the queue starts a unit walk.
 
 **C10. Reconcile schedule.** With the flag on, the next reconcile is due at the later of "the newest reconcile's start plus the current interval" and "startup plus 2 minutes". Phase 1 fixes the interval at 6 hours. Phase 3 makes it 6, 12 or 24 hours through `nextIntervalMs` in C3 and returns it to 6 hours after a restart. With the flag off the daemon keeps today's timers: two minutes after start, then every 6 hours. **Measure again** runs one on request in every phase, flag on or off.
 
 **C11. Environment overrides.** `MISSION_STORAGE_PACE_DIVISOR` (Phase 2): a positive integer, default 1. It divides the queue's rests, the per-unit intervals and their caps, the dirty rules' durations in Phase 3, the rotation's one-minute tick and the five-minute end rule. It does not divide the reconcile interval, the 30-second persistence cadence, the 5-second publish coalescing, the minute check or the worker's 5-second posting period. `MISSION_STORAGE_WATCH` (Phase 3): `auto` (default, the watcher runs on macOS only), `on` or `off`. Both are documented in `docs/configuration.md` by the phase that adds them.
+
+**C12. Growth estimate and the threshold rule (Phase 3).** The worker posts `{ type: "events", units: [[key, { events, growthBytes, burst }], ...] }`. `events` counts events for the unit since its last walk. `burst` is true from 1,000 events. Until then the worker reads one `lstat`, when it posts, for each file named by an event in that period, and `growthBytes` is the sum, since the unit's last walk, of each file's rise in allocated bytes over what the worker last saw for it: a file not seen before counts in full and a missing path counts as nothing. The daemon posts `{ type: "walked", key }` after each walk of a unit, which clears that unit's `events`, `growthBytes` and `burst`; the worker keeps its remembered sizes, at most 1,000 files per unit. A report with `burst` true, or with `growthBytes` of at least 16 MiB or 1% of the unit's entry, resets the unit's interval to 2 minutes at once. While a storage limit is set, a due unit with `burst` true, or with `growthBytes` of at least the distance from the running total to its next threshold, is requested as `deadline` and not `change`.
 
 ## Requirement ownership
 
@@ -105,18 +108,19 @@ Each contract is stated here once. A phase file refers to it by number and does 
 | Measure line: "Updated", "As of", last full check and drift | Phase 1 |
 | `StorageUnitSink` and its attach points | Phase 2 |
 | Unit queue, pacing, lifecycle priority, missing-unit rule | Phase 2 |
-| Leased rotation, per-unit interval, near-threshold rule | Phase 2 |
+| Leased rotation, per-unit interval, near-threshold rule on the rotation | Phase 2 |
 | Backups unit, database files, other top-level entries, startup listing | Phase 2 |
 | Limit warning on the running total and its five-minute end rule | Phase 2 |
 | Per-slot sizes kept current between walks; `sizesMeasuredAt` from them; "Re-measuring" wording and the button's tooltip; Pool caches age | Phase 2 |
-| Watch worker, dirty marking, quiet and burst rules, 60-minute cap | Phase 3 |
+| Watch worker, dirty marking, quiet and burst rules, 60-minute cap, near-threshold rule for event-driven units | Phase 3 |
+| Growth estimate, threshold rule and the `deadline` request kind (C12, C9); updater freshness (AC-10) | Phase 3 |
 | Real watcher states (`live`, `unavailable`) and the unavailable wording | Phase 3 |
 | Reconcile back-off (6, 12, 24 hours) | Phase 3 |
 | `mission.storage.reconciled` telemetry event | Phase 3 |
 | Follow-up issue for a clone-aware figure | Planning session, at approval |
 | Default-on and retirement of the flag | Not scheduled; operator-started later |
 
-Acceptance ids from `plan.md`: Phase 1 owns AC-4, AC-7, AC-8 and AC-9. Phase 2 owns AC-1, AC-5 and AC-6. AC-2 and AC-3 are proven in parts. AC-2: Phase 1 proves the schedule and restarts; Phase 2 that hooks, the rotation and unit walks start no full walk and that a unit walk names one unit; Phase 3 the same for events and back-off. AC-3: Phase 2 proves the rotation and Phase 3 the watcher.
+Acceptance ids from `plan.md`: Phase 1 owns AC-4, AC-7, AC-8 and AC-9. Phase 2 owns AC-1 and AC-6. Phase 3 owns AC-10. AC-2, AC-3 and AC-5 are proven in parts. AC-2: Phase 1 proves the schedule and restarts; Phase 2 that hooks, the rotation and unit walks start no full walk and that a unit walk names one unit; Phase 3 the same for events and back-off. AC-3: Phase 2 proves the rotation and Phase 3 the watcher. AC-5: Phase 2 proves the warning from the running total, the end rule and the rotation's bounds; Phase 3 proves the threshold rule with the watcher live.
 
 ## Final verification
 
@@ -129,4 +133,7 @@ After Phase 3 merges, on a macOS machine with the flag on: Settings > Storage sh
 - 2026-11-30, after Phase 3 was written: `tracking.restored` and `reconcile.nextDueAt` were added to C5 and to `plan.md`, because the "As of" and "Next full check" wording in Phase 1 needs them and Phase 3 changes how `nextDueAt` is computed, not its shape.
 - 2026-11-30, full-set audit: every row of the ownership table names one owner; no phase's tests use a surface a later phase builds; the flag-off code paths (`withLiveBackups` in `storage-health.ts` and the `SETTLED_AT_FINISH` re-sum in `storage-usage.ts`) are kept by Phase 2, as its non-goals state.
 - 2026-11-30, second independent review: startup requests for unknown units made `change` kind so the lifecycle kind is fed by the sink alone; container directories excluded from the minute check and from events; `updatedAt` frozen while `restored`; the lost pending request for an idle unit stated.
+- 2026-11-30, Plan Validation repair round 1: both judges found that a unit which had backed off (60 minutes with the watcher, 15 on the rotation) could delay an updater download or a threshold-crossing write far past the stated times. Added the growth estimate, the threshold rule and the `deadline` request kind (C12 and C9, Phase 3), AC-10 for updater freshness, and tests of each with the interval already at its cap. Sizes are read when the worker posts; an interval at the 2-minute minimum does not hold back the quiet rule; unit walks no longer wait for a reconcile; `storageThresholds()` is named as the limit reader; leased units include provisioning slots. `plan.md`'s pacing and "shown within" tables, Phase 2 and Phase 3 were updated together.
+- 2026-11-30, operator decision in the same round: a 4-minute rotation for the no-watcher case was drafted, offered and declined. The rotation keeps its 15-minute cap and near-threshold rule, the `deadline` kind is built in Phase 3 where its only producer is, and `plan.md` records the relaxed warning outcome for the no-watcher case as the operator's explicit change, and the update case there as a stated limit.
+- 2026-12-03, Plan Validation repair round 2: the declined 4-minute rotation had still been in the files the judges read. It is now gone from `plan.md`, C9, C11 and Phase 2, with their warning claims and tests restated for the 15-minute rotation. The Phase 3 estimate stays at 450 to 800 lines, the figure its task was scheduled with: the growth estimate and the `deadline` kind add about 100 lines, which that range already covers, so the total stays at 1,600 to 2,400.
 - 2026-11-30, independent review of all five files: `storageUnitKey` moved to an import-free, I/O-free module (C1); `restored` given one definition that startup bookkeeping cannot clear (C5); AC-2 split by phase like AC-3; `slotBytes` and the wire fields assigned to Phase 1 and the tooltip to Phase 2; the 10% bound restated for change-driven walks with no upper limit on the rest; the minute check stated as running on every platform; what `MISSION_STORAGE_PACE_DIVISOR` divides listed in C11.

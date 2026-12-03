@@ -11,7 +11,7 @@ Settings > Storage learns the state directory's size one way today: a `du` walk 
 This plan replaces "walk to know" with a **ledger**: one remembered size per directory the walk already lists (a pool slot, a task worktree, the backup folder, each other top-level entry), saved in SQLite. The total, the categories, the per-pool and per-slot figures are sums over that ledger. Three cheap inputs keep it current, and the full walk becomes an occasional check on the ledger instead of the only source of truth:
 
 1. **Bookkeeping.** The daemon already performs every slot, worktree and backup change. Each of those paths tells the ledger which directory changed. A removal subtracts a remembered number and reads nothing from disk. A create, reset or release sizes that one directory.
-2. **A change signal.** A worker thread subscribes to macOS file-change events for the state directory. Events cost no disk reads. They only say which directories were written to, so between reconciles the daemon does not re-size a directory nothing touched.
+2. **A change signal.** A worker thread subscribes to macOS file-change events for the state directory. The events themselves cost no disk reads. They say which directories were written to, so between reconciles the daemon does not re-size a directory nothing touched. The worker also reads the size of each file an event names, so a large write is noticed as it happens, however quiet it is.
 3. **Small, paced walks.** A directory that changed is re-sized alone, at background priority, one at a time. One pool slot is about 72,000 files and 0.3 to 2.8 seconds, against millions of files and minutes for the whole tree.
 
 The full walk stays as the **reconcile**: it compares every ledger entry to what `du` finds, records the difference (the drift) where an operator or agent can read it, and corrects the ledger. Once recorded drift shows the ledger is accurate, the reconcile backs off from every 6 hours toward once a day, which is where the disk saving comes from.
@@ -87,9 +87,11 @@ It maps the path to a unit key by comparing strings against the root as configur
 
 A released slot is sized right after its reset. An idle slot is not written to again until its next lease, so that figure stays exact for as long as the slot is idle. That is what keeps the idle-cache budget's per-slot sizes current without a walk, and it makes "not measured yet" slots rare: a new slot is sized within about a minute of being provisioned.
 
-### Input 2: a change signal that reads nothing
+### Input 2: a change signal that reads only what changed
 
-A new worker, `src/server/storage-watch-worker.mjs`, follows the pattern of `loop-watchdog-worker.mjs` and `transcript-boundary-worker.mjs`. It calls `fs.watch(root, { recursive: true })` on the resolved state directory, maps each event's relative path to a unit key by its leading path segments, and counts events per unit. Every five seconds, only if something changed, it posts one message to the daemon: the units touched and their counts. The daemon's event loop never sees individual file events.
+A new worker, `src/server/storage-watch-worker.mjs`, follows the pattern of `loop-watchdog-worker.mjs` and `transcript-boundary-worker.mjs`. It calls `fs.watch(root, { recursive: true })` on the resolved state directory, maps each event's relative path to a unit key by its leading path segments, and counts events per unit. Every five seconds, only if something changed, it posts one message to the daemon: the units touched, their event counts, their estimated growth and whether they are in a burst. The daemon's event loop never sees individual file events.
+
+The growth estimate is what lets a unit that had backed off be sized promptly. When it posts, the worker reads one `lstat` for each file named by an event in that period, and adds up how far each file's allocated size rose since the worker last saw it; a file it has not seen counts in full, and a path that is gone counts as nothing. A unit with 1,000 or more events since its last walk is in a burst: the worker stops reading sizes for it, because that many changes call for a walk anyway. So the worker reads at most 1,000 `lstat` results per unit between walks, all of files that were just written.
 
 The daemon marks those units dirty. It does not walk them on the spot; the pacing rules below decide when. Events for top-level files lead to one `lstat`. Events for the live database files are ignored, because those are already read every minute.
 
@@ -103,16 +105,17 @@ Node reports an event type and a path, not the kernel's "events were dropped, re
 
 ### Input 3: small, paced unit walks
 
-A unit walk is `du -sk -x <unit>` through the same background-priority launcher the full walk uses. The queue runs one walk at a time. Change-driven walks wait while a reconcile is running; lifecycle walks do not, because the reconcile's rule for units touched during the walk keeps their result.
+A unit walk is `du -sk -x <unit>` through the same background-priority launcher the full walk uses. The queue runs one walk at a time. Unit walks keep running while a reconcile is in progress, because the reconcile's rule for units touched during the walk keeps their result. Below, a leased unit is a slot that is leased or being provisioned, the checkout of a live session, or a live check worktree.
 
 | Rule | Value | Why |
 | --- | --- | --- |
 | Global pacing | After any walk that took *t*, no change-driven walk starts for 9 × *t* (at least 1 s) | Change-driven walks take at most 10% of wall time, and they slow down by themselves when the disk is slow |
-| Lifecycle walks | Jump the queue; wait at most 10 s after the previous walk | A created, reset or released slot shows within about a minute. These walks are outside the 10% bound, and their number is bounded by the daemon's own lifecycle operations |
-| When a dirty unit is due | After 30 s with no new events, or 2 min after it first became dirty, whichever comes first, and not sooner than its interval | An install that ends within two minutes is sized once, when it ends; a longer one is sized on its interval |
-| Per-unit interval | Starts at 2 min. A walk that moves the unit by less than 16 MiB and less than 1% doubles it, up to 60 min. A larger move, or 1,000 or more events since the last walk, resets it to 2 min | A session that edits source but installs nothing stops being walked; a session that installs or builds is seen quickly |
+| Lifecycle walks | Jump the queue; wait at most 10 s after the previous walk | A created, reset or released slot shows within about a minute. These walks are outside the 10% bound; only the daemon's own lifecycle operations produce them |
+| When a dirty unit is due | After 30 s with no new events, or 2 min after it first became dirty, whichever comes first, and not before its interval has passed since its last walk. An interval at the 2-minute minimum does not hold back the 30-second case | An install that ends within two minutes is sized once, when it ends. A longer one is sized every 2 minutes while it runs and again once it has been quiet for 30 seconds |
+| Per-unit interval | The least time between two change-driven walks of one unit, except as the row above says for the 2-minute minimum. Starts at 2 min. A walk that moves the unit by less than 16 MiB and less than 1% doubles it, up to 60 min. A larger move resets it to 2 min. So does a burst, or estimated growth of at least 16 MiB or 1% of the unit, as soon as the worker reports it and without waiting for a walk | A session that edits source but installs nothing stops being walked. A unit that starts growing again is due at its next quiet moment, however far it had backed off |
 | Near a storage threshold | While a limit is set and the total is within the larger of 1 GiB and 2% of the limit of its next threshold, dirty units do not back off past 4 min | The limit warning arrives within minutes when it is close, however quietly the growth happens |
-| Fallback rotation (no watcher) | Leased units follow the same doubling with a 15 min cap | Without events there is no burst signal, so the cap is lower |
+| Crossing a storage threshold (watcher live) | While a limit is set, a dirty unit that is in a burst, or whose estimated growth is at least the distance from the running total to its next threshold, is walked as a deadline walk once it is due. Deadline walks jump the queue like lifecycle walks | The warning follows the write that crosses a threshold, from any distance and whatever the unit's interval had been: about a minute after the writes stop, and within about 3 minutes while they continue. These walks are outside the 10% bound; the due rule above limits them to one per unit each time its writes pause, or one every 2 minutes while they continue |
+| Fallback rotation (no watcher) | Leased units follow the same doubling with a 15 min cap, and the near-threshold rule above | Without events there is no burst or growth signal, so the cap is lower. By the operator's decision the warning deadline is relaxed on this rotation and it is not tightened further while a limit is set |
 | Missing unit | A queued unit that no longer exists is forgotten instead of walked | Removals the hooks missed still show at once |
 
 What a person sees, by cause:
@@ -120,10 +123,14 @@ What a person sees, by cause:
 | Change | Shown within |
 | --- | --- |
 | Slot or worktree created, reset, released or removed; backup captured or pruned | About a minute, no walk beyond that one unit |
-| Update downloaded or installed (macOS) | About a minute after the writes stop |
-| An agent's install or build inside a checkout | About 1 to 3 minutes after the burst ends |
-| Slow growth with few file events, far from any threshold | The unit's current interval, at most 60 minutes |
-| Slow growth near a storage threshold | About 4 minutes |
+| Update downloaded or installed (macOS, watcher live) | About a minute after the writes stop, whatever the directory's interval had been |
+| An agent's install or build inside a checkout | About a minute after the burst ends: 30 seconds of quiet, then its turn in the queue |
+| A large write with few file events, such as one downloaded file (watcher live) | About a minute after the writes stop; within about 3 minutes while they continue |
+| Growth under 16 MiB and under 1% of the unit, far from any threshold | The unit's current interval, at most 60 minutes |
+| Growth that crosses a storage threshold | Watcher live: warned about a minute after the writes stop and within about 3 minutes while they continue. No watcher, relaxed by the operator's decision: for a leased unit, at its next rotation walk, which is about 16 minutes plus any wait in the queue, or about 5 once the total is already near the threshold; for another top-level directory, once its own modification time moves, and otherwise at the reconcile |
+| Any growth inside a leased unit where no watcher runs | About 16 minutes, plus any wait in the queue |
+| Growth inside another top-level directory where no watcher runs | On the directory's interval once its own modification time moves; changes deeper inside it wait for the reconcile |
+| Slow growth near a storage threshold | About 4 to 5 minutes |
 | Anything every cheap path missed | The next reconcile |
 
 ### The reconcile: a check on the ledger
@@ -186,7 +193,7 @@ In `src/web/components/StorageSettingsPanel.tsx` the measure line changes from "
 - Normal: "Updated 40 seconds ago. Last checked against a full walk 1 hour ago: matched within 0.2%." When that walk has no drift figures (it was the first, or ran with the flag off), the sentence ends at "1 hour ago."
 - Units queued: "Updated 2 minutes ago. Re-measuring 3 checkouts."
 - After a restart: "As of 3 hours ago, from before the daemon restarted. Next full check in 20 minutes."
-- Watcher `unavailable`: "File-change tracking is unavailable on this system, so sizes inside running checkouts refresh every 15 minutes."
+- Watcher `unavailable`: "File-change tracking is unavailable on this system, so sizes inside running checkouts refresh on a timer."
 
 The button stays **Measure again**, with a tooltip saying sizes stay current without it. The Pool caches tab's "not measured yet" note keeps working and appears far less often.
 
@@ -206,7 +213,7 @@ Sessions can read the flag but not change it, because it changes background disk
 flowchart LR
   subgraph cheap["Cheap inputs, no tree walk"]
     H["Lifecycle hooks: slots, worktrees, checks, backups"]
-    W["Watch worker: FSEvents, counts per unit every 5 s"]
+    W["Watch worker: FSEvents, counts and growth per unit every 5 s"]
     S["Minute check: statfs, one lstat per top-level entry"]
   end
   Q["Unit walk queue: one unit at a time, background priority, paced"]
@@ -243,6 +250,8 @@ Estimates, not measurements. They use the issue's machine (one full walk = 2.6 m
 
 Background-priority minutes are time spent yielding the disk to everything else, so they are not as heavy as the same minutes at normal priority. Two things the table makes plain. Unit walks are extra work compared with today, so while the reconcile sits at 6 hours this plan buys freshness, not less disk use. The disk saving comes from letting recorded drift lengthen the reconcile interval, and from restarts no longer starting a walk. And where the old growth trigger cost a whole walk per false alarm, a false alarm here costs one unit.
 
+One cost sits outside that table. The growth estimate adds at most 1,000 `lstat` calls per unit between walks, on files that were just written.
+
 ## Decisions
 
 Submitted by the operator on 2026-11-30 in the plan's first review. Each is applied in the design above.
@@ -252,9 +261,12 @@ Submitted by the operator on 2026-11-30 in the plan's first review. Each is appl
 | How the daemon learns that a checkout changed | FSEvents through `fs.watch` in a worker thread, with the leased-unit rotation as the fallback | Rotation with no watcher; a native FSEvents function in the `state-lock` addon |
 | Which bytes the total reports | Allocated bytes, as `du` counts them, with a follow-up issue for a clone-aware figure | Clone-private bytes per unit inside this plan |
 | How often the full reconcile runs | Start at 6 hours and back off to 24 hours while recorded drift stays small | A fixed interval |
+| The warning deadline where no watcher runs | Relaxed: the 15-minute rotation stays as it is, and the warning may come later there | Re-sizing every leased unit and top-level directory every 4 minutes while a limit is set |
 | What happens after this plan | Create the phased implementation plan and schedule its tasks | Stop after this plan |
 
 On the reconcile, the review offered a 2-hour start. The operator's note: "this has already been pushed back to 6 hours, so lets start at 6 hours." The start, the reset value and the restart rule are therefore 6 hours everywhere in this plan.
+
+The fourth row was decided on 2026-11-30 in the first Plan Validation repair round. Review had shown that a unit which had backed off could delay an updater download or a threshold-crossing write by up to an hour. The growth estimate and the threshold rule close that gap wherever the watcher is live. Where no watcher runs (Linux, or macOS while the watcher is down or switched off), the operator was offered a 4-minute rotation over leased units and top-level directories that would have held the issue's "within a few minutes" there too, and chose the other option. Its label read "Relax it there: keep the 15-minute rotation and accept a later warning without a watcher", and its stated consequence read "The warning can be up to about 16 minutes late for checkouts and wait for the reconcile for other folders". That is the operator's explicit change to the issue's warning outcome, for those cases only. Separately, as a limit of this plan and not part of that choice: an update download, which only the macOS desktop app produces, is promised within a minute only while the watcher is live.
 
 Why the follow-up on bytes is a separate issue: no cheap exact figure exists for what the state directory really costs the volume. A file's private size leaves out blocks two slots share with each other, so the sum of private sizes is a floor and the allocated sum is a ceiling. Keeping one basis for the ledger and the reconcile is what makes drift meaningful.
 
@@ -264,7 +276,7 @@ Three phases, each one pull request that leaves `main` working with the flag off
 
 1. **Ledger foundation** (`phase-1-ledger-foundation.md`). `storage-ledger.ts`; the two tables and their migration; with the flag on, `StorageUsageMonitor` seeds the ledger from each walk, folds totals from it and loads it at startup; reconcile adoption with drift; the `storage_reconciles` row and `daemon.log` lines for every walk; the persisted reconcile schedule; `GET /api/storage/reconciles`; the `storage-ledger` flag; `updatedAt`, `tracking` and `reconcile` on the wire, with `slotBytes` answered from the ledger; the measure line's "Updated", "As of" and last-check wording. After this phase a restart shows the saved total at once and does not walk early.
 2. **Bookkeeping, unit walks and the leased rotation** (`phase-2-bookkeeping-and-unit-walks.md`). `StorageUnitSink` and its attach points; the paced queue with lifecycle priority; the rotation over leased units with the per-unit interval and the near-threshold rule; the backups unit, the database files, the minute check of other top-level entries and the startup listing; the limit warning judged on the running total with its five-minute end rule; per-slot sizes kept current for the idle-cache budget, with `sizesMeasuredAt` taken from them; the "Re-measuring" wording, the button's tooltip and the Pool caches age. After this phase lifecycle changes show within about a minute and agent growth shows on the rotation, on every platform.
-3. **Change signal, reconcile back-off and telemetry** (`phase-3-change-signal-and-back-off.md`). The watch worker and its build entry; dirty marking, the quiet and burst rules and the 60-minute cap in place of the rotation where the watcher is live; the real watcher states (`live`, `unavailable`) and the unavailable wording; the drift-governed reconcile interval (6, 12, 24 hours); the `mission.storage.reconciled` telemetry event. After this phase agent growth and updater downloads show within minutes on macOS, and the full walk backs off.
+3. **Change signal, reconcile back-off and telemetry** (`phase-3-change-signal-and-back-off.md`). The watch worker and its build entry; the growth estimate from the files events name; dirty marking, the quiet and burst rules, the near-threshold and threshold rules and the 60-minute cap in place of the rotation where the watcher is live; the real watcher states (`live`, `unavailable`) and the unavailable wording; the drift-governed reconcile interval (6, 12, 24 hours); the `mission.storage.reconciled` telemetry event. After this phase agent growth and updater downloads show within minutes on macOS, and the full walk backs off.
 
 Each phase updates the documentation for the behavior it adds (`docs/storage.md`, `docs/feature-flags.md`, `docs/configuration.md`, `docs/observability.md`, `docs/database-and-migrations.md`).
 
@@ -281,13 +293,14 @@ Not scheduled as tasks:
 | AC-2 | No process walks the whole state directory more often than the reconcile | Over a simulated day of hooks, events and restarts, the full walk runs only when the schedule or the operator asks | Fake-clock test counting `listDirectories` calls; a test that a unit walk's argv names exactly one unit |
 | AC-3 | Agent growth appears before the next reconcile | Files written inside a leased checkout raise that unit and the total within the interval rules, with the watcher and in fallback rotation | Worker test against a temp directory, which runs wherever the suite runs and is never skipped; policy tests with a fake clock for the rotation, bursts, back-off of the interval and the near-threshold rule; Playwright writing into a fixture checkout, on the rotation and with `MISSION_STORAGE_WATCH=on` |
 | AC-4 | After a reconcile the running total matches the walk, and drift is recorded | The total equals the walk's figure; a `storage_reconciles` row and a `daemon.log` line carry signed and absolute drift; a unit touched during the walk keeps its newer value | Unit tests for adoption, the touched-during-walk rule and row bounds; route test for `GET /api/storage/reconciles`; Playwright reading the drift wording |
-| AC-5 | The limit warning fires within minutes of crossing | Growth past the warning point raises the `storage-limit` problem from the ledger total, and hovering at the threshold does not repeat the notification | `test/storage-health.test.ts` for start, the five-minute end rule and occurrence ids; the existing notification Playwright test extended |
+| AC-5 | The limit warning fires within minutes of crossing where the watcher is live, and within the relaxed bound the operator accepted where it is not | Growth past the warning point raises the `storage-limit` problem from the ledger total within the time the "shown within" table gives for each mode, including a large write with few events that crosses the threshold from far below it while its unit's interval is at its cap; hovering at the threshold does not repeat the notification | `test/storage-health.test.ts` for start, the five-minute end rule and occurrence ids; fake-clock tests of the threshold rule with the unit's interval at 60 minutes (watcher live), and of the rotation's 15-minute cap and near-threshold rule (no watcher); the existing notification Playwright test extended |
 | AC-6 | Per-slot sizes stay available and current | A released slot has a size from after its reset; a new slot has one within a minute; the idle-cache plan reports the oldest idle measurement | `test/storage-pool-caches.test.ts`; manager tests that each transition reaches the sink with the right path and reason |
 | AC-7 | After a restart the total shows at once, with its age, and no early walk | A second daemon on the same state home answers `GET /api/storage` with the saved total and `updatedAt` before any walk, and schedules the walk from the saved reconcile time | Restart test on a fixture home with a fake clock; Playwright restarting the fixture daemon and reading "As of" |
 | AC-8 | Flag off is today's behavior | No worker, no unit walks, no ledger reads; `tracking.mode` reads `walk-only` and no drift is reported | Off and on tests per `docs/feature-flags.md`; the Playwright flag-toggle spec |
 | AC-9 | The upgrade is safe | An older database opens, gains both tables, and a newer one reopens unchanged | Seeded upgrade test per the change contracts |
+| AC-10 | An update download shows within about a minute with no full walk (macOS, watcher live) | A file written inside an existing updater directory whose interval is at its cap raises the total and the App updates category about a minute after the writes stop (30 seconds of quiet, then the walk), while the count of full walks stays unchanged | Fake-watcher test with the interval at its cap; Playwright with `MISSION_STORAGE_WATCH=on` writing into an existing `update-downloads/` and reading the App updates row |
 
-Every step runs `npm run typecheck`, `npm run lint`, `npm run konsistent` and its focused tests. Every phase changes a runtime surface and what Settings > Storage shows, so each also runs `npm run build`, `npm run smoke` and `npm run test:e2e` with a Playwright spec for its behavior. Phase 3's telemetry event must pass `test/telemetry-contract.test.ts`. Phase 1 owns AC-4, AC-7, AC-8 and AC-9; Phase 2 owns AC-1, AC-5 and AC-6. AC-2 and AC-3 are proven in parts: for AC-2, Phase 1 proves the schedule and restarts, Phase 2 that hooks, the rotation and unit walks start no full walk, and Phase 3 the same for events and back-off; for AC-3, Phase 2 proves the rotation and Phase 3 the watcher.
+Every step runs `npm run typecheck`, `npm run lint`, `npm run konsistent` and its focused tests. Every phase changes a runtime surface and what Settings > Storage shows, so each also runs `npm run build`, `npm run smoke` and `npm run test:e2e` with a Playwright spec for its behavior. Phase 3's telemetry event must pass `test/telemetry-contract.test.ts`. Phase 1 owns AC-4, AC-7, AC-8 and AC-9; Phase 2 owns AC-1 and AC-6; Phase 3 owns AC-10. AC-2, AC-3 and AC-5 are proven in parts: for AC-2, Phase 1 proves the schedule and restarts, Phase 2 that hooks, the rotation and unit walks start no full walk, and Phase 3 the same for events and back-off; for AC-3, Phase 2 proves the rotation and Phase 3 the watcher; for AC-5, Phase 2 proves the warning from the running total, the end rule and the rotation's bounds, and Phase 3 the threshold rule with the watcher live.
 
 ## Alternatives considered
 
@@ -303,8 +316,11 @@ Every step runs `npm run typecheck`, `npm run lint`, `npm run konsistent` and it
 ## Limits and risks
 
 - **Dropped or missed events.** Not visible through `fs.watch`, and none arrive while the daemon is down. Bounded by the reconcile, by marking leased units dirty at startup, and by the back-off resetting on restart. A missed change can stay uncorrected for up to 6 hours, or up to 24 once the interval has backed off. Recorded drift is the measure of how much this matters in practice.
-- **Slow growth with few events, far from a threshold,** can lag up to 60 minutes. Stated in the documentation.
-- **Linux gets the fallback only.** The daemon runs there in CI and the troubleshooting guide covers it; totals inside running checkouts refresh every 15 minutes and the reconcile never backs off. CI runs on Linux, so there the worker is exercised against a small fixture directory through `MISSION_STORAGE_WATCH=on`; the FSEvents path itself is exercised when the suite runs on a macOS development machine, and by the measurements above.
+- **Growth under 16 MiB and under 1% of a unit, far from a threshold,** can lag up to that unit's interval, at most 60 minutes. So can shrinkage the events cannot size, such as a deleted file. Stated in the documentation.
+- **Updater directories are written by the macOS desktop app**, which copies its trees with `/bin/cp`, so each file raises an event. While the watcher is not live there, an updater directory is re-sized only once its own modification time moves, so the one-minute figure for a download holds only while the watcher is live.
+- **A tree moved into a unit by a single rename** raises one event that names only the directory, so it is sized on the unit's interval, not from the growth estimate.
+- **Where no watcher runs,** a top-level directory that is not a container is re-sized only once its own modification time moves, so growth deeper inside it waits for the reconcile, and so does a warning that depends on it. This is within the relaxed deadline the operator chose.
+- **Linux gets the fallback only.** The daemon runs there in CI and the troubleshooting guide covers it; totals inside running checkouts refresh at least every 15 minutes and the reconcile never backs off. CI runs on Linux, so there the worker is exercised against a small fixture directory through `MISSION_STORAGE_WATCH=on`; the FSEvents path itself is exercised when the suite runs on a macOS development machine, and by the measurements above.
 - **Event volume.** An install produces hundreds of thousands of events. They are counted in the worker and reach the daemon as one message every five seconds. If the worker dies it is restarted, and the state reads `unavailable` until it is back.
 - **A reconcile that fails or times out** leaves the ledger in place, so the total stays current. The failure is recorded and the interval returns to 6 hours. A walk at background priority took 10.3 minutes where normal priority took 2.6, which is one more reason not to depend on it for freshness.
 - **Hook coverage.** A lifecycle path that forgets to call the sink is still caught by the watcher on macOS, by the missing-unit check, and by the reconcile. Drift by category will show it.

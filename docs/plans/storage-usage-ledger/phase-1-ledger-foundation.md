@@ -1,6 +1,6 @@
 # Phase 1: Ledger foundation
 
-Part of `docs/plans/storage-usage-ledger/plan.md`. Contracts C1 to C11 are in `docs/plans/storage-usage-ledger/phased-plan.md`.
+Part of `docs/plans/storage-usage-ledger/plan.md`. Contracts C1 to C12 are in `docs/plans/storage-usage-ledger/phased-plan.md`.
 
 ## Outcome
 

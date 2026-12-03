@@ -554,6 +554,8 @@ export interface TaskPrLinked {
 
 /** An open-or-merged PR the poller matched to a session's current branch. */
 export type PrMatch = {
+  /** Time the branch lookup read this disposition. */
+  observedAt?: number;
   url: string;
   number: number | null;
   state: PrState;
@@ -570,6 +572,7 @@ export type PrMatch = {
 };
 
 export type PrObservation = {
+  state: PrState;
   observedAt: number;
   checks: PrChecks | null;
   url: string;
@@ -963,7 +966,7 @@ export class Registry extends EventEmitter {
   private managedPipelineCallers = new Map<string, ManagedPipelineCaller>();
   /** Transient provider reservations that cancellation may need to name before host launch. */
   private pipelineEngineerReservations = new Map<string, PipelineEngineerReservationBoundary>();
-  private prObservations = new Map<string, PrObservation>();
+  private prObservations = new Map<string, PrObservation | null>();
   /**
    * Pull requests each session has already been announced as the author of.
    *
@@ -6027,7 +6030,9 @@ export class Registry extends EventEmitter {
         match.branch,
         match.url,
         match.headSha,
+        match.state,
         at,
+        match.observedAt,
       )
     ) {
       return null;
@@ -6059,6 +6064,7 @@ export class Registry extends EventEmitter {
       branch: match.branch,
       prUrl: match.url,
       prHeadSha: match.headSha,
+      prObservation: { state: match.state, observedAt: match.observedAt ?? at },
       updatedAt: at,
     };
   }
@@ -6197,7 +6203,7 @@ export class Registry extends EventEmitter {
       // A merged pull request whose merge instant `gh` did not report is not yet a merge -
       // the same refusal `reconcilePrs` makes, so nothing lands a null `mergedAt`.
       if (match.state === "merged" && match.mergedAt === null) continue;
-      const episodeId = this.acceptRepoPrForEpisode(target, match, at);
+      const episodeId = this.acceptRepoPrForEpisode(target, match, match.observedAt ?? at);
       if (!episodeId) continue;
       touchedTasks.add(target.taskId);
       // The measurement that fixes adoption's one blind spot: the hook proved WE opened this
@@ -6481,6 +6487,11 @@ export class Registry extends EventEmitter {
     }
   }
 
+  /** A successful negative PR poll is distinct from a session still awaiting its first poll. */
+  hasPolledSessionPr(sessionId: string): boolean {
+    return this.prObservations.has(sessionId);
+  }
+
   prObservationFor(sessionId: string): PrObservation | null {
     return this.prObservations.get(sessionId) ?? null;
   }
@@ -6561,15 +6572,19 @@ export class Registry extends EventEmitter {
       const checkDetails = match?.checkDetails ?? null;
       if (match && acceptedEpisode) {
         this.prObservations.set(id, {
-          observedAt: at, checks,
+          state: match.state,
+          observedAt: match.observedAt ?? at, checks,
           url: match.url,
           branch: match.branch,
           agentSessionId: match.agentSessionId,
           episodeId: acceptedEpisode.episodeId,
           headSha: match.headSha,
         });
-      } else {
+      } else if (found.has(id)) {
+        // A rejected match is inconclusive about the PR already owned by this episode.
         this.prObservations.delete(id);
+      } else {
+        this.prObservations.set(id, null);
       }
       // The PRIMARY repository's live observation, recorded on exactly the rule its
       // secondaries get in `reconcileRepoPrs` - because to the follow-through the primary is
@@ -6742,7 +6757,7 @@ export class Registry extends EventEmitter {
       if (!episode || episode.episodeId !== target.binding.episodeId ||
         episode.agentSessionId !== target.binding.agentSessionId || episode.awaitingAgentRebind ||
         match.createdAt < episode.startedAt ||
-        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, at)) return;
+        !updateWorkEpisodePr(episode.sessionId, episode.episodeId, match.branch, match.url, match.headSha, match.state, at, match.observedAt)) return;
     }
     if (match.state !== "merged") recordManagedPrObservation(match.url, match.state, target.binding);
     this.bindPendingTaskDependencies(target.taskId, { ...target.binding, prUrl: match.url }, at);

@@ -330,7 +330,7 @@ import {
   WorkflowCompletionClaimSchema,
   UpdateWorkflowCommandSchema,
   ReadWorkflowCommandOutputSchema,
-  WorkflowConfigSchema,
+  WorkflowConfigWriteSchema,
   WorkflowSettingsPatchSchema,
   type WorkflowSettingsPatch,
   WorkflowRunActionSchema,
@@ -789,6 +789,9 @@ import type { WorkflowCommandMutation } from "./workflows/commands.ts";
 import { CommandArtifactReadError } from "./workflows/command-artifacts.ts";
 import {
   getWorkflowPolicy,
+  getWorkflowRetentionForSweep,
+  legacyWorkflowRetention,
+  workflowHistoryMode,
   patchWorkflowPolicy,
   setWorkflowPolicy,
 } from "./workflows/config.ts";
@@ -2904,6 +2907,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    */
   const legacyWorkflowConfig = (): WorkflowConfig => ({
     ...getWorkflowPolicy(),
+    retentionMode: workflowHistoryMode(),
+    ...(getWorkflowRetentionForSweep() === null && { retentionNeedsRepair: true }),
     checkCommands: legacyCheckCommands(workflowCommandManager()?.list() ?? []),
   });
   const workflowDefaultError = (defaults: WorkflowConfig["kindWorkflowDefaults"]): string | null => {
@@ -2923,8 +2928,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   ): boolean => {
     if (!patch) return false;
     const current = getWorkflowPolicy().retention;
-    if (!retentionShortens(patch, current)) return false;
-    if (!confirmation) return true;
+    const mode = workflowHistoryMode();
+    if (!retentionShortens(patch, current, mode)) return false;
+    // Older clients have only seen the legacy warning about blocked runs.
+    if (!confirmation || (confirmation.mode ?? "legacy") !== mode) return true;
     const proposed = { ...current, ...patch };
     return !isDeepStrictEqual(confirmation.current, current) || !isDeepStrictEqual(confirmation.proposed, proposed);
   };
@@ -2944,7 +2951,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.patch("/api/workflows/config", async c => {
     const parsed = await parseBody(c, WorkflowSettingsPatchSchema, { strict: true });
     if (!parsed.ok) return parsed.res;
-    const { retentionConfirmation, ...patch } = parsed.data;
+    const { retentionConfirmation, retentionRepairFrom, ...patch } = parsed.data;
+    if (retentionRepairFrom && (getWorkflowRetentionForSweep() !== null || retentionRepairFrom.mode !== workflowHistoryMode()
+      || !isDeepStrictEqual(retentionRepairFrom.limits, getWorkflowPolicy().retention))) {
+      return c.json({ error: "Retention settings changed. Reload Workflow settings before repairing them." }, 409);
+    }
     try { applyWorkflowPreferences(patch, retentionConfirmation); }
     catch (error) {
       if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
@@ -2973,9 +2984,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(manager.testEvidenceAudit(limit) satisfies TestEvidenceAuditAggregate);
   });
   app.put("/api/workflows/config", async (c) => {
-    const parsed = await parseBody(c, WorkflowConfigSchema);
+    const parsed = await parseBody(c, WorkflowConfigWriteSchema);
     if (!parsed.ok) return parsed.res;
-    if (retentionNeedsConfirmation(parsed.data.retention)) return c.json({ error: retentionConfirmationError }, 409);
+    let retention;
+    try { retention = legacyWorkflowRetention(parsed.data.retention); }
+    catch (error) {
+      if (error instanceof InvalidSettingValue) return c.json({ error: error.message }, 409);
+      throw error;
+    }
+    if (retentionNeedsConfirmation(retention)) return c.json({ error: retentionConfirmationError }, 409);
     const error = workflowDefaultError(parsed.data.kindWorkflowDefaults);
     if (error) return c.json({ error }, 409);
     // ONE transaction over both halves, because the old route's contract is that its body is
@@ -2990,10 +3007,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (parsed.data.checkCommands.length > 0) {
         return c.json({ error: "Command catalog unavailable" }, 503);
       }
-      setWorkflowPolicy(parsed.data);
+      setWorkflowPolicy({ ...parsed.data, retention });
       return c.json(legacyWorkflowConfig());
     }
-    commands.saveLegacyConfig(parsed.data.checkCommands, () => setWorkflowPolicy(parsed.data));
+    commands.saveLegacyConfig(parsed.data.checkCommands, () => setWorkflowPolicy({ ...parsed.data, retention }));
     return c.json(legacyWorkflowConfig());
   });
 

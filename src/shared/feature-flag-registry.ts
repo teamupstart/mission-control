@@ -26,6 +26,8 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: "managed-session-completion",
@@ -34,6 +36,16 @@ export const FEATURE_FLAGS = [
     stage: "preview", optIn: true,
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: WORKFLOW_HISTORY_RETENTION_FLAG,
+    label: "Workflow history retention",
+    description: "Expire finished history by age and automatically cancel stale blocked runs.",
+    // The operator explicitly approved automatic migration on upgrade, including for existing
+    // installations. A valid saved duration takes precedence over the 30-day default.
+    stage: "default-on",
+    sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
+    keywords: ["history", "workflow", "retention", "cleanup", "blocked"],
   },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,

@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 158 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 160 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>158</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>160</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -536,7 +536,7 @@ LIMIT 20;
                 <div class="table-row"><code>task_shaping_text</code><p>The task context section the task's latest shaped launch delivered in turn one, one row per task. Written in the same transaction as the summary on <code>tasks.shaping</code>, replaced by the next launch that delivers a section and deleted by one that delivers none.</p></div>
                 <div class="table-row"><code>task_skill_prompts</code><p>Each launch's after-work skills prompt from task shaping's route stage, keyed by task and session: the skills it prompts, its state (<code>held</code>, <code>queued</code>, <code>waiting</code>, <code>delivered</code>, <code>skipped</code> or <code>not_delivered</code>) with a reason, the outbox turn it was queued as, and whether a held row's wrap-up was answered, marked in the answer's own transaction so startup releases it even when the daemon stopped first. Written once per launch, replaced in the same transaction as a later launch's shaping commit into the same session, and moved with the shaping record on resume.</p></div>
                 <div class="table-row"><code>task_repos</code><p>The secondary repositories attached to a multi-repo task, one row each, with the worktree, branch, provider and baseline commit provisioned for it. The primary repo is never in here - it stays on the tasks row - so a single-repo task has no rows at all.</p></div>
-                <div class="table-row"><code>session_work_episodes</code><p>The current unit of work associated with a live session, including branch and pull request provenance plus restart rebind state.</p></div>
+                <div class="table-row"><code>session_work_episodes</code><p>The current unit of work associated with a live session, including its branch, the last accepted primary pull request poll's state and observation time, and restart rebind state.</p></div>
                 <div class="table-row"><code>session_work_episode_prompts</code><p>Prompt timestamps for one session and episode, used to make prompting idempotent.</p></div>
                 <div class="table-row"><code>work_episode_prs</code><p>One work episode's pull request in a SECONDARY repository of a multi-repo task, one row per repo, with its state, head and merge instant. The primary repo's pull request is never in here - it stays on the episode and binding rows - so a single-repo task has no rows at all.</p></div>
                 <div class="table-row"><code>task_work_episode_bindings</code><p>The current one-to-one task and work-episode association. A unique session index prevents two active tasks from claiming the same session.</p></div>
@@ -617,7 +617,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>41 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>43 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -658,6 +658,8 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_delivery_turns</code><p>Each workflow packet send records its transcript path, starting offset, and fingerprint. Its receipt binds to one native turn so frozen decisions preserve later human copies.</p></div>
                 <div class="table-row"><code>workflow_llm_calls</code><p>Provider/model, timing, bytes, cost, state, and error metadata for workflow-owned model calls.</p></div>
                 <div class="table-row"><code>workflow_events</code><p>Append-only operator-visible run audit events.</p></div>
+                <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
+                <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>
                 <div class="table-row"><code>workflow_check_leases</code><p>The durable owner and cleanup state of a worktree held by a workflow Check node.</p></div>
               </div>

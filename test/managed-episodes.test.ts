@@ -703,7 +703,7 @@ test("replaying a superseded PR creation preserves the accepted primary before a
   const created = (url: string) => registry.applyDriverEvent(session.id, {kind: "pr_created", urls: [url]});
   created(original);
   assert.ok(recordManagedPrObservation(original, "closed"));
-  assert.ok(updateWorkEpisodePr(session.id, episode.id, "feature", primary, "primary-head", Date.now()));
+  assert.ok(updateWorkEpisodePr(session.id, episode.id, "feature", primary, "primary-head", "open", Date.now()));
   created(primary);
   assert.ok(recordManagedPrObservation(primary, "closed"));
   created(original);

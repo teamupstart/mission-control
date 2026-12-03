@@ -1292,6 +1292,7 @@ test("byte-identical evidence is frozen once and shared, and the shared body out
     store.setSubmissionState(first.submission.id, "completed", 6);
     store.setRunState(runId, "completed", "complete", {}, 6);
     store.runRetention({
+      mode: "legacy",
       rawEvidenceBefore: 0,
       completedRunsBefore: 7,
       maxCompletedRuns: 0,
@@ -1444,7 +1445,7 @@ test("a pruned row is not a reference that keeps a body alive", async () => {
     }, 4);
     store.setSubmissionState(first.submission.id, "completed", 5);
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 0, maxCompletedRuns: 100, now: 7 });
     assert.equal(store.listSubmissionImages(first.submission.id)[0]?.availability, "pruned");
     assert.equal(
       store.imageStoragePathIsReferenced(path),
@@ -2025,7 +2026,7 @@ test("evidence removed by retention cannot wedge the claims that outlived it", (
     // Retention drops a reserved row once the submission holding it is gone. The claim it was
     // registered against is still staged, so its link now names nothing.
     store.setRunState(runId, "completed", "complete", {}, 5);
-    store.runRetention({ rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
+    store.runRetention({ mode: "legacy", rawEvidenceBefore: 6, completedRunsBefore: 6, maxCompletedRuns: 0, now: 7 });
     assert.deepEqual(
       openDb().prepare(
         `SELECT client_item_id FROM workflow_evidence_staging WHERE note_key = ?`,

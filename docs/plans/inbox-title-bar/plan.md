@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 6. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 6 correct gaps that
+Status: revision 7. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 7 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -18,6 +18,11 @@ reviews found, without changing any decision:
   still claims its session, so the Waiting-on-you backstop never puts it back in the badge.
   Automatic expiry is verified end to end, in an open Inbox and on the daemon's count stream,
   and the daemon-figures spec holds in either phase merge order (sections 4, 6, 9 and Tests).
+- One count contract: under the flag, `asks` is the total of the preview fold, and its one
+  difference from today's `total` is named and tested. Turning Stuck off also hides its
+  snoozed entries from the Snoozed tab and count, keeping their reminders. The dock badge is
+  verified at the desktop count handler, not only on the daemon's stream (sections 3, 3a, 9
+  and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -235,9 +240,20 @@ This table is the default state, with every category on.
 A session holding two questions and a plan form is one card in Needs you, adds 1 to
 `need you`, and adds 3 to the badge.
 
-With every category on, the badge equals today's `total`, pipeline rows included, and the
-**To answer** tab count uses the same figure. A category that is off contributes nothing to
-any figure or tab.
+**The count contract.** Under the flag, `asks` is the `total` of the preview fold: one per
+counted row, after the Inbox categories, the snoozes, the dismissals and the attribution rule
+(section 4) are applied. The badge, the ring, the Needs you dots, the **To answer** tab count
+and the daemon's `inbox.asks` all read this one figure. It differs from today's `total` in two
+named ways, and in no other:
+
+- A category that is off contributes nothing to any figure or tab.
+- A session whose only item is a Stuck row set aside adds 0. Today's fold redraws a dismissed
+  Stuck row on an amber session as Waiting on you and adds 1 (section 4). Snoozed Stuck rows
+  are new under the flag and add 0 as well.
+
+So with every category on and no Stuck row snoozed or dismissed on an amber session, `asks`
+equals today's `total`, pipeline rows included. With the flag off, today's `total` and its
+lapse are unchanged.
 
 ### 3a. Inbox categories setting
 
@@ -259,6 +275,11 @@ The operator chooses which kinds of row go into Inbox. The rules:
 - **What off means.** The category's rows leave the list, every tab and every figure. Nothing
   is resolved, dismissed or marked read. Alerts are unaffected: they stay with Alerts and Away
   mode.
+  - For **Stuck**, that includes its snoozed entries. They leave the Snoozed tab and its count
+    and the `snoozed` figure, while their reminders stay stored in `attention_snoozes`,
+    unchanged. Turning Stuck back on before a reminder's time shows the entry on Snoozed again
+    with the same return time. A reminder whose time passes while Stuck is off is cleared by the
+    sweep as usual, and a persisting stall shows again once Stuck is on.
 - **Where it appears.** A new Settings category, **Inbox** (`id: "inbox"` in
   `src/shared/settings-registry.ts`, group `sessions`, listed beside **Reports**). It shows one
   checkbox per category, headed **Inbox categories**. Each control has an entry in
@@ -500,7 +521,10 @@ no dashboard window open.
   a figure of zero.
 
 **Tray and dock (Electron main).** While the flag is on and the daemon advertises the
-capability:
+capability, a desktop count handler with no `electron` import turns each counts event into the
+tray title, the tooltip and the dock badge. `tray.ts` passes it the tray and `app.dock`, and
+re-renders when `inbox.asks` changes as well as on the session counts it watches today
+(`src/main/tray.ts:148-152`):
 
 - The tray title shows `inbox.asks`.
 - The macOS dock badge (`app.dock.setBadge`) shows the same figure, and clears at zero.
@@ -562,6 +586,11 @@ flowchart LR
     rises by one, and the daemon's `inbox.asks` rises by one too.
   - `tray-counts` accepts counts with and without `inbox`, and the tray falls back without the
     capability.
+  - The desktop count handler, fed `report_counts` frames through `startTrayCounts` with a
+    stubbed dock: a positive `inbox.asks` sets the dock badge, and zero, an omitted `inbox` or
+    unavailable counts clear it. A change of `inbox.asks` alone updates the badge.
+  - With a Stuck snooze active, turning Stuck off removes it from the Snoozed entries and the
+    `snoozed` figure and leaves its stored reminder unchanged; turning Stuck on restores both.
   - The settings inventory tests: `test/session-settings-inventory.test.ts`,
     `test/typed-settings-owners.test.ts` and `test/mcp-settings.test.ts`.
   - `boardColumnCounts` against `fleetColumns` for every placement, including frozen
@@ -572,7 +601,8 @@ flowchart LR
   - Attribution: an amber Needs you session whose only action is a Stuck row gives `asks` 1.
     Snoozing the row gives `asks` 0 with no `session_blocked` row, and `need you` is unchanged.
     Dismissing it for its rule does the same. Expiry with the stall persisting gives `asks` 1
-    again. With the flag off, today's lapse is unchanged.
+    again. With the flag off, the same dismissed fixture gives `total` 1, today's lapse: the
+    count contract's named Stuck difference (section 3).
   - Stuck snooze returns (time passes, or a different rule fires) and the rule-scoped dismiss,
     including two rules dismissed in turn on one session, both of which stay hidden.
   - Report dismissal by root id, across `replaces`.

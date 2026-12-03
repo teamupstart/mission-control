@@ -78,7 +78,10 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   - the dismissal-key helpers;
   - `inboxFigures(fold, options)`, returning
     `{ asks, blocking, stillWorking, unreadReports, snoozed }` with
-    `blocking + stillWorking === asks`;
+    `blocking + stillWorking === asks`. `asks` is the `total` of the fold the caller built. Under
+    the flag that is the preview fold, so `asks` follows the source plan's count contract
+    (section 3): it equals today's `total` except for categories that are off and Stuck rows
+    set aside;
   - `orderSessions`, `fleetColumnOf` and `stalledInOrder`;
   - `boardColumnCounts(sessions, inputs)`, returning per-column session counts;
   - `InboxCategory` and `INBOX_CATEGORIES`.
@@ -92,7 +95,8 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   category that is off. Phase 2 applies it to snoozed and rule-dismissed Stuck rows under the
   flag, replacing today's lapse for dismissed Stuck rows on amber sessions.
 - **`UiConfig.inbox.categories`** (Phase 2): the setting keys are `inbox.categories.<category>`,
-  and every category defaults to `true`.
+  and every category defaults to `true`. With `stuck` off, active Stuck snoozes leave the
+  Snoozed tab and the `snoozed` figure, and their stored reminders are kept.
 - **Rule-scoped Stuck dismissals** (Phase 2): item id `stuck:<sessionId>:rule:<kind>`, occurrence
   `forever`, one row per session and rule.
 - **`attention_snoozes`** (Phase 2): the table, `GET`, `POST` and `DELETE
@@ -120,7 +124,7 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 | Fold, column functions and figures in shared code (D2); `inboxFigures`; `boardColumnCounts` | 1 |
 | Feature flag; Inbox categories setting and Settings category, with pipelines counting by default (D1); Reports category replacing `reportsInInbox`; Stuck Remind me later, its expiry sweep, the snooze test seam, rule-scoped Dismiss and the attribution of hidden Stuck rows; automatic expiry verified in an open Inbox; report Dismiss by root; mutes silence only notifications | 2 |
 | Orbit ring mark, badges, tooltip and accessible name; `to answer`, `snoozed` and `to read` replaced; `need you` and `working` from columns; Needs you ask dots; the counted-action invariant and its tooltip; migrating `inbox-rules.spec.ts` to the mark; `i` key and focus; entry points open Inbox on the item; dossier card kept | 3 |
-| Daemon-computed figures (D2); tray title, tooltip and dock badge; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
+| Daemon-computed figures (D2); tray title, tooltip and dock badge, with the desktop count handler tested against a stubbed dock; capability fallback; automatic expiry verified on the `/events` count stream with no dashboard window | 4 |
 | ReviewModal deletion and old-segment removal | Deferred to the flag's default-on promotion, outside this phase set, as the source plan states |
 
 ## Final verification
@@ -138,5 +142,5 @@ After Phase 4 and Phase 3 have both merged, on `main`:
     `inbox.asks` drops on the snooze and rises on its expiry;
   - with no Board filter and no drawer residents, `need you` equals the Needs you header pill;
   - with a Board search active, `need you` keeps the whole-fleet count;
-  - the tray title equals the badge.
+  - the tray title equals the badge, and the dock badge clears at zero.
 - With the flag off, the title bar, tray and every pre-existing spec are unchanged.

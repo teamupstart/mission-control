@@ -20,6 +20,7 @@ dismissal keys, the flag and the snooze launch settings.
 **In scope:**
 
 - `src/server/inbox-figures.ts`.
+- `src/main/desktop-counts.ts`, the tray and dock count handler.
 - The `MissionReport.counts.inbox` field.
 - The daemon protocol capability.
 - Invalidation.
@@ -41,8 +42,14 @@ dismissal keys, the flag and the snooze launch settings.
   writer is at `src/server/sse.ts:56-90`. `DAEMON_PROTOCOL_CAPABILITIES` is in
   `src/shared/daemon-protocol.ts`.
 - `src/main/tray-counts.ts` parses counts with Zod (`needsYou`, `working`, `idle`, `backlog`)
-  and probes compatibility. `src/main/tray.ts:100-102` sets the tooltip and the title. No dock
+  and probes compatibility. Its `Counts` object strips unknown keys (`:13-18`), so an `inbox`
+  field is dropped today. `src/main/tray.ts:100-102` sets the tooltip and the title. No dock
   badge is set today.
+- `tray.ts` imports `electron`, so tests cannot load it. Its counts callback re-renders only
+  when `needsYou`, `working` or `idle` changes (`src/main/tray.ts:148-152`), so a change of
+  `inbox.asks` alone would never reach the tray or dock.
+- `test/tray-counts.test.ts` drives `startTrayCounts` with a mocked `fetch` that streams
+  `report_counts` frames, and records each delivery.
 - Daemon state the fold needs:
   - the registry: sessions, tasks, pipeline commissions and runs, ensemble summaries, resident
     runs;
@@ -89,11 +96,21 @@ dismissal keys, the flag and the snooze launch settings.
 5. **Tray.**
    - In `tray-counts.ts`, extend the Zod schema with the optional `inbox` object, and record
      whether the daemon advertises `inbox-figures`.
-   - In `tray.ts`, when `inbox` is present, the title shows `inbox.asks` (empty at 0) and the
-     tooltip reads "6 to answer · 3 need you · 5 working". Otherwise it keeps today's
-     `needsYou` behaviour.
-6. **Dock.** On macOS, `app.dock.setBadge(String(asks))` when `inbox` is present and
-   `asks > 0`; otherwise `""`. Clear it on quit.
+   - Add `src/main/desktop-counts.ts`, with no `electron` import:
+     - `desktopCountsView(counts)` returns `{ title, tooltip, dockBadge }`. When `inbox` is
+       present, the title shows `inbox.asks` (empty at 0) and the tooltip reads "6 to answer ·
+       3 need you · 5 working". Otherwise the title and tooltip keep today's `needsYou`
+       behaviour;
+     - `applyDesktopCounts(counts, surfaces)` writes that view through injected surfaces,
+       `{ setTitle, setToolTip, setDockBadge }`;
+     - `countsChanged(prev, next)` compares `needsYou`, `working`, `idle` and `inbox?.asks`;
+     - `clearDesktopCounts(surfaces)` sets the dock badge to `""`.
+   - `tray.ts` replaces its inline change check with `countsChanged`, so a change of the Inbox
+     figure alone re-renders. Each render calls `applyDesktopCounts` with the `Tray` methods and
+     `app.dock?.setBadge` (absent off macOS).
+6. **Dock.** `dockBadge` is `String(asks)` when `inbox` is present and `asks > 0`. It is `""`
+   when `asks` is 0, when `inbox` is omitted (flag off or an older daemon) and when counts are
+   unavailable (`null`). `destroyTray`, which runs on quit, calls `clearDesktopCounts`.
 7. **Docs.**
    - `docs/desktop-and-packaging.md`: the tray and dock figure, and the fallback.
    - `docs/attention-and-alerts.md`: one sentence saying the tray and dock show the badge
@@ -121,8 +138,19 @@ dismissal keys, the flag and the snooze launch settings.
     `inbox.asks` rises by one. The same holds for a snoozed question woken by `sweepSnoozed`
     through `review_upsert`.
   - `tray-counts` parses counts with and without `inbox`.
-  - The tray title logic, through the existing tray unit seam if present; otherwise extract
-    the pure title and tooltip function and test it.
+  - New `test/desktop-counts.test.ts`, the desktop consumer of the stream. Using the mocked
+    `fetch` fixture from `test/tray-counts.test.ts`, wire `startTrayCounts` to
+    `applyDesktopCounts` through `countsChanged`, as `tray.ts` does, with stub surfaces whose
+    `setDockBadge` records each call. Then stream `report_counts` frames:
+    - `inbox.asks` 3 sets the badge to `"3"`, and the tray title shows 3;
+    - `inbox.asks` 0 sets the badge to `""`;
+    - a frame with no `inbox` sets the badge to `""`, and the title falls back to `needsYou`;
+    - after `inbox.asks` 3, counts going unavailable (`null`) set the badge to `""`;
+    - `inbox.asks` changing from 3 to 2 with `needsYou`, `working` and `idle` unchanged updates
+      the badge to `"2"`;
+    - stopping the stream and calling `clearDesktopCounts`, as `destroyTray` does on quit, sets
+      the badge to `""`.
+  - `desktopCountsView` on its own, for the tooltip text and the `needsYou` fallback.
 - **E2E, new `e2e/specs/inbox-daemon-figures.spec.ts`, owned by this phase whatever the
   merge order.** Launch the daemon with Phase 2's settings, `MISSION_SNOOZE_SWEEP_MS: "250"`
   and `MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000"`, and enable the flag.
@@ -145,7 +173,8 @@ dismissal keys, the flag and the snooze launch settings.
 
 - All gates pass.
 - With the flag on, `/api/report/counts` carries `inbox`, and the tray title and dock badge
-  show `asks`.
+  show `asks`. The desktop count handler test proves the dock badge is set from a streamed
+  count and cleared at zero, without `inbox` and when counts are unavailable.
 - When a snooze expires, the figure rises without any other event, and the `/events` stream
   carries it with no dashboard window open.
 - With the flag off, or with an older daemon, the tray is unchanged.

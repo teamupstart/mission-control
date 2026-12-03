@@ -133,8 +133,12 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
    - Add `AttentionInput.snoozes?: ReadonlyMap<string, { rule: string; until: number }>`.
    - A Stuck row is hidden while `now < until` and its stall's rule kind equals the snoozed
      `rule`. A different rule shows it at once.
-   - `inboxFigures` reports `snoozed` as snoozed questions plus active Stuck snoozes.
-   - The Snoozed tab lists active Stuck snoozes with their return time and **Show now**.
+   - `inboxFigures` reports `snoozed` as snoozed questions plus active Stuck snoozes, the
+     latter only while the Stuck category is on.
+   - While the Stuck category is on, the Snoozed tab lists active Stuck snoozes with their
+     return time and **Show now**. Turning Stuck off removes them from the tab, its count and
+     the `snoozed` figure, and keeps their `attention_snoozes` rows unchanged. Nothing is
+     deleted or rescheduled, so turning Stuck on again shows them with the same return time.
    - The client hook is `useAttentionSnoozes`, refetching on `attention_dismissals_changed`.
      That refetch is the browser's expiry trigger. The sweep's broadcast removes the snooze
      from the map, so a persisting stall leaves Snoozed and its row and action count return
@@ -191,8 +195,15 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
   - Attribution, with the flag on: an amber Needs you session whose only action is a Stuck
     row gives `asks` 1. Snoozing it gives `asks` 0 and no `session_blocked` row, with the session
     still in Needs you. Dismissing it for its rule does the same. After the sweep clears an
-    expired snooze with the stall persisting, `asks` is 1 again. With the flag off, a dismissed
-    Stuck row on an amber session is still redrawn as Waiting on you.
+    expired snooze with the stall persisting, `asks` is 1 again. With the flag off, the same
+    dismissed fixture is still redrawn as Waiting on you and gives `total` 1. The test asserts
+    both values: with every category on, this is the one difference source-plan section 3's
+    count contract names between the preview fold's `asks` and today's `total`. With every
+    category on and nothing set aside, the two are equal.
+  - The Stuck category and snoozes: with a Stuck snooze active, turning the Stuck category off
+    removes it from the Snoozed tab's entries and count and lowers `snoozed` by one, and its
+    `attention_snoozes` row is unchanged. Turning Stuck on again restores the entry and the
+    figure with the same `until`.
   - The launch settings: unset gives the shipped interval and preset lengths, and set values
     replace them.
   - A `stuck:<sessionId>:rule:<kind>` dismissal hides any fingerprint of that kind, and
@@ -211,6 +222,9 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     Phase 3 moves the title-bar assertion to the mark's badge; the tab assertion survives both
     phases;
   - snooze a Stuck row and see it on Snoozed;
+  - with that snooze active, turn the **Stuck** category off: the entry leaves the Snoozed tab
+    and the Snoozed tab count drops by one. Turn Stuck on again: the entry returns with the
+    same return time;
   - let it expire on its own. Launch this spec's daemon with `MISSION_SNOOZE_SWEEP_MS: "250"`
     and `MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000"`, and serve the stall as
     `inbox-stuck-actions.spec.ts` does, so it persists. With the Inbox open, and with no click,

@@ -88,7 +88,9 @@ The planning session's pull request has merged. There are no phase dependencies.
    attribution rule: a row set aside still claims its session. Phase 2 applies the same rule
    to snoozed and rule-dismissed Stuck rows.
 4. Add `inboxFigures(fold, { session })`. It returns:
-   - `asks = fold.total`;
+   - `asks = fold.total`. That is the total of the fold the caller built. Under the flag it is
+     the preview fold, so `asks` follows source-plan section 3's count contract. Phase 1 callers
+     pass no preview inputs, so here it equals today's `total`;
    - `stillWorking`: the number of question entries whose
      `questionWait(review, session) === "working"`;
    - `blocking = asks - stillWorking`;

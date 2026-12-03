@@ -55,8 +55,8 @@ export function drawMenu(ui: LauncherElements, rows: readonly LauncherMenuRow[],
   const width = Math.max(...rows.map((row) => row.label.length));
   const drawn: unknown[] = [ui.Text({ key: "launcher:title", bold: true, children: MENU_TITLE })];
   rows.forEach((row, i) => {
-    // Check in is about work already going, not new work: a rule sets it apart.
-    if (row.id === "check-in") drawn.push(ui.Text({ key: "launcher:rule", dimColor: true, children: "─".repeat(width + 4) }));
+    // Just chat is not a task: a rule sets it apart from the kinds above it.
+    if (row.id === "chat") drawn.push(ui.Text({ key: "launcher:rule", dimColor: true, children: "─".repeat(width + 4) }));
     const lit = i === highlight;
     drawn.push(ui.Button({
       key: rowKey(row),

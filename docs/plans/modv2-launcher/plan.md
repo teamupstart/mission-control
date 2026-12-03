@@ -27,19 +27,20 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
 
    | Row             | Description                         |
    | --------------- | ----------------------------------- |
-   | Just chat       | Work here in this session           |
    | Ship a change   | Build it and open a PR · ship       |
    | Fix a bug       | Reviewed fix, then a PR · bugfix    |
    | Scout it out    | Investigate and report · scout      |
    | Make a plan     | A reviewed plan · plan              |
    | Update the docs | Reviewed docs, then a PR · document |
-   | Check in        | live counts, or "all clear"         |
+   | ─────────────── |                                     |
+   | Just chat       | Work here in this session           |
 
    The kinds and their order come from `HOME_DISPATCH_OFFERED_KINDS`. The row and description
-   text live beside `TASK_KIND_INFO` in `src/shared/`, never in the mod.
-4. **The prompt keeps focus.** While the menu shows and the prompt is empty, digits 1 to 7 pick a
-   row, and arrow keys move a highlight that Enter picks. The first character typed means Just
-   chat and the menu goes away.
+   text live beside `TASK_KIND_INFO` in `src/shared/`, never in the mod. Just chat is the last row,
+   set apart by a rule, so the highlight starts on the first task.
+4. **The prompt keeps focus.** While the menu shows and the prompt is empty, each row's digit (1
+   to the row count, 6 today) picks it, and arrow keys move a highlight that Enter picks. The
+   first character typed means Just chat and the menu goes away.
 5. **The prompt is the description field.** Picking a task row replaces the menu with a task chip
    (kind, repo, After work) whose key line says what to describe. Enter files the task. Esc returns to plain
    chat.
@@ -49,8 +50,9 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
 7. **Tab opens a picker card** listing every field with its options and type to filter. The
    options are the daemon's `HomeDispatchOptionsResponse` questions, with pages that share an
    `id` flattened into one list.
-8. **Check in** opens and focuses the inbox pane, as `/mission-control-focus` does, and shows the
-   counts from the banner's `statusAtom`.
+8. **No Check in row.** An earlier draft ended the menu with Check in, which opened the inbox.
+   It was dropped as redundant: the banner's `i Open inbox` toggle and `/mission-dispatch inbox`,
+   `check` or `pane` already open it, so the menu holds only new work and Just chat.
 9. **Not ready means no menu.** The menu shows only if the daemon answers registration within
    about 1.5 seconds with the launcher offered. A slow or down daemon, or the flag off, gives
    plain chat. The fetch carries on, so the banner still fills in.
@@ -67,7 +69,7 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
 From `src/modv2/types/claude-code.d.ts`:
 
 - **Digits are native.** A band `Button` with `hotkey: "1"` is pressed by a bare digit in an
-  empty composer, the way a survey is answered. Rows 1 to 7 need no key hook.
+  empty composer, the way a survey is answered. Every row's digit needs no key hook.
 - **Band controls exist.** `Button` and `Select` render in `AbovePrompt` with a focus ring
   (ctrl+x tab, or a click). `Select` handles its own arrows and Enter once focused.
 - **Arrow keys need a hook.** `ui.key` on `Prompt` can take `up`, `down` and `return`, but must
@@ -93,7 +95,7 @@ From `src/modv2/types/claude-code.d.ts`:
 - **A dropped submit's text comes back.** The engine restores the box after the `drop` answer, so
   the prompt is emptied when the daemon answers the filing, and only if it still holds the words.
 - **`$` reaches only named functions.** The engine refuses `$` passed to a closure or a method, so
-  Check in leaves a request (`takeInboxRequest`) that `register.ts` acts on after the key or the press.
+  every function the launcher hands `$` is declared by name at the top of its module.
 - **Prompt keys are not raisable in engine tests.** The kit's `key` reaches a `Client` only, so the
   key rules are a pure `decideKey` in the model and are tested there; `launcherKey` is a shell.
 - **Registrations share one request.** The poller, the inbox and the launcher all register, and
@@ -113,7 +115,7 @@ phase 1.
 
 - Add a preview flag (`modv2-launcher`) following [Feature flags](../../feature-flags.md).
 - Add the menu row and description text beside `TASK_KIND_INFO`, and a pure
-  `launcherMenuRows(facts)` in `src/shared/dispatch-options.ts` built from
+  `launcherMenuRows()` in `src/shared/launcher-menu.ts` built from
   `HOME_DISPATCH_OFFERED_KINDS`.
 - Tests: the row order and wording, and that every offered kind has a row.
 

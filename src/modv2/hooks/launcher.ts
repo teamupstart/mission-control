@@ -1,7 +1,7 @@
 import { atom, read, update } from "claude-code";
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
-import { launcherMenuRows, type CheckInCounts, type LauncherMenuRow } from "@shared/launcher-menu.ts";
+import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
@@ -44,28 +44,17 @@ let repoName: string | null = null;
 let outsideRepo = false;
 let facts: ChipFacts = NO_FACTS;
 let factsKind: string | null = null;
-let rows: LauncherMenuRow[] = launcherMenuRows({ needsYou: 0, running: 0 });
-let toolWaiter: ((line: string) => void) | null = null;
+/** The menu's rows: fixed for the life of the mod, since they are the offered kinds and Just chat. */
+const rows = launcherMenuRows();
+let toolWaiter:((line: string) => void) | null = null;
 let toolRegistered = false;
 let waitTimer: { cancel: () => void } | null = null;
 let pickerOpen = false;
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
-/**
- * Check in was picked. The inbox's visibility belongs to `register.ts`, and the engine lets `$` reach
- * only functions declared by name, so the request waits here for `register.ts` to take it.
- */
-let inboxWanted = false;
 
 function redraw($: EngineInterface): Promise<unknown> {
   return update($, launcherAtom, (n) => n + 1);
-}
-
-/** Whether Check in asked for the inbox since the last call; asking clears it. */
-export function takeInboxRequest(): boolean {
-  const wanted = inboxWanted;
-  inboxWanted = false;
-  return wanted;
 }
 
 /** Starts the launcher for the session bound now. `fresh` is a brand-new session, never a resume or a `/clear`. */
@@ -124,9 +113,6 @@ export async function launcherEvent($: EngineInterface, event: LauncherEvent): P
   state = result.state;
   for (const effect of result.effects) {
     switch (effect.type) {
-      case "openInbox":
-        inboxWanted = true;
-        break;
       case "file":
         void fileInBackground($, effect.task, effect.words, effect.draftId);
         break;
@@ -214,10 +200,9 @@ export async function launcherPickerClosed($: EngineInterface): Promise<void> {
 }
 
 /** The band's launcher tree under the banner, or `null` when nothing is drawn. */
-export async function renderLauncherBand($: EngineInterface, ui: LauncherElements, counts: CheckInCounts): Promise<RenderElement | null> {
+export async function renderLauncherBand($: EngineInterface, ui: LauncherElements): Promise<RenderElement | null> {
   await read($, launcherAtom);
   if (state.phase === "menu") {
-    rows = launcherMenuRows(counts);
     const highlight = Math.min(state.highlight, rows.length - 1);
     return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
   }

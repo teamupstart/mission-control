@@ -15,7 +15,7 @@ import {
   type TaskProposal,
 } from "../src/modv2/hooks/launcher-model.ts";
 
-const ROWS = launcherMenuRows({ needsYou: 0, running: 0 });
+const ROWS = launcherMenuRows();
 const row = (id: LauncherMenuRow["id"], kind?: string): LauncherMenuRow =>
   ROWS.find((r) => r.id === id && (kind === undefined || (r.id === "kind" && r.kind === kind)))!;
 
@@ -54,9 +54,10 @@ test("arrows move the highlight and wrap at both ends", () => {
   assert.deepEqual(run({ phase: "menu", highlight: n - 1 }, { type: "arrow", delta: 1, rowCount: n }).state, MENU);
 });
 
-test("Just chat closes the menu, Check in opens the inbox, a kind opens its chip", () => {
+test("the first highlighted row is the first kind; Just chat closes the menu, a kind opens its chip", () => {
+  assert.deepEqual(ROWS[0], row("kind", "ship"), "the menu opens on highlight 0: the first kind");
   assert.deepEqual(run(MENU, { type: "pick", row: row("chat") }), { state: HIDDEN, effects: [] });
-  assert.deepEqual(run(MENU, { type: "pick", row: row("check-in") }), { state: HIDDEN, effects: [{ type: "openInbox" }] });
+  assert.deepEqual(run(MENU, { type: "pick", row: row("chat"), index: ROWS.length - 1 }), { state: HIDDEN, effects: [] }, "by its digit, the last row");
   assert.deepEqual(run(MENU, { type: "pick", row: row("kind", "scout") }).state, {
     phase: "chip", origin: "menu", task: { kind: "scout", repo: null, afterWork: null, when: "now" }, picker: false,
   });
@@ -181,17 +182,17 @@ test("the chip takes Tab and Esc; Enter only for a tool proposal; filing swallow
 });
 
 test("events that do not apply leave the state alone", () => {
-  for (const event of [{ type: "registered", offered: true }, { type: "arrow", delta: 1, rowCount: 7 }, { type: "pick", row: row("chat") }, { type: "submit", words: "x" }, { type: "filed", line: "x" }, { type: "refused", line: "x" }, { type: "openPicker" }] as LauncherEvent[]) {
+  for (const event of [{ type: "registered", offered: true }, { type: "arrow", delta: 1, rowCount: ROWS.length }, { type: "pick", row: row("chat") }, { type: "submit", words: "x" }, { type: "filed", line: "x" }, { type: "refused", line: "x" }, { type: "openPicker" }] as LauncherEvent[]) {
     assert.deepEqual(step(HIDDEN, event), { state: HIDDEN, effects: [] }, event.type);
   }
 });
 
 test("Esc on a chip picked from the menu goes back to that row with its choices kept", () => {
-  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 2 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
+  const chip = run(MENU, { type: "pick", row: row("kind", "bugfix"), index: 1 }, { type: "edit", change: { repo: "/a/web", when: "backlog" } }).state;
   const back = run(chip, { type: "cancel" });
-  assert.deepEqual(back.state, { phase: "menu", highlight: 2, kept: { kind: "bugfix", repo: "/a/web", afterWork: null, when: "backlog" } });
+  assert.deepEqual(back.state, { phase: "menu", highlight: 1, kept: { kind: "bugfix", repo: "/a/web", afterWork: null, when: "backlog" } });
   assert.deepEqual(back.effects, []);
-  const again = run(back.state, { type: "pick", row: row("kind", "bugfix"), index: 2 }).state;
+  const again = run(back.state, { type: "pick", row: row("kind", "bugfix"), index: 1 }).state;
   assert.equal(again.phase === "chip" && again.task.repo, "/a/web", "the same kind comes back as it was left");
   const other = run(back.state, { type: "pick", row: row("kind", "ship"), index: 0 }).state;
   assert.deepEqual(other.phase === "chip" && other.task, { kind: "ship", repo: "/a/web", afterWork: null, when: "backlog" }, "another kind keeps all but After work");

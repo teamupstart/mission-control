@@ -131,15 +131,14 @@ The `modv2-launcher` preview flag gives the v2 mod one way to start Mission Cont
 
 | Row | Description |
 | --- | --- |
-| Just chat | Work here in this session |
 | Ship a change | Build it and open a PR · ship |
 | Fix a bug | Reviewed fix, then a PR · bugfix |
 | Make a plan | A reviewed plan · plan |
 | Scout it out | Investigate and report · scout |
 | Update the docs | Reviewed docs, then a PR · document |
-| Check in | what needs you and what is running, or `all clear` |
+| Just chat | Work here in this session |
 
-The task rows are the kinds a home session can dispatch, in their usual order, and the wording lives in `src/shared/launcher-menu.ts`. The prompt keeps the keyboard. On an empty prompt, digits 1 to 7 pick a row and ↑ ↓ and Enter move and pick; the first character typed is Just chat and the menu goes away. Check in opens the inbox pane and focuses it. The menu waits 1.5 seconds for the daemon: a slower, absent or refusing daemon gives plain chat, while the banner still fills in when the daemon answers.
+The task rows are the kinds a home session can dispatch, in their usual order, and the wording lives in `src/shared/launcher-menu.ts`. Just chat is the last row, set apart from the tasks by a rule, and its digit is its row number (6 with today's five kinds). The highlight starts on the first task. The prompt keeps the keyboard. On an empty prompt, each row's digit picks it and ↑ ↓ and Enter move and pick; Just chat, Esc and the first character typed all put the menu away and continue in this session. The menu has no inbox row: the banner's `i Open inbox` and `/mission-dispatch inbox`, `check` or `pane` open the inbox. The menu waits 1.5 seconds for the daemon: a slower, absent or refusing daemon gives plain chat, while the banner still fills in when the daemon answers.
 
 **The task chip.** Picking a task row replaces the menu with a chip (`● Fix a bug · mission-control · then Bug Fix Review`) and the prompt becomes the task's description; the chip says what to describe (`Describe the bug below`). Enter creates the draft and confirms it in one pass without a model turn; the prompt empties once the daemon has the task, and a toast gives the receipt by kind and repository, never a task id. A refusal returns to the chip with the daemon's sentence and puts the description back in the prompt. Esc on a chip picked from the menu goes back to the menu on that row, keeping the choices made (the hint reads `esc back`); a chip opened by `/mission-dispatch {kind}` or by Claude leaves on Esc, back to plain chat. Outside a repository, Task details also offers a typed repo (`Repo`, or `Other repo` beside the daemon's list). A refusal about the repository keeps the draft and says to press Tab; the next Enter updates that draft in place with the new repository instead of creating another. A Task details pane the engine will not place is a failure, not a dismissal: the chip shows `The Task details pane could not open. Press Tab to try again.` and the cause goes to the debug log. Tab opens **Task details**, a focused pane (seated above the prompt, or docked beside the conversation in fullscreen) with a choice for the kind, the repository (outside a repository), After work (when the kind has more than one choice) and **When** (Start now or Save to backlog). The chip's key hint follows When. Option+Enter stays the newline it always is.
 

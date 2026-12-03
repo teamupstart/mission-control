@@ -86,7 +86,6 @@ export type LauncherEvent =
   | { type: "ended" };
 
 export type LauncherEffect =
-  | { type: "openInbox" }
   /** Create (or, with `draftId`, update) and confirm the draft. */
   | { type: "file"; task: TaskProposal; words: string; draftId?: string }
   /** Drop a draft the daemon kept for a retry that will not come. Best effort; it expires anyway. */
@@ -163,7 +162,6 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase !== "menu") return stay(state);
       const row = event.row;
       if (row.id === "chat") return stay(HIDDEN);
-      if (row.id === "check-in") return { state: HIDDEN, effects: [{ type: "openInbox" }] };
       return stay({ phase: "chip", origin: "menu", task: chipTask(row.kind, state.kept), picker: false, ...carried(event.index, undefined) });
     }
 

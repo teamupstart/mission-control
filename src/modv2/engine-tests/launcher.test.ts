@@ -88,17 +88,32 @@ function world(on: On, registration = REGISTRATION, prompt = { text: "" }, turns
   return { clock, seen, prompt };
 }
 
-test("a fresh start draws the one menu: Just chat, every task, then Check in with live counts", async ($, on) => {
+test("a fresh start draws the one menu: every task, then Just chat under a rule", async ($, on) => {
   const { clock } = world(on);
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   const ui = await $.ui.mount(BAND);
   expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeDefined();
-  for (const label of ["Just chat", "Ship a change", "Fix a bug", "Make a plan", "Scout it out", "Update the docs", "Check in"]) {
+  for (const label of ["Ship a change", "Fix a bug", "Make a plan", "Scout it out", "Update the docs", "Just chat"]) {
     expect(await ui.find({ type: "Text", text: new RegExp(label) }), label).toBeDefined();
   }
   expect(await ui.find({ type: "Text", text: /Reviewed fix, then a PR · bugfix/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /2 need you · 4 running/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /^─+$/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Check in/ })).toBeUndefined();
+  expect(await ui.find({ key: "launcher:check-in" })).toBeUndefined();
+  await ui.unmount();
+});
+
+test("Just chat, the last row, puts the menu away and leaves the session as it is", async ($, on) => {
+  const { clock, seen } = world(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  const ui = await $.ui.mount(BAND);
+  await ui.press({ key: "launcher:chat" });
+  await clock.settle();
+  expect(await ui.find({ type: "Text", text: /What's next\?/ })).toBeUndefined();
+  expect(seen.opened).toEqual([]);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
   await ui.unmount();
 });
 

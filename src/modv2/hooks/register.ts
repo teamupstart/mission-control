@@ -22,7 +22,6 @@ import {
   startLauncher,
   summonLauncher,
   stopLauncher,
-  takeInboxRequest,
 } from "./launcher.ts";
 import type { InboxElements } from "./inbox-draw.ts";
 import { INBOX_PANE_ID, closeInbox, focusInbox, inboxAvailable, renderInbox, startInbox, stopInbox, syncInbox } from "./inbox-pane.ts";
@@ -252,11 +251,6 @@ async function dispatchCommand($: EngineInterface, args: string): Promise<{ text
   return refused === null ? {} : { text: refused, exitCode: 1 };
 }
 
-/** Opens the inbox when the launcher's Check in asked for it. */
-async function afterLauncher($: EngineInterface): Promise<void> {
-  if (takeInboxRequest()) await openInboxFocused($).catch(() => undefined);
-}
-
 /** Whether this session already said Live delivery is off; every registration reports the same switch. */
 let liveOffShown = false;
 
@@ -335,15 +329,7 @@ export function register(on: On, options: PluginOptions): void {
   // Arrows and Enter on the empty prompt move through the menu; Tab and Esc work the task chip.
   on("ui.key", { component: "Prompt" }, async ($, e, next) => {
     const taken = await launcherKey($, e);
-    await afterLauncher($);
     return taken ? {} : next(e);
-  });
-
-  // A menu row pressed by its digit or a click: Check in opens the inbox once the press has run.
-  on("ui.press", async ($, e, next) => {
-    const pressed = await next(e);
-    await afterLauncher($);
-    return pressed;
   });
 
   on("ui.render", { component: "Pane", requestId: PICKER_PANE_ID }, async ($, e, next) => {
@@ -392,8 +378,7 @@ export function register(on: On, options: PluginOptions): void {
     if (e.props.hasSurvey) return next(e);
     const [visibility, status] = await Promise.all([read($, visibilityAtom), read($, statusAtom)]);
     const els = $.ui.resolve(e);
-    const counts = { needsYou: status.counts?.needsYou ?? 0, running: status.counts?.running ?? 0 };
-    const launcher = await renderLauncherBand($, els as unknown as LauncherElements, counts);
+    const launcher = await renderLauncherBand($, els as unknown as LauncherElements);
     const model = visibility?.banner ? bannerModel(status, e.props.bodyColumns, e.props.maxRows) : null;
     const banner = model
       ? bannerTree(model, {

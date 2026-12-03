@@ -40,21 +40,22 @@ const FACTS: ChipFacts = {
 };
 const TASK: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
 
-test("the menu numbers its rows 1 to 7, marks the highlight, and sets Check in apart", () => {
-  const rows = launcherMenuRows({ needsYou: 2, running: 4 });
+test("the menu numbers its rows from 1, marks the highlight, and sets Just chat apart at the end", () => {
+  const rows = launcherMenuRows();
   const tree = drawMenu(UI, rows, 1, () => undefined);
   const buttons = walk(tree).filter((el) => el.type === "Button");
-  assert.deepEqual(buttons.map((b) => b.props.hotkey), ["1", "2", "3", "4", "5", "6", "7"]);
-  assert.deepEqual(buttons.map((b) => b.props.key), ["launcher:chat", "launcher:kind:ship", "launcher:kind:bugfix", "launcher:kind:plan", "launcher:kind:scout", "launcher:kind:document", "launcher:check-in"]);
+  assert.deepEqual(buttons.map((b) => b.props.hotkey), rows.map((_, i) => String(i + 1)));
+  assert.deepEqual(buttons.map((b) => b.props.key), ["launcher:kind:ship", "launcher:kind:bugfix", "launcher:kind:plan", "launcher:kind:scout", "launcher:kind:document", "launcher:chat"]);
   assert.ok(texts(tree).includes(MENU_TITLE));
   assert.equal(texts(buttons[1]).at(0), "› ", "the highlighted row carries the marker");
   assert.equal(texts(buttons[0]).at(0), "  ");
-  assert.ok(texts(tree).some((t) => /^─+$/.test(t)), "a rule before Check in");
-  assert.ok(texts(tree).includes("2 need you · 4 running"));
+  const drawn = walk(tree).filter((el) => el.type === "Button" || (el.type === "Text" && typeof el.props.children === "string" && /^─+$/.test(el.props.children)));
+  assert.deepEqual(drawn.slice(-2).map((el) => el.props.key), ["launcher:rule", "launcher:chat"], "the rule sits right above Just chat, the last row");
+  assert.equal(drawn.filter((el) => el.props.key === "launcher:rule").length, 1);
 });
 
 test("pressing a row hands that row to the launcher", () => {
-  const rows = launcherMenuRows({ needsYou: 0, running: 0 });
+  const rows = launcherMenuRows();
   const picked: string[] = [];
   const tree = drawMenu(UI, rows, 0, (row) => picked.push(row.label));
   const scout = walk(tree).find((el) => el.props.key === "launcher:kind:scout")!;

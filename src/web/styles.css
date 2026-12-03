@@ -2093,6 +2093,8 @@ button.wf-run-version:focus-visible {
 
 .wf-run-posture-text {
   color: var(--fg);
+  /* A cleanup request's command sits on its own line, so it can be copied whole. */
+  white-space: pre-line;
   font-size: 12.5px;
   line-height: 1.5;
   max-width: 78ch;

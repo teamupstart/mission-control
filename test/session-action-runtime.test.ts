@@ -2178,6 +2178,17 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
       const reviewed = h.store.listSubmissions(runId)[0]!;
       const retained = h.store.listSubmissionTextArtifacts(reviewed.id);
       assert.ok(retained.length, "the reviewed submission carries its registered proof");
+      // History can expire before raw evidence. The pending handoff still owns this
+      // publication, even if the session only reports completion after the sweep.
+      const finishedRun = h.store.getRun(runId)!;
+      const sweepHistory = (rawEvidenceBefore = 0) => h.store.runRetention({
+        mode: "age-only", completedRunsBefore: finishedRun.completedAt!, rawEvidenceBefore,
+        maxCompletedRuns: 1_000, now: Date.now(),
+      });
+      if (next === "unchanged") {
+        assert.ok(!sweepHistory().deletedRunIds.includes(runId));
+        assert.ok(!sweepHistory(finishedRun.completedAt!).compactedRunIds.includes(runId));
+      }
       await h.restartWorkflowManager();
       const revision = next === "human instruction" ? 2 : 1;
       const objective = "Publish the reviewed plan";
@@ -2206,8 +2217,14 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
         }], Date.now());
         assert.ok(h.store.workflowEvidenceGeneration(noteKey, "/repo") > before);
       }
-      if (next === "missed handoff") h.runActionTurn();
+      if (next === "missed handoff") {
+        h.runActionTurn();
+        assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the last usable generation keeps the publication");
+      }
       if (next !== "author idle before End") h.runActionTurn();
+      if (next === "missed handoff") {
+        assert.ok(sweepHistory().deletedRunIds.includes(runId), "a superseded generation releases the publication");
+      }
       const { logicalKey, generation } = h.registry.getSession(h.sessionId)!.workCycle!;
       const claim = {
         completionKind: "prompted" as const, marker: "b".repeat(64), summary: "Author finished follow-through",
@@ -2223,6 +2240,13 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
         assert.deepEqual(h.store.listSubmissionTextArtifacts(reviewed.id), retained);
         assert.equal(result.state, "already_claimed");
         assert.deepEqual(await h.manager.claimCompletion(h.sessionId, claim), result);
+        if (next === "unchanged") {
+          assert.ok(!sweepHistory().deletedRunIds.includes(runId), "the next claim can still start a duplicate");
+          h.runActionTurn();
+          assert.ok(!sweepHistory(finishedRun.completedAt!).compactedRunIds.includes(runId));
+          h.runActionTurn();
+          assert.ok(sweepHistory().deletedRunIds.includes(runId), "skipping the next claim releases the proof");
+        }
         if (next === "proof only" || next === "author idle before End" || inspector) {
           await h.restartWorkflowManager();
           h.runActionTurn();
@@ -2249,7 +2273,7 @@ for (const next of ["unchanged", "edited tree", "tree edited during PR action", 
             "sibling review must require its own evidence");
           return;
         }
-        const again = await h.manager.submit(h.store.getRun(runId)!.bindingId, { requestId: "run-again" });
+        const again = await h.manager.submit(finishedRun.bindingId, { requestId: "run-again" });
         assert.ok(again.ok);
         assert.notEqual(again.value.run.id, runId, "explicit Run again starts a fresh review");
         await waitFor(() => h.store.latestSubmission(again.value.run.id)?.status === "waiting_for_evidence_readiness",
@@ -2723,6 +2747,15 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         }
         const session = h.registry.getSession(h.sessionId)!;
         assert.equal(session.prChecks, pendingDuringProbe ? null : observedChecks);
+        if (scenario === "legacy recovery" && checks === "passing") {
+          const acceptedAt = h.store.getRun(runId)!.completedAt!;
+          const swept = h.store.runRetention({
+            mode: "age-only", completedRunsBefore: acceptedAt, rawEvidenceBefore: acceptedAt,
+            maxCompletedRuns: 1000, now: Date.now(),
+          });
+          assert.ok(!swept.compactedRunIds.includes(runId), "keep accepted evidence before the duplicate exists");
+          assert.ok(!swept.deletedRunIds.includes(runId), "keep the consumed handoff until the next claim");
+        }
         const evaluate = () => processPromptedWrapup(client, cfg, session, [session], h.registry.getQueue(h.sessionId), new Set());
         if (checks === "passing" && scenario === "legacy recovery after explicit Run again") {
           const again = h.manager.enqueueSubmit(h.store.getRun(runId)!.bindingId, { requestId: "operator-run-again" });
@@ -2758,6 +2791,14 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
         }
         if (legacy && checks === "passing") {
           assert.notEqual(latest.id, runId, "the second review must be distinct from the accepted publication");
+          const acceptedAt = h.store.getRun(runId)!.completedAt!;
+          const sweepAccepted = (rawEvidenceBefore: number) => h.store.runRetention({
+            mode: "age-only", completedRunsBefore: acceptedAt, rawEvidenceBefore,
+            maxCompletedRuns: 1000, now: Date.now(),
+          });
+          if (scenario === "legacy recovery") {
+            assert.ok(!sweepAccepted(0).deletedRunIds.includes(runId), "the duplicate can still need the accepted review");
+          }
           if (claimGap) {
             assert.equal(claims.length, 2);
             assert.equal(claims[1]!.expectedWorkCycle.generation, claims[0]!.expectedWorkCycle.generation + 2);
@@ -2782,6 +2823,11 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
           h.runActionTurn();
           await h.manager.sweepSessionActions(SETTLED());
           await waitFor(() => h.store.getRun(latest.id)?.currentPhase === "inspector_pr_closed", "duplicate held after merge");
+          if (scenario === "legacy recovery") {
+            const sweep = sweepAccepted(acceptedAt);
+            assert.ok(!sweep.compactedRunIds.includes(runId), "preserve the accepted publication evidence for recovery");
+            assert.ok(!sweep.deletedRunIds.includes(runId));
+          }
           assert.equal(h.registry.getTask(taskId)?.status, "running");
           await h.restartDaemon();
           h.reportIdle();
@@ -3068,6 +3114,9 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest } } }));
           assert.equal(h.store.getRun(latest.id)?.status, "completed");
           assert.equal(h.store.listEvents(latest.id).filter(e => e.kind === "duplicate_publication_recovered").length, 1);
           await waitFor(() => h.registry.getTask(taskId)?.status === "done", "recovered task did not settle");
+          if (scenario === "legacy recovery") {
+            assert.ok(sweepAccepted(acceptedAt).deletedRunIds.includes(runId), "recovery releases the predecessor");
+          }
           return;
         }
         assert.equal(h.store.latestRunForBinding(h.store.getRun(runId)!.bindingId)?.id, runId, `${checks} started another workflow`);

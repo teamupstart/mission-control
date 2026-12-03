@@ -196,3 +196,21 @@ test("a mismatched Persona correction preserves the returned session's earlier O
   db.exec("DELETE FROM usage_ledger WHERE note_key='other automation'");
   await check();
 });
+
+test("retention preview schema 93 upgrades the legacy fleet spend index", async t => {
+  const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  db.exec(`CREATE INDEX idx_ledger_automation_window ON usage_ledger(window_end_ns) WHERE spend_kind='automation';
+    DROP TRIGGER fleet_spend_insert;
+    CREATE TRIGGER fleet_spend_insert AFTER INSERT ON usage_ledger BEGIN
+      SELECT window_end_ns FROM usage_ledger INDEXED BY idx_ledger_automation_window WHERE spend_kind='automation';
+    END;
+    PRAGMA user_version=93`);
+  upgradeDatabaseToCurrentSchema(db);
+  const index = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?");
+  assert.equal(index.get("idx_ledger_automation_window"), undefined);
+  assert.ok(index.get("idx_ledger_automation_twin"));
+  db.exec("INSERT INTO usage_ledger(note_key,window_end_ns,ts) VALUES ('upgraded','first',100)");
+});

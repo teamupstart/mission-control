@@ -2,12 +2,12 @@ import { repositoryProbeEvidence, readRepositoryProbeEvidence } from "./reposito
 import { PREPARATION_GATE_SQL, RESUMPTION_INDEX } from "./resumption-query.ts";
 import { DEFAULT_LOCAL_INSPECTOR_SEVERITY, INSPECTOR_SEVERITIES } from "@shared/inspector-review.ts";
 import type { ReviewComparison } from "./review-comparison.ts";
-import type { EvidenceRef } from "@shared/workflow.ts";
+import type { EvidenceRef, WorkflowRetentionMode } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
 import {
-  WORKFLOW_RUN_STATUSES,
+  WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
   workflowNodeReadsRepository, workflowRequiresRepositoryCapture,
 } from "@shared/workflow.ts";
@@ -111,6 +111,7 @@ import {
   WORKFLOW_COMMAND_TIMEOUT_MAX_MS,
   WORKFLOW_COMMAND_TIMEOUT_MIN_MS,
   workflowRunResumesItself,
+  manualWorkflowTriggerKey,
   personaOriginRank,
   personaSnapshotOf,
   withExecutionOverride,
@@ -156,6 +157,7 @@ import {
   workflowRoundLimitParkedPhase,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
+  WORKFLOW_RUN_PHASES,
   type WorkflowRunPhase,
 } from "@shared/workflow-lifecycle.ts";
 import type {
@@ -259,6 +261,87 @@ const repositoryCleanupForRun = `SELECT 1 FROM workflow_llm_calls l
   LEFT JOIN workflow_repository_local_owners o ON o.workload_id=w.id
   WHERE l.run_id=r.id AND (o.workload_id IS NOT NULL OR w.state IN ('running','cancellation_pending','interrupted'))`;
 
+const staleBlockEligibility = `r.status = 'blocked' AND r.current_phase IN (${WORKFLOW_RUN_PHASES.map(() => "?").join(", ")})
+  AND r.updated_at <= $before
+  AND NOT EXISTS (SELECT 1 FROM workflow_events e WHERE e.run_id = r.id AND e.ts > $before)
+  AND NOT EXISTS (SELECT 1 FROM workflow_deliveries d
+    WHERE d.run_id = r.id AND d.state IN ('sending', 'uncertain'))
+  AND NOT EXISTS (${repositoryCleanupForRun})`;
+
+// Reaching End records a generation even when the workflow had no publication.
+const completedPublicationAction = `action.submission_id = child.parent_submission_id AND action.state = 'completed'
+  AND CASE WHEN json_valid(action.session_action_snapshot_json) AND json_valid(action.output_json) THEN
+    json_extract(action.session_action_snapshot_json, '$.completion.kind') = 'pull_request'
+    AND json_extract(action.output_json, '$.expectation.kind') = 'pull_request'
+    AND json_extract(action.output_json, '$.continuationSubmissionId') = child.id END`;
+const newestPublicationFirst = "ORDER BY child.round DESC, child.segment DESC LIMIT 1";
+
+// The initial handoff spans End and the following generation. A CI follow-up is
+// valid for its single armed generation. Retention must also keep a window that
+// the session has yet to reach.
+function publicationHandoffDueSql(generation: "$generation" | "cycle.generation", horizon: "current" | "current-or-future") {
+  const inWindow = (start: string, end = start) => horizon === "current"
+    ? `${generation} BETWEEN ${start} AND ${end}`
+    : `${generation} <= ${end}`;
+  return `(${inWindow("r.publication_handoff_generation", "r.publication_handoff_generation + 1")}
+    OR ${inWindow("r.publication_ci_generation")})`;
+}
+
+// The duplicate's first prompted claim immediately follows the consumed handoff.
+// Recovery also checks the session, checkout and merged CI before using this proof.
+const spentPromptedHandoff = `json_extract(wait.payload_json, '$.state') = 'already_claimed'
+    AND json_extract(wait.payload_json, '$.submissionId') IS NULL
+    AND json_extract(wait.payload_json, '$.completionKind') = 'prompted'`;
+const consecutivePublicationClaims = `wait.ts < root.ts
+  AND CASE WHEN json_valid(root.payload_json) AND json_valid(wait.payload_json) THEN
+    json_extract(root.payload_json, '$.completionKind') = 'prompted'
+    AND json_extract(root.payload_json, '$.state') = 'started'
+    AND ${spentPromptedHandoff}
+    AND json_extract(root.payload_json, '$.expectedWorkCycle.logicalKey') =
+        json_extract(wait.payload_json, '$.expectedWorkCycle.logicalKey')
+    AND json_extract(root.payload_json, '$.expectedWorkCycle.generation') =
+        json_extract(wait.payload_json, '$.expectedWorkCycle.generation') + 1 END`;
+
+function duplicateClaimMatchesRun(prior: "r" | "prior", conversationKey: "b.note_key" | "?") {
+  return `successor.workflow_version_id = ${prior}.workflow_version_id
+    AND root.ts = successor.started_at
+    AND json_extract(root.payload_json, '$.triggerKey') = successor.trigger_key
+    AND json_extract(root.payload_json, '$.expectedWorkCycle.logicalKey') = ${conversationKey}`;
+}
+
+const runsByStart = `SELECT id FROM workflow_runs WHERE binding_id = r.binding_id
+  ORDER BY started_at DESC, id DESC LIMIT 1`;
+const pendingForemanPublication = `r.status = 'completed' AND EXISTS (
+  SELECT 1 FROM workflow_bindings b WHERE b.id = r.binding_id
+    AND b.state <> 'archived' AND b.trigger_mode = 'foreman_complete'
+    AND b.workflow_version_id = r.workflow_version_id
+    AND (SELECT json_type(action.output_json, '$.expectation.acceptedContentTreeOid') FROM workflow_submissions child
+      JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
+      WHERE child.run_id = r.id AND ${completedPublicationAction} ${newestPublicationFirst}) = 'text'
+    AND (
+      (r.id = (${runsByStart}) AND EXISTS (SELECT 1 FROM session_work_cycles cycle
+        WHERE cycle.logical_key = b.note_key AND (${publicationHandoffDueSql("cycle.generation", "current-or-future")}
+          OR EXISTS (SELECT 1 FROM workflow_events wait
+            WHERE wait.run_id = r.id AND wait.event_kind = 'workflow_completion_claimed' AND wait.ts >= r.completed_at
+              AND CASE WHEN json_valid(wait.payload_json) THEN ${spentPromptedHandoff}
+                AND json_extract(wait.payload_json, '$.expectedWorkCycle.logicalKey') = cycle.logical_key
+                AND cycle.generation - json_extract(wait.payload_json, '$.expectedWorkCycle.generation') IN (0, 1) END))))
+      OR (r.id = (${runsByStart} OFFSET 1) AND EXISTS (
+        SELECT 1 FROM workflow_runs successor
+        JOIN workflow_events root ON root.run_id = successor.id AND root.event_kind = 'workflow_completion_claimed'
+        JOIN workflow_events wait ON wait.run_id = r.id AND wait.event_kind = 'workflow_completion_claimed'
+        WHERE successor.id = (${runsByStart})
+          AND successor.trigger_source = 'foreman' AND successor.status NOT IN ('completed', 'cancelled', 'failed')
+          AND r.completed_at <= wait.ts AND ${consecutivePublicationClaims}
+          AND ${duplicateClaimMatchesRun("r", "b.note_key")}))
+    ))`;
+
+const retentionEligibleRuns = `FROM workflow_runs r
+  WHERE r.status IN ('completed', 'cancelled') AND r.completed_at IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM workflow_deliveries d WHERE d.run_id = r.id AND d.state = 'uncertain')
+    AND NOT (${pendingForemanPublication})
+    AND NOT EXISTS (${repositoryCleanupForRun})`;
+
 // A Local Inspector attempt whose provider returned a response. The repository workload's
 // `persona_returned` event is recorded before the reply is judged, so a malformed verdict, a
 // verdict without a verified repository query, an audit failure or an interruption after the
@@ -278,6 +361,21 @@ const countedCheckRun = `(
   OR (a.check_run_slot = 'inspector' AND ${inspectorReviewReturned})
 )`;
 
+type LocalReviewOwner = Pick<WorkflowRun, "id" | "startedAt">;
+
+function newestReviewOwnerFirst(a: LocalReviewOwner, b: LocalReviewOwner): number {
+  return b.startedAt - a.startedAt || b.id.localeCompare(a.id);
+}
+
+function pinnedReviewPr(run: WorkflowRun): string | null {
+  return workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState })?.prKey
+    ?? (run.status === "cancelled" ? run.inspectorPrKey : null);
+}
+
+const actionPullRequestKey = `CASE WHEN json_valid(a.output_json)
+  AND json_extract(a.output_json, '$.expectation.kind') = 'pull_request'
+  THEN json_extract(a.output_json, '$.expectation.pullRequestKey') END`;
+
 export const WORKFLOW_RETENTION_BATCH_SIZE = 100;
 
 /**
@@ -294,7 +392,7 @@ function evidencePreflightRefinementLimit(round: number): number {
     : EVIDENCE_PREFLIGHT_REFINEMENT_LIMIT;
 }
 
-type RunCursor = { updatedAt: number; id: string };
+export type RunCursor = { updatedAt: number; id: string };
 
 /**
  * The one projection from graph nodes to Library asset identities.
@@ -504,6 +602,8 @@ export const WORKFLOW_TABLES = [
   "workflow_versions",
   "workflow_publish_requests",
   "workflow_bindings",
+  "workflow_expired_submission_receipts",
+  "workflow_expired_review_owners",
   "workflow_runs",
   "workflow_submissions",
   "workflow_repository_artifacts",
@@ -2575,10 +2675,6 @@ function runContextState(
 const completionGenerationSql = `(SELECT c.generation FROM session_work_cycles c
   JOIN workflow_bindings b ON b.note_key = c.logical_key WHERE b.id = workflow_runs.binding_id)`;
 
-// The author's idle may already have landed at End, or may arrive one generation later.
-// Foreman coalesces missed cycles. A later generation cannot spend an earlier handoff.
-const publicationHandoffDueSql = "(? BETWEEN publication_handoff_generation AND publication_handoff_generation + 1 OR ? = publication_ci_generation)";
-
 function transaction<T>(db: DatabaseSync, fn: () => T): T {
   if (db.isTransaction) return fn();
   db.exec("BEGIN IMMEDIATE");
@@ -2940,10 +3036,12 @@ export interface WorkflowExternalClaimInput {
   now: number;
 }
 
+
 export interface WorkflowRetentionResult {
   compactedRunIds: string[];
   deletedRunIds: string[];
   failedRunCount: number;
+  finishedBatchFull: boolean;
 }
 
 export interface WorkflowSettingsCatalogRestore {
@@ -3226,7 +3324,12 @@ export const WorkflowResumptionFailureStreakSchema = z.object({
 }).strict();
 export type WorkflowResumptionFailureStreak = z.infer<typeof WorkflowResumptionFailureStreakSchema>;
 
+type FinishedRunCursor = { completedAt: number; id: string };
+
 export class WorkflowStore {
+  private compactionCursor?: FinishedRunCursor;
+  private deletionCursor?: FinishedRunCursor;
+
   /** Publish domain writes before commit, including nested writes in an outer transaction. */
   private mutate<T>(
     change: () => T,
@@ -5559,13 +5662,9 @@ export class WorkflowStore {
          FROM workflow_submissions child
         JOIN workflow_node_attempts action ON action.id = child.continuation_node_attempt_id
         JOIN workflow_runs r ON r.id = child.run_id
-        WHERE r.id = ? AND ${publicationHandoffDueSql} AND action.submission_id = child.parent_submission_id
-          AND action.state = 'completed'
-          AND json_extract(action.session_action_snapshot_json, '$.completion.kind') = 'pull_request'
-          AND json_extract(action.output_json, '$.expectation.kind') = 'pull_request'
-          AND json_extract(action.output_json, '$.continuationSubmissionId') = child.id
-        ORDER BY child.round DESC, child.segment DESC LIMIT 1`,
-    ).get(runId, generation, generation);
+        WHERE r.id = ? AND ${publicationHandoffDueSql("$generation", "current")} AND ${completedPublicationAction}
+        ${newestPublicationFirst}`,
+    ).get({ $generation: generation }, runId);
     if (typeof row?.tree !== "string" || typeof row.submission_id !== "string" || typeof row.action_id !== "string") return null;
     const ciOnly = row.ci_generation === generation;
     const lastCi = ciOnly && this.db.prepare(`SELECT json_extract(payload_json, '$.pendingCi.observedAt') AS observed_at
@@ -5588,27 +5687,17 @@ export class WorkflowStore {
         prompt.episode_id, prompt.prompted_at
       FROM workflow_runs prior
       JOIN workflow_events wait ON wait.run_id = prior.id AND wait.event_kind = 'workflow_completion_claimed'
-      JOIN workflow_events root ON root.run_id = ? AND root.event_kind = 'workflow_completion_claimed'
+      JOIN workflow_runs successor ON successor.id = ?
+      JOIN workflow_events root ON root.run_id = successor.id AND root.event_kind = 'workflow_completion_claimed'
       JOIN session_work_episode_prompts prompt ON prompt.session_id = ?
       WHERE prior.id = (SELECT id FROM workflow_runs WHERE binding_id = ? AND id <> ?
         ORDER BY started_at DESC, id DESC LIMIT 1)
-        AND prior.status = 'completed' AND prior.completed_at <= wait.ts AND wait.ts < root.ts
-        AND prior.workflow_version_id = ? AND root.ts = ?
-        AND json_extract(root.payload_json, '$.triggerKey') = ?
-        AND json_extract(root.payload_json, '$.completionKind') = 'prompted'
-        AND json_extract(root.payload_json, '$.state') = 'started'
-        AND json_extract(wait.payload_json, '$.state') = 'already_claimed'
-        AND json_extract(wait.payload_json, '$.submissionId') IS NULL
-        AND json_extract(wait.payload_json, '$.completionKind') = 'prompted'
-        AND json_extract(root.payload_json, '$.expectedWorkCycle.logicalKey') = ?
-        AND json_extract(wait.payload_json, '$.expectedWorkCycle.logicalKey') = ?
-        AND json_extract(root.payload_json, '$.expectedWorkCycle.generation') =
-            json_extract(wait.payload_json, '$.expectedWorkCycle.generation') + 1
+        AND prior.status = 'completed' AND prior.completed_at <= wait.ts AND ${consecutivePublicationClaims}
+        AND ${duplicateClaimMatchesRun("prior", "?")}
         AND prompt.prompted_at = (SELECT max(p.prompted_at) FROM session_work_episode_prompts p
           WHERE p.session_id = prompt.session_id AND p.prompted_at <= root.ts)
         AND prompt.prompted_at <= prior.completed_at
-      LIMIT 2`).all(run.id, sessionId, run.bindingId, run.id, run.workflowVersionId, run.startedAt,
-        run.triggerKey, noteKey, noteKey);
+      LIMIT 2`).all(run.id, sessionId, run.bindingId, run.id, noteKey);
     if (row.length !== 1) return null;
     const r = row[0]!;
     return { run: this.mustRun(String(r.id)), claimedAt: Number(r.claimed_at),
@@ -5631,6 +5720,10 @@ export class WorkflowStore {
     });
   }
 
+  bindingHasRun(bindingId: string): boolean {
+    return this.db.prepare("SELECT has_run FROM workflow_bindings WHERE id = ?").get(bindingId)?.has_run === 1;
+  }
+
   latestRunForBinding(bindingId: string): WorkflowRun | null {
     const row = this.db.prepare(
       `SELECT * FROM workflow_runs WHERE binding_id = ? ORDER BY started_at DESC, id DESC LIMIT 1`,
@@ -5648,9 +5741,9 @@ export class WorkflowStore {
   listRunsNamingGatePr(prKey: string): WorkflowRun[] {
     const rows = this.db.prepare(
       `SELECT * FROM workflow_runs
-        WHERE gate_state_json IS NOT NULL AND instr(gate_state_json, ?) > 0
+        WHERE (status = 'cancelled' AND inspector_pr_key = ?) OR instr(gate_state_json, ?) > 0
         ORDER BY started_at DESC, id DESC`,
-    ).all(JSON.stringify(prKey)) as unknown[];
+    ).all(prKey, JSON.stringify(prKey)) as unknown[];
     return rows.flatMap((row) => {
       try { return [parseWorkflowRunRow(row)]; } catch (error) { diagnose(error); return []; }
     });
@@ -5667,10 +5760,7 @@ export class WorkflowStore {
       `SELECT DISTINCT r.* FROM workflow_runs r
          JOIN workflow_submissions s ON s.run_id = r.id
          JOIN workflow_node_attempts a ON a.submission_id = s.id
-        WHERE a.output_json IS NOT NULL
-          AND json_valid(a.output_json)
-          AND json_extract(a.output_json, '$.expectation.kind') = 'pull_request'
-          AND json_extract(a.output_json, '$.expectation.pullRequestKey') = ?
+        WHERE ${actionPullRequestKey} = ?
         ORDER BY r.started_at DESC, r.id DESC`,
     ).all(prKey) as unknown[];
     return rows.flatMap((row) => {
@@ -5746,6 +5836,42 @@ export class WorkflowStore {
           ? [{ id, bindingId: String(row.binding_id), state }] : [];
       } catch (error) { diagnose(error); return []; }
     });
+  }
+
+
+  private latestExpiredReviewOwner(prKey: string): LocalReviewOwner | undefined {
+    return this.db.prepare(`SELECT run_id AS id, started_at AS startedAt
+      FROM workflow_expired_review_owners WHERE pr_key = ?`).get(prKey) as LocalReviewOwner | undefined;
+  }
+
+  /** Only direct owners newer than the last expired review may vouch for a PR. */
+  localReviewOwners(prKey: string): WorkflowRun[] {
+    const owners = new Map<string, WorkflowRun>();
+    for (const run of this.listRunsNamingGatePr(prKey)) {
+      if (pinnedReviewPr(run) === prKey) owners.set(run.id, run);
+    }
+    for (const run of this.listRunsWithPullRequestAction(prKey)) owners.set(run.id, run);
+    const expired = this.latestExpiredReviewOwner(prKey);
+    return [...owners.values()].filter(run => !expired || newestReviewOwnerFirst(run, expired) < 0)
+      .sort(newestReviewOwnerFirst);
+  }
+
+  /** Advance the PR's review boundary in the same transaction that removes its owner. */
+  private recordExpiredReviewOwner(run: WorkflowRun): void {
+    const rows = this.db.prepare(`SELECT DISTINCT ${actionPullRequestKey} AS prKey
+      FROM workflow_submissions s JOIN workflow_node_attempts a ON a.submission_id = s.id
+      WHERE s.run_id = ?`).all(run.id);
+    const keys = new Set(rows.flatMap(row => typeof row.prKey === "string" ? [row.prKey] : []));
+    const gateKey = pinnedReviewPr(run);
+    if (gateKey) keys.add(gateKey);
+    for (const key of keys) {
+      const expired = this.latestExpiredReviewOwner(key);
+      if (!expired || newestReviewOwnerFirst(run, expired) < 0) {
+        this.db.prepare(`INSERT INTO workflow_expired_review_owners (pr_key, run_id, started_at) VALUES (?, ?, ?)
+          ON CONFLICT(pr_key) DO UPDATE SET run_id=excluded.run_id, started_at=excluded.started_at`)
+          .run(key, run.id, run.startedAt);
+      }
+    }
   }
 
   listRuns(): WorkflowRun[] {
@@ -7558,6 +7684,12 @@ export class WorkflowStore {
     return row ? parseWorkflowSubmissionRow(row) : null;
   }
 
+  expiredSubmissionReceipt(triggerKey: string): { expectedHeadSha: string | null } | undefined {
+    return this.db.prepare(`SELECT expected_head_sha AS expectedHeadSha
+      FROM workflow_expired_submission_receipts WHERE trigger_key = ?`).get(triggerKey) as
+      { expectedHeadSha: string | null } | undefined;
+  }
+
   submissionByTrigger(triggerKey: string): WorkflowSubmission | null {
     const row = this.db.prepare(
       `SELECT * FROM workflow_submissions WHERE trigger_key = ?`,
@@ -7724,10 +7856,38 @@ export class WorkflowStore {
     return this.latestSubmissionForRun(runId);
   }
 
+  /** Callers that require a live submission also reject a previously expired identity. */
   createInitialSubmission(
     run: WorkflowRunInsert,
     submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round">,
+    stageEvidence?: () => void,
   ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } {
+    const result = this.reserveInitialSubmission(run, submission, stageEvidence);
+    if ("expired" in result) throw new Error("The submission's workflow history has expired");
+    return result;
+  }
+
+  /** Freeze the entire manual fan-out before publishing any of its runs. */
+  reserveManualSubmissionGroup(
+    requests: { run: WorkflowRunInsert; submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round"> }[],
+    stageEvidence?: () => void,
+  ) {
+    return transaction(this.db, () => requests.map(({ run, submission }) => {
+      const binding = run.binding;
+      const active = this.activeRunForBinding(binding.id);
+      if (active) return { binding, active };
+      const reservation = this.reserveInitialSubmission(run, submission, stageEvidence);
+      if (!("expired" in reservation) && !reservation.idempotent) stageEvidence = undefined;
+      return { binding, reservation };
+    }));
+  }
+
+  reserveInitialSubmission(
+    run: WorkflowRunInsert,
+    submission: Omit<WorkflowRootSubmissionInsert, "runId" | "round">,
+    stageEvidence?: () => void,
+  ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean }
+    | { expired: true; expectedHeadSha: string | null } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(submission.triggerKey);
       if (existing) {
@@ -7735,6 +7895,11 @@ export class WorkflowStore {
         if (!existingRun) throw new Error(`Workflow run ${existing.runId} is missing`);
         return { run: existingRun, submission: existing, idempotent: true };
       }
+      const receipt = this.expiredSubmissionReceipt(submission.triggerKey);
+      if (receipt) return { expired: true, expectedHeadSha: receipt.expectedHeadSha };
+      // Only a new submission reserves fresh evidence. Stage it inside the same
+      // transaction so an unsuccessful reservation cannot change the tray.
+      stageEvidence?.();
       const provenance = intentProvenanceJson(run.id, run.intent, run.now);
       this.db.prepare(
         `INSERT INTO workflow_runs (
@@ -7972,9 +8137,9 @@ export class WorkflowStore {
         const generation = input.expectedWorkCycle!.generation;
         pendingCi = comparison.pendingCi?.() ?? null;
         const spent = this.db.prepare(
-          `UPDATE workflow_runs SET publication_handoff_generation = NULL, publication_ci_generation = ?
-            WHERE id = ? AND ${publicationHandoffDueSql}`,
-        ).run(pendingCi ? generation + 1 : null, comparison.runId, generation, generation);
+          `UPDATE workflow_runs AS r SET publication_handoff_generation = NULL, publication_ci_generation = ?
+            WHERE id = ? AND ${publicationHandoffDueSql("$generation", "current")}`,
+        ).run({ $generation: generation }, pendingCi ? generation + 1 : null, comparison.runId);
         if (!spent.changes) throw new Error("Workflow publication handoff is no longer current");
         publicationReadback = comparison.readback ?? null;
         run = this.mustRun(comparison.runId);
@@ -12148,33 +12313,40 @@ export class WorkflowStore {
     }, () => ({ kind: "calls_settled", runId, now }));
   }
 
+  staleBlockedRuns(before: number, after?: RunCursor, shippingHolds: readonly string[] = []): RunCursor[] {
+    // Wrap after the last attempted row so persistent failures cannot monopolize a batch.
+    return this.db.prepare(
+      `SELECT r.id, r.updated_at AS updatedAt FROM workflow_runs r
+        WHERE ${staleBlockEligibility} AND r.id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY (r.updated_at, r.id) <= (?, ?), r.updated_at, r.id LIMIT ?`,
+    ).all({ $before: before }, ...WORKFLOW_RUN_PHASES, JSON.stringify(shippingHolds), after?.updatedAt ?? null, after?.id ?? null, WORKFLOW_RETENTION_BATCH_SIZE) as RunCursor[];
+  }
+
+  isStaleBlockedRun(id: string, before: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM workflow_runs r WHERE r.id = ? AND ${staleBlockEligibility}`)
+      .get({ $before: before }, id, ...WORKFLOW_RUN_PHASES));
+  }
+
   runRetention(input: {
     rawEvidenceBefore: number;
     completedRunsBefore: number;
+    mode: WorkflowRetentionMode;
     maxCompletedRuns: number;
     now: number;
   }): WorkflowRetentionResult {
-    const compactedRunIds = (this.db.prepare(
-      `SELECT r.id FROM workflow_runs r
-        WHERE r.status IN ('completed', 'cancelled')
-          AND r.completed_at IS NOT NULL
-          AND r.completed_at <= ?
-          AND r.evidence_pruned_at IS NULL
-          AND NOT EXISTS (${repositoryCleanupForRun})
-          AND NOT EXISTS (
-            SELECT 1 FROM workflow_deliveries d
-             WHERE d.run_id = r.id AND d.state = 'uncertain'
-          )
-        ORDER BY r.completed_at ASC, r.id ASC
-        LIMIT ?`,
-    ).all(
-      input.rawEvidenceBefore,
-      WORKFLOW_RETENTION_BATCH_SIZE,
-    ) as Array<{ id: string }>).map((row) => row.id);
+    if (!WORKFLOW_RETENTION_MODES.includes(input.mode)) throw new TypeError("A valid workflow retention mode is required");
+    // A full batch with failures resumes past the last attempted row, then wraps
+    // to retry earlier failures. Each stage advances independently.
+    const nextBatch = (eligible: string, cutoff: number, after?: FinishedRunCursor, eligibilityArgs: number[] = []) =>
+      this.db.prepare(`SELECT r.id, r.completed_at AS completedAt ${eligible} AND r.completed_at <= ?
+        ORDER BY ${after ? "(r.completed_at, r.id) <= (?, ?)," : ""} r.completed_at, r.id LIMIT ?`)
+        .all(...eligibilityArgs, cutoff, ...(after ? [after.completedAt, after.id] : []), WORKFLOW_RETENTION_BATCH_SIZE) as FinishedRunCursor[];
+    const compactionCandidates = nextBatch(`${retentionEligibleRuns} AND r.evidence_pruned_at IS NULL`,
+      input.rawEvidenceBefore, this.compactionCursor);
 
     const compacted: string[] = [];
     const failedRunIds = new Set<string>();
-    for (const runId of compactedRunIds) {
+    for (const { id: runId } of compactionCandidates) {
       let didCompact = false;
       try {
         didCompact = transaction(this.db, () => {
@@ -12186,17 +12358,8 @@ export class WorkflowStore {
             }
             return false;
           }
-          if (
-            !["completed", "cancelled"].includes(run.status)
-            || run.evidencePrunedAt != null
-            || run.completedAt === null
-            || run.completedAt > input.rawEvidenceBefore
-          ) return false;
-          const uncertain = this.db.prepare(
-            `SELECT 1 FROM workflow_deliveries
-              WHERE run_id = ? AND state = 'uncertain' LIMIT 1`,
-          ).get(runId);
-          if (uncertain || this.db.prepare(`SELECT 1 FROM workflow_runs r WHERE r.id=? AND EXISTS (${repositoryCleanupForRun})`).get(runId)) return false;
+          if (!this.db.prepare(`SELECT 1 ${retentionEligibleRuns} AND r.id = ?
+            AND r.completed_at <= ? AND r.evidence_pruned_at IS NULL`).get(runId, input.rawEvidenceBefore)) return false;
 
           const rows = this.db.prepare(
             // Evidence order, so a compaction event's counts read in the same sequence run
@@ -12362,34 +12525,19 @@ export class WorkflowStore {
       if (didCompact) compacted.push(runId);
     }
 
-    const deletableRunIds = (this.db.prepare(
-      `WITH ranked AS (
-         SELECT r.id, r.completed_at,
-                ROW_NUMBER() OVER (
-                  ORDER BY r.completed_at DESC, r.id DESC
-                ) AS newest_position
-           FROM workflow_runs r
-          WHERE r.status IN ('completed', 'cancelled')
-            AND r.completed_at IS NOT NULL
-            AND NOT EXISTS (${repositoryCleanupForRun})
-            AND NOT EXISTS (
-              SELECT 1 FROM workflow_deliveries d
-               WHERE d.run_id = r.id AND d.state = 'uncertain'
-            )
-       )
-       SELECT id FROM ranked
-        WHERE completed_at <= ? AND newest_position > ?
-        ORDER BY completed_at ASC, id ASC
-        LIMIT ?`,
-    ).all(
-      input.completedRunsBefore,
-      input.maxCompletedRuns,
-      WORKFLOW_RETENTION_BATCH_SIZE,
-    ) as Array<{ id: string }>)
-      .map((row) => row.id);
+    const compactionBatchFull = compactionCandidates.length === WORKFLOW_RETENTION_BATCH_SIZE;
+    this.compactionCursor = compactionBatchFull
+      && compacted.length < compactionCandidates.length ? compactionCandidates.at(-1) : undefined;
+    // Rank the whole eligible population before rotating through the legacy deletion batch.
+    const candidates = input.mode === "age-only"
+      ? nextBatch(retentionEligibleRuns, input.completedRunsBefore, this.deletionCursor)
+      : nextBatch(`FROM (
+          SELECT r.id, r.completed_at, ROW_NUMBER() OVER (ORDER BY r.completed_at DESC, r.id DESC) AS newest_position
+          ${retentionEligibleRuns}
+        ) r WHERE r.newest_position > ?`, input.completedRunsBefore, this.deletionCursor, [input.maxCompletedRuns]);
 
     const deleted: string[] = [];
-    for (const runId of deletableRunIds) {
+    for (const { id: runId } of candidates) {
       let didDelete = false;
       try {
         didDelete = transaction(this.db, () => {
@@ -12401,16 +12549,9 @@ export class WorkflowStore {
             }
             return false;
           }
-          if (
-            !["completed", "cancelled"].includes(run.status)
-            || run.completedAt === null
-            || run.completedAt > input.completedRunsBefore
-          ) return false;
-          const uncertain = this.db.prepare(
-            `SELECT 1 FROM workflow_deliveries
-              WHERE run_id = ? AND state = 'uncertain' LIMIT 1`,
-          ).get(runId);
-          if (uncertain || this.db.prepare(`SELECT 1 FROM workflow_runs r WHERE r.id=? AND EXISTS (${repositoryCleanupForRun})`).get(runId)) return false;
+          if (!this.db.prepare(`SELECT 1 ${retentionEligibleRuns} AND r.id = ? AND r.completed_at <= ?`)
+            .get(runId, input.completedRunsBefore)) return false;
+          this.recordExpiredReviewOwner(run);
           this.db.prepare(`DELETE FROM workflow_llm_calls WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_deliveries WHERE run_id = ?`).run(runId);
           this.db.prepare(
@@ -12437,6 +12578,14 @@ export class WorkflowStore {
             `DELETE FROM workflow_submission_text_artifacts
               WHERE submission_id IN (SELECT id FROM workflow_submissions WHERE run_id = ?)`,
           ).run(runId);
+          // The binding can still receive a replay after the review and its event ledger expire.
+          // Save only keys accepted from manual callers or the binding's external source.
+          this.db.prepare(`INSERT INTO workflow_expired_submission_receipts (trigger_key, binding_id, expected_head_sha)
+            SELECT s.trigger_key, b.id, CASE WHEN s.trigger_key = claim.source_key THEN ? END
+            FROM workflow_submissions s JOIN workflow_bindings b ON b.id = ?
+            LEFT JOIN workflow_binding_claims claim ON claim.binding_id = b.id
+            WHERE s.run_id = ? AND ((s.trigger_source = 'manual' AND instr(s.trigger_key, ?) = 1) OR s.trigger_key = claim.source_key)`)
+            .run(this.externalExpectationFor(runId)?.expectedHeadSha ?? null, run.bindingId, runId, manualWorkflowTriggerKey(run.bindingId, ""));
           this.db.prepare(`DELETE FROM workflow_submissions WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_events WHERE run_id = ?`).run(runId);
           this.db.prepare(`DELETE FROM workflow_runs WHERE id = ?`).run(runId);
@@ -12457,10 +12606,15 @@ export class WorkflowStore {
         diagnose(error);
       }
     }
+
+    const deletionBatchFull = candidates.length === WORKFLOW_RETENTION_BATCH_SIZE;
+    this.deletionCursor = deletionBatchFull
+      && deleted.length < candidates.length ? candidates.at(-1) : undefined;
     return {
       compactedRunIds: compacted,
       deletedRunIds: deleted,
       failedRunCount: failedRunIds.size,
+      finishedBatchFull: compactionBatchFull || deletionBatchFull,
     };
   }
 
@@ -12642,22 +12796,8 @@ export class WorkflowStore {
       ),
       inspectorGates,
       retainedRunCount: scalar(`SELECT COUNT(*) AS count FROM workflow_runs`),
-      // The `ranked` population in `runRetention` above, counted rather than windowed -
-      // finished, with a completion time, and not pinned by an uncertain delivery. This is
-      // deliberately the SAME predicates and not an approximation of them: the number
-      // exists so the settings panel can show `maxCompletedRuns` against the rows that limit
-      // actually ranks, and a count over a slightly different set would be a gauge that
-      // disagrees with the sweep it claims to describe.
-      completedRunCount: scalar(
-        `SELECT COUNT(*) AS count FROM workflow_runs r
-          WHERE r.status IN ('completed', 'cancelled')
-            AND NOT EXISTS (${repositoryCleanupForRun})
-            AND r.completed_at IS NOT NULL
-            AND NOT EXISTS (
-              SELECT 1 FROM workflow_deliveries d
-               WHERE d.run_id = r.id AND d.state = 'uncertain'
-            )`,
-      ),
+      // Both panels count deletion candidates before applying the age or rank cutoff.
+      completedRunCount: scalar(`SELECT COUNT(*) AS count ${retentionEligibleRuns}`),
       // Among retained run families, compaction does not reduce this count: it blanks a
       // delivered row's payload and coarsens its error but never its state. Full run-family
       // deletion does reduce it because that stage removes the delivery rows too. The count

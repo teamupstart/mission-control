@@ -501,7 +501,7 @@ test("a restart between every durable step resumes the same run rather than star
   await afterActivation.stop();
 });
 
-test("the pinned artifact cannot be swapped by a later call under the same result id", async () => {
+test("the external result keeps its commit pin and an expired reservation refuses evidence before staging", async () => {
   seedVersion("pin");
   const registry = new Registry();
   registry.applyDiscovery([discovered("pin-session")]);
@@ -553,6 +553,42 @@ test("the pinned artifact cannot be swapped by a later call under the same resul
     expectation: { expectedHeadSha: OTHER_HEAD, requireCleanWorktree: true },
   });
   assert.equal(afterCompletion.ok, false);
+  const completedAt = workflows.store.getRun(run.id)!.completedAt!;
+  const sweep = () => workflows.store.runRetention({
+    mode: "age-only", completedRunsBefore: completedAt, rawEvidenceBefore: 0, maxCompletedRuns: 1000, now: Date.now(),
+  });
+  const db = openDb();
+  db.exec(`CREATE TEMP TRIGGER fail_history_expiry BEFORE DELETE ON workflow_runs
+    BEGIN SELECT RAISE(ABORT, 'fixture: deletion interrupted'); END`);
+  try {
+    assert.ok(sweep().failedRunCount > 0);
+    assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey), undefined);
+    const stillRetained = await workflows.submitExternal(bindingId, { source, expectation });
+    assert.ok(stillRetained.ok && stillRetained.idempotent);
+  } finally { db.exec("DROP TRIGGER fail_history_expiry"); }
+  const swept = sweep();
+  assert.ok(swept.deletedRunIds.includes(run.id));
+  const triggerKey = bound.value.claim.sourceKey;
+  const reservation = workflows.store.reserveInitialSubmission(
+    { id: "replayed-run", binding: bound.value.binding, intent: FIXTURE_RUN_INTENT,
+      triggerSource: source.kind, triggerKey, now: completedAt, externalExpectation: expectation },
+    { id: "replayed-submission", triggerSource: source.kind, triggerKey, context: {}, evidence: {}, now: completedAt },
+    () => assert.fail("An expired request must be refused before staging evidence"),
+  );
+  assert.deepEqual(reservation, { expired: true, expectedHeadSha: EXPECTED_HEAD });
+  assert.deepEqual(counts(bindingId), { runs: 0, submissions: 0, claims: 1 });
+  const expired = await workflows.submitExternal(bindingId, { source, expectation });
+  assert.equal(expired.ok, false);
+  if (!expired.ok) assert.match(expired.message, /expired/);
+  const swappedAfterExpiry = await workflows.submitExternal(bindingId, {
+    source, expectation: { expectedHeadSha: OTHER_HEAD, requireCleanWorktree: true },
+  });
+  assert.equal(swappedAfterExpiry.ok, false);
+  if (!swappedAfterExpiry.ok) assert.match(swappedAfterExpiry.message, /already pinned a different commit/);
+  assert.deepEqual(counts(bindingId), { runs: 0, submissions: 0, claims: 1 });
+  assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey)?.expectedHeadSha, EXPECTED_HEAD);
+  workflows.store.resetForNoteKey(bound.value.binding.noteKey);
+  assert.equal(workflows.store.expiredSubmissionReceipt(bound.value.claim.sourceKey), undefined);
   await workflows.stop();
 });
 

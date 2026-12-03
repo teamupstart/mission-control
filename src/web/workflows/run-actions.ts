@@ -6,7 +6,7 @@ import type {
 import {
   workflowRunIsOpen,
 } from "@shared/workflow.ts";
-import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
+import { blockedPhaseClause, workflowResubmitRerunsWithheldChecks } from "@shared/workflow-lifecycle.ts";
 // One-directional: this module reads `run-model`'s derivations at runtime, and `run-model` takes
 // only a TYPE from here, so there is no cycle to resolve at load.
 import {
@@ -565,7 +565,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
           : " It spends one repair round.")
         + (needsFreshReview
           ? " The pushed head needs fresh review even though the checkout has not changed since publication."
-          : " If the repository has not moved since the last round, it will say so instead of spending one."),
+          : workflowResubmitRerunsWithheldChecks(detail.run)
+            ? " The checks withheld for worktree cleanup run again even if the repository has not moved."
+            : " If the repository has not moved since the last round, it will say so instead of spending one."),
       confirmLabel: preview ? "Preview fresh evidence" : `Start round ${nextRound}`,
       confirmHint: "Captures the session again with this image evidence packet",
       captureEvidence: true,

@@ -2692,7 +2692,72 @@ The same phase covers a failed hand-back after the check process has exited. If
 default branch, the attempt reports a network probe timeout.
 
 The pool's reclamation pass checks for remaining processes when their exit is uncertain and
-retries failed hand-backs with backoff. Once the lease is accounted for, the next workflow
+retries failed hand-backs with backoff.
+
+A one-attempt Git check worktree is removed by Mission Control itself, not by
+`git worktree remove`. Git removes by path. A Git removal killed part-way, after it deleted the
+tree's `.git` file, could never be finished by Git again, and whatever came to stand at the path
+would be what Git removed. The lease records the tree's identity when it is created: its device, inode and birth time, so a
+directory deleted and recreated with a reused inode number is never mistaken for it.
+The lease also records the tree's registration, by name and identity. Every hand-back requires
+that the directory at the path still has its identity. The registration at the recorded name must
+be the one Git made, unlocked and still naming the tree back. A registration put in its place, even
+a copy that names the same tree, is left whole and the run asks a person to move it out. The next
+pass then deletes the tree, still identified by its recorded identity, without a registration. A
+tree whose registration is gone, for example after `git worktree prune`, is likewise finished, not
+left on disk. So is a recorded registration that an interrupted pass emptied to its name after its
+tree was gone, even though Git no longer lists it. The recorded registration is found by its
+identity even if it was moved to another name within the worktrees directory, before or during a
+pass, and is removed after the same checks. A pass reports it removed only once no directory with
+that identity remains, whether it emptied the registration itself or an earlier pass did. The
+lease settles only once Git itself no longer lists the path. A registration the check did not
+make that still names the path is left intact, and the run asks a person to move it out. A
+locked registration stays locked, including the registration of an intact pre-upgrade tree,
+which is not handed to Git while locked. The run names it, alongside any other step still
+outstanding, and ends with the `git worktree unlock` command that lifts the lock. The paths are
+quoted and the command sits on its own last line, in the run header too, so the line can be pasted as shown. Searching for a registration by identity never opens unrelated registrations,
+so one this user cannot read does not hold up a hand-back. A registration whose whole check worktree directory is gone is still removed. An unrelated, malformed registration elsewhere in the repository
+cannot hold it up, on the first pass or on a retry after an interrupted one. It
+deletes the contents of the tree and of that one registration through the directories it opened
+and checked, without following a symlink. It then removes each name only if it is empty, the
+way `git worktree prune` drops a stale entry. A replacement put at either path is left whole,
+on every later pass and after a restart, even one whose `.git` names the same registration. No
+other worktree registration in the repository changes, and a pass interrupted part-way is
+finished by the next.
+
+A lease recorded before Mission Control kept tree identities has no record of the directory, so
+its registration is found by reading all of them. Every registration must be readable and exactly
+one, unlocked, must name the path. The registration found that way is recorded on the lease
+before anything is removed. That directory, and never another put at its name, is the one a
+later pass removes. A copy put in its place is left whole on every pass, and the run asks a
+person to move it out. When the unverified leftover still stands as well, the run gives both
+steps. Once one is done, it shows only the step that remains, until the lease settles. Its intact tree is still handed to `git worktree remove`, with
+a 60-second limit. Only the directory a pass saw at the path before its first Git read takes that
+route. One that replaced it during the pass is kept, and a person is asked. Git records only
+the files it checked out, not the directory around them, so a leftover whose `.git` is gone is
+finished only when it is empty or already gone. If its path was empty when a pass began, a
+directory that appears there during the pass is never handed to Git; it is kept and a person is
+asked. While the path stays empty, its registration is still finished. This holds even when Git
+no longer lists it,
+for example because its registration was pruned before any retry: a non-empty one then asks a
+person rather than being forgotten. An empty leftover is removed only while it is
+still empty. A non-empty leftover is never deleted. Once a person has been asked about it, it is
+never handed to Git either, even if a `.git` naming its registration appears in it. Until it is
+gone it is removed only while it is empty. That request stays in force through every other
+refusal until the lease settles. Separately from any request, the lease records a guard that bars
+Git's removal as soon as a pass sees the path without its `.git`, empty or not, or with nothing
+there, before the pass's first Git read. A guard alone asks nobody anything: a person is asked
+only once a pass finds something they can act on. An empty leftover still
+settles in that pass, removed only while it is empty. It holds even if the pass then cannot read the
+repository or its registrations, or the daemon stops partway through. The refusal says whether it holds, at that
+moment, files Git checked out for the attempt. Listing Git's index for that comparison stays
+within a small budget and happens once per index. On a checkout too large for the budget, the
+refusal gives the same instruction without it.
+
+When a cleanup cannot finish on its own like this, the blocked run stops reading **No action
+needed**. It reads **Worktree cleanup needs you**, followed by what to do: delete the directory if
+it is the check's leftover, or move it out of the way. The next reclamation pass then settles the
+lease, and the run retries the check in the same round. Once the lease is accounted for, the next workflow
 sweep schedules the retry against the same evidence and round, and the timeline records
 **Check cleanup resolved**. A CodeRabbit attempt withheld for worktree cleanup reports the
 hand-back diagnostic and returns its execution allowance before the retry. A node that
@@ -2702,7 +2767,12 @@ is the phase **Retry provider call** belongs to.
 Blocked is also no longer a dead end in the header. A resubmission is offered for a blocked
 run, not only a parked one, because the daemon has always accepted one for both - so a run
 blocked on a fault that has since cleared, `check_cleanup_unresolved` once its pooled worktree
-came back, is recoverable from the page rather than reading as terminal.
+came back, is recoverable from the page rather than reading as terminal. A resubmission of a
+run blocked at `check_cleanup_unresolved` is not refused when the repository is unchanged: its
+checks were withheld, not failed, so it reviews the same repository again in a new round.
+It is refused while that check's worktree lease is still live, because a new round would lease
+a second tree beside the first: the refusal says the cleanup is still pending, or repeats what
+**Worktree cleanup needs you** asks for, and opens no round.
 
 **`blocked` is deliberately not a terminal status**, and the reason is written down beside
 `WORKFLOW_RUN_TERMINAL_STATUSES` in `src/shared/workflow.ts` because it looks like an
@@ -3237,32 +3307,57 @@ and comment ledgers because those records outlive a session.
 
 ### Retention, history, exports, and workflow health
 
-Workflow retention is configured under **Settings → Workflows**. It has two stages:
+Under **Settings → Workflows → Run retention**, **Keep workflow history for** defaults to 30 days. Select a preset or choose **Custom…** and enter a whole number from 30 to 3,650 days. A previously saved duration is preserved. Eligible completed and cancelled runs expire by completion time regardless of count.
 
-1. Raw evidence is compacted from eligible completed or cancelled runs after 30 days by default.
-   The diff, transcript, status paths, standards bodies, text-artifact contents, retained image
-   bodies, and delivered or refused packet text are removed. Artifact and image ids, captions,
-   scopes, MIME types, byte counts, digests, and pruning timestamps remain, along with the other
-   hashes, counts, truncation flags, HEAD, branch, timestamps, goals, decisions, compacted
-   constraints, immutable Persona snapshots, verdicts, GitHub Inspector fingerprints, delivery state,
-   event history, and model-call records.
-2. A complete eligible run family can be removed after 180 days, but only when it is also outside
-   the newest 1,000 completed or cancelled runs.
+Age-based cleanup starts automatically on upgrade. The first sweep after recovery can delete old history that the former newest-runs limit kept and cancel blocked runs that have reached the inactivity cutoff.
 
-The settings allow 1–365 raw-evidence days, 30–3,650 completed-run days, and a newest-run cap of
-100–10,000. Shortening any boundary requires confirmation. Active, waiting, blocked, failed,
-orphaned, and delivery-uncertain work is never age-pruned. In particular, an uncertain delivery
-keeps its exact payload until a human resolves it. The daemon runs one non-overlapping sweep after
-workflow recovery and then hourly. A sweep failure stops only that sweep and appears in Workflow
-health; it never stops execution or delivery.
+**Eligible finished runs** counts completed or cancelled runs that have a recorded completion time,
+no uncertain delivery, and no outstanding repository workload cleanup. The count excludes the
+latest run for a Foreman binding while its accepted pull request publication can still serve a handoff.
+After Foreman consumes a handoff, its proof remains available through the next work cycle, when a prompted claim can start a duplicate review.
+A duplicate review that may need recovery also keeps its preceding accepted publication and raw
+evidence until the duplicate finishes or is superseded. The panel counts eligible runs
+before applying the age cutoff, so the total includes runs still within the selected retention period.
 
-The panel shows those limits **against a measurement**: how many finished runs the newest-kept
-cap actually ranks, and what the last sweep compacted and deleted (or that no sweep has run
-yet). That figure counts only the population the cap windows - completed or cancelled, with a
-completion time, and not pinned by an uncertain delivery - so it is comparable with the limit
-beside it. It is deliberately not the **Retained runs** counter under Workflow health, which
-counts every run row of any status and therefore climbs on active work no retention limit can
-remove.
+Settings backups preserve an explicitly saved history duration. If the duration was unset, restoring the backup uses the restored policy’s default of 30 days for age-based cleanup or 180 days for legacy cleanup. If unreadable limits paused cleanup when the backup was taken, restoring it keeps cleanup paused and preserves the valid limits for repair in Settings.
+
+When a review expires, cleanup records its start time and run ID against its pull request key, even if Inspector adopts that pull request later. Shipping can accept a later matching Local Inspector review. An older retained approval stays superseded even if Foreman still needs its history for a handoff.
+
+The daemon sweeps after recovery and daily while running. Each sweep validates the stored retention limits independently of other settings. If it cannot read the limits, it pauses evidence compaction, history deletion, and automatic cancellation. Workflow health reports `retention_config_invalid` until a retry reads valid limits.
+
+To resume cleanup, open **Settings → Workflows → Run retention**. The repair form shows all three limits, including the newest-runs count used by the legacy policy. It displays each valid saved value and supplies a default for each unreadable value. Review the limits and select **Apply**. Shortening a valid saved limit requires confirmation.
+
+While cleanup is paused, the compatibility `PUT /api/workflows/config` returns HTTP 409
+if the request omits retention or supplies an empty retention object. The saved limits
+stay in place until an explicit retention edit repairs them.
+
+A full batch or a partial failure schedules an hourly retry, even if only one run failed. Evidence compaction and history deletion each continue past failed rows and return to retry them.
+
+The binding remembers that it has run after its last history entry expires. Later reviews on that binding still require current evidence when the session continues. A compact receipt keeps each accepted manual request ID and external result key after its review expires. Replaying an expired manual request on the original binding resumes retained sibling captures that are eligible for retry, including when the primary checkout had no changes and only sibling repositories received reviews. A retry can resume an interrupted sibling capture even after the expired lead repository is detached. If none can resume, the request reports that the history expired. An external result stays pinned to its original commit. Resetting the binding removes its receipts.
+
+A blocked run in a recognized workflow phase is automatically cancelled after the selected period of inactivity. Blocked runs in unrecognized phases remain available for diagnosis. Run updates and timeline events count as activity. Clearing a blocked Inspector run’s cached observation at daemon startup preserves its inactivity clock. Once cancelled, it can no longer be resumed or granted additional repair rounds. Cancellation sets the timestamp from which each sweep measures the age of the run’s history. Each sweep uses the currently configured retention duration, so shortening it can make previously cancelled runs eligible for deletion sooner. A blocked run stays protected while it holds a Shipping veto on an open pull request, has an uncertain or in-flight delivery, or has outstanding repository workload cleanup. Before Inspector adopts a pull request, the primary binding can hold Shipping through the live session’s PR URL. An attached repository’s current work episode can hold Shipping for its observed PR even when Inspector still has an older open adoption for that repository. If a run reaches its Persona round limit before Inspector, the more recent repository observation takes precedence over an older adoption. Closing the observed PR releases its Shipping hold and lets the run expire once it reaches the inactivity cutoff. After an Inspector gate opens, a fallback adoption for an unpinned gate must belong to the same session and repository and date from gate entry or later. Before gate entry and until the gate pins a PR, a repository run holds Shipping for a single PR. Inspector, Shipping, and retention compare the latest eligible adoption with the current episode observation. A later episode observation supersedes an earlier adoption even if both follow gate entry. A delayed Inspector event triggers that same comparison. Once a primary-session or repository gate pins a PR, only that PR can hold Shipping or protect the run from retention. A session or repository observation of the pinned PR can confirm its closure or reopening. When the observation refers to another PR or is absent, the pinned PR needs an open Inspector adoption to keep the hold. For the same PR, Shipping and retention use the newer observation of closure or reopening. If conflicting observations have equal timestamps or cannot be ordered, the hold continues. A confirmed merge releases the hold.
+
+Both retention policies use **Raw evidence days** for compaction. The default is 30 days, and the
+setting accepts 1–365 days. A completed or cancelled run becomes eligible when its recorded
+completion time reaches that age, it has no uncertain delivery, and Foreman no longer needs its
+publication evidence for a pending handoff or duplicate recovery. An uncertain delivery keeps
+its exact payload until a human resolves it.
+
+Compaction removes the diff, transcript, status paths, standards bodies, text-artifact contents,
+retained image bodies, and delivered or refused packet text. Artifact and image ids, captions,
+scopes, MIME types, byte counts, digests, and pruning timestamps remain, along with the other
+hashes, counts, truncation flags, HEAD, branch, timestamps, goals, decisions, compacted
+constraints, immutable Persona snapshots, verdicts, GitHub Inspector fingerprints, delivery state,
+event history, and model-call records. Shortening either duration requires confirmation. Reducing the newest-runs
+count also requires confirmation while the legacy policy is active. Workflow health reports sweep failures and the last sweep’s compaction and
+deletion counts.
+
+Turning off **Workflow history retention** under **Settings → Feature flags** restores hourly
+sweeps after recovery and leaves blocked runs recoverable regardless of age. Legacy deletion
+requires an eligible finished run to cross both limits: its history duration (default 180 days,
+range 30–3,650) and its position outside the newest eligible runs (default 1,000 kept, range
+100–10,000). The legacy panel shows how many finished runs are ranked against that limit.
+The **Retained runs** counter under Workflow health includes runs of every status.
 
 Run history is loaded 50 rows at a time and can be filtered by state, workflow id, or session.
 Filters are part of the bookmarkable hash. A selected run stays selected as SSE updates arrive.

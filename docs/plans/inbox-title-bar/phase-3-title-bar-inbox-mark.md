@@ -105,7 +105,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    - an inbox-tray glyph;
    - an 18 px amber badge at the top-right (`99+` cap), and a smaller neutral badge at the
      bottom-right for unread reports;
-   - at zero, no badges and an all-track ring;
+   - each badge follows its own count. At zero asks the ring is all track and the amber badge
+     is hidden. The neutral badge follows the unread-reports count alone, so it still shows
+     while reports are unread. Only when both counts are zero are there no badges;
    - while dismissals are unavailable, a dashed amber track.
 
    The ring and badges are `aria-hidden`. The accessible name is, for example, "Inbox, 6 to
@@ -236,7 +238,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
 
 - **Unit tests:**
   - Static markup for `InboxMark`: zero, non-zero, `99+` and unavailable states, and the
-    accessible name.
+    accessible name. The zero states are separate cases: zero asks with two unread reports
+    gives an all-track ring, no amber badge and a neutral `2`; zero asks with no unread
+    reports gives no badges.
   - The ring arc proportions.
   - The dots limited to 8 plus `+n`.
   - The keybinding round-trip.
@@ -260,6 +264,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   flags, then check:
   - The mark shows the expected amber and neutral figures, and its accessible name gives the
     split.
+  - **Zero asks, unread reports.** With nothing to answer and one unread report, the mark
+    draws an all-track ring with no amber badge and a neutral `1`, and its accessible name
+    still reports the unread report.
   - The mark's badge equals the Inbox's **To answer** tab count. Phase 4's spec ties that tab
     count to the daemon's `inbox.asks`.
   - The Needs you dots match.

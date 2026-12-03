@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 14. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 14 correct gaps that
+Status: revision 15. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 15 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -45,6 +45,8 @@ reviews found, without changing any decision:
 - An open report gets no priority in a session-targeted open, but is still selected when it
   is the top row. The Reports browser case starts from a session that only the Waiting on you
   fallback claims (sections 5 and Tests).
+- Each badge follows its own count. Zero asks hides only the amber badge and leaves the ring
+  on its track; the neutral badge still shows while reports are unread (sections 2 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -204,7 +206,11 @@ alerts), so it anchors the bar's right edge. It sits outside `FleetPulse`, which
   total from section 3, and `99+` above 99.
 - **Neutral badge.** A smaller grey pill overlapping the bottom-right edge. It holds the
   unread reports count.
-- **Zero state.** The ring is all track and there are no badges. The mark stays drawn.
+- **Zero state.** Each badge follows its own count. With zero asks the ring is all track and
+  the amber badge is hidden. The neutral badge follows the unread-reports count alone, so
+  zero asks with two unread reports draws an all-track ring and a neutral `2`. Only when both
+  counts are zero are there no badges. The mark stays drawn in every state. This reads the
+  round 1 zero-state answer (no badge) with round 2's separate unread-reports count.
 - **Narrow ladder.** The mark is never compacted or hidden. The ring and both badges stay at
   every width, because the words they would shed live in the tooltip.
 
@@ -691,10 +697,14 @@ flowchart LR
   - The question-heading focus: with the flag on, no heading is marked for focus on open in
     any case above; with the flag off, the focused session's first question is, as today.
   - Tooltip coverage for the mark.
+  - The mark's zero states: zero asks and two unread reports give an all-track ring, no
+    amber badge and a neutral `2`; zero asks and zero unread reports give no badges.
 - **E2E (`e2e/specs/`, new `inbox-rules.spec.ts`, `inbox-title-bar.spec.ts` and
   `inbox-daemon-figures.spec.ts`):**
   - With the flag on, the mark shows `6` and `2`, and its accessible name reports the
     blocking and still-working split.
+  - With nothing to answer and one unread report, the mark draws an all-track ring with no
+    amber badge and a neutral `1`, and its accessible name still reports the unread report.
   - The Needs you header's ask dots match that split.
   - Clicking it opens Inbox. `i` opens it, closes it, and returns focus to the opener.
   - `i` stands down while typing: in the conversation composer and in an Inbox answer field,

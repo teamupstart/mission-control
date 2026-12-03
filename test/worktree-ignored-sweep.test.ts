@@ -1,0 +1,1578 @@
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import test, { afterEach, type TestContext } from "node:test";
+import { openDb } from "../src/server/db.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { WorktreePreservePathsSchema } from "../src/shared/protocol.ts";
+import { run } from "../src/server/util/exec.ts";
+import { createSweepBudget } from "../src/server/worktrees/ignored-sweep.ts";
+import { isolatedGit } from "../src/server/worktrees/orphaned-task-checkout.ts";
+import { WorktreeManager, type WorktreeManagerDeps } from "../src/server/worktrees/manager.ts";
+import type { WorktreeOccupant } from "../src/server/worktrees/occupancy.ts";
+import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { tempDir } from "./temp-root.mjs";
+
+afterEach(() => {
+  openDb().exec("DELETE FROM worktree_slots; DELETE FROM worktree_pools;");
+});
+
+function put(root: string, name: string, contents = name) {
+  mkdirSync(dirname(join(root, name)), { recursive: true });
+  writeFileSync(join(root, name), contents);
+}
+
+async function fixture(enabled = true, occupants: (path: string) => WorktreeOccupant[] = () => [],
+  options: {
+    maxSlots?: number;
+    inventoryGit?: typeof isolatedGit;
+    createBudget?: typeof createSweepBudget;
+    inspectCheckInputs?: WorktreeManagerDeps["inspectCheckInputs"];
+  } = {}) {
+  applyFeatureFlagIntent({ kind: "flag", id: POOLED_SWEEP_FLAG_ID, enabled });
+  const { origin, clone } = mkOriginAndClone("sweep-repo-");
+  for (const marker of ["package.json", "Package.swift", "apps/ui/package.json"]) put(origin, marker);
+  put(origin, ".gitignore", "node_modules/\n.build/\n.pipeline/\n.local/\ndist/\ntest-results/\ncache/\n");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "markers");
+  gitIn(clone, "fetch", "origin");
+  const sha = gitIn(clone, "rev-parse", "origin/main");
+  const manager = new WorktreeManager(openDb(), {
+    poolsDirectory: tempDir("sweep-pools-"),
+    occupancy: async (paths) => new Map(paths.map((path) => [path, { status: "known", occupants: occupants(path) }])),
+    sweepObservation: { git: options.inventoryGit, createBudget: options.createBudget },
+    inspectCheckInputs: options.inspectCheckInputs,
+    resolvePolicy: () => ({ enabled: true, maxSlots: options.maxSlots ?? 1, setupArgv: null, preservePaths: ["cache/*/deps"] }),
+  });
+  const acquire = (kind: "check" | "task", baseSha = sha) => manager.acquire({ repositoryPath: clone, baseSha, owner: { kind, key: kind } });
+  const first = await acquire("task");
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  return { origin, manager, acquire, lease: first.lease, path: first.lease.path };
+}
+
+function sweepEvents(t: TestContext) {
+  const events: { reason: string; detail: string }[] = [];
+  t.mock.method(console, "info", (line: string) => {
+    if (!line.startsWith("[worktrees] ")) return;
+    const event = JSON.parse(line.slice("[worktrees] ".length));
+    if (event.event === "ignored_sweep") events.push(event);
+  });
+  return events;
+}
+
+test("return and check acquire preserve dependency roots and sweep diagnostics, build output and test results by rename", async (t) => {
+  const legacy = t.mock.fn(async () => ({ ok: true } as const));
+  const { path, manager, lease, acquire } = await fixture(true, undefined, { inspectCheckInputs: legacy });
+  const kept = ["node_modules/unpinned/src/main.go", ".build/checkouts/swift/source.go", "apps/ui/node_modules/dep/index.js", "cache/custom/deps/file"];
+  const swept = [".pipeline/diag.go", ".local/other.go", "dist/bundle", "test-results/result", "cache/custom/report"];
+  for (const name of [...kept, ...swept]) put(path, name);
+  put(path, "node_modules/unpinned/package.json", '{"version":"999.0.0"}');
+  gitIn(join(path, ".build/checkouts/swift"), "init", "-q");
+  put(path, "untracked/package.json");
+  put(path, "untracked/node_modules/dep/file");
+  const inode = statSync(join(path, swept[0]!)).ino;
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batch = join(evidence, readdirSync(evidence)[0]!);
+  assert.equal(statSync(join(batch, swept[0]!)).ino, inode);
+  assert.equal(readFileSync(join(batch, "untracked/node_modules/dep/file"), "utf8"), "untracked/node_modules/dep/file");
+  for (const name of swept) {
+    assert.equal(existsSync(join(path, name)), false);
+    assert.equal(readFileSync(join(batch, name), "utf8"), name);
+  }
+  put(path, ".local/late.go");
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.path, path);
+  assert.equal(legacy.mock.callCount(), 0, "preview acquisition must bypass the legacy Go inspector");
+  for (const name of kept) assert.equal(readFileSync(join(path, name), "utf8"), name);
+  assert.equal(existsSync(join(path, ".local/late.go")), false);
+  assert.equal(existsSync(join(path, "untracked/node_modules")), false);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+for (const failure of ["escaping symlink", "failed rename"] as const) {
+  test(failure + " quarantines before reset", async (t) => {
+    const events = sweepEvents(t);
+    const { path, manager, lease } = await fixture();
+    put(path, ".local/data");
+    if (failure === "escaping symlink") symlinkSync(tempDir("outside-"), join(path, ".local/link"));
+    else chmodSync(path, 0o555);
+    try {
+      const result = await manager.release(lease);
+      assert.equal(result.outcome, "outcomeUnknown");
+      assert.match(result.reason, failure === "escaping symlink" ? /escapes/ : /Could not preserve/);
+      assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+      assert.equal(existsSync(join(path, ".local/data")), true);
+      if (failure === "failed rename") {
+        assert.equal(events.length, 1);
+        const root = join(dirname(dirname(path)), ".ignored-evidence");
+        const [batch] = readdirSync(root);
+        assert.deepEqual(JSON.parse(events[0]!.detail), { reportOnly: false, evidence: join(root, batch!),
+          status: "incomplete", candidateCount: 1, count: 0, entries: [] });
+      }
+    } finally { chmodSync(path, 0o755); }
+  });
+}
+
+test("report-only preserves newly ignored debris after return reset and defers the check until clean", async (t) => {
+  t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
+  const events = sweepEvents(t);
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(path, "generated/diagnostic.go");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "generated/\n");
+  gitIn(origin, "commit", "-qam", "ignore generated diagnostics");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  assert.equal(events.length, 1);
+  const deferred = await acquire("check", target);
+  assert.equal(deferred.outcome, "outcomeUnknown");
+  assert.match(deferred.reason, /Report-only sweep found ignored residue. Check deferred/);
+  assert.equal(events.length, 2);
+  for (const event of events) {
+    assert.deepEqual(JSON.parse(event.detail), { reportOnly: true, evidence: null, count: 1,
+      entries: [{ path: "generated", bytes: Buffer.byteLength("generated/diagnostic.go") }] });
+  }
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  assert.equal(existsSync(join(path, "generated/diagnostic.go")), true);
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  rmSync(join(path, "generated"), { recursive: true });
+  const clean = await acquire("check", target);
+  assert.equal(clean.outcome, "acquired");
+  assert.equal(clean.lease.slotId, lease.slotId);
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  assert.deepEqual(await manager.release(clean.lease), { outcome: "released" });
+});
+
+test("report-only return retains its lease and bytes when the target commit stops ignoring a candidate", async (t) => {
+  t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
+  process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+  const events = sweepEvents(t);
+  const { origin, manager, lease, path } = await fixture();
+  put(path, "dist/bundle", "original bundle");
+  const original = statSync(join(path, "dist/bundle"));
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace("dist/\n", ""));
+  gitIn(origin, "commit", "-qam", "stop ignoring generated bundles");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "refused");
+  assert.match(held.reason, /Report-only sweep found ignored residue. Return deferred before reset/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "leased");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(slot.version, lease.slotVersion);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+  assert.equal(readFileSync(join(path, "dist/bundle"), "utf8"), "original bundle");
+  assert.equal(statSync(join(path, "dist/bundle")).ino, original.ino);
+  assert.equal(events.length, 1);
+  assert.deepEqual(JSON.parse(events[0]!.reason), { lease: lease.leaseId, owner: lease.owner.key, kind: lease.owner.kind });
+  assert.deepEqual(JSON.parse(events[0]!.detail), { reportOnly: true, evidence: null, count: 1,
+    entries: [{ path: "dist", bytes: original.size }] });
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+
+  renameSync(join(path, "dist"), join(tempDir("saved-bundle-"), "dist"));
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+});
+
+test("an occupant arriving at the pre-move check cancels the reservation and preserves the slot for retry", async () => {
+  let checkProbes = 0;
+  let checking = false;
+  const { path, manager, lease, acquire } = await fixture(true, (cwd) => {
+    // The idle screen and post-reservation probe both succeed. The next probe
+    // runs after the ignored inventory and immediately before the first rename.
+    if (!checking || ++checkProbes !== 3) return [];
+    return [{ pid: 123, ppid: 1, startRaw: "", startMs: 0, command: "late occupant", cwd, knownOwner: null }];
+  });
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, ".local/diagnostic.go");
+  checking = true;
+  const blocked = await acquire("check");
+  assert.equal(blocked.outcome, "outcomeUnknown");
+  assert.match(blocked.reason, /still occupy the worktree: PID 123 late occupant/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "available");
+  assert.equal(slot.activeLeaseId, null);
+  assert.equal(slot.quarantineCategory, null);
+  assert.equal(readFileSync(join(path, ".local/diagnostic.go"), "utf8"), ".local/diagnostic.go");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+
+  checking = false;
+  const retry = await acquire("check");
+  assert.equal(retry.outcome, "acquired");
+  assert.equal(retry.lease.slotId, lease.slotId);
+  assert.equal(existsSync(join(path, ".local/diagnostic.go")), false);
+  assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
+});
+
+test("flag off keeps ignored files at return and rejects an unpinned Go file at check acquire", async () => {
+  const { path, manager, lease, acquire } = await fixture(false);
+  put(path, "node_modules/unpinned/diag.go");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal((await acquire("check")).outcome, "outcomeUnknown");
+  assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  assert.equal(existsSync(join(path, "node_modules/unpinned/diag.go")), true);
+});
+
+test("reconciliation expires old evidence batches and retains recent batches and unrelated directories", async (t) => {
+  const { path, manager, lease } = await fixture();
+  put(path, "dist/log");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [recent] = readdirSync(root);
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const cutoff = now - 7 * 86_400_000;
+  const batches = [-1, 0, 1].map(offset => (cutoff + offset) + "-00000000-0000-4000-8000-000000000000");
+  for (const batch of batches) put(root, batch + "/dist/log");
+  put(root, "other/file");
+  await manager.reconcile();
+  assert.deepEqual(readdirSync(root).sort(), [recent, ...batches.slice(1), "other"].sort());
+});
+
+
+test("a Git warning on a successful ignored listing quarantines as an observation before moving files", async () => {
+  const { path, manager, lease } = await fixture();
+  const ignores = join(tempDir("ignored-warning-"), "loop");
+  symlinkSync(ignores, ignores);
+  gitIn(path, "config", "core.excludesFile", ignores);
+  put(path, "dist/output");
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "outcomeUnknown");
+  assert.match(held.reason, /Incomplete git ls-files inventory/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+  assert.equal(existsSync(join(path, "dist/output")), true);
+});
+
+for (const phase of ["return", "check acquire"] as const) {
+  test("duplicate preview failures on " + phase + " quarantine only the first slot", async () => {
+    const { manager, lease, acquire } = await fixture(true, undefined, { maxSlots: 2 });
+    const second = await acquire("task");
+    assert.equal(second.outcome, "acquired");
+    const leases = [lease, second.lease];
+    const outside = tempDir("sweep-escape-");
+    for (const slot of leases) {
+      if (phase === "check acquire") assert.equal((await manager.release(slot)).outcome, "released");
+      put(slot.path, ".local/data");
+      symlinkSync(outside, join(slot.path, ".local/link"));
+    }
+    for (const [index, slot] of leases.entries()) {
+      const result = phase === "return" ? await manager.release(slot) : await acquire("check");
+      assert.equal(result.outcome, "outcomeUnknown");
+      assert.match(result.reason, index === 0 ? /Slot quarantined/ : /matches the finding that quarantined slot/);
+      const row = manager.store.slot(slot.slotId);
+      assert.equal(row?.state, index === 0 ? "quarantined" : phase === "return" ? "leased" : "available");
+      assert.equal(row.activeLeaseId, phase === "return" ? slot.leaseId : null);
+      assert.equal(readFileSync(join(slot.path, ".local/data"), "utf8"), ".local/data");
+    }
+  });
+}
+
+for (const failure of ["timeout", "overflow"] as const) {
+  test("an ignored listing " + failure + " stops check acquisition before reset", async () => {
+    let fail = false;
+    const { manager, lease, acquire, path } = await fixture(true, undefined, {
+      inventoryGit: async (args, cwd) => {
+        if (!fail || !args.includes("--ignored")) return isolatedGit(args, cwd);
+        const result = failure === "timeout"
+          ? await run(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd, timeoutMs: 50 })
+          : await run("git", args, { cwd, maxBuffer: 1 });
+        assert.equal(failure === "timeout" ? result.timedOut : result.overflowed, true);
+        return result;
+      },
+    });
+    assert.equal((await manager.release(lease)).outcome, "released");
+    put(path, "dist/ignored");
+    const previous = gitIn(path, "rev-parse", "HEAD");
+    fail = true;
+    const check = await acquire("check", gitIn(path, "rev-parse", "HEAD^"));
+    assert.equal(check.outcome, "outcomeUnknown");
+    assert.match(check.reason, /Incomplete git ls-files inventory/);
+    assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+    assert.equal(readFileSync(join(path, "dist/ignored"), "utf8"), "dist/ignored");
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), previous);
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  });
+}
+
+test("a partial sweep manifest records only the successful rename and leaves the failed entry in quarantine", async (t) => {
+  const events = sweepEvents(t);
+  const { path, manager, lease } = await fixture();
+  put(path, ".local/first");
+  put(path, "apps/ui/dist/second");
+  put(path, "package.json", "pre-reset sentinel");
+  const parent = join(path, "apps/ui");
+  chmodSync(parent, 0o555);
+  try {
+    const result = await manager.release(lease);
+    assert.equal(result.outcome, "outcomeUnknown");
+    assert.match(result.reason, /Could not preserve apps\/ui\/dist/);
+    assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+    const root = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(root);
+    assert.equal(events.length, 1);
+    assert.deepEqual(JSON.parse(events[0]!.reason), { lease: lease.leaseId, owner: lease.owner.key, kind: lease.owner.kind });
+    assert.deepEqual(JSON.parse(events[0]!.detail), { reportOnly: false, evidence: join(root, batch!),
+      status: "incomplete", candidateCount: 2, count: 1, entries: [{ path: ".local", bytes: Buffer.byteLength(".local/first") }] });
+    assert.equal(readFileSync(join(root, batch!, ".local/first"), "utf8"), ".local/first");
+    assert.equal(existsSync(join(path, ".local")), false);
+    assert.equal(readFileSync(join(path, "apps/ui/dist/second"), "utf8"), "apps/ui/dist/second");
+    assert.equal(readFileSync(join(path, "package.json"), "utf8"), "pre-reset sentinel");
+  } finally { chmodSync(parent, 0o755); }
+});
+
+test("the check-acquire manifest attributes the bounded sample to the previous lease", async (t) => {
+  const events = sweepEvents(t);
+  const { path, manager, lease, acquire } = await fixture();
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const long = "a".repeat(75);
+  const paths = [long, "b", "c", "d", "e", "f"].map(dir => dir + "/dist");
+  for (const entry of paths) put(path, entry + "/file", entry);
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired");
+  assert.equal(events.length, 1);
+  const event = events[0]!;
+  assert.deepEqual(JSON.parse(event.reason), { lease: lease.leaseId, owner: "task", kind: "task" });
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.deepEqual(JSON.parse(event.detail), { reportOnly: false, evidence: join(root, batch!), status: "complete", candidateCount: 6, count: 6,
+    entries: paths.slice(0, 5).map(name => ({ path: dirname(name).slice(0, 64), bytes: Buffer.byteLength(name) })) });
+  assert.equal(readFileSync(join(root, batch!, paths[5]!, "file"), "utf8"), paths[5]);
+  assert.equal((await manager.release(check.lease)).outcome, "released");
+});
+
+test("preserved path validation accepts 64 single-level globs and rejects unsafe forms", () => {
+  const valid = Array.from({ length: 64 }, (_, i) => `cache${i}/*/deps`);
+  assert.deepEqual(WorktreePreservePathsSchema.parse(valid), valid);
+  assert.equal(WorktreePreservePathsSchema.safeParse([...valid, "extra"]).success, false);
+  for (const path of ["", "/root", "a//b", "./a", "a/../b", "a/", "a\\b", "a/**/b", "a/\0b", "a/.GiT/b", "a".repeat(1025)]) {
+    assert.equal(WorktreePreservePathsSchema.safeParse([path]).success, false, JSON.stringify(path));
+  }
+});
+
+for (const interrupted of [false, true]) {
+  test((interrupted ? "interrupted" : "ordinary") + " return sweeps newly ignored debris under the active lease", async (t) => {
+    const events = sweepEvents(t);
+    const { origin, path, lease, manager } = await fixture();
+    put(path, "generated/stale", "return evidence");
+    put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "generated/\n");
+    gitIn(origin, "commit", "-qam", "ignore generated directory");
+    const target = gitIn(origin, "rev-parse", "HEAD");
+
+    if (interrupted) {
+      // Restart after the filesystem reached the reset target but before completeRelease.
+      assert.ok(manager.store.markReturning(lease.slotId, lease.slotVersion, target, Date.now()));
+      gitIn(path, "fetch", "-q", "origin");
+      gitIn(path, "checkout", "-q", "--detach", target);
+      await manager.reconcile();
+    } else {
+      assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    }
+    const slot = manager.store.slot(lease.slotId);
+    assert.equal(slot?.state, "available");
+    assert.equal(slot.currentHeadSha, target);
+    assert.equal(slot.lastReleasedLeaseId, lease.leaseId);
+    assert.equal(existsSync(join(path, "generated")), false);
+    assert.equal(events.length, 1);
+    assert.deepEqual(JSON.parse(events[0]!.reason), { lease: lease.leaseId, owner: lease.owner.key, kind: lease.owner.kind });
+    const manifest = JSON.parse(events[0]!.detail);
+    assert.deepEqual(manifest.entries, [{ path: "generated", bytes: 15 }]);
+    assert.equal(readFileSync(join(manifest.evidence, "generated/stale"), "utf8"), "return evidence");
+  });
+}
+
+test("an incomplete post-reset return scan quarantines the slot with its returning lease intact", async () => {
+  let target: string | undefined;
+  const { origin, manager, lease, path } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const listed = await isolatedGit(args, cwd);
+      if (target && args.includes("--ignored") && gitIn(cwd, "rev-parse", "HEAD") === target) {
+        return { ...listed, stderr: "target listing incomplete" };
+      }
+      return listed;
+    },
+  });
+  put(path, "generated/stale", "return evidence");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "generated/\n");
+  gitIn(origin, "commit", "-qam", "ignore generated directory");
+  target = gitIn(origin, "rev-parse", "HEAD");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /target listing incomplete/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(slot.lastReleasedLeaseId, null);
+  assert.equal(readFileSync(join(path, "generated/stale"), "utf8"), "return evidence");
+});
+
+test("occupancy after return reset refuses the sweep and keeps the active returning lease", async () => {
+  let target: string | undefined;
+  const { origin, manager, lease, path } = await fixture(true, cwd => {
+    if (!target || gitIn(cwd, "rev-parse", "HEAD") !== target) return [];
+    return [{ pid: 123, ppid: 1, startRaw: "", startMs: 0, command: "late occupant", cwd, knownOwner: null }];
+  });
+  put(path, "generated/stale", "return evidence");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "generated/\n");
+  gitIn(origin, "commit", "-qam", "ignore generated directory");
+  target = gitIn(origin, "rev-parse", "HEAD");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "refused");
+  assert.match(result.reason, /still occupy the worktree: PID 123 late occupant/);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "returning");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(slot.activeOwnerKind, lease.owner.kind);
+  assert.equal(slot.activeOwnerKey, lease.owner.key);
+  assert.equal(slot.lastReleasedLeaseId, null);
+  assert.equal(slot.quarantineCategory, null);
+  assert.equal(readFileSync(join(path, "generated/stale"), "utf8"), "return evidence");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("changed bytes under an identical ignored listing quarantine before any rename", async () => {
+  const listings: string[] = [];
+  const { manager, lease, path } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      if (args.includes("--ignored") && listings.length === 1) {
+        put(cwd, "dist/file", "changed bytes");
+        // Avoid relying on timestamp granularity or modifying the directory entry.
+        utimesSync(join(cwd, "dist/file"), 1, 1);
+      }
+      const result = await isolatedGit(args, cwd);
+      if (args.includes("--ignored")) listings.push(result.stdout);
+      return result;
+    },
+  });
+  put(path, "dist/file", "original bytes");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Ignored entry changed during observation: dist\/file/);
+  assert.equal(listings.length, 2);
+  assert.ok(listings[0]!.split("\0").includes("dist/"));
+  assert.equal(listings[1], listings[0]);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "dist/file"), "utf8"), "changed bytes");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a changed ordinary untracked inventory holds the returning lease before the first rename", async () => {
+  const ignored: string[] = [];
+  const ordinary: string[] = [];
+  const { path, manager, lease } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      if (args[0] !== "ls-files") return isolatedGit(args, cwd);
+      const listings = args.includes("--ignored") ? ignored : ordinary;
+      if (listings === ordinary && ordinary.length === 1) put(cwd, "late.txt", "new ordinary input");
+      const result = await isolatedGit(args, cwd);
+      listings.push(result.stdout);
+      return result;
+    },
+  });
+  put(path, "dist/data", "original ignored input");
+  const returned = await manager.release(lease);
+  assert.deepEqual(ignored, ["dist/\0", "dist/\0"]);
+  assert.deepEqual(ordinary, ["", "late.txt\0"]);
+  assert.equal(returned.outcome, "outcomeUnknown");
+  assert.match(returned.reason, /Untracked inventory changed during observation/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "dist/data"), "utf8"), "original ignored input");
+  assert.equal(readFileSync(join(path, "late.txt"), "utf8"), "new ordinary input");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+for (const phase of ["before the first rename", "after the last rename"] as const) {
+  test("a changed ignored inventory " + phase + " holds the returning lease in observation quarantine", async (t) => {
+    const events = sweepEvents(t);
+    let listings = 0;
+    const { path, manager, lease } = await fixture(true, undefined, {
+      inventoryGit: (args, cwd) => {
+        if (args.includes("--ignored") && ++listings === (phase === "before the first rename" ? 2 : 3)) {
+          put(cwd, ".local/late", "new input");
+        }
+        return isolatedGit(args, cwd);
+      },
+    });
+    put(path, "dist/data", "original bytes");
+    const returned = await manager.release(lease);
+    assert.equal(returned.outcome, "outcomeUnknown");
+    assert.match(returned.reason, phase === "before the first rename"
+      ? /Ignored inventory changed during observation/ : /Ignored residue remained after sweep/);
+    const slot = manager.store.slot(lease.slotId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, "observation");
+    assert.equal(slot.activeLeaseId, lease.leaseId);
+    assert.equal(readFileSync(join(path, ".local/late"), "utf8"), "new input");
+    const root = join(dirname(dirname(path)), ".ignored-evidence");
+    if (phase === "before the first rename") {
+      assert.equal(events.length, 0);
+      assert.equal(existsSync(root), false);
+      assert.equal(readFileSync(join(path, "dist/data"), "utf8"), "original bytes");
+    } else {
+      const [batch] = readdirSync(root);
+      assert.equal(events.length, 1);
+      assert.deepEqual(JSON.parse(events[0]!.detail), { reportOnly: false, evidence: join(root, batch!),
+        status: "incomplete", candidateCount: 1, count: 1, entries: [{ path: "dist", bytes: Buffer.byteLength("original bytes") }] });
+      assert.equal(readFileSync(join(root, batch!, "dist/data"), "utf8"), "original bytes");
+      assert.equal(existsSync(join(path, "dist")), false);
+    }
+  });
+}
+
+test("lease return keeps Cargo, pyproject, CocoaPods, Carthage, Composer and Mix roots only in marked workspaces", async () => {
+  const { origin, path, manager, lease } = await fixture();
+  const workspaces = [
+    ["rust", "Cargo.toml", ["target"]],
+    ["python", "pyproject.toml", [".venv", "venv"]],
+    ["ios", "Podfile", ["Pods"]],
+    ["mac", "Cartfile", ["Carthage"]],
+    ["php", "composer.json", ["vendor"]],
+    ["elixir", "mix.exs", ["deps", "_build"]],
+  ] as const;
+  for (const [workspace, marker] of workspaces) put(origin, join(workspace, marker));
+  put(origin, "unmarked/README.md");
+  const ignoreRules = workspaces.flatMap(([, , roots]) => roots.map(root => root + "/"));
+  put(origin, ".gitignore", ignoreRules.join("\n") + "\n");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "track workspace markers and ignore dependency roots");
+  gitIn(path, "fetch", "-q", "origin");
+  gitIn(path, "checkout", "--detach", "origin/main");
+
+  const samples = workspaces.flatMap(([workspace, , roots]) => roots.map(root => {
+    const kept = join(workspace, root);
+    const swept = join("unmarked", root);
+    for (const dir of [kept, swept]) put(path, join(dir, "lib/installed"), dir);
+    return { kept, swept, keptInode: statSync(join(path, kept)).ino, sweptInode: statSync(join(path, swept)).ino };
+  }));
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batches = readdirSync(evidence);
+  assert.equal(batches.length, 1);
+  const batch = join(evidence, batches[0]!);
+  for (const { kept, swept, keptInode, sweptInode } of samples) {
+    assert.equal(statSync(join(path, kept)).ino, keptInode, kept);
+    assert.equal(readFileSync(join(path, kept, "lib/installed"), "utf8"), kept);
+    assert.equal(existsSync(join(path, swept)), false, swept);
+    assert.equal(statSync(join(batch, swept)).ino, sweptInode, swept);
+    assert.equal(readFileSync(join(batch, swept, "lib/installed"), "utf8"), swept);
+  }
+});
+
+test("tracked wildcard markers preserve only the matching workspace's ignored root", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + ".venv/\nvenv/\n.gradle/\n");
+  for (const [workspace, marker] of [["python", "requirements-dev.txt"], ["decoy", "requirements-dev.txt.bak"],
+    ["android", "build.gradle.kts"], ["other", "prebuild.gradle.kts"]]) {
+    put(origin, workspace + "/" + marker);
+  }
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "track workspace markers");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const kept = ["python/.venv/lib", "python/venv/lib", "android/.gradle/cache"];
+  const swept = ["decoy/.venv/lib", "decoy/venv/lib", "other/.gradle/cache"];
+  for (const name of [...kept, ...swept]) put(path, name);
+  const decoyInode = statSync(join(path, "decoy/venv")).ino;
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired");
+  assert.equal(check.lease.slotId, lease.slotId);
+  for (const name of kept) assert.equal(readFileSync(join(path, name), "utf8"), name);
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.equal(existsSync(join(path, "decoy/venv")), false);
+  assert.equal(statSync(join(root, batch!, "decoy/venv")).ino, decoyInode);
+  for (const name of swept) {
+    assert.equal(existsSync(join(path, name)), false);
+    assert.equal(readFileSync(join(root, batch!, name), "utf8"), name);
+  }
+  assert.equal((await manager.release(check.lease)).outcome, "released");
+});
+
+test("a tracked symlink marker keeps its workspace dependencies and still refuses an escaping dependency root", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(origin, "apps/linked/.gitignore", "/node_modules\n");
+  symlinkSync("../../package.json", join(origin, "apps/linked/package.json"));
+  gitIn(origin, "add", "apps/linked");
+  gitIn(origin, "commit", "-qm", "share the package marker");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.match(gitIn(origin, "ls-tree", target, "apps/linked/package.json"), /^120000 blob /);
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const root = join(path, "apps/linked/node_modules");
+  put(root, "dep/index.js", "installed");
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired");
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(root, "dep/index.js"), "utf8"), "installed");
+
+  const outside = tempDir("outside-dependency-");
+  renameSync(root, join(outside, "installed"));
+  symlinkSync(join(outside, "installed"), root);
+  const held = await manager.release(check.lease);
+  assert.equal(held.outcome, "outcomeUnknown");
+  assert.match(held.reason, /Dependency root escapes checkout: apps\/linked\/node_modules/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+  assert.equal(readFileSync(join(outside, "installed/dep/index.js"), "utf8"), "installed");
+});
+
+test("the filesystem observation deadline stops traversal after a successful ignored listing", async (t) => {
+  const listings: string[] = [];
+  const { path, manager, lease } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (args.includes("--ignored")) listings.push(result.stdout);
+      if (args[0] === "ls-tree") {
+        // Marker discovery precedes the deadline. Advance only the observed
+        // clock so walking this small real directory exhausts the 30-second budget.
+        const start = Date.now();
+        let reads = 0;
+        t.mock.method(Date, "now", () => start + 10_000 * reads++);
+      }
+      return result;
+    },
+  });
+  const files = ["dist/one", "dist/two", "dist/three", "dist/four"];
+  for (const file of files) put(path, file);
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+  assert.equal(listings.length, 1);
+  assert.ok(listings[0]!.split("\0").includes("dist/"));
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  for (const file of files) assert.equal(readFileSync(join(path, file), "utf8"), file);
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a source replaced at the pre-move occupancy check stays in the checkout", async (t) => {
+  const events = sweepEvents(t);
+  const held = tempDir("sweep-original-");
+  let listings = 0;
+  const { path, manager, lease } = await fixture(true, cwd => {
+    if (listings === 2) {
+      // Keep the original inode alive so the replacement gets a distinct identity.
+      renameSync(join(cwd, "dist"), join(held, "original"));
+      put(cwd, "dist/data", "replacement bytes");
+    }
+    return [];
+  }, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (args.includes("--ignored")) listings++;
+      return result;
+    },
+  });
+  put(path, "dist/data", "original bytes");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Sweep source changed: dist/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "dist/data"), "utf8"), "replacement bytes");
+  assert.equal(events.length, 1);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batches = readdirSync(evidence);
+  assert.equal(batches.length, 1);
+  const batch = join(evidence, batches[0]!);
+  assert.deepEqual(readdirSync(batch), []);
+  assert.deepEqual(JSON.parse(events[0]!.detail), {
+    reportOnly: false, evidence: batch, status: "incomplete", candidateCount: 1, count: 0, entries: [],
+  });
+});
+
+test("an indirect source parent before rename quarantines the returning lease and preserves zero entries", async (t) => {
+  const events = sweepEvents(t);
+  let ignoredListings = 0;
+  const { path, manager, lease } = await fixture(true, cwd => {
+    if (ignoredListings === 2) {
+      // The pre-move occupancy callback runs after the inventory and inode rechecks.
+      const parent = join(cwd, "apps/ui");
+      renameSync(parent, join(cwd, "apps/original-ui"));
+      symlinkSync("../node_modules/alternate-ui", parent, "dir");
+    }
+    return [];
+  }, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (args.includes("--ignored")) ignoredListings++;
+      return result;
+    },
+  });
+  put(path, "apps/ui/dist/data", "original bytes");
+  put(path, "node_modules/alternate-ui/dist/data", "alternate bytes");
+  const returned = await manager.release(lease);
+  assert.equal(returned.outcome, "outcomeUnknown");
+  assert.match(returned.reason, /Changed parent before moving apps\/ui\/dist/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "state");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "apps/original-ui/dist/data"), "utf8"), "original bytes");
+  assert.equal(readlinkSync(join(path, "apps/ui")), "../node_modules/alternate-ui");
+  assert.equal(readFileSync(join(path, "apps/ui/dist/data"), "utf8"), "alternate bytes");
+
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batches = readdirSync(evidence);
+  assert.equal(batches.length, 1);
+  const batch = join(evidence, batches[0]!);
+  assert.equal(existsSync(join(batch, "apps/ui/dist")), false);
+  assert.equal(events.length, 1);
+  assert.deepEqual(JSON.parse(events[0]!.detail), {
+    reportOnly: false, evidence: batch, status: "incomplete", candidateCount: 1, count: 0, entries: [],
+  });
+});
+
+for (const visits of [250_000, 250_001]) {
+  test(`filesystem inventory at ${visits} visits with time held below the deadline`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    let completed = 0;
+    const { path, manager, lease } = await fixture(true, undefined, {
+      createBudget: () => {
+        const visit = createSweepBudget();
+        // One directory with one file costs five visits: classify, size both
+        // entries, and revalidate both. Exercise the real counter up to that boundary.
+        const countedVisit = () => { visit(); completed++; };
+        for (let i = 0; i < visits - 5; i++) countedVisit();
+        return countedVisit;
+      },
+    });
+    put(path, "dist/file", "budget fixture");
+    const result = await manager.release(lease);
+    assert.equal(completed, 250_000);
+    const root = join(dirname(dirname(path)), ".ignored-evidence");
+    const slot = manager.store.slot(lease.slotId);
+    if (visits === 250_000) {
+      assert.equal(result.outcome, "released");
+      assert.equal(slot?.state, "available");
+      assert.equal(existsSync(join(path, "dist/file")), false);
+      const [batch] = readdirSync(root);
+      assert.equal(readFileSync(join(root, batch!, "dist/file"), "utf8"), "budget fixture");
+    } else {
+      assert.equal(result.outcome, "outcomeUnknown");
+      assert.match(result.reason, /Ignored entry inventory exceeded its observation budget/);
+      assert.equal(slot?.state, "quarantined");
+      assert.equal(slot.quarantineCategory, "observation");
+      assert.equal(slot.activeLeaseId, lease.leaseId);
+      assert.equal(readFileSync(join(path, "dist/file"), "utf8"), "budget fixture");
+      assert.equal(existsSync(root), false);
+    }
+  });
+}
+
+test("an incomplete tracked-marker query leaves both dependency and debris intact", async () => {
+  let inventory = "";
+  const { path, manager, lease } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (args.includes("--ignored")) inventory = result.stdout;
+      return args[0] === "ls-tree" ? { ...result, stdout: "", overflowed: true } : result;
+    },
+  });
+  put(path, "node_modules/pkg/index.js", "installed package");
+  put(path, "dist/output", "generated output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Incomplete git ls-tree inventory/);
+  assert.ok(inventory.split("\0").includes("node_modules/"));
+  assert.ok(inventory.split("\0").includes("dist/"));
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "node_modules/pkg/index.js"), "utf8"), "installed package");
+  assert.equal(readFileSync(join(path, "dist/output"), "utf8"), "generated output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a regular file named node_modules is swept beside a tracked package.json", async () => {
+  const { origin, path, lease, manager, acquire } = await fixture();
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace("node_modules/", "node_modules"));
+  gitIn(origin, "commit", "-qam", "ignore both dependency files and directories");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, "node_modules", "unexpected regular file");
+  assert.equal(gitIn(path, "ls-files", "--error-unmatch", "package.json"), "package.json");
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired");
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(existsSync(join(path, "node_modules")), false);
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.equal(readFileSync(join(root, batch!, "node_modules"), "utf8"), "unexpected regular file");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+});
+
+test("a declared dependency root inside an ignored nested repository keeps only the declared subtree", async () => {
+  const { manager, lease, path, acquire } = await fixture();
+  const nested = join(path, "cache/nested");
+  put(nested, "deps/installed", "installed bytes");
+  put(nested, "README", "nested history");
+  put(nested, "diagnostic.log", "local output");
+  gitIn(nested, "init", "-q");
+  gitIn(nested, "add", "README");
+  gitIn(nested, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "nested commit");
+  const nestedHead = gitIn(nested, "rev-parse", "HEAD");
+  const nestedGitInode = statSync(join(nested, ".git")).ino;
+  const slotGit = readFileSync(join(path, ".git"));
+
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.deepEqual(readdirSync(nested), ["deps"]);
+  assert.equal(readFileSync(join(nested, "deps/installed"), "utf8"), "installed bytes");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const batches = readdirSync(evidence);
+  assert.equal(batches.length, 1);
+  const saved = join(evidence, batches[0]!, "cache/nested");
+  assert.equal(statSync(join(saved, ".git")).ino, nestedGitInode);
+  assert.equal(gitIn(saved, "rev-parse", "HEAD"), nestedHead);
+  assert.equal(readFileSync(join(saved, "README"), "utf8"), "nested history");
+  assert.equal(readFileSync(join(saved, "diagnostic.log"), "utf8"), "local output");
+  assert.equal(existsSync(join(saved, "deps")), false);
+  assert.deepEqual(readFileSync(join(path, ".git")), slotGit);
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired");
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+test("splitting an ignored directory refuses escaping nested Git metadata before any move", async () => {
+  const { manager, lease, path } = await fixture();
+  const nested = join(path, "cache/nested");
+  put(nested, "deps/installed");
+  put(nested, "diagnostic.log");
+  const outside = tempDir("external-git-metadata-");
+  put(outside, "HEAD", "external bytes");
+  symlinkSync(outside, join(nested, ".git"));
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "outcomeUnknown");
+  assert.match(held.reason, /Symlink escapes checkout: cache\/nested\/\.git/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+  assert.equal(readFileSync(join(nested, "deps/installed"), "utf8"), "deps/installed");
+  assert.equal(readFileSync(join(nested, "diagnostic.log"), "utf8"), "diagnostic.log");
+  assert.equal(readFileSync(join(outside, "HEAD"), "utf8"), "external bytes");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("the slot's own Git metadata is refused if reported by the ignored listing", async () => {
+  const { manager, lease, path } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const listed = await isolatedGit(args, cwd);
+      return args.includes("--ignored") ? { ...listed, stdout: ".git\0" } : listed;
+    },
+  });
+  const registration = readFileSync(join(path, ".git"));
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "outcomeUnknown");
+  assert.match(held.reason, /Unexpected path in ignored inventory/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+  assert.deepEqual(readFileSync(join(path, ".git")), registration);
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+for (const mode of ["flag off", "report-only"] as const) {
+  test("reconciliation retains expired evidence with " + mode, async (t) => {
+    const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+    t.after(() => {
+      if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+      else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+    });
+    process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = mode === "flag off" ? "enforce" : "report-only";
+    const { path, manager, lease } = await fixture(mode !== "flag off");
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const expired = join(dirname(dirname(path)), ".ignored-evidence", "1000000000000-00000000-0000-4000-8000-000000000000");
+    put(expired, "dist/data", "retained bytes");
+    await manager.reconcile();
+    assert.equal(readFileSync(join(expired, "dist/data"), "utf8"), "retained bytes");
+    assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+  });
+}
+
+test("a tracked Gemfile keeps vendor/bundle when Git collapses the ignored vendor directory", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(origin, "Gemfile");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "vendor/\n");
+  gitIn(origin, "add", "Gemfile", ".gitignore");
+  gitIn(origin, "commit", "-qm", "track Ruby project and ignore vendor");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, "vendor/bundle/gems/installed", "installed gem");
+  put(path, "vendor/output/stale", "generated output");
+  const listing = gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory");
+  assert.ok(listing.split("\n").includes("vendor/"), listing);
+
+  const check = await acquire("check", target);
+  assert.equal(check.outcome, "acquired");
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.deepEqual(readdirSync(join(path, "vendor")), ["bundle"]);
+  assert.equal(readFileSync(join(path, "vendor/bundle/gems/installed"), "utf8"), "installed gem");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "vendor/output/stale"), "utf8"), "generated output");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+});
+
+test("a kept dependency symlink retains its ignored target while siblings move to evidence", async () => {
+  const { origin, path, manager, lease, acquire } = await fixture();
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8") + "/node_modules\n");
+  gitIn(origin, "commit", "-qam", "ignore the dependency link");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, ".local/packages/index.js", "installed dependency");
+  put(path, ".local/stale", "generated output");
+  symlinkSync(".local/packages", join(path, "node_modules"));
+  const installed = statSync(join(path, "node_modules/index.js")).ino;
+  const result = await acquire("check", target);
+  assert.equal(result.outcome, "acquired", JSON.stringify(result));
+  assert.equal(result.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(path, "node_modules/index.js"), "utf8"), "installed dependency");
+  assert.equal(statSync(join(path, ".local/packages/index.js")).ino, installed);
+  assert.equal(existsSync(join(path, ".local/stale")), false);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.deepEqual(readdirSync(join(evidence, batch!, ".local")), ["stale"]);
+  assert.equal(readFileSync(join(evidence, batch!, ".local/stale"), "utf8"), "generated output");
+  assert.deepEqual(await manager.release(result.lease), { outcome: "released" });
+});
+
+test("the incoming commit adds and removes the workspace dependency marker across check acquisitions", async () => {
+  const file = "apps/new/node_modules/dep/index.js";
+  const inventories: { head: string; installed: boolean }[] = [];
+  const { origin, path, manager, lease, acquire } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      if (args.includes("--ignored")) inventories.push({ head: gitIn(cwd, "rev-parse", "HEAD"), installed: existsSync(join(cwd, file)) });
+      return isolatedGit(args, cwd);
+    },
+  });
+  const withoutMarker = gitIn(path, "rev-parse", "HEAD");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(origin, "apps/new/package.json", "{}");
+  gitIn(origin, "add", "apps/new/package.json");
+  gitIn(origin, "commit", "-qm", "add workspace marker");
+  const withMarker = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(path, "fetch", "-q", "origin");
+  put(path, file, "installed bytes");
+  const inode = statSync(join(path, file)).ino;
+  assert.equal(existsSync(join(path, "apps/new/package.json")), false);
+  const added = await acquire("check", withMarker);
+  assert.equal(added.outcome, "acquired", JSON.stringify(added));
+  assert.equal(added.lease.slotId, lease.slotId);
+  assert.equal(statSync(join(path, file)).ino, inode);
+  assert.deepEqual(await manager.release(added.lease), { outcome: "released" });
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), withMarker);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  assert.equal(existsSync(evidence), false);
+  inventories.length = 0;
+  const removed = await acquire("check", withoutMarker);
+  assert.equal(removed.outcome, "acquired", JSON.stringify(removed));
+  assert.equal(removed.lease.slotId, lease.slotId);
+  assert.deepEqual(inventories[0], { head: withMarker, installed: true });
+  assert.ok(inventories.some(scan => scan.head === withMarker && !scan.installed), "the package moved while the outgoing marker was still checked out");
+  assert.equal(existsSync(join(path, file)), false);
+  const [batch] = readdirSync(evidence);
+  assert.equal(statSync(join(evidence, batch!, file)).ino, inode);
+  assert.equal(readFileSync(join(evidence, batch!, file), "utf8"), "installed bytes");
+  assert.deepEqual(await manager.release(removed.lease), { outcome: "released" });
+});
+
+for (const elapsed of [30_000, 30_001]) {
+  test(`filesystem observation at exactly ${elapsed} ms with a small inventory`, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const { path, manager, lease } = await fixture(true, undefined, {
+      createBudget: () => {
+        const visit = createSweepBudget();
+        t.mock.timers.tick(elapsed);
+        return visit;
+      },
+    });
+    put(path, "dist/output", "boundary bytes");
+    const result = await manager.release(lease);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    if (elapsed === 30_000) {
+      assert.deepEqual(result, { outcome: "released" });
+      const [batch] = readdirSync(evidence);
+      assert.equal(readFileSync(join(evidence, batch!, "dist/output"), "utf8"), "boundary bytes");
+    } else {
+      assert.equal(result.outcome, "outcomeUnknown");
+      assert.match(result.reason, /exceeded its observation budget/);
+      assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+      assert.equal(readFileSync(join(path, "dist/output"), "utf8"), "boundary bytes");
+      assert.equal(existsSync(evidence), false);
+    }
+  });
+}
+
+test("an indirect evidence directory refuses return before creating a batch or moving debris", async () => {
+  const { path, manager, lease } = await fixture();
+  const outside = tempDir("indirect-evidence-");
+  symlinkSync(outside, join(dirname(dirname(path)), ".ignored-evidence"));
+  put(path, "dist/output", "local bytes");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Indirect evidence directory/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.equal(readFileSync(join(path, "dist/output"), "utf8"), "local bytes");
+  assert.deepEqual(readdirSync(outside), []);
+});
+
+test("a declared dependency symlink keeps intermediate links and directories needed for traversal", async () => {
+  const { path, manager, lease } = await fixture();
+  put(path, "dist/installed/file", "installed bytes");
+  put(path, ".local/hop/stale", "stale bytes");
+  symlinkSync("../dist/installed", join(path, ".local/packages"));
+  mkdirSync(join(path, "cache/workspace"), { recursive: true });
+  symlinkSync("../../.local/hop/../packages", join(path, "cache/workspace/deps"));
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  assert.equal(readFileSync(join(path, "cache/workspace/deps/file"), "utf8"), "installed bytes");
+  assert.deepEqual(readdirSync(join(path, ".local/hop")), []);
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.equal(readFileSync(join(root, batch!, ".local/hop/stale"), "utf8"), "stale bytes");
+});
+
+test("links inside installed packages keep their in-checkout targets and sweep unrelated siblings", async () => {
+  const { path, manager, lease, acquire } = await fixture();
+  const scope = join(path, "node_modules/@workspace");
+  mkdirSync(scope, { recursive: true });
+  put(path, ".local/store/pkg/index.js", "installed package");
+  put(path, ".pipeline/peer/index.js", "installed peer");
+  put(path, ".local/store/stale", "local output");
+  put(path, ".pipeline/stale", "pipeline output");
+  symlinkSync("../../.local/store/pkg", join(scope, "pkg"));
+  symlinkSync("../../../.pipeline/peer", join(path, ".local/store/pkg/peer"));
+  symlinkSync("../../.local/store/pkg", join(path, ".pipeline/peer/pkg"));
+  const inode = statSync(join(scope, "pkg/index.js")).ino;
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const check = await acquire("check");
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(statSync(join(scope, "pkg/peer/pkg/index.js")).ino, inode);
+  assert.equal(readFileSync(join(scope, "pkg/peer/index.js"), "utf8"), "installed peer");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  for (const [entry, bytes] of [[".local/store/stale", "local output"], [".pipeline/stale", "pipeline output"]] as const) {
+    assert.equal(existsSync(join(path, entry)), false);
+    assert.equal(readFileSync(join(evidence, batch!, entry), "utf8"), bytes);
+  }
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+for (const entry of ["node_modules", "node_modules/workspace"]) {
+  test("a broken dependency link at " + entry + " refuses return before any rename", async () => {
+    const { path, manager, lease } = await fixture();
+    const link = join(path, entry);
+    if (entry === "node_modules") {
+      // Directory-only ignore rules do not match a symlink.
+      const config = tempDir("broken-link-ignore-");
+      put(config, "excludes", "/node_modules\n");
+      gitIn(path, "config", "core.excludesFile", join(config, "excludes"));
+    }
+    mkdirSync(dirname(link), { recursive: true });
+    symlinkSync("missing-install", link);
+    put(path, "dist/output", "preserve this output");
+    const listed = gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory");
+    assert.ok(listed.split("\n").includes(entry === "node_modules" ? "node_modules" : "node_modules/"), listed);
+    const result = await manager.release(lease);
+    assert.equal(result.outcome, "outcomeUnknown");
+    assert.match(result.reason, /ENOENT/);
+    const slot = manager.store.slot(lease.slotId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, "observation");
+    assert.equal(readlinkSync(link), "missing-install");
+    assert.equal(readFileSync(join(path, "dist/output"), "utf8"), "preserve this output");
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  });
+}
+
+test("reconciliation preserves expired evidence behind an indirect evidence directory", async () => {
+  const { path, manager, lease } = await fixture();
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  const outside = tempDir("indirect-prune-");
+  const entry = "1000000000000-00000000-0000-4000-8000-000000000000/dist/output";
+  put(outside, entry, "retained bytes");
+  symlinkSync(outside, join(dirname(dirname(path)), ".ignored-evidence"));
+  await manager.reconcile();
+  assert.equal(readFileSync(join(outside, entry), "utf8"), "retained bytes");
+  assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+});
+
+test("links inside a partially tracked dependency directory survive an uncollapsed ignored listing", async () => {
+  const { path, origin, manager, lease, acquire } = await fixture();
+  mkdirSync(join(origin, "node_modules"));
+  symlinkSync("../.local/pkg", join(origin, "node_modules/workspace"));
+  gitIn(origin, "add", "-f", "node_modules/workspace");
+  gitIn(origin, "commit", "-qm", "track installed workspace link");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, ".local/pkg/index.js", "workspace bytes");
+  put(path, ".local/stale", "build output");
+  put(path, "node_modules/installed.js");
+  const listed = gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory").split("\n");
+  assert.ok(listed.includes("node_modules/installed.js"), listed.join("\n"));
+  assert.ok(!listed.includes("node_modules/"));
+  const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(check.lease.slotId, lease.slotId);
+  assert.equal(readFileSync(join(path, "node_modules/workspace/index.js"), "utf8"), "workspace bytes");
+  assert.equal(existsSync(join(path, ".local/stale")), false);
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+for (const root of ["node_modules", "cache/work/deps"]) {
+  test("a tracked package link in " + root + " keeps its backing package when Git lists only debris", async () => {
+    const { path, origin, manager, lease, acquire } = await fixture();
+    mkdirSync(join(origin, root), { recursive: true });
+    const link = root + "/workspace";
+    symlinkSync("../".repeat(root.split("/").length) + ".local/pkg", join(origin, link));
+    gitIn(origin, "add", "-f", link);
+    gitIn(origin, "commit", "-qm", "track only the workspace link");
+    const target = gitIn(origin, "rev-parse", "HEAD");
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    assert.match(gitIn(path, "ls-tree", "HEAD", link), /^120000 blob /);
+    put(path, ".local/pkg/index.js", "installed workspace");
+    put(path, ".local/stale", "build output");
+    assert.equal(gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"), ".local/");
+    const inode = statSync(join(path, link, "index.js")).ino;
+    const check = await acquire("check", target);
+    assert.equal(check.outcome, "acquired", JSON.stringify(check));
+    assert.equal(check.lease.slotId, lease.slotId);
+    assert.equal(statSync(join(path, link, "index.js")).ino, inode);
+    assert.equal(readFileSync(join(path, link, "index.js"), "utf8"), "installed workspace");
+    assert.equal(existsSync(join(path, ".local/stale")), false);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.deepEqual(readdirSync(join(evidence, batch!, ".local")), ["stale"]);
+    assert.equal(readFileSync(join(evidence, batch!, ".local/stale"), "utf8"), "build output");
+    assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  });
+}
+
+test("an escaping package link inside node_modules quarantines before moving debris", async () => {
+  const { path, manager, lease } = await fixture();
+  const outside = tempDir("outside-package-");
+  put(outside, "index.js", "external package bytes");
+  mkdirSync(join(path, "node_modules"));
+  symlinkSync(outside, join(path, "node_modules/workspace"));
+  put(path, "dist/stale", "build output");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /escapes checkout: node_modules\/workspace/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "state");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(readlinkSync(join(path, "node_modules/workspace")), outside);
+  assert.equal(readFileSync(join(outside, "index.js"), "utf8"), "external package bytes");
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "build output");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+for (const indirect of [false, true]) {
+  test("an incoming tracked dependency link preserves its installed package before reset" + (indirect ? " through a new tracked hop" : ""), async () => {
+    const { origin, path, lease, manager, acquire } = await fixture();
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const outgoing = gitIn(path, "rev-parse", "HEAD");
+    mkdirSync(join(origin, "node_modules"));
+    if (indirect) {
+      mkdirSync(join(origin, "aliases"));
+      symlinkSync("../.local/pkg", join(origin, "aliases/workspace"));
+      gitIn(origin, "add", "aliases/workspace");
+      mkdirSync(join(origin, ".local/pkg"), { recursive: true });
+      symlinkSync("../../.pipeline/peer", join(origin, ".local/pkg/peer"));
+      gitIn(origin, "add", "-f", ".local/pkg/peer");
+      put(path, ".pipeline/peer/index.js", "installed peer");
+    }
+    symlinkSync(indirect ? "../aliases/workspace" : "../.local/pkg", join(origin, "node_modules/workspace"));
+    gitIn(origin, "add", "-f", "node_modules/workspace");
+    gitIn(origin, "commit", "-qm", "add workspace dependency link");
+    gitIn(path, "fetch", "-q", "origin");
+    const incoming = gitIn(origin, "rev-parse", "HEAD");
+    put(path, ".local/pkg/index.js", "installed workspace");
+    put(path, ".local/stale", "local output");
+    const inode = statSync(join(path, ".local/pkg/index.js")).ino;
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+    assert.equal(existsSync(join(path, "node_modules")), false);
+    const check = await acquire("check", incoming);
+    assert.equal(check.outcome, "acquired", JSON.stringify(check));
+    assert.equal(check.lease.slotId, lease.slotId);
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), incoming);
+    const file = join(path, "node_modules/workspace/index.js");
+    assert.equal(statSync(file).ino, inode);
+    assert.equal(readFileSync(file, "utf8"), "installed workspace");
+    if (indirect) assert.equal(readFileSync(join(path, "node_modules/workspace/peer/index.js"), "utf8"), "installed peer");
+    assert.equal(existsSync(join(path, ".local/stale")), false);
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.deepEqual(readdirSync(join(evidence, batch!, ".local")), ["stale"]);
+    assert.equal(readFileSync(join(evidence, batch!, ".local/stale"), "utf8"), "local output");
+    assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+  });
+}
+
+for (const hops of [40, 41]) {
+  test(`incoming tracked-link hop limit during check acquisition: ${hops} links`, async () => {
+    const { origin, path, lease, manager, acquire } = await fixture();
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const outgoing = gitIn(path, "rev-parse", "HEAD");
+
+    // The package link is hop one. All subsequent links exist only in the incoming tree.
+    mkdirSync(join(origin, "node_modules"));
+    mkdirSync(join(origin, "aliases"));
+    symlinkSync("../aliases/hop-2", join(origin, "node_modules/workspace"));
+    for (let hop = 2; hop <= hops; hop++) {
+      symlinkSync(hop === hops ? "../.local/pkg" : `hop-${hop + 1}`, join(origin, `aliases/hop-${hop}`));
+    }
+    gitIn(origin, "add", "-f", "node_modules/workspace", "aliases");
+    gitIn(origin, "commit", "-qm", "add incoming package link chain");
+    gitIn(path, "fetch", "-q", "origin");
+    const incoming = gitIn(origin, "rev-parse", "HEAD");
+    put(path, ".local/pkg/index.js", "installed package");
+    const inode = statSync(join(path, ".local/pkg/index.js")).ino;
+    put(path, ".local/stale", "outgoing debris");
+    // The incoming Git tree can be resolved one blob at a time even on hosts
+    // where opening a 40-link chain in a single filesystem lookup hits ELOOP.
+    let hostCanOpenChain = true;
+    if (hops === 40) {
+      put(origin, ".local/pkg/index.js", "origin probe");
+      try {
+        assert.equal(readFileSync(join(origin, "node_modules/workspace/index.js"), "utf8"), "origin probe");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ELOOP") throw error;
+        hostCanOpenChain = false;
+      }
+    }
+    const result = await acquire("check", incoming);
+    if (hops === 40) {
+      assert.equal(gitIn(path, "rev-parse", "HEAD"), incoming);
+      const installed = join(path, "aliases/hop-40/index.js");
+      assert.equal(readFileSync(installed, "utf8"), "installed package");
+      assert.equal(statSync(installed).ino, inode);
+      assert.equal(existsSync(join(path, ".local/stale")), false);
+      if (hostCanOpenChain) {
+        assert.equal(result.outcome, "acquired", JSON.stringify(result));
+        assert.equal(result.lease.slotId, lease.slotId);
+        assert.equal(readFileSync(join(path, "node_modules/workspace/index.js"), "utf8"), "installed package");
+        assert.deepEqual(await manager.release(result.lease), { outcome: "released" });
+      } else {
+        assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+        assert.match(result.reason, /ELOOP.*node_modules\/workspace/);
+        const slot = manager.store.slot(lease.slotId);
+        assert.equal(slot?.state, "quarantined");
+        assert.equal(slot.quarantineCategory, "observation");
+        assert.equal(slot.activeLeaseId, null);
+      }
+    } else {
+      assert.equal(result.outcome, "outcomeUnknown", JSON.stringify(result));
+      assert.match(result.reason, /Cannot resolve dependency link: aliases\/hop-41/);
+      const slot = manager.store.slot(lease.slotId);
+      assert.equal(slot?.state, "quarantined");
+      assert.equal(slot.quarantineCategory, "observation");
+      assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+      assert.equal(readFileSync(join(path, ".local/pkg/index.js"), "utf8"), "installed package");
+      assert.equal(readFileSync(join(path, ".local/stale"), "utf8"), "outgoing debris");
+      assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+    }
+  });
+}
+
+test("an escaping installed link quarantines when Git lists only its kept root", async () => {
+  const { path, lease, manager } = await fixture();
+  const outside = tempDir("only-kept-root-");
+  put(outside, "index.js", "external bytes");
+  mkdirSync(join(path, "node_modules"));
+  symlinkSync(outside, join(path, "node_modules/workspace"));
+  assert.equal(gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"), "node_modules/");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /escapes checkout/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+  assert.equal(readlinkSync(join(path, "node_modules/workspace")), outside);
+  assert.equal(readFileSync(join(outside, "index.js"), "utf8"), "external bytes");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("an unterminated real Git ignored listing refuses acquisition before reset", async () => {
+  let truncate = false;
+  let original = "";
+  const { path, lease, manager, acquire } = await fixture(true, undefined, {
+    inventoryGit: async (args, cwd) => {
+      const result = await isolatedGit(args, cwd);
+      if (!truncate || !args.includes("--ignored")) return result;
+      original = result.stdout;
+      assert.equal(result.code, 0);
+      assert.equal(result.stderr, "");
+      return { ...result, stdout: result.stdout.slice(0, -1) };
+    },
+  });
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, "dist/stale", "preserve these bytes");
+  truncate = true;
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  const result = await acquire("check", gitIn(path, "rev-parse", "HEAD^"));
+  assert.equal(original, "dist/\0");
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /Incomplete git ls-files inventory/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "observation");
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+  assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "preserve these bytes");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+test("a retargeted workspace link keeps the incoming package and sweeps the retired one", async () => {
+  const { origin, path, lease, manager, acquire } = await fixture();
+  const link = "node_modules/workspace";
+  mkdirSync(join(origin, "node_modules"));
+  symlinkSync("../.local/old", join(origin, link));
+  gitIn(origin, "add", "-f", link);
+  gitIn(origin, "commit", "-qm", "link old package");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  put(path, ".local/old/index.js", "old workspace");
+  put(path, ".local/new/index.js", "new workspace");
+  rmSync(join(origin, link));
+  symlinkSync("../.local/new", join(origin, link));
+  gitIn(origin, "commit", "-qam", "retarget workspace");
+  gitIn(path, "fetch", "-q", "origin");
+  assert.equal(readFileSync(join(path, link, "index.js"), "utf8"), "old workspace");
+  const check = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+  assert.equal(check.outcome, "acquired", JSON.stringify(check));
+  assert.equal(readFileSync(join(path, link, "index.js"), "utf8"), "new workspace");
+  assert.equal(existsSync(join(path, ".local/old")), false);
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, ".local/old/index.js"), "utf8"), "old workspace");
+  assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+});
+
+test("an escaping tracked package link quarantines even with an empty ignored listing", async () => {
+  const { origin, path, lease, manager } = await fixture();
+  const outside = tempDir("tracked-external-package-");
+  put(outside, "index.js", "external bytes");
+  mkdirSync(join(origin, "node_modules"));
+  symlinkSync(outside, join(origin, "node_modules/workspace"));
+  gitIn(origin, "add", "-f", "node_modules/workspace");
+  gitIn(origin, "commit", "-qm", "track external package link");
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /escapes checkout|leaves checkout/);
+  assert.equal(manager.store.slot(lease.slotId)?.quarantineCategory, "state");
+  assert.equal(gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"), "");
+  assert.equal(readFileSync(join(outside, "index.js"), "utf8"), "external bytes");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+});
+
+for (const failure of ["unreadable blob", "external target", "external target on a clean reused slot", "external hop after a missing component"] as const) {
+  test("pre-reset incoming dependency link refuses " + failure + " before any rename", async () => {
+    let oid = "";
+    let failedReads = 0;
+    const { origin, path, lease, manager, acquire } = await fixture(true, undefined, {
+      inventoryGit: async (args, cwd) => {
+        if (failure === "unreadable blob" && args[0] === "cat-file" && args[2] === oid) {
+          failedReads++;
+          return isolatedGit(["cat-file", "blob", "0".repeat(oid.length)], cwd);
+        }
+        return isolatedGit(args, cwd);
+      },
+    });
+    assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const outgoing = gitIn(path, "rev-parse", "HEAD");
+    const outside = tempDir("incoming-link-outside-");
+    put(outside, "index.js", "external bytes");
+    const link = "node_modules/workspace";
+    mkdirSync(join(origin, "node_modules"));
+    let target = "../.local/package";
+    if (failure.startsWith("external target")) target = outside;
+    if (failure === "external hop after a missing component") {
+      mkdirSync(join(path, ".local"));
+      symlinkSync(outside, join(path, ".local/external"));
+      target = "../.local/missing/../external/package";
+    }
+    symlinkSync(target, join(origin, link));
+    gitIn(origin, "add", "-f", link);
+    gitIn(origin, "commit", "-qm", "introduce a tracked dependency link");
+    gitIn(path, "fetch", "-q", "origin");
+    oid = gitIn(origin, "rev-parse", "HEAD:" + link);
+    const cleanSlot = failure === "external target on a clean reused slot";
+    if (cleanSlot) assert.equal(gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory"), "");
+    else put(path, "dist/stale", "original output");
+    const result = await acquire("check", gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(result.outcome, "outcomeUnknown");
+    const unreadable = failure === "unreadable blob";
+    assert.match(result.reason, unreadable ? /Incomplete Git dependency link blob/ : /leaves checkout|escapes checkout/);
+    assert.equal(failedReads, unreadable ? 1 : 0);
+    const slot = manager.store.slot(lease.slotId);
+    assert.equal(slot?.state, "quarantined");
+    assert.equal(slot.quarantineCategory, unreadable ? "observation" : "state");
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+    assert.equal(existsSync(join(path, link)), false);
+    if (!cleanSlot) assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "original output");
+    assert.equal(readFileSync(join(outside, "index.js"), "utf8"), "external bytes");
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  });
+}
+
+test("selective reset holds the returning lease when dependency inventory fails before cleanup", async () => {
+  const { origin, path, manager, lease } = await fixture();
+  const installed = "node_modules/pkg/index.js";
+  const link = "node_modules/pkg/manifest";
+  put(path, installed, "installed bytes");
+  put(path, "ordinary.txt", "ordinary bytes");
+  symlinkSync("../../Package.swift", join(path, link));
+  assert.equal(readFileSync(join(path, link), "utf8"), "Package.swift");
+  const inode = statSync(join(path, installed)).ino;
+
+  // The installed link is readable during the pre-reset scan. Only the target
+  // commit removes its backing file, so the clean inventory encounters ENOENT.
+  gitIn(origin, "rm", "Package.swift");
+  gitIn(origin, "commit", "-qm", "remove tracked manifest");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  assert.notEqual(gitIn(path, "rev-parse", "HEAD"), target);
+  const result = await manager.release(lease);
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.match(result.reason, /ENOENT.*node_modules\/pkg\/manifest/);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "transition");
+  assert.equal(slot.quarantineReason, "return reset failed");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(slot.activeOwnerKey, lease.owner.key);
+  assert.equal(readFileSync(join(path, "ordinary.txt"), "utf8"), "ordinary bytes");
+  assert.equal(readFileSync(join(path, installed), "utf8"), "installed bytes");
+  assert.equal(statSync(join(path, installed)).ino, inode);
+});
+
+test("a failed second selective clean batch holds the returning lease after the first batch succeeds", async (t) => {
+  const { origin, path, manager, lease } = await fixture();
+  const first = Array.from({ length: 32 }, (_, i) => "ordinary-" + String(i).padStart(2, "0"));
+  for (const name of first) put(path, name);
+  put(path, "z-blocked/data", "last batch");
+  const installed = join(path, "node_modules/pkg/index.js");
+  put(path, "node_modules/pkg/index.js", "installed");
+  const inode = statSync(installed).ino;
+  put(origin, ".gitignore", "dist/\n");
+  gitIn(origin, "commit", "-qam", "stop ignoring the installed package");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+
+  // Git can list this last directory but cannot unlink its child. Trace its
+  // clean invocations to distinguish the second batch from a partial first one.
+  const blockedDir = join(path, "z-blocked");
+  const trace = join(tempDir("sweep-clean-trace-"), "git.jsonl");
+  const previousTrace = process.env.GIT_TRACE2_EVENT;
+  t.after(() => {
+    if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = previousTrace;
+    chmodSync(blockedDir, 0o755);
+  });
+  chmodSync(blockedDir, 0o555);
+  process.env.GIT_TRACE2_EVENT = trace;
+  const returned = await manager.release(lease);
+  const batches = readFileSync(trace, "utf8").trimEnd().split("\n")
+    .map(line => JSON.parse(line))
+    .filter(event => event.event === "start" && event.argv.includes("clean"))
+    .map(event => event.argv.slice(event.argv.indexOf("--") + 1));
+  assert.deepEqual(batches, [first, ["z-blocked"]]);
+  assert.equal(returned.outcome, "outcomeUnknown");
+  assert.match(returned.reason, /git clean -fd failed/);
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "transition");
+  assert.equal(slot.quarantineReason, "return reset failed");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.equal(slot.activeOwnerKey, lease.owner.key);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  for (const name of first) assert.equal(existsSync(join(path, name)), false, name);
+  assert.equal(readFileSync(join(blockedDir, "data"), "utf8"), "last batch");
+  assert.equal(readFileSync(installed, "utf8"), "installed");
+  assert.equal(statSync(installed).ino, inode);
+});
+
+test("operator recovery preserves newly unignored dependencies and refuses unrelated untracked files", async () => {
+  const { origin, path, lease, manager } = await fixture();
+  const dependency = "node_modules/installed/index.js";
+  put(path, dependency, "installed bytes");
+  const inode = statSync(join(path, dependency)).ino;
+  put(origin, ".gitignore", "dist/\n");
+  gitIn(origin, "commit", "-qam", "stop ignoring the installation");
+  assert.deepEqual(await manager.release(lease), { outcome: "released" });
+
+  const ordinary = "untracked-output.txt";
+  put(path, ordinary, "local work");
+  assert.deepEqual(gitIn(path, "ls-files", "--others", "--exclude-standard").split("\n"), [dependency, ordinary]);
+  await manager.reconcile();
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  await assert.rejects(manager.recoverQuarantineForOperator(slot.id, slot.version), /Clean tree: quarantined slot is dirty/);
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+  assert.equal(readFileSync(join(path, ordinary), "utf8"), "local work");
+
+  rmSync(join(path, ordinary));
+  await manager.recoverQuarantineForOperator(slot.id, slot.version);
+  assert.equal(manager.store.slot(slot.id)?.state, "available");
+  assert.equal(readFileSync(join(path, dependency), "utf8"), "installed bytes");
+  assert.equal(statSync(join(path, dependency)).ino, inode);
+});
+
+for (const [transition, count] of [["check acquisition", 32], ["lease return", 33]] as const) {
+  test(transition + " keeps newly unignored roots and subsequent check lease return cleans " + count + " paths literally", async () => {
+    const { origin, path, lease, manager, acquire } = await fixture();
+    if (transition === "check acquisition") assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const globMatch = "cache/special1/ordinary-untracked.txt";
+    const files = ["node_modules/installed/index.js", "cache/special[1]/deps/index.js", globMatch];
+    for (const file of files) put(path, file);
+    symlinkSync("../cache/special1", join(path, "node_modules/linked-install"));
+    put(path, ".local/package/lib.js", "linked dependency");
+    symlinkSync("../.local/package", join(path, "node_modules/workspace"));
+    const inodes = files.map(file => statSync(join(path, file)).ino);
+    put(origin, ".gitignore", "dist/\n.local/\n");
+    gitIn(origin, "commit", "-qam", "stop ignoring installed dependencies");
+    gitIn(path, "fetch", "-q", "origin");
+    const target = gitIn(origin, "rev-parse", "HEAD");
+    if (transition === "lease return") assert.deepEqual(await manager.release(lease), { outcome: "released" });
+    const check = await acquire("check", target);
+    assert.equal(check.outcome, "acquired", JSON.stringify(check));
+    assert.equal(check.lease.slotId, lease.slotId);
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+    for (const [i, file] of files.entries()) {
+      assert.equal(readFileSync(join(path, file), "utf8"), file);
+      assert.equal(statSync(join(path, file)).ino, inodes[i]);
+    }
+    assert.equal(readFileSync(join(path, "node_modules/workspace/lib.js"), "utf8"), "linked dependency");
+    // Keep separate pathspecs for clean. Git could collapse files in an ordinary
+    // untracked directory into a single entry and never exercise the second batch.
+    const ordinary = Array.from({ length: count }, (_, i) => i === 0
+      ? "cache/special[1]/ordinary-untracked.txt"
+      : `ordinary-${i}.txt`);
+    for (const name of ordinary) put(path, name);
+    // Without literal pathspecs, this cleanup argument also selects the linked install.
+    const dryRun = gitIn(path, "clean", "-nfd", "--", ordinary[0]!);
+    assert.ok(dryRun.split("\n").some(line => line.endsWith(" " + globMatch)), dryRun);
+    assert.deepEqual(await manager.release(check.lease), { outcome: "released" });
+    for (const name of ordinary) assert.equal(existsSync(join(path, name)), false, name);
+    await manager.reconcile();
+    assert.equal(readFileSync(join(path, "node_modules/workspace/lib.js"), "utf8"), "linked dependency");
+    assert.equal(manager.store.slot(lease.slotId)?.state, "available");
+    for (const [i, file] of files.entries()) {
+      assert.equal(readFileSync(join(path, file), "utf8"), file);
+      assert.equal(statSync(join(path, file)).ino, inodes[i]);
+    }
+  });
+}

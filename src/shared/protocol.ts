@@ -3794,6 +3794,11 @@ export const WorktreeClaimSchema = z.preprocess(dropRetiredClaimSeed, z
   .strict());
 export type WorktreeClaim = z.infer<typeof WorktreeClaimSchema>;
 
+export const WorktreePreservePathsSchema = z.array(WorktreeClaimFingerprintPathSchema.refine(
+  (glob) => !glob.includes("**") && !glob.includes("\0") && !glob.toLowerCase().split("/").includes(".git"),
+  "Use one-level glob segments outside .git",
+)).max(64);
+
 const WorktreeRepositoryConfigSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -3805,6 +3810,7 @@ const WorktreeRepositoryConfigSchema = z
       .optional(),
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
+    preservePaths: WorktreePreservePathsSchema.optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })
@@ -3856,6 +3862,7 @@ const WorktreeRepositoryConfigPatchSchema = z
       .optional(),
     /** Null removes an existing operator-authored setup command. */
     setupArgv: WorktreeSetupArgvSchema.nullable().optional(),
+    preservePaths: WorktreePreservePathsSchema.optional(),
     /** Replaces the whole claim. Null removes it. */
     claim: WorktreeClaimSchema.nullable().optional(),
   })

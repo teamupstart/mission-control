@@ -26,7 +26,17 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: POOLED_SWEEP_FLAG_ID,
+    label: "Sweep ignored worktree files",
+    description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
+    stage: "preview",
+    sessionSetting: "Moves files from pool slots unattended.",
+    keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
+  },
   {
     id: INSPECTOR_REVIEW_RECOVERY_FLAG_ID,
     label: "Inspector review recovery",

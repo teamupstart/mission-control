@@ -1,3 +1,6 @@
+import { POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
@@ -394,6 +397,12 @@ function PoolRow({
   onAction: (request: WorktreeActionRequest, trigger: HTMLButtonElement) => void;
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
+  const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
+  const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
+  const [paths, setPaths] = useState(savedPaths);
+  useEffect(() => setPaths(savedPaths), [savedPaths]);
+  const preservePaths = paths.split("\n").filter(Boolean);
+  const validPaths = WorktreePreservePathsSchema.safeParse(preservePaths).success;
   const [setup, setSetup] = useState(repo.policy.setupArgv ?? []);
   const [slotLimit, setSlotLimit] = useState(12);
   useEffect(() => setSetup(repo.policy.setupArgv ?? []), [repo.policy.setupArgv]);
@@ -465,6 +474,15 @@ function PoolRow({
           <Tooltip label="Remove this repository override so future acquisitions use global policy">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
+          {sweepEnabled && <fieldset className="wt-argv">
+            <legend>Ignored file sweep</legend>
+            <label>Preserved dependency paths (one glob per line)
+              <textarea value={paths} onChange={(event) => setPaths(event.target.value)} />
+            </label>
+            {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
+            <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
+              onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
+          </fieldset>}
           <fieldset className="wt-argv">
             <legend>Setup argv for newly created slots</legend>
             {setup.map((arg, index) => (

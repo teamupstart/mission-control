@@ -1,3 +1,4 @@
+export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;

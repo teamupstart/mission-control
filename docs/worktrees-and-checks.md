@@ -1050,7 +1050,7 @@ What a Command gets:
   runs inside the check's lease before the command (see
   [The dependency claim in a check lease](#the-dependency-claim-in-a-check-lease)). A
   subdirectory command runs in that subdirectory *of the leased tree*.
-- **Ignored Go source contamination.** Before a reused native slot is reset or its dependency
+- **Ignored Go source contamination (sweep preview off).** Before a reused native slot is reset or its dependency
   claim runs for a check, Mission Control lists ignored, untracked `*.go` files through Git.
   When Git reports an ignored nested repository as a directory, Mission Control walks its
   working files, skipping symlinks and pruning the entry that resolves as `.git`, including
@@ -1170,6 +1170,39 @@ not been shown to have run against the commit it claims - so it is recorded as a
 failure instead, the run blocks and says so, and it clears once the lease is reclaimed. The
 command's own exit code is kept in the reason, so you can still tell "the build failed and then
 cleanup broke" from "the build passed and then cleanup broke".
+
+## Ignored file sweep preview
+
+Enable **Sweep ignored worktree files** in Settings > Feature flags. On native lease return and before a reused check slot resets, Git lists ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`. The preview replaces the Go scan and its package pins.
+
+Settings > Worktrees > repository > **Preserved dependency paths** accepts one repository-relative glob per line. Each segment matches one level, wildcards skip leading dots, and a matching directory keeps its contents. An operator declaration takes priority, including inside a larger ignored directory. When the declared root is inside an ignored nested repository, the sweep keeps that root and moves the remaining debris, including the nested repository’s `.git` entry, into evidence. The retired `claim.seed` field continues to be discarded.
+
+Each marker tracked as a regular file or symlink in the reset target commit keeps the indicated roots relative to the marker’s own directory. A workspace that links its `package.json` to a shared manifest therefore keeps its own `node_modules`.
+
+The sweep checks links in kept roots even when there is no debris to move. Before reset it also reads tracked dependency links from the target commit, so a new or retargeted workspace link keeps its installed package. For example, if the target commit links `node_modules/workspace` to `.local/packages/workspace`, the sweep preserves that package and its in-checkout dependencies while moving `.local/build.log` into evidence. Link discovery shares the filesystem observation budget and covers tracked links even when Git lists no ignored files under the root.
+
+If a tracked link points to a package that the claim has yet to install, the sweep checks the path and its existing symlink hops for escapes. A missing package inside the checkout lets the sweep finish and the claim run. An unreadable tracked link blob or an escaping hop stops the check before files move.
+
+| Tracked marker | Dependency roots |
+| --- | --- |
+| `package.json` | `node_modules` |
+| `Package.swift` | `.build` |
+| `Cargo.toml` | `target` |
+| `pyproject.toml`, `requirements*.txt` | `.venv`, `venv` |
+| `Gemfile` | `vendor/bundle` |
+| `Podfile` | `Pods` |
+| `Cartfile` | `Carthage` |
+| `composer.json` | `vendor` |
+| `mix.exs` | `deps`, `_build` |
+| `build.gradle*` | `.gradle` |
+
+If the target commit stops ignoring an installed dependency, the pool still keeps it through reset while its marker or operator declaration qualifies it. Only untracked install files receive this exemption from cleanup and cleanliness checks.
+
+When an idle slot has ordinary untracked paths, the preview inventories its dependencies to decide which paths belong to the install. If that inventory still fails on retry, the pool records observation quarantine for the slot before reset.
+
+Checks trust the contents of kept roots, including local edits. A stale dependency claim fingerprint still triggers installation. Other ignored entries move by rename into `<pool>/.ignored-evidence/<timestamp>-<uuid>/` with their relative paths intact. The pool-owned location permits same-volume moves of large trees. The checkout archive used for uncommitted work copies bounded individual files and cannot serve that purpose. The slot log records the batch, previous lease and owner, and whether the sweep completed. It records the number of candidates, the number actually preserved, and a bounded sample of preserved paths and sizes, including when a later rename or the final scan fails. Pool reconciliation deletes batches older than seven days while enforcement is enabled.
+
+After reset installs the target commit’s ignore rules, a second scan preserves newly ignored files. On return, the retiring lease still owns the slot during this scan. On check acquisition, the scan finishes before the dependency claim or check command runs. An incomplete observation stops acquisition. An escaping symlink encountered in the inventory or a failed move holds the slot for inspection. Repeated matching state failures use the pool quarantine circuit breaker. With `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only`, the daemon logs the proposed sweep. Candidates found before a return reset keep the lease active because reset could delete them. Candidates found after reset stay in place, and a subsequent check is deferred while they remain.
 
 ## Residents without a repository
 

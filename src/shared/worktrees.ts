@@ -198,6 +198,7 @@ export interface WorktreeRepositoryView {
   policy: {
     enabled: boolean;
     maxSlots: number;
+    preservePaths?: string[];
     setupArgv: string[] | null;
     claim: WorktreeClaim | null;
   };

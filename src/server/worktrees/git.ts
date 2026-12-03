@@ -1,5 +1,6 @@
 import { lstat, mkdir, readFile, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
+import { untrackedDependencyInventory } from "./ignored-sweep.ts";
 import { remoteDefaultRef } from "../actions.ts";
 import { resetWorktreeToCommit } from "../git/ensemble-snapshot.ts";
 import { freshRemoteDefaultSha } from "../git/remote-default.ts";
@@ -29,7 +30,7 @@ export interface WorktreeRegistration {
 
 export type GitResult<T> =
   | { ok: true; value: T }
-  | { ok: false; reason: string; outcomeUnknown: boolean };
+  | { ok: false; reason: string; outcomeUnknown: boolean; failedInventory?: "untrackedDependencies" };
 
 export interface WorktreeInspection {
   path: string;
@@ -58,9 +59,9 @@ export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
 
 export interface WorktreeGit {
   list(identity: WorktreeRepositoryIdentity): Promise<GitResult<WorktreeRegistration[]>>;
-  inspect(path: string): Promise<GitResult<WorktreeInspection>>;
+  inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>>;
   add(identity: WorktreeRepositoryIdentity, path: string, commit: string): Promise<GitResult<void>>;
-  reset(path: string, commit: string): Promise<GitResult<void>>;
+  reset(path: string, commit: string, preservePaths?: readonly string[]): Promise<GitResult<void>>;
   observedDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   fetchDefaultSha(identity: WorktreeRepositoryIdentity): Promise<GitResult<string>>;
   mergedInto(path: string, targetSha: string, commitSha?: string): Promise<GitResult<boolean>>;
@@ -192,7 +193,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     );
     if (second.ok) return second;
     return {
-      ok: false,
+      ...second,
       reason: bothAttempts(first.reason, second.reason),
       outcomeUnknown: first.outcomeUnknown || second.outcomeUnknown,
     };
@@ -288,7 +289,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: { dirty: false, scratch } };
   }
 
-  async inspect(path: string): Promise<GitResult<WorktreeInspection>> {
+  async inspect(path: string, preservePaths?: readonly string[]): Promise<GitResult<WorktreeInspection>> {
     const identity = worktreeRepositoryIdentity(path);
     if (!identity) {
       return { ok: false, reason: `${path} is not a provable linked worktree`, outcomeUnknown: false };
@@ -300,7 +301,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     const read = await this.observe(
       ["-C", path, "status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z", "--untracked-files=all"],
       15_000,
-      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout),
+      (status) => commandFailed(status) ? failure("git status", status) : this.inspectionOf(path, status.stdout, preservePaths),
     );
     if (!read.ok) return read;
     return {
@@ -330,6 +331,7 @@ export class NativeWorktreeGit implements WorktreeGit {
   private async inspectionOf(
     path: string,
     stdout: string,
+    preservePaths?: readonly string[],
   ): Promise<GitResult<{ head: string; detached: boolean; dirty: boolean }>> {
     const unanswered = (what: string): GitResult<never> => ({
       ok: false,
@@ -382,9 +384,21 @@ export class NativeWorktreeGit implements WorktreeGit {
         return unanswered("one HEAD: it moved during the inspection");
       }
     }
+    // Only untracked entries can be part of a warm install. Tracked changes
+    // inside those same directories still make a checkout dirty.
+    let ordinary = untracked;
+    if (!tracked && untracked.length && preservePaths) {
+      try {
+        const inventory = await untrackedDependencyInventory(path, oid, preservePaths);
+        ordinary = untracked.filter(entry => !inventory.isKept(entry));
+      } catch (error) {
+        return { ok: false, failedInventory: "untrackedDependencies",
+          reason: `Could not verify untracked dependencies: ${String(error)}`, outcomeUnknown: true };
+      }
+    }
     const status = tracked
       ? { ok: true as const, value: { dirty: true, scratch: [] } }
-      : await this.scratchOnly(path, untracked);
+      : await this.scratchOnly(path, ordinary);
     if (!status.ok) return status;
     return { ok: true, value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty } };
   }
@@ -413,7 +427,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     return { ok: true, value: undefined };
   }
 
-  async reset(path: string, commit: string): Promise<GitResult<void>> {
+  async reset(path: string, commit: string, preservePaths?: readonly string[]): Promise<GitResult<void>> {
     try {
       const [stat, physical] = await Promise.all([lstat(path), realpath(path)]);
       if (!stat.isDirectory() || stat.isSymbolicLink() || physical !== resolve(path)) {
@@ -463,7 +477,8 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
       // artifact back into a live session's checkout, which is not pool lifecycle policy
       // and must not have its branch yanked out from under it.
-      await resetWorktreeToCommit(path, commit);
+      const cleanable = preservePaths && (async () => (await untrackedDependencyInventory(path, commit, preservePaths)).cleanable);
+      await resetWorktreeToCommit(path, commit, cleanable);
       // Independent of the checkout above having reported success: the shared helper runs
       // its own Git mutations in between, and this slot is about to be leased on the
       // strength of this result.

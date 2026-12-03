@@ -1017,6 +1017,19 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     assert.deepEqual(getAppConfig(APP_CONFIG_ENTRIES.reports), config);
   });
 
+  await t.test("sessions cannot change the sweep flag or the operator's preserved dependency roots", async () => {
+    const repo = join(home, "sweep-policy", ".git");
+    const configured = setWorktreesConfig({ repositories: { [repo]: { preservePaths: ["cache/*/deps"] } } });
+    const flags = getFeatureFlagsConfig();
+    await call(claude, { ...set, key: "worktrees.preservePaths", value: ["bypass"] },
+      "protected", "Manage this setting in Settings > Worktrees.");
+    await call(claude, { ...set, key: "featureFlags.pooled-ignored-sweep", value: true },
+      "protected", "Manage this setting in Settings > Feature flags.");
+    assert.deepEqual(getFeatureFlagsConfig(), flags);
+    assert.deepEqual(getWorktreesConfig(), configured);
+    assert.deepEqual(resolveWorktreePolicy(repo).preservePaths, ["cache/*/deps"]);
+  });
+
   await t.test("an explicit repository override persists even when it equals the inherited value", async () => {
     const repo = join(home, "repository", ".git");
     setWorktreesConfig({ enabled: true, repositories: { [repo]: { maxSlots: 2 } } });

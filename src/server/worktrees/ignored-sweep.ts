@@ -1,0 +1,488 @@
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, readdir, readlink, realpath, rename, stat } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, matchesGlob } from "node:path";
+import { removeTree } from "../util/remove-tree.ts";
+import { answered, isolatedGit } from "./orphaned-task-checkout.ts";
+import { pathContains } from "./occupancy.ts";
+
+const conventions: ReadonlyArray<[string, string[]]> = [
+  ["package.json", ["node_modules"]], ["Package.swift", [".build"]],
+  ["Cargo.toml", ["target"]], ["pyproject.toml", [".venv", "venv"]],
+  ["requirements*.txt", [".venv", "venv"]], ["Gemfile", ["vendor/bundle"]],
+  ["Podfile", ["Pods"]], ["Cartfile", ["Carthage"]], ["composer.json", ["vendor"]],
+  ["mix.exs", ["deps", "_build"]], ["build.gradle*", [".gradle"]],
+];
+
+async function records(path: string, args: string[], git: typeof isolatedGit): Promise<string[]> {
+  const result = await git(args, path);
+  if (!answered(result) || result.stderr || result.stdout.includes("\uFFFD") ||
+      (result.stdout && !result.stdout.endsWith("\0"))) {
+    throw new Error(`Incomplete git ${args[0]} inventory: ${result.stderr.slice(0, 256)}`);
+  }
+  return result.stdout.split("\0").filter(Boolean);
+}
+
+function listUntracked(path: string, ignored: boolean, git: typeof isolatedGit) {
+  return records(path, ["ls-files", "--others", ...(ignored ? ["--ignored"] : []), "--exclude-standard", "--directory", "-z"], git);
+}
+
+async function dependencyTree(path: string, sha: string, git: typeof isolatedGit) {
+  const roots = new Set<string>();
+  const trackedLinks = new Map<string, string>();
+  const directories = new Set<string>();
+  const files = new Set<string>();
+  for (const record of await records(path, ["ls-tree", "-rtz", sha], git)) {
+    const tab = record.indexOf("\t");
+    const file = record.slice(tab + 1);
+    if (record.startsWith("040000 tree ")) directories.add(file);
+    // Regular files and symlinks are both blobs. Match the tracked name without following it.
+    if (!/^\d+ blob /.test(record)) continue;
+    if (record.startsWith("120000 blob ")) trackedLinks.set(file, record.slice("120000 blob ".length, tab));
+    else files.add(file);
+    for (const [marker, names] of conventions) {
+      const filename = basename(file);
+      if (marker.includes("*") ? matchesGlob(filename, marker) : filename === marker) {
+        for (const name of names) roots.add(join(dirname(file), name));
+      }
+    }
+  }
+  const targets = new Map<string, string>();
+  async function committedTarget(oid: string) {
+    const cached = targets.get(oid);
+    if (cached !== undefined) return cached;
+    const result = await git(["cat-file", "blob", oid], path);
+    if (!answered(result) || result.stderr || !result.stdout || result.stdout.includes("\0") || result.stdout.includes("\uFFFD")) {
+      throw new Error(`Incomplete Git dependency link blob: ${oid}`);
+    }
+    targets.set(oid, result.stdout);
+    return result.stdout;
+  }
+  return { roots, trackedLinks, directories, files, committedTarget };
+}
+
+const evidenceName = ".ignored-evidence";
+const ageLimit = 7 * 86_400_000;
+
+export async function pruneIgnoredEvidence(pool: string): Promise<void> {
+  const root = join(pool, evidenceName);
+  const physical = await realpath(root).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!physical) return;
+  if (physical !== root) throw new Error("Evidence directory is not physical");
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^\d{13}-[\da-f-]{36}$/.test(entry.name)) continue;
+    if (Number(entry.name.slice(0, 13)) < Date.now() - ageLimit) await removeTree(join(root, entry.name));
+  }
+}
+
+// A positive finding participates in the per-pool breaker. Incomplete reads are observations.
+class UnsafeEntry extends Error {
+  constructor(readonly entry: string, message: string) { super(message); }
+}
+
+function missingPath(error: NodeJS.ErrnoException): null {
+  if (error.code === "ENOENT") return null;
+  throw error;
+}
+
+interface SweepRequest {
+  path: string;
+  pool: string;
+  commonDirectory: string;
+  sha: string;
+  preservePaths: readonly string[];
+  reportOnly: boolean;
+  beforeMove: () => Promise<string | null>;
+  log: (manifest: string) => void;
+}
+
+export function createSweepBudget() {
+  const deadline = Date.now() + 30_000;
+  let visited = 0;
+  return () => {
+    if (++visited > 250_000 || Date.now() > deadline) throw new Error("Ignored entry inventory exceeded its observation budget");
+  };
+}
+
+function sweepInventory(path: string, { roots, trackedLinks, directories, files, committedTarget }: Awaited<ReturnType<typeof dependencyTree>>,
+  preservePaths: readonly string[], device: number, budget: () => void) {
+  const ancestors = new Set<string>();
+  for (const root of roots) {
+    for (let dir = dirname(root); dir !== "."; dir = dirname(dir)) ancestors.add(dir);
+  }
+  // Match each segment as the former seed expander did. Dot directories need an explicit dot.
+  const matchesSegment = (name: string, segment: string) =>
+    /[*?[{]/.test(segment) ? matchesGlob(name, segment) : name === segment;
+  const patterns = preservePaths.map((glob) => glob.split("/"));
+  function matchRoots(parts: string[]) {
+    const prefixes = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+    const declared = patterns.filter(pattern => pattern.every((seg, i) => i >= parts.length || matchesSegment(parts[i]!, seg)));
+    const match = declared.find(pattern => pattern.length <= parts.length);
+    return { prefixes, declared, declaredRoot: match && prefixes[match.length - 1],
+      conventionalRoot: prefixes.find(prefix => roots.has(prefix)) };
+  }
+  const trackedLinkRoots = new Set<string>();
+  const dependencyLinks: string[] = [];
+  const linksBelow = new Map<string, string[]>();
+  for (const link of trackedLinks.keys()) {
+    const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
+    if (declaredRoot) trackedLinkRoots.add(declaredRoot);
+    if (conventionalRoot) trackedLinkRoots.add(conventionalRoot);
+    if (conventionalRoot || declaredRoot) dependencyLinks.push(link);
+    for (let dir = dirname(link); dir !== "."; dir = dirname(dir)) {
+      const links = linksBelow.get(dir);
+      if (links) links.push(link);
+      else linksBelow.set(dir, [link]);
+    }
+  }
+  const keptRoots = new Set<string>();
+  const retainedEntries = new Set<string>();
+  const linkedRoots = new Set<string>();
+  const linkDirectories = new Set<string>();
+  function keepDirectory(dir: string) {
+    for (; dir !== "." && !linkDirectories.has(dir); dir = dirname(dir)) linkDirectories.add(dir);
+  }
+  const moves = new Map<string, number>();
+  const seen = new Map<string, { dev: number; ino: number; mtimeMs: number; ctimeMs: number }>();
+  const children = async (entry: string) => {
+    const names = await readdir(join(path, entry));
+    if (names.some((name) => name.includes("\uFFFD"))) throw new Error("Directory contains an unrepresentable filename");
+    return names;
+  };
+  async function size(entry: string): Promise<number> {
+    budget();
+    const absolute = join(path, entry);
+    const stat = await lstat(absolute);
+    if (stat.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
+    seen.set(entry, stat);
+    if (stat.isSymbolicLink() && !pathContains(path, await realpath(absolute))) {
+      throw new UnsafeEntry(entry, `Symlink escapes checkout: ${entry}`);
+    }
+    if (!stat.isDirectory()) return stat.size;
+    let bytes = 0;
+    for (const name of await children(entry)) bytes += await size(join(entry, name));
+    return bytes;
+  }
+  async function verifyTargetParent(entry: string) {
+    // An install may create several missing directories. Verify the nearest
+    // existing ancestor before looking up the next component in the live tree.
+    for (let parent = dirname(join(path, entry)); parent !== path; parent = dirname(parent)) {
+      budget();
+      const physical = await realpath(parent).catch(missingPath);
+      if (physical === parent) return;
+      if (physical !== null || await lstat(parent).catch(missingPath)) {
+        throw new UnsafeEntry(entry, `Indirect parent of incoming dependency: ${entry}`);
+      }
+    }
+  }
+  // Keep every hop needed to resolve a retained link. A path such as cache/../deps
+  // needs cache to remain a directory, but its unrelated contents can still move.
+  async function traceLink(entry: string, view: "installed" | "target" | "uninstalled", depth = 0): Promise<string> {
+    if (depth >= 40) throw new Error(`Cannot resolve dependency link: ${entry}`);
+    const oid = view === "target" ? trackedLinks.get(entry) : undefined;
+    let target = oid ? await committedTarget(oid) : await readlink(join(path, entry));
+    let dir = dirname(entry);
+    if (isAbsolute(target)) {
+      if (target !== path && !target.startsWith(path + "/")) throw new UnsafeEntry(entry, `Dependency link leaves checkout: ${entry}`);
+      target = target.slice(path.length);
+      dir = ".";
+    }
+    if (!oid) {
+      linkedRoots.add(entry);
+      keepDirectory(dirname(entry));
+    }
+    for (const segment of target.split("/")) {
+      budget();
+      if (!segment || segment === ".") continue;
+      if (segment === "..") {
+        if (dir === ".") throw new UnsafeEntry(entry, `Dependency link leaves checkout: ${entry}`);
+        dir = dirname(dir);
+        continue;
+      }
+      if (segment.toLowerCase() === ".git") throw new UnsafeEntry(entry, `Dependency link uses Git metadata: ${entry}`);
+      dir = join(dir, segment);
+      // Reset can install an intermediate directory or link which has no
+      // counterpart in the outgoing checkout. Resolve those hops from Git.
+      if (view === "target" && trackedLinks.has(dir)) {
+        dir = await traceLink(dir, view, depth + 1);
+        continue;
+      }
+      if (view === "target" && (directories.has(dir) || files.has(dir))) continue;
+      if (view === "target") await verifyTargetParent(dir);
+      const lookup = lstat(join(path, dir));
+      const item = await (view === "installed" ? lookup : lookup.catch(missingPath));
+      if (!item) continue;
+      seen.set(dir, item);
+      if (item.isSymbolicLink()) dir = await traceLink(dir, view, depth + 1);
+      else if (item.isDirectory()) keepDirectory(dir);
+    }
+    return dir;
+  }
+  async function retainDependency(entry: string) {
+    const absolute = join(path, entry);
+    const lookup = realpath(absolute);
+    const physical = await (trackedLinks.has(entry) ? lookup.catch(missingPath) : lookup);
+    if (physical === null) {
+      // A fresh checkout can contain a tracked link before its install creates
+      // the backing package. Check the path and existing hops for escapes.
+      await traceLink(entry, "uninstalled");
+      return;
+    }
+    if (!pathContains(path, physical)) throw new UnsafeEntry(entry, `Dependency root escapes checkout: ${entry}`);
+    if (physical === absolute) {
+      retainedEntries.add(entry);
+      return;
+    }
+    seen.set(entry, await lstat(absolute));
+    const backing = await traceLink(entry, "installed");
+    if (backing === "." || join(path, backing) !== physical) throw new Error(`Cannot confirm dependency link target: ${entry}`);
+    linkedRoots.add(backing);
+    retainedEntries.add(backing);
+  }
+  async function keepConventionalRoot(root: string) {
+    const lookup = stat(join(path, root));
+    const item = await (trackedLinks.has(root) ? lookup.catch(missingPath) : lookup);
+    // A tracked dependency link can precede the package that the claim installs.
+    return item === null || item.isDirectory();
+  }
+  async function discoverInstalledLinks(emptyListing: boolean) {
+    const inspected = new Set<string>();
+    async function retainIncoming(link: string) {
+      if (inspected.has(link)) return;
+      inspected.add(link);
+      budget();
+      const backing = await traceLink(link, "target");
+      if (backing === ".") throw new Error(`Cannot confirm dependency link target: ${link}`);
+      if (files.has(backing)) return; // Reset supplies this tracked file.
+      const { declaredRoot, conventionalRoot } = matchRoots(link.split("/"));
+      if (!directories.has(backing)) {
+        const item = await lstat(join(path, backing)).catch(missingPath);
+        if (!item || (!declaredRoot && conventionalRoot === link && !item.isDirectory())) return;
+      }
+      linkedRoots.add(backing);
+      keepDirectory(dirname(backing));
+      retainedEntries.add(backing);
+    }
+    for (const link of dependencyLinks) await retainIncoming(link);
+    // A root containing only tracked files may be absent from the ignored listing.
+    // Observe its installed links before making the first move in this checkout.
+    for (const root of trackedLinkRoots) {
+      if (retainedEntries.has(root)) continue;
+      budget();
+      const item = await lstat(join(path, root)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+        return null;
+      });
+      if (!item) continue;
+      if (item.isDirectory() || (item.isSymbolicLink() &&
+          (emptyListing || matchRoots(root.split("/")).declaredRoot || await keepConventionalRoot(root)))) {
+        await retainDependency(root);
+      }
+    }
+    // The set is also the worklist: links can lead to another installed package
+    // and packages can link back to one already visited.
+    for (const entry of retainedEntries) {
+      budget();
+      for (const link of linksBelow.get(entry) ?? []) await retainIncoming(link);
+      const absolute = join(path, entry);
+      const item = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" && directories.has(entry)) return null;
+        throw error;
+      });
+      if (!item) continue; // A committed directory may first appear at reset.
+      if (item.isSymbolicLink() || await realpath(absolute) !== absolute) throw new Error(`Dependency changed during observation: ${entry}`);
+      if (!item.isDirectory()) continue;
+      if (item.dev !== device) throw new UnsafeEntry(entry, `Another volume is mounted at ${entry}`);
+      seen.set(entry, item);
+      for (const child of await readdir(absolute, { withFileTypes: true })) {
+        budget();
+        if (child.name.includes("\uFFFD")) throw new Error("Directory contains an unrepresentable filename");
+        const name = join(entry, child.name);
+        if (child.isSymbolicLink()) await retainDependency(name);
+        else if (child.isDirectory()) retainedEntries.add(name);
+      }
+    }
+  }
+  async function classify(entry: string, keepLinkTargets: boolean): Promise<boolean> {
+    budget();
+    const parts = entry.split("/");
+    if (parts.some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+      throw new Error("Unexpected path in ignored inventory");
+    }
+    const { prefixes, declared, declaredRoot, conventionalRoot } = matchRoots(parts);
+    const absolute = join(path, entry);
+    if (await realpath(dirname(absolute)) !== dirname(absolute)) throw new UnsafeEntry(entry, `Indirect parent of ${entry}`);
+    if (keepLinkTargets && prefixes.some((prefix) => linkedRoots.has(prefix))) return true;
+    if (declaredRoot || (conventionalRoot && await keepConventionalRoot(conventionalRoot))) {
+      await retainDependency(entry);
+      // Tracked children can keep Git from collapsing an entire dependency root.
+      // Its other installed links can still depend on a directory slated for removal.
+      const root = declaredRoot ?? conventionalRoot!;
+      keptRoots.add(root);
+      if (root !== entry) retainedEntries.add(root);
+      return true;
+    }
+    const neededDirectory = keepLinkTargets && linkDirectories.has(entry);
+    if ((declared.length || ancestors.has(entry) || neededDirectory) && (await lstat(absolute)).isDirectory()) {
+      const before = moves.size;
+      let retainedChild = false;
+      for (const name of await children(entry)) {
+        const child = join(entry, name);
+        if (name.toLowerCase() === ".git") {
+          // This child came from readdir inside an ignored directory. Preserve nested
+          // Git metadata in one rename, subject to the usual volume and symlink checks.
+          moves.set(child, 0);
+        } else if (await classify(child, keepLinkTargets)) {
+          retainedChild = true;
+        }
+      }
+      if (retainedChild || neededDirectory) return true;
+      // An unmatched deeper glob does not preserve an empty parent directory.
+      for (const child of Array.from(moves.keys()).slice(before)) moves.delete(child);
+    }
+    moves.set(entry, 0);
+    return false;
+  }
+  function outermost(listed: string[]) {
+    const entries = new Set(listed.map((name) => name.replace(/\/$/, "")));
+    // Git can report both a collapsed directory and the files inside it.
+    return [...entries].filter(entry => {
+      const parts = entry.split("/");
+      return !parts.some((_, i) => i > 0 && entries.has(parts.slice(0, i).join("/")));
+    });
+  }
+  async function inventory(candidates: string[], otherUntracked: string[], measure: boolean) {
+    keptRoots.clear();
+    retainedEntries.clear();
+    linkedRoots.clear();
+    linkDirectories.clear();
+    // A dependency directory can be ignored on one side of reset and ordinary
+    // untracked content on the other. Discover links from both before choosing
+    // moves, including links into the other listing's collapsed directories.
+    for (const entry of outermost(otherUntracked)) await classify(entry, false);
+    moves.clear();
+    const topLevel = outermost(candidates);
+    for (const entry of topLevel) await classify(entry, false);
+    await discoverInstalledLinks(candidates.length === 0 && otherUntracked.length === 0);
+    if (!moves.size) return;
+    if (linkedRoots.size) {
+      moves.clear();
+      for (const entry of topLevel) await classify(entry, true);
+    }
+    if (measure) for (const entry of moves.keys()) moves.set(entry, await size(entry));
+  }
+  function isKept(entry: string) {
+    for (let name = entry.replace(/\/$/, ""); name !== "."; name = dirname(name)) {
+      if (keptRoots.has(name) || linkedRoots.has(name)) return true;
+    }
+    return false;
+  }
+  return { moves, seen, inventory, isKept };
+}
+
+/** Git's ordinary untracked paths under the current rules, separated from installed dependencies. */
+export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[]) {
+  const untracked = await listUntracked(path, false, isolatedGit);
+  if (!untracked.length) return { cleanable: [], isKept: () => false };
+  const ignored = await listUntracked(path, true, isolatedGit);
+  const tree = await dependencyTree(path, sha, isolatedGit);
+  const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
+  await scan.inventory(untracked, ignored, false);
+  return { cleanable: [...scan.moves.keys()], isKept: scan.isKept };
+}
+
+export async function sweepIgnored(request: SweepRequest, {
+  git = isolatedGit, createBudget = createSweepBudget,
+}: { git?: typeof isolatedGit; createBudget?: typeof createSweepBudget } = {}) {
+  const { path, pool, sha, preservePaths, reportOnly } = request;
+  try {
+    if (await realpath(path) !== path || await realpath(pool) !== pool || !pathContains(pool, path) ||
+        dirname(dirname(path)) !== pool || !/^\d+$/.test(basename(dirname(path)))) throw new Error("Unexpected physical slot path");
+    const identity = await isolatedGit(["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], path);
+    if (!answered(identity) || identity.stderr || identity.stdout !== path + "\n" + request.commonDirectory + "\n") {
+      throw new Error("Git did not identify the expected slot and repository");
+    }
+    const slotStat = await lstat(path);
+    const ignored = await listUntracked(path, true, git);
+    const dependencies = await dependencyTree(path, sha, git);
+    const untracked = await listUntracked(path, false, git);
+    if (!ignored.length && !untracked.length && !dependencies.trackedLinks.size) return { ok: true } as const;
+    const budget = createBudget();
+    const { moves, seen, inventory } = sweepInventory(path, dependencies, preservePaths, slotStat.dev, budget);
+    await inventory(ignored, untracked, true);
+    if (!moves.size) return { ok: true } as const;
+    const candidateCount = moves.size;
+    const sample: { path: string; bytes: number }[] = [];
+    for (const [name, bytes] of moves) {
+      sample.push({ path: name.slice(0, 64), bytes });
+      if (sample.length === 5) break;
+    }
+    if (reportOnly) {
+      request.log(JSON.stringify({ reportOnly, evidence: null, count: candidateCount, entries: sample }));
+      return { ok: true, wouldSweep: true } as const;
+    }
+    const latest = await listUntracked(path, true, git);
+    if (latest.length !== ignored.length || latest.some((entry, i) => entry !== ignored[i])) {
+      throw new Error("Ignored inventory changed during observation");
+    }
+    const latestUntracked = await listUntracked(path, false, git);
+    if (latestUntracked.length !== untracked.length || latestUntracked.some((entry, i) => entry !== untracked[i])) {
+      throw new Error("Untracked inventory changed during observation");
+    }
+    for (const [entry, expected] of seen) {
+      budget();
+      const current = await lstat(join(path, entry));
+      if (current.ino !== expected.ino || current.dev !== expected.dev ||
+          current.mtimeMs !== expected.mtimeMs || current.ctimeMs !== expected.ctimeMs) {
+        throw new Error(`Ignored entry changed during observation: ${entry}`);
+      }
+    }
+    const blocker = await request.beforeMove();
+    if (blocker) return { ok: false, category: "capacity", reason: blocker } as const;
+    const batch = join(pool, evidenceName, `${Date.now()}-${randomUUID()}`);
+    await mkdir(dirname(batch), { recursive: true, mode: 0o700 });
+    if (await realpath(dirname(batch)) !== dirname(batch)) throw new Error("Indirect evidence directory");
+    await mkdir(batch, { mode: 0o700 });
+    let preservedCount = 0;
+    let complete = false;
+    try {
+      for (const entry of moves.keys()) {
+        const source = join(path, entry);
+        const dest = join(batch, entry);
+        await mkdir(dirname(dest), { recursive: true });
+        if (await realpath(dirname(source)) !== dirname(source) || await realpath(dirname(dest)) !== dirname(dest)) {
+          throw new UnsafeEntry(entry, `Changed parent before moving ${entry}`);
+        }
+        const current = await lstat(source);
+        const expected = seen.get(entry)!;
+        if (current.dev !== expected.dev || current.ino !== expected.ino || current.mtimeMs !== expected.mtimeMs) {
+          throw new Error(`Sweep source changed: ${entry}`);
+        }
+        try {
+          await rename(source, dest);
+        } catch (error) {
+          throw new UnsafeEntry(entry, `Could not preserve ${entry}: ${String(error)}`);
+        }
+        preservedCount++;
+      }
+      moves.clear();
+      seen.clear();
+      await inventory(await listUntracked(path, true, git), await listUntracked(path, false, git), true);
+      if (moves.size) throw new Error("Ignored residue remained after sweep");
+      complete = true;
+    } finally {
+      // Renames follow inventory order and stop at the first failure. Only the
+      // successful prefix is in the batch, including when the final scan fails.
+      request.log(JSON.stringify({ reportOnly, evidence: batch, status: complete ? "complete" : "incomplete",
+        candidateCount, count: preservedCount, entries: sample.slice(0, preservedCount) }));
+    }
+    return { ok: true } as const;
+  } catch (error) {
+    const reason = String(error);
+    if (error instanceof UnsafeEntry) return { ok: false, category: "state", reason,
+      fingerprint: "ignored-sweep:" + error.entry, summary: error.entry } as const;
+    return { ok: false, category: "observation", reason } as const;
+  }
+}

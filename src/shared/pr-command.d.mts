@@ -11,7 +11,7 @@ export function opensPullRequest(command: unknown): boolean;
 export const originRepositoryShell: string;
 
 /** The REST command Mission Control's instructions give for opening a pull request on `base`. */
-export function openPullRequestCommand(base: string): string;
+export function openPullRequestCommand(base: string, stackedPrUrl?: string): string;
 
 export const PR_URL_RE: RegExp;
 

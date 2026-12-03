@@ -90,9 +90,9 @@ export function parseRemoteConfig(stdout) {
  * alias such as `gh:me/fork`), else its URL as configured (a GitHub URL rewritten to a local
  * mirror still names that repository).
  */
-function githubRepositoryOf(remote) {
-  const effective = remote?.effectiveUrls[0];
-  const configured = remote?.urls[0];
+export function githubRepositoryOf(remote, index = 0) {
+  const effective = remote?.effectiveUrls[index];
+  const configured = remote?.urls[index];
   return (
     (effective === undefined ? null : parseGitHubRemoteUrl(effective)) ??
     (configured === undefined ? null : parseGitHubRemoteUrl(configured))

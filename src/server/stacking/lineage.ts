@@ -280,7 +280,7 @@ function ledgerParentState(parentPrUrl: string): "OPEN" | "CLOSED" | "MERGED" | 
 
 /**
  * What to tell a stacked task's session about the base of the pull request it opens. The
- * command names origin's repository (`openPullRequestCommand`), so it works on a fork whose
+ * command names the stack parent's repository (`openPullRequestCommand`), so it works on a fork whose
  * parent enforces SAML SSO.
  *
  * Computed from the same expected-base rule base correction uses, at the moment the text is
@@ -308,17 +308,17 @@ export function stackPrInstruction(task: Task, episodeId: string | null | undefi
   const lines = ["## Stacked pull request", `This task is stacked on ${parentUrl}.`];
   if (state === "OPEN" && branch) {
     lines.push(
-      `Open its pull request in this repository with \`${openPullRequestCommand(branch)}\`, not against the default branch.`,
+      `Open its pull request in this repository with \`${openPullRequestCommand(branch, parentUrl)}\`, not against the default branch.`,
       stackedLine,
     );
   } else if (state === "MERGED" || state === "CLOSED") {
     lines.push(
-      `That pull request has ${state === "MERGED" ? "merged" : "closed"}, so open this one against the repository's default branch.`,
+      `That pull request has ${state === "MERGED" ? "merged" : "closed"}, so open this one against the repository's default branch with \`${openPullRequestCommand("<default-branch>", parentUrl)}\`.`,
       stackedLine,
     );
   } else {
     lines.push(
-      `While #${number ?? "?"} is open, open this pull request against its head branch${branch ? ` (\`${branch}\`)` : ""} with \`${openPullRequestCommand(branch ?? "<parent-branch>")}\`. If it has merged or closed, open it against the repository's default branch.`,
+      `While #${number ?? "?"} is open, open this pull request against its head branch${branch ? ` (\`${branch}\`)` : ""} with \`${openPullRequestCommand(branch ?? "<parent-branch>", parentUrl)}\`. If it has merged or closed, open it against the repository's default branch.`,
       stackedLine,
     );
   }

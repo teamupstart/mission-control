@@ -184,7 +184,7 @@ test("the prompts say merge, never force-push or rebase, and name the exact bran
   }
   assert.match(buildStackPrompt("move-onto-main", facts), /Cherry-pick only this task's own commits/);
   const move = buildStackPrompt("move-onto-main", facts);
-  assert.match(move, /open a replacement pull request against main with `repo=\$\(git remote get-url origin/);
+  assert.match(move, /open a replacement pull request against main with `repo=acme\/repo/);
   assert.match(move, /gh api "repos\/\$repo\/pulls" -f head="\$\(git branch --show-current\)" -f base=main /);
   assert.match(move, /`gh pr close https:\/\/github.com\/acme\/repo\/pull\/32`/, "the replaced pull request is closed by URL");
   assert.match(buildStackPrompt("reopen-against-main", facts), /from the same branch, `feat\/child`, with `repo=.*-f base=main /);
@@ -244,6 +244,6 @@ test("labels name the repository's real default branch, and main only when it is
   assert.equal(stackLifecycleLabel({ state: "parent-merged-needs-retarget", parentNumber: 7, brokenReason: null, retargetError: null, prompt: null },
     obs({ ...trunk, baseRefName: "feat/parent" })).label, "Restacking onto trunk");
   // The prompt it sends targets the same branch.
-  assert.match(buildStackPrompt("move-onto-main", { prNumber: 8, prUrl: "u", headRefName: "feat/child", parentNumber: 7,
+  assert.match(buildStackPrompt("move-onto-main", { prNumber: 8, prUrl: "https://github.com/acme/repo/pull/8", headRefName: "feat/child", parentNumber: 7,
     parentUrl: "p", parentHeadRefName: "feat/parent", defaultBranch: "trunk" }), /-f base=trunk /);
 });

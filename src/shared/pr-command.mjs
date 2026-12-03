@@ -98,11 +98,18 @@ export const originRepositoryShell =
   "repo=$(git remote get-url origin | sed -E 's#^.*github\\.com[:/]##; s#\\.git$##')";
 
 /** The command every Mission Control instruction gives for opening a pull request on `base`. */
-export function openPullRequestCommand(base) {
+export function openPullRequestCommand(base, stackedPrUrl) {
+  let target = originRepositoryShell;
+  if (stackedPrUrl !== undefined) {
+    const parent = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+\/?$/i.exec(stackedPrUrl);
+    if (!parent) throw new Error("Expected a github.com pull request URL for the stack");
+    target = `repo=${parent[1]}`;
+  }
+  const literalBase = /^[A-Za-z0-9_./-]+$/.test(base) ? base : "'" + base.replaceAll("'", "'\\''") + "'";
   return (
-    `${originRepositoryShell} && ` +
-    `gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=${base} ` +
-    `-f title="<title>" -F body=@<body-file> --jq .html_url`
+    `${target} && ` +
+    `gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=${literalBase} ` +
+    `-f title="<title>" -F body=@<body-file> --hostname github.com --jq .html_url`
   );
 }
 

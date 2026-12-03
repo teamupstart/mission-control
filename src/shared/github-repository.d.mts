@@ -24,6 +24,8 @@ export const REMOTE_CONFIG_ARGS: readonly string[];
 
 export function parseGitHubRemoteUrl(url: string): GitHubRepositoryIdentity | null;
 
+export function githubRepositoryOf(remote: CheckoutRemote, index?: number): GitHubRepositoryIdentity | null;
+
 export function parseRemoteConfig(stdout: string): CheckoutRemote[];
 
 export function pickCheckoutRepository(remotes: readonly CheckoutRemote[], checkout: string): CheckoutRepository;

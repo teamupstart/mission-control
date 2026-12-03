@@ -145,6 +145,7 @@ test("checkoutGitHubRepository applies the checkout's insteadOf rewrites", async
   repo.git("config", "url.git@github.com:.insteadOf", "gh:");
   repo.git("remote", "add", "origin", "gh:me/fork");
   repo.git("remote", "add", "upstream", "gh:org/parent");
+  assert.deepEqual(await configuredGitHubRepositories(repo.dir), [{ owner: "me", repo: "fork" }, { owner: "org", repo: "parent" }]);
   assert.deepEqual(await checkoutGitHubRepository(repo.dir), { ok: true, repo: "me/fork", source: "origin" });
 });
 

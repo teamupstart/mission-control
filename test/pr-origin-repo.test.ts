@@ -81,7 +81,7 @@ test("the open command reads its repository through the exported origin line", (
     openPullRequestCommand("main"),
     String.raw`repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##') && ` +
       String.raw`gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=main ` +
-      String.raw`-f title="<title>" -F body=@<body-file> --jq .html_url`,
+      String.raw`-f title="<title>" -F body=@<body-file> --hostname github.com --jq .html_url`,
   );
 });
 
@@ -99,4 +99,12 @@ test("the open command's origin snippet resolves owner/repo from every GitHub UR
     const out = execFileSync("sh", ["-c", `${prefix} && printf %s "$repo"`], { cwd: repo.dir, encoding: "utf8" });
     assert.equal(out, "me/fork", url);
   }
+});
+
+test("the stack command names the parent repository and passes a quoted base as one argument", () => {
+  const base = "release/it's-$next";
+  const command = openPullRequestCommand(base, "https://github.com/team/stack/pull/7");
+  assert.ok(command.startsWith("repo=team/stack && "));
+  const field = command.slice(command.indexOf("-f base=") + 3, command.indexOf(" -f title="));
+  assert.equal(execFileSync("sh", ["-c", `printf '%s' ${field}`], { encoding: "utf8" }), `base=${base}`);
 });

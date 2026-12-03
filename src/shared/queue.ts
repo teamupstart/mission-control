@@ -143,6 +143,7 @@ const RETIRED_WRAPUP_PAYLOADS: readonly string[] = [
     " default branch into yours and resolve any conflicts, and follow the PR's CI to completion" +
     " - fix whatever fails and push again until every check passes and the PR has no merge" +
     " conflicts.",
+  "Use git and gh directly: commit this work, push the branch, and open a PR against the default branch with `repo=$(git remote get-url origin | sed -E 's#^.*github\\.com[:/]##; s#\\.git$##') && gh api \"repos/$repo/pulls\" -f head=\"$(git branch --show-current)\" -f base=<default-branch> -f title=\"<title>\" -F body=@<body-file> --jq .html_url`, filling in its <placeholders> yourself. Then merge the default branch into yours and resolve any conflicts, and follow the PR's CI to completion with `gh pr checks <pr-url> --watch` - fix whatever fails and push again until every check passes and the PR has no merge conflicts.",
 ];
 
 /**

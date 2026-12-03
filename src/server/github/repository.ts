@@ -2,7 +2,7 @@ import { join } from "node:path";
 import {
   REMOTE_CONFIG_ARGS,
   needsGhDefaultPin,
-  parseGitHubRemoteUrl,
+  githubRepositoryOf,
   parseRemoteConfig,
   pickCheckoutRemote,
   pickCheckoutRepository,
@@ -60,8 +60,7 @@ export async function configuredGitHubRepositories(repoRoot: string): Promise<Gi
   if (!remotes.ok) return [];
 
   const repositories = new Map<string, GitHubRepositoryIdentity>();
-  for (const url of remotes.remotes.flatMap((remote) => remote.urls)) {
-    const identity = parseGitHubRemoteUrl(url);
+  for (const identity of remotes.remotes.flatMap(remote => remote.urls.map((_, index) => githubRepositoryOf(remote, index)))) {
     if (!identity) continue;
     repositories.set(`${identity.owner}/${identity.repo}`.toLowerCase(), identity);
   }

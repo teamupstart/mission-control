@@ -738,7 +738,7 @@ reason. A stacked task is always dispatched into a fresh worktree; it is never a
 existing agent.
 
 The task contract and the pull-request packets tell the session to open its pull request
-against the expected base, with the REST create command that names `origin`'s repository and
+against the expected base, with the REST create command that names the same repository selected for the parent check (the gh pin, otherwise GitHub origin) and
 that base, and to start the description with "Stacked on #N".
 The expected base is the current parent's branch while that parent is open, and the default
 branch once it has merged or closed. When the pull request is adopted, the daemon records

@@ -864,9 +864,9 @@ export interface StackPromptFacts {
 export function buildStackPrompt(kind: StackPromptKind | StackPromptActionKind, f: StackPromptFacts): string {
   const parent = f.parentNumber === null ? f.parentUrl : `#${f.parentNumber} (${f.parentUrl})`;
   const base = f.defaultBranch || "the default branch";
-  // Opened with the REST create, which names origin's repository; `gh pr create` reads the
+  // Opened with the REST create, which names the stack's repository; `gh pr create` reads the
   // parent's, which an SSO-protected parent refuses (see `openPullRequestCommand`).
-  const open = (onto: string | null): string => `\`${openPullRequestCommand(onto || "<default-branch>")}\``;
+  const open = (onto: string | null): string => `\`${openPullRequestCommand(onto || "<default-branch>", f.prUrl)}\``;
   const branch = f.headRefName ? `\`${f.headRefName}\`` : "its branch";
   const noForce = "Do NOT force-push and do NOT rebase: merge, so the branch only moves forward.";
   const steps = (lines: string[]): string => lines.map((line, i) => `${i + 1}. ${line}`).join("\n");

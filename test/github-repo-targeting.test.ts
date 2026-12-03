@@ -661,8 +661,14 @@ function ghSites(file: string, source: string, entries: readonly Entry[] = [GH_B
     argvSite(at, entry.arg);
   }
 
+  const visitedReferences = new Map<ts.Node, Entry[]>();
+
   /** One reference to an entry: called, carried under its own global name, followed, or unread. */
   function onRef(ref: ts.Identifier | ts.PropertyAccessExpression, entry: Entry): void {
+    const previous = visitedReferences.get(ref) ?? [];
+    if (previous.some(prior => sameEntry(prior, entry))) return;
+    previous.push(entry);
+    visitedReferences.set(ref, previous);
     if (entry.kind === "value") return place(ref, true);
     const parent = ref.parent;
     if (ts.isCallExpression(parent) && parent.expression === ref) return invoke(parent, entry);
@@ -947,7 +953,8 @@ test("the scanner follows bindings, lookups and pass-through wrappers to the cal
     "  if (!executable) return null;",
     "  return execFile(executable.path, args);",
     "}",
-    "async function latest(run) {",
+    "async function latest(run, retries = 1) {",
+    "  if (retries > 0) return latest(run, retries - 1);",
     '  return run(["release", "list", "--repo", CANONICAL_REPO]);',
     "}",
     "function check() {",
@@ -1380,6 +1387,11 @@ function agentTextProblems(where: string, quoted: string): string[] {
   for (const match of text.matchAll(PLACEHOLDER_RE)) {
     problems.push(`${at(match.index)} uses gh's ${match[0]} placeholder; read $repo from origin with originRepositoryShell`);
   }
+  for (const match of text.matchAll(/\bgh\s+(?:pr|issue)\s+list\b([^\n`;&|]*)/g)) {
+    if (!/(?:^|\s)(?:--repo(?:=|\s+)|-R\s+)["']?[^\s"'\u002d]/.test(match[1]!)) {
+      problems.push(`${at(match.index)} lists pull requests or issues without an explicit repository`);
+    }
+  }
   for (const match of text.matchAll(BY_NUMBER_RE)) {
     const target = match[2]?.trim() ?? "";
     if (!URL_TARGET_RE.test(target)) {
@@ -1434,6 +1446,12 @@ test("agent text that leaves the repository to gh is refused", () => {
     "fixture.md:1 uses gh's {owner} placeholder; read $repo from origin with originRepositoryShell",
     "fixture.md:1 uses gh's {repo} placeholder; read $repo from origin with originRepositoryShell",
   ]);
+  for (const command of ["gh pr list --state open", "gh issue list --repo"]) {
+    assert.equal(agentTextProblems("fixture.md", command).length, 1);
+  }
+  for (const command of ["gh pr list --state open --repo acme/fork", "gh issue list -R acme/fork"]) {
+    assert.deepEqual(agentTextProblems("fixture.md", command), []);
+  }
   // Every spelling of the open command is refused, named or given: an agent reading "open it
   // with `gh pr create`" runs it.
   for (const pr of [

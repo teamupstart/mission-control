@@ -44,7 +44,7 @@ there, with or without `--repo`. Run this from the repository's worktree, after 
 with `<base>`, `<title>` and `<body-file>` filled in:
 
 ```sh
-repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##') && gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base=<base> -f title="<title>" -F body=@<body-file> --jq .html_url
+repo=$(git remote get-url origin | sed -E 's#^.*github\.com[:/]##; s#\.git$##') && gh api "repos/$repo/pulls" -f head="$(git branch --show-current)" -f base='<base>' -f title="<title>" -F body=@<body-file> --hostname github.com --jq .html_url
 ```
 
 `<base>` is the base your task's instructions name, such as a stacked pull request's parent

@@ -3089,6 +3089,7 @@ const READBACK_SCENARIOS = [
   "pull request closes before the claim is written", "pull request changes owner before the claim is written",
   "pull request changes branch before the claim is written",
   "pull request is retargeted to another checkout before the claim is written",
+  "new commit with the published tree", "stale head, then a new commit with the published tree",
 ] as const;
 for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
   test(`Foreman idle handoff after a publication readback gap: ${scenario}`, async t => {
@@ -3098,7 +3099,10 @@ for (const [index, scenario] of READBACK_SCENARIOS.entries()) {
     let afterProbe: (() => void) | undefined;
     const key = `owner/repo#${number}`;
     const url = `https://github.com/owner/repo/pull/${number}`;
-    const stale = scenario === "stale head" || scenario === "pull request owned by another session";
+    const stale = scenario === "stale head" || scenario === "pull request owned by another session"
+      || scenario === "stale head, then a new commit with the published tree";
+    // After the action the author commits again without changing any file, and pushes it.
+    const recommitted = scenario.endsWith("new commit with the published tree");
     // The poller, not a claim-time read, supplies the head: GitHub answers nothing in these.
     const polled = scenario.startsWith("poller");
     // GitHub, as the scripted `gh` reports it. Absent means the read fails.
@@ -3189,7 +3193,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
       const github = {
         state: scenario === "readback reports merged" ? "MERGED" : "OPEN",
         headRefName: scenario === "readback names another branch" ? "another-branch" : "feature",
-        headRefOid: scenario === "readback names another head" ? h.full("someone-elses-push")
+        headRefOid: recommitted ? h.full("republished")
+          : scenario === "readback names another head" ? h.full("someone-elses-push")
           : scenario === "readback names an abbreviated head" ? published.slice(0, 12) : published,
         isDraft: false,
       };
@@ -3215,6 +3220,8 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
         }, Date.now());
       }
       if (scenario === "changed content") h.contentTree.oid = h.full("edited-after-publication");
+      // Same accepted tree, but a commit the workflow never saw published.
+      if (recommitted) h.head.sha = "republished";
       // The checkout still reports the action's repository; only the ledger row's root moved.
       if (scenario === "ledger row now resolves to another repository") repositoryMoved = true;
       // The author settles idle after publication: the boundary Foreman claims.
@@ -3324,6 +3331,11 @@ process.stdout.write(JSON.stringify({ data: { repository: { pullRequest: JSON.pa
           scenario === "pull request changes owner before the claim is written" ? ["another-session", "feature", h.repository.root]
             : scenario === "pull request changes branch before the claim is written" ? [h.sessionId, "another-branch", h.repository.root]
               : [h.sessionId, "feature", "/another-checkout"]);
+      } else if (recommitted) {
+        assert.equal(h.contentTree.oid, output.expectation.acceptedContentTreeOid, "the tree is still the accepted one");
+        assert.equal(readbacks, 0, "a commit after publication is never offered a readback");
+        assert.equal(githubReads(), 0);
+        assert.equal(getInspectorPr(key)?.observedHeadSha, stale ? h.full("previous-push") : null);
       } else if (scenario === "readback names an abbreviated head") {
         assert.equal(readbacks, 1);
         assert.equal(getInspectorPr(key)?.observedHeadSha, published.slice(0, 12), "GitHub's abbreviated answer was recorded, not accepted");

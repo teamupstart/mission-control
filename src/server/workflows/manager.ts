@@ -4779,10 +4779,12 @@ export class WorkflowManager {
    * an Inspector head, that record is the only published identity a later idle can be compared
    * against, so the gap alone used to restart the whole workflow on unchanged accepted work.
    *
-   * This never substitutes the checkout for the published head. It reads the same ledger row the
-   * action adopted, owned by this session, for this repository and branch, open, and observed no
-   * earlier than the action's own reading - and when that row does not yet name the checkout's
-   * HEAD it asks GitHub once, bounded. The comparison then still requires the checkout to sit at
+   * This never substitutes the checkout for the published head. The checkout must still be at
+   * the exact commit the publication's continuation captured, so a later commit with the same
+   * tree is not mistaken for it. It then reads the same ledger row the action adopted, owned by
+   * this session, for this repository and branch, open, and observed no earlier than the
+   * action's own reading - and when that row does not yet name that commit it asks GitHub once,
+   * bounded. The comparison then still requires the checkout to sit at
    * that head with the accepted content, and the write re-reads the row. Anything unproven
    * returns null and the claim earns a fresh review, exactly as before.
    */
@@ -4802,6 +4804,10 @@ export class WorkflowManager {
     if (!handoff.prKey || !handoff.repoId || !owned || owned.sessionId !== session.id || !checkout) return null;
     const head = await (this.options.readRepositoryHead ?? readWorkflowRepositoryHead)(checkout).catch(() => null);
     if (!head?.headOid || !head.branch || head.repositoryId !== handoff.repoId || head.headOid === handoff.publishedHead) return null;
+    // Only the commit the publication's own continuation captured can be proved this way. A
+    // commit made after the action, even one with the accepted tree, is new work and keeps its
+    // review, so the readback never supplies a head the workflow did not see published.
+    if (await this.capturedContinuationHead(completed.terminal, head.root) !== head.headOid) return null;
     const ledger = await this.ledgerPublicationReadback(handoff, session.id, head.branch);
     if (ledger?.headSha === head.headOid) return ledger;
     return await this.reobservePublication(handoff.prKey)

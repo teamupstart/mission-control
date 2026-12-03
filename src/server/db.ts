@@ -385,7 +385,8 @@ let db: DatabaseSync | undefined;
 // 94: preserve the newest expired review owner even before a pull request is adopted.
 // 95: retain the primary PR poll's disposition and observation time across restarts.
 // 96: persist managed episode enrollment, provisional completion, delivery, launch and verified shutdown.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 96;
+// 97: persist supervisor lease cleanup claims and confirmed lease deletion.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 97;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1663,6 +1664,7 @@ function createSchemaObjects(d: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS workflow_repository_local_owners (
       workload_id TEXT PRIMARY KEY REFERENCES workflow_repository_workloads(id) ON DELETE CASCADE,
       group_pid INTEGER, group_identity TEXT, lease_id TEXT UNIQUE, lease_nonce TEXT,
+      lease_cleanup_claimed INTEGER NOT NULL DEFAULT 0, lease_deleted INTEGER NOT NULL DEFAULT 0,
       home_path TEXT, home_dev TEXT, home_ino TEXT,
       CHECK ((group_pid IS NULL) = (group_identity IS NULL)),
       CHECK (group_pid > 1 AND length(group_identity) > 0),
@@ -4472,7 +4474,12 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_bindings", "session_cwd", "TEXT");
   addColumn(d, "workflow_bindings", "session_repo_root", "TEXT");
   addColumn(d, "workflow_bindings", "has_run", "INTEGER NOT NULL DEFAULT 0");
-  if (databaseSchemaVersion(d) < 91) {
+  // The cleanup preview also used version 91, before it had this marker or trigger.
+  // The trigger is installed after the backfill, so an interrupted upgrade can retry.
+  const bindingsVersion = databaseSchemaVersion(d);
+  if (bindingsVersion < 91 || (bindingsVersion === 91 && !d.prepare(
+    "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='workflow_binding_mark_run'",
+  ).get())) {
     d.exec(`UPDATE workflow_bindings SET has_run = 1 WHERE has_run = 0 AND EXISTS (
       SELECT 1 FROM workflow_runs r WHERE r.binding_id = workflow_bindings.id)`);
   }
@@ -5753,6 +5760,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "workflow_check_leases", "tree_registration_identity", "TEXT");
   // 0 is the truth about every earlier row: no build before this one barred a path.
   addColumn(d, "workflow_check_leases", "guarded", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_local_owners", "lease_cleanup_claimed", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "workflow_repository_local_owners", "lease_deleted", "INTEGER NOT NULL DEFAULT 0");
 
   // `inspector_comments(pr_key)` is the leftmost prefix of the unique index on
   // (pr_key, fingerprint), so it can serve no query that one cannot. Dropped rather

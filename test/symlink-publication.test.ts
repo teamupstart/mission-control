@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { exchangePaths, publishSymlinkNoReplace, renameNoReplace, validateNativeSymlinkPublicationBinding } from "../src/server/symlink-publication.ts";
+import { exchangePaths, publishSymlinkNoReplace, renameNoReplace, renameNoReplaceAsync, validateNativeSymlinkPublicationBinding } from "../src/server/symlink-publication.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -82,7 +82,7 @@ test("native exchange retains displaced files, nonempty directories and symlinks
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test("native exclusive restoration refuses every occupied destination and preserves both entries", () => {
+test("native exclusive restoration refuses every occupied destination and preserves both entries", async () => {
   const root = tempDir("pi-native-restore-");
   try {
     const retained = join(root, "retained"); mkdirSync(retained); writeFileSync(join(retained, "keep"), "recovery bytes");
@@ -94,6 +94,7 @@ test("native exclusive restoration refuses every occupied destination and preser
       else symlinkSync(join(root, "foreign"), destination);
       const latest = lstatSync(destination);
       assert.throws(() => renameNoReplace(retained, destination), { code: "EEXIST" });
+      await assert.rejects(renameNoReplaceAsync(retained, destination), { code: "EEXIST" });
       assert.equal(lstatSync(destination).ino, latest.ino);
       assert.equal(lstatSync(retained).ino, before.ino);
     }

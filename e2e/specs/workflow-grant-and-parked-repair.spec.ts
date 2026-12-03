@@ -1,4 +1,8 @@
-import { mkdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { WorkflowRunDetail } from "../../src/shared/workflow.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 import type { Page } from "@playwright/test";
 
@@ -112,7 +116,7 @@ const runState = async (
 async function seedParkedRun(
   dashboard: Page,
   daemon: DaemonHandle,
-  options: { name: string; maxRepairRounds?: number },
+  options: { name: string; maxRepairRounds?: number; captureRepository?: boolean },
 ): Promise<{ runId: string; sessionId: string }> {
   // Live delivery is refused outright without both of these, so a spec that wants the
   // self-resuming posture grants it the same way an operator does.
@@ -151,6 +155,10 @@ async function seedParkedRun(
     name: `Never satisfied ${options.name}`,
     guidanceMarkdown: `# Never satisfied ${options.name}\n\nE2E_FAIL_VERDICT`,
   });
+  // A downstream reader requires a snapshot even when the first reviewer returns for changes.
+  const reader = options.captureRepository ? await api<{ id: string }>(daemon, "/api/personas", {
+    name: "Source reviewer", guidanceMarkdown: "Review the submitted sources.", repositoryAccess: "read",
+  }) : null;
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: options.name,
     resumptionPolicy: "auto",
@@ -158,11 +166,16 @@ async function seedParkedRun(
       nodes: [
         { id: "session", kind: "session", position: { x: 0, y: 0 } },
         { id: "reviewer", kind: "persona", personaId: persona.id, position: { x: 220, y: 0 } },
+        ...(reader ? [{ id: "reader", kind: "persona", personaId: reader.id, position: { x: 330, y: 0 } }] : []),
         { id: "end", kind: "end", outcome: "Approved", position: { x: 440, y: 0 } },
       ],
       edges: [
         { id: "submit", source: "session", sourcePort: "submitted", target: "reviewer", targetPort: "activate" },
-        { id: "pass", source: "reviewer", sourcePort: "pass", target: "end", targetPort: "terminal" },
+        { id: "pass", source: "reviewer", sourcePort: "pass", target: reader ? "reader" : "end", targetPort: reader ? "activate" : "terminal" },
+        ...(reader ? [
+          { id: "read-pass", source: "reader", sourcePort: "pass", target: "end", targetPort: "terminal" },
+          { id: "read-fail", source: "reader", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+        ] : []),
         { id: "fail", source: "reviewer", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
       ],
     },
@@ -369,4 +382,70 @@ test("the grant says what it bought and hands a self-resuming run back to its ob
   // carries an ordinary next round again.
   await expect(grant).toHaveCount(0);
   await expect(header.locator("button.btn-primary")).toHaveText("Start repair round 3");
+});
+
+test("a one-round grant after failed snapshot capture preserves the review and permits a fresh capture", async ({
+  dashboard, daemon,
+}) => {
+  test.setTimeout(180_000);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "persona-repository-access", enabled: true }, "PUT");
+  const { runId, sessionId } = await seedParkedRun(dashboard, daemon, {
+    name: "Snapshot recovery", maxRepairRounds: 11, captureRepository: true,
+  });
+  const path = `/api/workflow-runs/${runId}`;
+  const detail = () => api<WorkflowRunDetail>(daemon, path);
+  const session = (await api<Array<{ id: string; cwd: string }>>(daemon, "/api/sessions")).find(s => s.id === sessionId)!;
+  const file = join(session.cwd, "work-in-progress.txt");
+  // Position the existing reviewed submission at the budget boundary without eleven fake reviews.
+  withDaemonDb(daemon, db => db.prepare("UPDATE workflow_submissions SET round = 11 WHERE run_id = ?").run(runId));
+  const pending = join(daemon.home, "workflow-repositories", "pending");
+  renameSync(pending, pending + ".saved");
+  try {
+    writeFileSync(pending, "snapshot staging unavailable");
+    writeFileSync(file, "staged work\n");
+    execFileSync("git", ["add", "work-in-progress.txt"], { cwd: session.cwd });
+    writeFileSync(file, "unstaged work\n");
+    expect((await post(daemon, path + "/resubmit", { requestId: "capture-fails" })).status).toBe(409);
+  } finally {
+    unlinkSync(pending);
+    renameSync(pending + ".saved", pending);
+  }
+  const failed = await detail();
+  expect(failed.run).toMatchObject({ status: "blocked", currentPhase: "capture_error",
+    gateState: { code: "repository_capture_unavailable" } });
+  expect(failed.submissions).toContainEqual(expect.objectContaining({ round: 12, status: "failed" }));
+  expect((await post(daemon, path + "/resubmit", { requestId: "over-budget" })).code).toBe("workflow_round_limit");
+  const spent = await detail();
+  expect(spent.run.gateState).toMatchObject({ parkedPhase: "capture_error" });
+  await dashboard.goto(`${daemon.baseURL}/#/runs/${runId}`);
+  const header = dashboard.locator("header.wf-run-head");
+  await expect(header.getByRole("button", { name: /Grant .* more rounds/ })).toBeVisible();
+  const grant = () => api<{ idempotent: boolean }>(daemon, path + "/grant-rounds", { requestId: "grant-once", rounds: 1 });
+  expect((await grant()).idempotent).toBe(false);
+  expect((await grant()).idempotent).toBe(true);
+  const granted = await detail();
+  expect(granted.run).toMatchObject({ id: runId, status: "blocked", currentPhase: "round_limit",
+    gateState: spent.run.gateState, maxRepairRounds: 12, checkBudgetEpochRound: 13 });
+  expect(granted.submissions).toEqual(spent.submissions);
+  expect(granted.attempts).toEqual(spent.attempts);
+  expect(granted.receipts).toEqual(spent.receipts);
+  expect(granted.events.filter(e => e.kind === "repair_rounds_granted")).toHaveLength(1);
+  await expect(header.locator("p.wf-run-granted")).toContainText("Round 13");
+  const start = header.getByRole("button", { name: "Start repair round 13" });
+  await expect(start).toBeEnabled();
+  await shoot(dashboard, "capture-error-granted");
+  await start.click();
+  await dashboard.getByRole("dialog").getByRole("button", { name: "Start round 13" }).click();
+  await expect.poll(async () => (await detail()).run.currentPhase).toBe("persona_feedback");
+  const fresh = await detail();
+  expect(fresh.submissions).toEqual(expect.arrayContaining(spent.submissions));
+  expect(fresh.attempts).toEqual(expect.arrayContaining(spent.attempts));
+  expect(fresh.submissions).toContainEqual(expect.objectContaining({ round: 13, mode: "full_workflow" }));
+  expect(fresh.run.status).toBe("waiting_for_session");
+  const captured = fresh.submissions.find(s => s.round === 13)!;
+  expect(captured.repositoryFingerprint).toBeTruthy();
+  expect(captured.repositoryFingerprint).not.toBe(spent.submissions.find(s => s.round === 11)!.repositoryFingerprint);
+  expect(captured.evidence).toMatchObject({ workingTreeDirty: true, diff: expect.stringContaining("unstaged work") });
+  expect(readFileSync(file, "utf8")).toBe("unstaged work\n");
+  expect(execFileSync("git", ["show", ":work-in-progress.txt"], { cwd: session.cwd, encoding: "utf8" })).toBe("staged work\n");
 });

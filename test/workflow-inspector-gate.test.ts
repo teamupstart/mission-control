@@ -4073,20 +4073,30 @@ for (const legacy of [false, true]) {
   });
 }
 
-for (const deliveryMode of ["preview", "live"] as const) {
-  test(`a parked full-workflow round carrying Inspector findings keeps its ${deliveryMode} resumption policy`, async () => {
+for (const [phase, deliveryMode, restored] of [
+  ["persona_feedback", "preview", false],
+  ["persona_feedback", "live", true],
+  ["capture_error", "live", false],
+] as const) {
+  test(`a grant from ${phase} preserves Inspector findings and the ${deliveryMode} resumption policy`, async () => {
+    const { workflowInspectorGate } = await import("../src/shared/workflow-lifecycle.ts");
     const seeded = await spentFullWorkflowGate();
     const { manager, store, ids } = seeded;
     try {
-      const gate = store.getRun(ids.run)!.gateState;
-      const parked = store.setRunState(ids.run, "waiting_for_session", "persona_feedback", gate);
+      const gate = (run: NonNullable<ReturnType<typeof store.getRun>>) =>
+        workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+      const before = gate(store.getRun(ids.run)!);
+      assert.equal(before?.prKey, seeded.key);
+      const parked = store.setRunState(ids.run, phase === "persona_feedback" ? "waiting_for_session" : "blocked",
+        phase, workflowJson(before));
       store.blockForRoundLimit(parked);
       store.updateBinding(ids.binding, { deliveryMode });
       const result = manager.grantRepairRounds(ids.run, { requestId: "parked", rounds: 2 });
       assert.ok(result.ok);
-      assert.equal(result.value.status, deliveryMode === "live" ? "waiting_for_session" : "blocked");
-      assert.equal(result.value.currentPhase, deliveryMode === "live" ? "persona_feedback" : "round_limit");
+      assert.equal(result.value.status, restored ? "waiting_for_session" : "blocked");
+      assert.equal(result.value.currentPhase, restored ? phase : "round_limit");
       assert.equal(result.value.maxRepairRounds, 3);
+      assert.deepEqual(gate(result.value), before);
     } finally { await manager.stop(); }
   });
 }

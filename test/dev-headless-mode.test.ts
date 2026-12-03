@@ -8,6 +8,8 @@ import {
   claudeEnv,
   devPaths,
   parseArgs,
+  setupCommand,
+  setupEnv,
   stackEnv,
 } from "../scripts/dev-headless-mode.mjs";
 
@@ -53,4 +55,16 @@ test("--fresh deletes only the checkout's own scratch home", () => {
   assert.throws(() => assertScratchHome(REPO, "/home/me/.mission-control"), /refusing to delete/);
   assert.throws(() => assertScratchHome(REPO, join(REPO, ".dev-state", "..", "..", ".dev-state")), /refusing to delete/);
   assert.throws(() => assertScratchHome(REPO, REPO), /refusing to delete/);
+});
+
+test("the stack runs the real mctl setup, with the mod checked in place rather than installed", () => {
+  assert.deepEqual(setupCommand(REPO), {
+    command: join(REPO, "node_modules", ".bin", "tsx"),
+    args: [join(REPO, "src", "cli", "main.ts"), "setup"],
+  });
+  const env = setupEnv({ PATH: "/bin" }, DEV_PORT, paths);
+  assert.equal(env.MISSION_PORT, "7417");
+  assert.equal(env.MISSION_HOME, paths.stateHome);
+  assert.equal(env.MISSION_MOD_PLUGIN_DIR, paths.pluginDir);
+  assert.equal(env.CLAUDE_SETTINGS_PATH, paths.claudeSettings);
 });

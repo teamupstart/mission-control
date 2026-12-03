@@ -73,6 +73,19 @@ export function claudeEnv(base, port, paths) {
   return { ...base, MISSION_PORT: String(port), MISSION_HOME: paths.stateHome };
 }
 
+/**
+ * `mctl setup`'s environment: the stack's, plus the folder Claude loads the v2 mod from, so the
+ * mod step checks that build and installs nothing over the operator's own user-scope mod.
+ */
+export function setupEnv(base, port, paths) {
+  return { ...stackEnv(base, port, paths), MISSION_MOD_PLUGIN_DIR: paths.pluginDir };
+}
+
+/** The real `mctl setup`, run from source, so the dev stack takes every step a person's install does. */
+export function setupCommand(repoRoot) {
+  return { command: join(repoRoot, "node_modules", ".bin", "tsx"), args: [join(repoRoot, "src", "cli", "main.ts"), "setup"] };
+}
+
 /** The Claude binary (`MISSION_CLAUDE_BIN`, as `mctl setup` honours, or `claude`) with the v2 mod loaded. */
 export function claudeCommand(env, paths, claudeArgs) {
   return { command: env.MISSION_CLAUDE_BIN || "claude", args: ["--plugin-dir", paths.pluginDir, ...claudeArgs] };
@@ -211,14 +224,20 @@ async function main() {
   say(`waiting for the daemon on port ${port}`);
   await waitForHealth(port, join(paths.logsDir, "server.log"));
   const token = readFileSync(paths.tokenFile, "utf8").trim();
-  await putJson(port, token, "/api/feature-flags", { kind: "flag", id: "headless-mode", enabled: true });
+  // The same steps as a person's `mctl setup`: the flag, trust for the repository Claude opens in,
+  // the mod (checked in place, never installed) and doctor. Run where Claude will open, because the
+  // trust step trusts the repository it runs from. A failed step is reported and the stack goes on.
+  const cwd = process.env.INIT_CWD || process.cwd();
+  say("running mctl setup");
+  const setup = setupCommand(repoRoot);
+  const ran = spawnSync(setup.command, setup.args, { cwd, env: setupEnv(process.env, port, paths), stdio: "inherit" });
+  if (ran.status !== 0) say("mctl setup reported a failed step (above); the stack is still starting");
   await putJson(port, token, "/api/foreman/config", { enabled: true });
   // After the daemon answers, so the worker's first call reaches it instead of backing off.
   children.push(startChild("foreman", tsx, ["watch", "src/server/foreman/worker.ts"], childOpts));
   say("waiting for Foreman to take the lead");
   const foremanLeads = await waitForForeman(port, token);
 
-  const cwd = process.env.INIT_CWD || process.cwd();
   say(`daemon   http://127.0.0.1:${port}  (state ${STATE_DIR_NAME}/)`);
   say(foremanLeads
     ? "foreman  running, autopilot on: enabled backlog tasks launch real agents"

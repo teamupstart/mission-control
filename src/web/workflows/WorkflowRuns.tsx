@@ -8,7 +8,7 @@ import { workflowHasUnpublishedChanges, workflowPublicationRetained } from "@sha
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { useLibraryEscape } from "../library/useLibraryEscape.ts";
 import { featureAction } from "../lib/experience.ts";
-import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useEffectEvent, useImperativeHandle, useMemo, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
 import type {
   EvidenceRef,
@@ -1777,10 +1777,12 @@ const runRecordTabId = (pane: RunRecordPane): string => `run-record-tab-${pane}`
 const runRecordPaneId = (pane: RunRecordPane): string => `run-record-pane-${pane}`;
 
 function RunRecordTabs({
+  selectPaneRef,
   panes,
   routePane,
   onPane,
 }: {
+  selectPaneRef: React.Ref<(pane: RunRecordPane) => void>;
   panes: readonly RunRecordPaneSpec[];
   /** The pane the address bar names, or null. Ignored when this run does not offer it. */
   routePane: RunRecordPane | null;
@@ -1836,6 +1838,7 @@ function RunRecordTabs({
     if (onPane) onPane(pane);
     else setPick(pane);
   };
+  useImperativeHandle(selectPaneRef, () => select);
   /**
    * Arrow keys move between tabs, which is the half of `role="tablist"` a plain row of buttons
    * does not get for free. Home and End are included because a bar that grows a fifth pane
@@ -3614,6 +3617,15 @@ export function WorkflowRunView({
     sequence: number;
   } | null>(null);
   useEffect(() => setDirectiveNodeId(null), [detail.run.id]);
+  const selectRecordPane = useRef<((pane: RunRecordPane) => void) | null>(null);
+  const openWorklist = (nodeIds: readonly string[]): void => {
+    setWorklistFocus(current => ({
+      runId: detail.run.id,
+      nodeIds,
+      sequence: (current?.sequence ?? 0) + 1,
+    }));
+    selectRecordPane.current?.("worklist");
+  };
   const currentWorklistFocus = worklistFocus?.runId === detail.run.id ? worklistFocus : null;
   const directiveNode = directiveNodeId ? nodeById.get(directiveNodeId) : null;
   const directiveTarget = directiveNode?.kind === "persona" ? directiveNode : null;
@@ -4256,16 +4268,8 @@ export function WorkflowRunView({
             && !["completed", "cancelled", "failed"].includes(detail.run.status)
             ? setDirectiveNodeId
             : undefined}
-          onOpenNode={(nodeId) => setWorklistFocus((current) => ({
-            runId: detail.run.id,
-            nodeIds: [nodeId],
-            sequence: (current?.sequence ?? 0) + 1,
-          }))}
-          onOpenStage={(nodeIds) => setWorklistFocus((current) => ({
-            runId: detail.run.id,
-            nodeIds: [...nodeIds],
-            sequence: (current?.sequence ?? 0) + 1,
-          }))}
+          onOpenNode={nodeId => openWorklist([nodeId])}
+          onOpenStage={openWorklist}
         />
       ) : (
         <p className="wf-run-error" role="alert">
@@ -4322,6 +4326,7 @@ export function WorkflowRunView({
         * calls and the Timeline, both deliberately unchanged.
         */}
       <RunRecordTabs
+        selectPaneRef={selectRecordPane}
         routePane={pane}
         onPane={onPane}
         panes={[

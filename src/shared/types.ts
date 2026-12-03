@@ -679,7 +679,30 @@ export interface SessionControlRequestView {
   requestedAt: number;
 }
 
+export const MANAGED_END_DISPOSITIONS = ["Completed", "Ended without shipping"] as const;
+export type ManagedEndDisposition = (typeof MANAGED_END_DISPOSITIONS)[number];
+
+export function managedEndDisposition(episode: Pick<ManagedEpisodeView, "disposition" | "deliveryOutcome">): ManagedEndDisposition {
+  return episode.disposition ?? (episode.deliveryOutcome ? "Completed" : "Ended without shipping");
+}
+
+export interface ManagedEpisodeView {
+  id: string;
+  sessionId: string;
+  name: string;
+  taskId: string | null;
+  refusal: string | null;
+  disposition: ManagedEndDisposition | null;
+  state: "live" | "recoverable" | "ending" | "ended";
+  holdReason: string | null;
+  receiptPending: boolean;
+  deliveryOutcome: string | null;
+  observedPrState: PrState | "observed" | null;
+  checkouts: string[];
+}
+
 export interface Session {
+  managedEpisode?: ManagedEpisodeView;
   /**
    * Stable identity and Registry map key for the life of this entry. Discovery mints
    * `proc:<tty>:<pid>:<startMs>` for terminal sessions; the SDK supervisor mints
@@ -2971,6 +2994,8 @@ export interface BacklogPlan {
 
 /** Compact task view denormalized onto a Session card. */
 export interface TaskSummary {
+  /** True when this task names this session as its owner. A cwd match is only a display hint. */
+  boundToSession?: boolean;
   workspaceKind?: Task["workspaceKind"];
   planPolicy?: ManagedPlanPolicy | null;
   planInputs?: TaskPlanInput[];

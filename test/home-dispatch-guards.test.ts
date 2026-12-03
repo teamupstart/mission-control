@@ -109,11 +109,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Workflow config GET and PUT include the effective retention mode and its 30-day default.
   // POST /api/usage/automation accepts workflow:persona in its spend role enum.
   // POST /voice/listener/onset-check returns 404 with Voice off.
+  // Managed session history adds the list, end, and resume routes.
   // GET /api/health reports `liveRun: "unbounded"` when no live duration is configured.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 514);
+  assert.equal(others.length, 517);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ccc2d1855b55d5886d016afceb7f4116f2ffbc86840b577992b0680069d4b740");
+    "0612eacbdd0178757f77ac420efd2e6d989cfb739840197ad3882d1d115f04b3");
 });
 
 function sourceFiles(dir: string): string[] {

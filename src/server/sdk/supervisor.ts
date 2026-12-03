@@ -1,4 +1,6 @@
 import { liveRun, LiveRunDraining } from "../live-run.ts";
+import { createSdkChildOwner } from "./child-lifetime.ts";
+import { managedRestoreState, managedDeparture } from "../managed-episodes.ts";
 import { ResumeDeferred } from "../harness/restore-deferred.ts";
 import { OPERATOR_INPUT_TOOLS } from "../ask-channel-prompt.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
@@ -71,6 +73,7 @@ import {
   recordSdkSessionBinding,
   setSdkSessionConversation,
   recordSdkSessionProcess,
+  recordSdkRuntimeClosed,
   sdkSessionIsLive,
   setSdkSessionEffort,
   setSdkSessionModel,
@@ -363,6 +366,12 @@ export class SdkSupervisor {
         this.registerAndEvict(row, "cancelled task no longer owns this session", "exited");
         continue;
       }
+      const episodeState = managedRestoreState(row.id);
+      if (episodeState && (episodeState !== "live" || row.status !== "suspended")) {
+        managedDeparture(row.id);
+        setSdkSessionStatus(row.id, "exited");
+        continue;
+      }
       const closure = taskSessionClosureForSession(row.id);
       const completedTask = closure ? getDurableTask(closure.taskId) : null;
       if (completedTask?.status === "done" && completedTask.sessionId === row.id) {
@@ -582,6 +591,7 @@ export class SdkSupervisor {
     const spec = sdkFor(input.agent);
     if (!spec) throw new Error(`${input.agent} has no embedded driver`);
     const id = input.sessionId ?? newSdkSessionId();
+    const childOwner = createSdkChildOwner(id);
     const stateHome = input.mcp?.env.MISSION_HOME ?? createDisposableAgentStateHome();
     // Out of band only when this pair HAS a channel. A pair without one already carries the
     // block inside `prompt`, and sending it here as well would have the agent read the same
@@ -604,6 +614,7 @@ export class SdkSupervisor {
       const residentCompaction = await residentNativeCompactionForTask(input.taskId);
       liveRun.assertCanStart();
       handle = await spec.launch({
+        childOwner,
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
@@ -670,6 +681,8 @@ export class SdkSupervisor {
         acceptedInitialPrompt: input.acceptedGoalPrompt ?? input.prompt,
         launchPresentation: input.launchPresentation,
         durable: {
+          driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: input.taskId,
           extraDirs,
           model: input.model,
@@ -739,6 +752,8 @@ export class SdkSupervisor {
      * it, so nothing durable is inferred from what a card happens to render.
      */
     durable: {
+      driverInstance?: string;
+      trackedChildDaemon?: string | null;
       taskId: string | null;
       extraDirs?: readonly string[];
       model: string | null;
@@ -788,7 +803,9 @@ export class SdkSupervisor {
         );
       }
     }
-    upsertSdkSession({
+    const instance = upsertSdkSession({
+      driverInstance: durable.driverInstance,
+      trackedChildDaemon: durable.trackedChildDaemon,
       id: registration.id,
       agent: registration.agent,
       agentSessionId: durable.agentSessionId ?? null,
@@ -819,7 +836,7 @@ export class SdkSupervisor {
       this.pendingLaunchGoalPrompts.set(registration.id, [{ prompt: input.acceptedInitialPrompt, ticket: null }]);
       this.launchGoalNoteKeys.set(registration.id, null);
     }
-    const pump = this.pump(registration.id, handle);
+    const pump = this.pump(registration.id, handle, instance);
     this.pumps.set(registration.id, pump);
     void pump.catch((err) => {
       console.error(`[sdk] detached event pump for ${registration.id} failed:`, err);
@@ -1806,7 +1823,9 @@ export class SdkSupervisor {
       const namedEnvironment = await launchAgentEnvironment(!!residentStateDir || task?.kind === "resident");
       const residentCompaction = await residentNativeCompactionForTask(row.taskId, row.residentCompactionTokenLimit);
       liveRun.assertCanStart();
+      const childOwner = createSdkChildOwner(row.id);
       const handle = await spec.launch({
+        childOwner,
         namedEnvironment,
         cwd: row.cwd,
         stateHome,
@@ -1890,6 +1909,8 @@ export class SdkSupervisor {
         handle,
         stateHome,
         durable: {
+          driverInstance: childOwner.driverInstance,
+          trackedChildDaemon: childOwner.trackedChildDaemon,
           taskId: row.taskId,
           extraDirs,
           model: row.model,
@@ -2046,7 +2067,7 @@ export class SdkSupervisor {
    * finishing - converges on the same eviction, because a card left behind by a driver that
    * is gone is a card whose Send button lies.
    */
-  private async pump(id: string, handle: SdkSessionHandle): Promise<void> {
+  private async pump(id: string, handle: SdkSessionHandle, instance: string): Promise<void> {
     // The final write covers a stream that returns or throws without an `exited` event; the
     // event path writes earlier too, because a daemon dying between that event and the
     // stream ending must not leave a row claiming the session is still resumable.
@@ -2147,6 +2168,10 @@ export class SdkSupervisor {
       outcome = "failed";
     } finally {
       if ((handle.recoveryProcessId ?? null) !== observedPid) await captureProcess(handle.recoveryProcessId ?? null);
+      // A pipe or event stream may close while its child lives. Only the adapter can
+      // acknowledge OS child closure (or disposal for an in-process runtime).
+      void handle.runtimeClosed?.then(() => recordSdkRuntimeClosed(id, instance))
+        .catch(error => console.warn("[sdk] runtime closure could not be confirmed", id, error));
       this.handles.delete(id);
       // A driver that ended never reports, so nobody waits on it past this point.
       this.noteReportedConversation(id, null);

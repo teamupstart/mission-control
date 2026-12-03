@@ -50,6 +50,7 @@ import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
@@ -187,6 +188,7 @@ if (liveDuration !== undefined && !featureEnabled(LIVE_DURATION_FLAG_ID)) {
   throw new Error("Enable the Timed live runs preview before configuring MISSION_LIVE_DURATION");
 }
 configureLiveRun(liveDuration);
+confirmPreviousDaemonRuntimeClosures(undefined, stateOwnership);
 // The desktop window's launch colour follows the stored skin, whoever stored it.
 syncWindowBackground();
 for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recovery:", problem);

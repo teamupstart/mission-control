@@ -48,7 +48,8 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
-const [baseURL, token, paneId, cwd, transcriptDir] = process.argv.slice(2);
+const [baseURL, token, cwd, transcriptDir] = process.argv.slice(2);
+const paneId = process.env.TMUX_PANE;
 const TURNS = process.env.PANE_AGENT_TURNS || null;
 
 /** Claude's own clear command, as `harness/claude` declares it. */

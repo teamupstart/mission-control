@@ -593,6 +593,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         stackShipping={props.stackShipping}
       />}
 
+      {props.managedHistory}
       <RestoringSessionsColumn
         sessions={props.restoringSessions ?? []}
         groupByRepo={groupByRepo}

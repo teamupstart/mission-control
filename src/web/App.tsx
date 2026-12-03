@@ -112,6 +112,7 @@ import type { LineStageId } from "@shared/line.ts";
 import { Tooltip } from "./components/Tooltip.tsx";
 import { Topbar } from "./components/Topbar.tsx";
 import { ConsoleView } from "./components/layouts/ConsoleView.tsx";
+import { ManagedEpisodeHistory, useManagedEpisodeHistory } from "./components/ManagedEpisodeHistory.tsx";
 import { BoardView } from "./components/layouts/BoardView.tsx";
 import type {
   SessionViewProps,
@@ -3937,7 +3938,10 @@ export function App(): React.JSX.Element {
   // one owner of session state; a view only arranges what it's handed.
   // Whether the CURRENT layout has anything to draw. Both layouts render provisioning tasks;
   // the board additionally renders backlog, hibernated and restoring-session rows.
+  const episodeHistory = useManagedEpisodeHistory(layout === "board" && route.page === "fleet", JSON.stringify(sessions.map(s => s.id)));
+  const hasHistory = layout === "board" && (episodeHistory.episodes.length > 0 || !!episodeHistory.readError);
   const layoutHasContent =
+    hasHistory ||
     visible.length > 0 ||
     // An open resident's detail is drawn by the layout even though no fleet list holds it, and
     // a fleet whose only sessions are residents in the drawer still draws its (empty) layout
@@ -3972,6 +3976,7 @@ export function App(): React.JSX.Element {
 
   const viewProps: SessionViewProps = {
     sessions: visible,
+    managedHistory: hasHistory && <ManagedEpisodeHistory tasks={tasks} {...episodeHistory} />,
     idleRailSections: idleSections && {
       sections: idleSections,
       onToggle: (key, expanded) => setIdleSectionState((previous) => ({
@@ -5816,7 +5821,7 @@ export function App(): React.JSX.Element {
             detected", telling the operator to go start one by hand in the seconds after they
             asked for exactly that. `layoutHasContent` counts these tasks so the layout holding
             the placeholder remains mounted even when there are no sessions yet. */}
-        {sessions.length === 0 &&
+        {sessions.length === 0 && !hasHistory &&
           !(residentDrawerShown && residentEntries.length > 0) &&
           (layout !== "board" || restoringSessions.length === 0) &&
           dispatchingTasks.length === 0 &&
@@ -5888,7 +5893,7 @@ export function App(): React.JSX.Element {
                     ? "Restart ended this session's run and is moving the resident to its new profile revision. This session stays open: complete it now, or cancel to keep it - its band keeps this offer."
                     : undefined}
                   resident={completeResident}
-                  onCompleted={() => onKilled(completeSession.id)}
+                  onCompleted={() => { episodeHistory.refresh(); onKilled(completeSession.id); }}
                   onClose={closeComplete}
                 />
               )}

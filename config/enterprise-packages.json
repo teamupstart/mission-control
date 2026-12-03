@@ -5,11 +5,7 @@
       "label": "Pi OpenTelemetry extension",
       "source": "npm:@upstart/pi-router-otel@alpha",
       "description": "Adds Upstart routing and telemetry to Pi. Requires Upstart CodeArtifact access for install.",
-      "guide": "https://github.com/teamupstart/mission-control/blob/main/docs/pi-telemetry.md",
-      "piExtension": {
-        "entry": "dist/extensions/otel/src/index.ts",
-        "conflicts": ["pi-otel"]
-      }
+      "guide": "https://github.com/teamupstart/mission-control/blob/main/docs/pi-telemetry.md"
     }
   ]
 }

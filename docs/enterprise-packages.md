@@ -47,7 +47,8 @@ one harness in display order, using a unique source for each. The catalog accept
 A Pi entry can also declare `piExtension`. Its `source` must then be an exact
 `npm:<package>@<version>` pin. Set `piExtension.entry` to the relative path of the extension
 declared in the package's `pi.extensions` manifest. Optionally list conflicting npm package
-names in `piExtension.conflicts`. The bundled catalog illustrates both fields.
+names in `piExtension.conflicts`. The bundled `@alpha` recommendation is guide-only because the daemon does not resolve npm tags.
+To enable the check, configure an exact version in your deployment's catalog.
 
 On Re-check, the daemon reads registration, the installed manifest and the named entry in the
 daemon's Pi agent directory. **Ready** means the recommended version is installed and

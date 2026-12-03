@@ -197,7 +197,11 @@ test("the catalog replaces the defaults for all harnesses, preserves order and p
   const f = fixture();
   const path = "/fixture/catalog.json";
   const read = () => readEnterprisePackages(f.deps, path);
-  assert.deepEqual((await read()).byHarness.pi?.map((p) => p.source), [defaults.packages[0]!.source]);
+  const bundled = await read();
+  const bundledItem = defaults.packages[0]!;
+  const { label, description, guide: bundledGuide, source } = bundledItem;
+  assert.deepEqual(bundled, { byHarness: { pi: [{ label, description, guide: bundledGuide, source }] } });
+  assert.deepEqual(f.reads, [path], "a guide-only recommendation must not inspect Pi installation files");
   const guide = { source: "example-plugin", label: "Example", guide: "https://example.org/install", description: "Example package" };
   const packages = [
     { harness: "codex", ...guide }, { harness: "claude", ...guide },
@@ -218,7 +222,7 @@ test("bad catalog data is reported without exposing its contents or probing a pa
   const path = "/fixture/catalog.json";
   const item = defaults.packages[0]!;
   for (const packages of [
-    [item, item], [{ ...item, guide: "javascript:secret" }], [{ ...item, harness: "other" }],
+    [item, item], [{ ...item, piExtension: { entry: pkg.entry } }], [{ ...item, guide: "javascript:secret" }], [{ ...item, harness: "other" }],
     [{ ...item, harness: "codex" }], [{ ...item, source: "npm:../../secret@1.0.0" }],
     [{ ...item, piExtension: { entry: "../secret" } }], Array(65).fill(item),
   ]) {

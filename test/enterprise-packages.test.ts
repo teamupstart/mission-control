@@ -221,10 +221,12 @@ test("bad catalog data is reported without exposing its contents or probing a pa
   const f = fixture();
   const path = "/fixture/catalog.json";
   const item = defaults.packages[0]!;
+  const checked = { ...item, source: SOURCE, piExtension: { entry: pkg.entry } };
   for (const packages of [
-    [item, item], [{ ...item, piExtension: { entry: pkg.entry } }], [{ ...item, guide: "javascript:secret" }], [{ ...item, harness: "other" }],
-    [{ ...item, harness: "codex" }], [{ ...item, source: "npm:../../secret@1.0.0" }],
-    [{ ...item, piExtension: { entry: "../secret" } }], Array(65).fill(item),
+    [item, item], [{ ...checked, source: item.source }], [{ ...item, guide: "javascript:secret" }],
+    [{ ...item, harness: "other" }], [{ ...checked, harness: "codex" }],
+    [{ ...checked, source: "npm:../../secret@1.0.0" }],
+    [{ ...checked, piExtension: { entry: "../secret" } }], Array(65).fill(item),
   ]) {
     f.files.set(path, JSON.stringify({ packages }));
     const result = await readEnterprisePackages(f.deps, path);

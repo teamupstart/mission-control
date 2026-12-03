@@ -606,6 +606,22 @@ test("lease return keeps Cargo, pyproject, CocoaPods, Carthage, Composer and Mix
   }
 });
 
+test("automatic lease return holds installed dependencies if its archive used an earlier reset target", async () => {
+  const { origin, path, lease, manager } = await fixture();
+  const retainedUnder = await manager.retentionReturnTarget(path);
+  put(path, "node_modules/installed", "warm bytes");
+  put(origin, "new-default-file");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "advance the return target");
+  const result = await manager.release(lease, { retainedUnder });
+  assert.equal(result.outcome, "refused");
+  assert.match(result.reason, /changed after local work was archived/);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), retainedUnder.sha);
+  assert.equal(manager.store.slot(lease.slotId)?.activeLeaseId, lease.leaseId);
+  assert.equal(readFileSync(join(path, "node_modules/installed"), "utf8"), "warm bytes");
+  assert.deepEqual(await manager.release(lease, { retainedUnder: await manager.retentionReturnTarget(path) }), { outcome: "released" });
+});
+
 test("a linked Python virtual environment remains usable after lease return and check reuse", async () => {
   const { origin, path, manager, lease, acquire } = await fixture();
   put(origin, "python/pyproject.toml", "");

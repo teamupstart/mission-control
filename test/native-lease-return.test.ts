@@ -1,13 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { collectNativeLocalWork } from "../src/server/worktrees/native-lease-return.ts";
 import { tempDir } from "./temp-root.mjs";
 
 function slot(t: TestContext) {
-  const root = tempDir("mission-native-lease-");
+  const root = realpathSync(tempDir("mission-native-lease-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(root, "slot");
   mkdirSync(path);
@@ -46,6 +46,38 @@ test("modified, staged and untracked files are each listed with a digest, and ig
   if (work.kind !== "files") return;
   assert.deepEqual(work.files.map((file) => file.path), ["docs/reports/scout.html", "staged", "tracked"]);
   assert.ok(work.files.every((file) => /^[0-9a-f]{64}$/.test(file.sha256) && file.bytes > 0));
+});
+
+test("automatic return archives tracked edits and unrelated untracked work beside a newly unignored install", async t => {
+  const { path, git } = slot(t);
+  mkdirSync(join(path, "node_modules/.bin"), { recursive: true });
+  writeFileSync(join(path, "package.json"), "{}");
+  writeFileSync(join(path, "node_modules/tracked"), "base");
+  git("add", "package.json");
+  git("add", "-f", "node_modules/tracked");
+  git("commit", "-qm", "track a package and ignore its install");
+  writeFileSync(join(path, "node_modules/tool"), "installed");
+  symlinkSync("../tool", join(path, "node_modules/.bin/tool"));
+  writeFileSync(join(path, ".gitignore"), "");
+  git("commit", "-qam", "stop ignoring the install");
+  writeFileSync(join(path, "node_modules/tracked"), "edited");
+  writeFileSync(join(path, "notes"), "archive me");
+  const target = { sha: git("rev-parse", "HEAD"), preservePaths: [] };
+  const work = await collectNativeLocalWork(path, async () => target);
+  assert.equal(work.kind, "files", JSON.stringify(work));
+  assert.deepEqual(work.files.map(file => file.path), ["node_modules/tracked", "notes"]);
+  assert.deepEqual(work.retainedUnder, target);
+  assert.equal((await collectNativeLocalWork(path)).kind, "held", "the legacy archive still refuses the link");
+
+  // The next target claims one install file. Reset would replace it, so archive its local bytes.
+  git("add", "node_modules/tool");
+  git("commit", "-qm", "track the executable");
+  const incoming = git("rev-parse", "HEAD");
+  git("checkout", "-q", target.sha);
+  writeFileSync(join(path, "node_modules/tool"), "local install bytes");
+  const replaced = await collectNativeLocalWork(path, async () => ({ ...target, sha: incoming }));
+  assert.equal(replaced.kind, "files");
+  assert.ok(replaced.files.some(file => file.path === "node_modules/tool"));
 });
 
 test("a deleted tracked file needs no archive because the commit still holds it", async (t) => {

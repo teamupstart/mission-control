@@ -187,7 +187,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, ignoredSweepMode, type NativeReturnTarget, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -7499,13 +7499,16 @@ export class TaskManager {
    * probe aborts the attempt before anything is reset.
    */
   private async preserveNativeLocalWork(task: Task): Promise<
-    { ok: true; held: CheckoutPreservation[] } | { ok: false; error: string }
+    { ok: true; held: CheckoutPreservation[]; retainedUnder: Map<string, NativeReturnTarget> } | { ok: false; error: string }
   > {
     const held: CheckoutPreservation[] = [];
+    const retainedUnder = new Map<string, NativeReturnTarget>();
     for (const ref of taskRepoRefs(task)) {
       if (ref.provider !== "mission" || !ref.worktreePath) continue;
-      const work = await collectNativeLocalWork(ref.worktreePath);
+      const returnTarget = ignoredSweepMode() === "enforce" ? () => this.worktrees.retentionReturnTarget(ref.repoRoot) : undefined;
+      const work = await collectNativeLocalWork(ref.worktreePath, returnTarget);
       if (work.kind === "held") return { ok: false, error: work.reason };
+      if (work.retainedUnder) retainedUnder.set(ref.worktreePath, work.retainedUnder);
       if (work.files.length === 0) continue;
       if (!this.archives?.preserveCheckoutFiles || !this.archives.withCheckoutFilesHeld) {
         return { ok: false, error: "local files in the pool slot need the archive library" };
@@ -7518,7 +7521,7 @@ export class TaskManager {
       if (!preserved.ok) return { ok: false, error: preserved.error };
       held.push(preservation);
     }
-    return { ok: true, held };
+    return { ok: true, held, retainedUnder };
   }
 
   /**
@@ -7692,10 +7695,12 @@ export class TaskManager {
           }
         }
         let heldArchives: readonly CheckoutPreservation[] = [];
+        let retainedUnder: ReadonlyMap<string, NativeReturnTarget> | undefined;
         if (backstop) {
           const nativePreserved = await this.preserveNativeLocalWork(this.registry.getTask(taskId) ?? before);
           if (!nativePreserved.ok) return { kind: "archive-refused", detail: nativePreserved.error };
           heldArchives = nativePreserved.held;
+          retainedUnder = nativePreserved.retainedUnder;
         }
 
         // --- guard 2: the trees about to be removed, and what is in them, right now ---
@@ -7752,7 +7757,7 @@ export class TaskManager {
           const teardown = this.startupDeps.teardown ?? teardownWorktree;
           await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
             request.claimIsCurrent
-              ? this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; })
+              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

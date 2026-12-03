@@ -33,12 +33,14 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
   const roots = new Set<string>();
   const trackedLinks = new Map<string, string>();
   const directories = new Set<string>();
+  const gitlinks = new Set<string>();
   const files = new Set<string>();
   const venvConfigs = new Map<string, string>();
   for (const record of await records(path, ["ls-tree", "-rtz", sha], git)) {
     const tab = record.indexOf("\t");
     const file = record.slice(tab + 1);
     if (record.startsWith("040000 tree ")) directories.add(file);
+    if (record.startsWith("160000 commit ")) gitlinks.add(file);
     // Regular files and symlinks are both blobs. Match the tracked name without following it.
     if (!/^\d+ blob /.test(record)) continue;
     if (record.startsWith("120000 blob ")) trackedLinks.set(file, record.slice("120000 blob ".length, tab));
@@ -80,7 +82,7 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     sourceDirectories.set(entry, source);
     return source;
   }
-  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, isSourceDirectory };
+  return { roots, trackedLinks, directories, gitlinks, files, venvConfigs, committedTarget, isSourceDirectory };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -607,16 +609,39 @@ export async function installedRootFingerprint(path: string, sha: string, preser
   }
 }
 
+async function classifyOrdinaryPaths(path: string, sha: string, preservePaths: readonly string[], ordinary: string[]) {
+  const ignored = await listUntracked(path, true, isolatedGit);
+  const tree = await dependencyTree(path, sha, isolatedGit);
+  const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
+  await scan.inventory({ ordinary, ignored }, "ordinary");
+  return { tree, cleanable: [...scan.selectedPaths.keys()] };
+}
+
+/** Only omit paths the return target can keep through both hard reset and selective clean. */
+export async function retainedArchiveDependencies(path: string, sha: string, preservePaths: readonly string[], ordinary: string[]) {
+  const { tree, cleanable } = await classifyOrdinaryPaths(path, sha, preservePaths, ordinary);
+  const removed = new Set(cleanable);
+  const retained = new Set<string>();
+  for (const entry of ordinary) {
+    // A collapsed nested repository may contain both kept and cleanable children.
+    // Only omit it if the entire directory survives.
+    if (entry.endsWith("/") && cleanable.some(name => name.startsWith(entry))) continue;
+    let part = entry.replace(/\/$/, "");
+    if (tree.directories.has(part)) continue;
+    while (part !== "." && !removed.has(part) && !tree.files.has(part) && !tree.trackedLinks.has(part) && !tree.gitlinks.has(part)) {
+      part = dirname(part);
+    }
+    if (part === ".") retained.add(entry);
+  }
+  return retained;
+}
+
 /** Return individual ordinary paths for scratch inspection, or collapsed paths for selective cleanup. */
 export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[], collapse = true) {
   try {
-    const untracked = await listUntracked(path, false, isolatedGit, collapse);
-    if (!untracked.length) return [];
-    const ignored = await listUntracked(path, true, isolatedGit);
-    const tree = await dependencyTree(path, sha, isolatedGit);
-    const scan = sweepInventory(path, tree, preservePaths, (await lstat(path)).dev, createSweepBudget());
-    await scan.inventory({ ordinary: untracked, ignored }, "ordinary");
-    return [...scan.selectedPaths.keys()];
+    const ordinary = await listUntracked(path, false, isolatedGit, collapse);
+    if (!ordinary.length) return [];
+    return (await classifyOrdinaryPaths(path, sha, preservePaths, ordinary)).cleanable;
   } catch (error) {
     throw new DependencyInventoryError(error instanceof Error ? error.message : String(error), { cause: error });
   }

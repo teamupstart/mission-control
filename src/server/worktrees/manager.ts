@@ -37,7 +37,7 @@ import {
 } from "./claim.ts";
 import { MANUAL_PICKUP_WINDOW_MS, ManualAcquireRequests } from "./manual-requests.ts";
 import { resolveWorktreePolicy, type WorktreePolicy } from "./config.ts";
-import { ignoredSweepMode } from "./native-lease-return.ts";
+import { ignoredSweepMode, type NativeReturnTarget } from "./native-lease-return.ts";
 import { installedRootFingerprint, pruneIgnoredEvidence, sweepIgnored } from "./ignored-sweep.ts";
 import { inspectPooledCheckInputs, type ShippedNodePackageGo } from "./check-inputs.ts";
 import {
@@ -582,6 +582,15 @@ export class WorktreeManager {
     } catch {
       return null;
     }
+  }
+
+  /** Plan the retention archive against the same default commit and roots as release. */
+  async retentionReturnTarget(repositoryPath: string): Promise<NativeReturnTarget> {
+    const identity = this.identity(repositoryPath);
+    if (!identity) throw new Error("Could not identify retention repository");
+    const target = await this.deps.git.fetchDefaultSha(identity);
+    if (!target.ok) throw new Error(target.reason);
+    return { sha: target.value, preservePaths: this.deps.resolvePolicy(identity.gitCommonDirectory).preservePaths ?? [] };
   }
 
   private async acquireLock(key: string): Promise<() => void> {
@@ -1686,6 +1695,7 @@ export class WorktreeManager {
     options: {
       ownerAuthorized?: boolean;
       requireClean?: boolean;
+      retainedUnder?: NativeReturnTarget;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
     } = {},
@@ -1772,6 +1782,11 @@ export class WorktreeManager {
       : await this.releaseBlocker(reference, slot.path);
     if (freshBlocker) return { outcome: "refused", reason: freshBlocker };
     const sweepPolicy = this.sweepPolicy(pool);
+    const expected = options.retainedUnder;
+    if (expected && (sweepPolicy?.mode !== "enforce" || expected.sha !== target.value ||
+        JSON.stringify(expected.preservePaths) !== JSON.stringify(sweepPolicy.preservePaths))) {
+      return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
+    }
     if (options.requireClean) {
       let clean: Awaited<ReturnType<WorktreeGit["inspect"]>>;
       try {

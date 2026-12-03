@@ -701,10 +701,22 @@ function capPatch(patch: string, budget: number): { patch: string; truncated: bo
  * selected artifact after one - because the two are the same operation and only one of
  * them can afford to get the flag wrong.
  */
-export async function resetWorktreeToCommit(worktreePath: string, commit: string): Promise<void> {
+export async function resetWorktreeToCommit(worktreePath: string, commit: string, cleanablePaths?: () => Promise<string[]>): Promise<void> {
   const sha = requireSha("commit", commit);
   requireOk("git reset --hard", await git(worktreePath, ["reset", "--hard", sha]));
-  requireOk("git clean -fd", await git(worktreePath, ["clean", "-fd"]));
+  if (cleanablePaths) {
+    // Discover clean targets under the installed commit's ignore rules. An empty
+    // path list means nothing to clean: passing it to Git would clean everything.
+    const paths = await cleanablePaths();
+    const env = isolatedGitEnvironment({
+      GIT_LITERAL_PATHSPECS: "1", GIT_GLOB_PATHSPECS: "0", GIT_NOGLOB_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0",
+    });
+    for (let i = 0; i < paths.length; i += 32) {
+      requireOk("git clean -fd", await git(worktreePath, ["clean", "-fd", "--", ...paths.slice(i, i + 32)], env));
+    }
+  } else {
+    requireOk("git clean -fd", await git(worktreePath, ["clean", "-fd"]));
+  }
   await verifyHeadIs(worktreePath, sha);
 }
 

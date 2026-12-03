@@ -274,22 +274,26 @@ test("v87 pending ordinary Codex replies retain tagged and untagged legacy evide
   } finally { d.close(); }
 });
 
-test("an existing pooled slot schema gains the optional installed-roots proof on upgrade", () => {
+test("v97 slots gain both optional install proofs on upgrade", () => {
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots; PRAGMA user_version = 96");
+    d.exec(`ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots;
+      ALTER TABLE worktree_slots DROP COLUMN returned_install_proof;
+      PRAGMA user_version = 97`);
     upgradeDatabaseToCurrentSchema(d);
-    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("deps_installed_roots");
-    assert.deepEqual({ ...column }, { name: "deps_installed_roots", dflt_value: null });
+    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?");
+    for (const name of ["deps_installed_roots", "returned_install_proof"]) {
+      assert.deepEqual({ ...column.get(name) }, { name, dflt_value: null });
+    }
   } finally { d.close(); }
 });
 
-test("v97 slots have no evidence for ordinary files from earlier returns", () => {
+test("v98 slots have no evidence for ordinary files from earlier returns", () => {
   const { d } = freshDatabase();
   try {
     upgradeDatabaseToCurrentSchema(d);
-    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 97");
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 98");
     upgradeDatabaseToCurrentSchema(d);
     const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("returned_install_proof");
     assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });

@@ -1,4 +1,4 @@
-import { after, beforeEach, test } from "node:test";
+import { after, beforeEach, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { DEFAULT_WORKFLOW_CONFIG } from "../src/shared/workflow.ts";
@@ -23,6 +23,13 @@ const db = openDb();
 const store = new WorkflowStore(db);
 
 beforeEach(() => clearWorkflowTables(db));
+
+async function advanceRetentionClock(t: TestContext, manager: InstanceType<typeof WorkflowManager>, elapsed: number) {
+  // A real hour allows the previous sweep's filesystem work to finish. Advancing
+  // the simulated clock during that work would correctly skip the overlapping tick.
+  await t.waitFor(() => assert.equal(manager["retentionRunning"], false), { timeout: 10_000 });
+  t.mock.timers.tick(elapsed);
+}
 
 const context = {
   primaryGoal: { rawPrompt: "Keep this goal", refined: null, sourceNoteKey: "note" },
@@ -211,7 +218,7 @@ function seedReusableCatalog(): void {
   ).run();
 }
 
-for (const previousVersion of [73, 84, 88, 90]) {
+for (const previousVersion of [73, 84, 88, 90, 91]) {
   test(`schema ${previousVersion} backfills only bindings with existing runs and preserves the marker after expiry`, async () => {
     const { upgradeDatabaseToCurrentSchema } = await import("../src/server/db.ts");
     seedReusableCatalog();
@@ -929,10 +936,7 @@ test("unreadable retention pauses cleanup until an hourly retry can use the save
     assert.equal(store.getRun("expire")?.status, "completed");
     assert.equal(store.getRun("blocked")?.status, "blocked");
   };
-  const tick = async () => {
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
-  };
+  const tick = () => advanceRetentionClock(t, manager, hour);
   try {
     registry.applyDiscovery([]);
     manager.start();
@@ -983,12 +987,10 @@ test("an hourly sweep retries publishing committed deletions before starting the
   assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
   assert.equal(manager.status().lastRetentionDeleted, 2);
   assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy"]);
-  await new Promise(resolve => setImmediate(resolve));
-  t.mock.timers.tick(hour);
+  await advanceRetentionClock(t, manager, hour);
   assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
   fault = false;
-  await new Promise(resolve => setImmediate(resolve));
-  t.mock.timers.tick(hour);
+  await advanceRetentionClock(t, manager, hour);
   assert.deepEqual(remove.mock.calls.map(call => call.arguments[0]), ["expired", "healthy", "expired", "expired"]);
   assert.equal(manager.status().lastRetentionError, null);
 });
@@ -1015,8 +1017,7 @@ test("an hourly sweep republishes a committed inactivity cancellation without ca
   manager.start();
   assert.equal(store.getRun("inactive")?.status, "cancelled");
   assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
-  await new Promise(resolve => setImmediate(resolve));
-  t.mock.timers.tick(hour);
+  await advanceRetentionClock(t, manager, hour);
   assert.equal(attempts, 2);
   assert.equal(cancel.mock.callCount(), 1);
   assert.equal(manager.status().lastRetentionError, null);
@@ -1155,8 +1156,7 @@ test("legacy retention sweeps finished history hourly and leaves stale blocked r
     manager.start();
     assert.equal(manager.status().lastRetentionAt, start);
     assert.equal(store.getRun("oldest")?.status, "completed");
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour - 1);
+    await advanceRetentionClock(t, manager, hour - 1);
     assert.equal(store.getRun("oldest")?.status, "completed");
     t.mock.timers.tick(1);
     assert.equal(manager.status().lastRetentionAt, start + hour);
@@ -1186,8 +1186,7 @@ test("daily sweeps use the same saved 75-day cutoff for blocked and finished run
     registry.applyDiscovery([]);
     manager.start();
     for (let i = 0; i < 24; i++) {
-      await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(hour);
+      await advanceRetentionClock(t, manager, hour);
     }
     const sweeps = finished.mock.calls.map(call => call.arguments[0]);
     const epochs = [start, start + 24 * hour];
@@ -1293,8 +1292,7 @@ for (const scenario of ["full batch", "rejected cancellation", "thrown cancellat
         assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
         t.mock.restoreAll();
       }
-      await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(hour - 1);
+      await advanceRetentionClock(t, manager, hour - 1);
       assert.ok(remaining().length > 0);
       if (scenario !== "full batch") assert.equal(store.getRun("a-failure")?.completedAt, null);
       t.mock.timers.tick(1);
@@ -1347,8 +1345,7 @@ for (const stage of ["deletion", "compaction"] as const) {
       assert.equal(manager.status().lastRetentionError, null);
       assert.equal(manager.status().lastRetentionDeleted, deleting ? WORKFLOW_RETENTION_BATCH_SIZE - 1 : 0);
       assert.equal(manager.status().lastRetentionCompacted, deleting ? 0 : WORKFLOW_RETENTION_BATCH_SIZE - 1);
-      await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(hour - 1);
+      await advanceRetentionClock(t, manager, hour - 1);
       const pending = store.getRun(lastId);
       assert.ok(pending);
       assert.equal(pending.evidencePrunedAt, null);
@@ -1387,8 +1384,7 @@ test("a per-run deletion failure retries the finished run at the next hourly tic
     assert.equal(manager.status().lastRetentionDeleted, 0);
     assert.equal(manager.status().lastRetentionCompacted, 0);
     db.exec("DROP TRIGGER fail_finished_deletion");
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour - 1);
+    await advanceRetentionClock(t, manager, hour - 1);
     assert.equal(store.getRun("retry-deletion")?.status, "completed");
     assert.equal(manager.status().lastRetentionAt, start);
     t.mock.timers.tick(1);
@@ -1424,14 +1420,12 @@ test("persistent blocked cancellations rotate behind later eligible runs and rem
     manager.start();
     assert.equal(attempts.mock.callCount(), WORKFLOW_RETENTION_BATCH_SIZE);
     assert.equal(store.getRun("z-healthy")?.status, "blocked");
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
+    await advanceRetentionClock(t, manager, hour);
     assert.equal(store.getRun("z-healthy")?.status, "cancelled");
     assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
     assert.equal(attempts.mock.callCount(), 2 * WORKFLOW_RETENTION_BATCH_SIZE);
     attempts.mock.restore();
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
+    await advanceRetentionClock(t, manager, hour);
     assert.deepEqual(store.staleBlockedRuns(Date.now()), []);
     assert.equal(manager.status().lastRetentionError, null);
   } finally {
@@ -1469,8 +1463,7 @@ test("artifact reconciliation recovery clears health without repeating age-only 
       completedRunsBefore: start - limits.completedRunDays * 24 * hour,
     }]);
     assert.equal(manager.status().lastRetentionError, "retention_failed");
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
+    await advanceRetentionClock(t, manager, hour);
     assert.equal(reconcile.mock.callCount(), 2);
     assert.equal(history.mock.callCount(), 1);
     assert.equal(manager.status().lastRetentionError, null);
@@ -1509,8 +1502,7 @@ test("hourly compaction reaches newer evidence past a full batch of failures and
     assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
     assert.equal(manager.status().lastRetentionCompacted, 0);
     assert.equal(store.getRun("later")?.evidencePrunedAt, null);
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
+    await advanceRetentionClock(t, manager, hour);
     assert.equal(store.getRun("later")?.evidencePrunedAt, now + hour);
     const later = store.getSubmission("later-sub");
     assert.ok(later);
@@ -1520,8 +1512,7 @@ test("hourly compaction reaches newer evidence past a full batch of failures and
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM workflow_runs WHERE evidence_pruned_at IS NULL").get()?.n,
       WORKFLOW_RETENTION_BATCH_SIZE);
     db.prepare("UPDATE workflow_submissions SET context_json = ? WHERE context_json = '{'").run(JSON.stringify(context));
-    await new Promise(resolve => setImmediate(resolve));
-    t.mock.timers.tick(hour);
+    await advanceRetentionClock(t, manager, hour);
     assert.equal(manager.status().lastRetentionCompacted, WORKFLOW_RETENTION_BATCH_SIZE);
     assert.equal(manager.status().lastRetentionError, null);
     for (let i = 0; i < WORKFLOW_RETENTION_BATCH_SIZE; i++) {
@@ -1562,14 +1553,12 @@ for (const mode of ["age-only", "legacy"] as const) {
       assert.equal(manager.status().lastRetentionDeleted, 0);
       assert.equal(manager.status().lastRetentionError, "retention_partial_failure");
       assert.ok(store.getRun("later"));
-      await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(hour);
+      await advanceRetentionClock(t, manager, hour);
       assert.equal(store.getRun("later"), null);
       assert.equal(manager.status().lastRetentionDeleted, 1);
       assert.equal(store.workflowStatusCounts().completedRunCount, floorSize + WORKFLOW_RETENTION_BATCH_SIZE);
       db.exec("DROP TRIGGER reject_oldest_deletions");
-      await new Promise(resolve => setImmediate(resolve));
-      t.mock.timers.tick(hour);
+      await advanceRetentionClock(t, manager, hour);
       assert.equal(manager.status().lastRetentionDeleted, WORKFLOW_RETENTION_BATCH_SIZE);
       assert.equal(manager.status().lastRetentionError, null);
       assert.equal(store.workflowStatusCounts().completedRunCount, floorSize);

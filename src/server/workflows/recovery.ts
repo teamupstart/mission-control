@@ -109,7 +109,7 @@ export interface WorkflowRecoveryContext {
 }
 
 export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): boolean {
-  if (run.status !== "blocked" || run.currentPhase !== "capture_error") return false;
+  if (run.status !== "blocked" || (run.currentPhase !== "capture_error" && run.currentPhase !== "round_limit")) return false;
   const code = workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.code;
   return isRepositoryCaptureSpaceCode(code);
 }

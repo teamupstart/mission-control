@@ -581,7 +581,7 @@ export const WORKFLOW_RUN_PHASE_DETAIL_KEYS: Record<WorkflowRunPhase, readonly s
   // The sweep could not resume a parked round: eight failures in a row for one reason, or 32
   // in a row for any reasons. `attempts` is the count of the rule that fired.
   resumption_failed: ["submissionId", "round", "attempts", "code", "error"],
-  round_limit: ["maxRepairRounds", "parkedPhase"],
+  round_limit: ["maxRepairRounds", "parkedPhase", "captureFailure"],
   session_action: ["nodeId", "attemptId", "action", ...DELIVERY_CARRIED_KEYS],
   session_action_blocked: ["nodeId", "attemptId", "code", "detail"],
   session_action_capture: ["nodeId", "attemptId", "submissionId"],
@@ -634,6 +634,8 @@ export interface WorkflowRoundLimitBudget {
   maxRepairRounds: number | null;
   /** The phase the run was parked in before the block, or null when it was never recorded. */
   parkedPhase: string | null;
+  /** Low-space refusal retained when a fresh request parks an otherwise retryable capture. */
+  captureFailure?: WorkflowCaptureFailure;
 }
 
 /** The withheld check retry a resolved worktree lease lets `resumeClearedCheckCleanup` schedule. */
@@ -854,7 +856,9 @@ function roundLimitBudget(detail: { [key: string]: WorkflowJson }): WorkflowRoun
     ? parked
     : null;
   if (maxRepairRounds === null && parkedPhase === null) return null;
-  return { maxRepairRounds, parkedPhase };
+  const storedFailure = parkedPhase === "capture_error" ? asRecord(detail.captureFailure) : null;
+  const failure = storedFailure && captureFailure(storedFailure);
+  return { maxRepairRounds, parkedPhase, ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: failure } : {}) };
 }
 
 function checkCleanupBlock(
@@ -1032,6 +1036,9 @@ export function workflowCaptureFailure(
   record: WorkflowRunLifecycleRecord,
 ): WorkflowCaptureFailure | null {
   const lifecycle = decodeWorkflowRunLifecycle(record);
+  if (lifecycle.executable && record.status === "blocked" && record.phase === "round_limit" && lifecycle.detail.kind === "round_limit") {
+    return lifecycle.detail.budget.captureFailure ?? null;
+  }
   return lifecycle.executable && lifecycle.detail.kind === "capture_failure"
     ? lifecycle.detail.failure
     : null;

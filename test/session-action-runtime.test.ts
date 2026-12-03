@@ -4207,6 +4207,7 @@ for (const [downstream, outcome] of [
   ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
   ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
   [true, "captures a fresh snapshot for its downstream reader"],
+  ["space retry", "explicitly retries the session-triggered child and seals its pending action after ENOSPC"],
 ] as const) {
   test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
     const { execFileSync } = await import("node:child_process");
@@ -4225,12 +4226,17 @@ for (const [downstream, outcome] of [
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
       rmSync(source.repo, { recursive: true, force: true });
     });
-    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream) });
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream === "space retry" || downstream) });
     try {
       const runId = await runToAction(h);
       const attempt = waitingAttempt(h, runId)!;
       await waitFor(() => h.store.listDeliveries(runId).some(d => d.state === "delivered"), "missing PR packet");
       const parent = h.store.getSubmission(attempt.submissionId)!;
+      if (downstream === "space retry") {
+        // A continuation inherits the submitting session's trigger source from its parent.
+        const { openDb } = await import("../src/server/db.ts");
+        openDb().prepare("UPDATE workflow_submissions SET trigger_source = 'session' WHERE id = ?").run(parent.id);
+      }
       assert.equal(h.reviewedDigests.length, 1);
       const digestRoot = join(home, "workflow-repositories", "digests");
       await waitFor(() => !existsSync(join(digestRoot, h.reviewedDigests[0]!)), "parent digest survived its review");
@@ -4255,6 +4261,26 @@ for (const [downstream, outcome] of [
       h.head.sha = git("rev-parse", "HEAD");
       h.runActionTurn();
       h.adoptPr({ atHead: h.head.sha });
+      if (downstream === "space retry") {
+        const { RepositoryCaptureSpaceError } = await import("../src/server/workflows/repository-artifact/service.ts");
+        prepare.mock.mockImplementation(() => { throw new RepositoryCaptureSpaceError("ENOSPC", new Error("disk full")); });
+        await h.manager.sweepSessionActions(SETTLED());
+        const child = h.store.latestSubmission(runId)!;
+        assert.partialDeepStrictEqual(child, { triggerSource: "session", continuationNodeAttemptId: attempt.id, status: "failed" });
+        assert.equal(h.store.runSummary(runId)?.recovery?.resubmit?.captureSubmissionId, child.id);
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "waiting");
+        assert.deepEqual(h.store.listReceipts(child.id), []);
+        prepare.mock.restore();
+        const retry = { requestId: "resume-action-child", captureSubmissionId: child.id };
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        await waitFor(() => h.store.getRun(runId)?.status === "completed", "retried action never reached End");
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), [parent.id, child.id]);
+        assert.deepEqual(h.store.listReceipts(child.id).filter(r => r.edgeId === "e-act").map(r => r.sourceAttemptId), [attempt.id]);
+        assert.equal(h.store.listEvents(runId).filter(e => e.kind === "session_action_completed").length, 1);
+        return;
+      }
       // Stop at the durable capture / action receipt boundary. On restart a
       // segment without readers may seal this captured context without an active claim.
       const seal = t.mock.method(h.store, "completeSessionActionContinuation", () => null);

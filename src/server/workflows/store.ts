@@ -155,6 +155,8 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  workflowCaptureFailure,
+  isRepositoryCaptureSpaceCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   WORKFLOW_RUN_PHASES,
@@ -8577,13 +8579,16 @@ export class WorkflowStore {
    * leave.
    */
   blockForRoundLimit(run: WorkflowRunMetadata, now = Date.now()): WorkflowRun {
-    const parkedPhase = workflowRoundLimitParkedPhase(runLifecycleRecord(run))
+    const lifecycle = runLifecycleRecord(run);
+    const parkedPhase = workflowRoundLimitParkedPhase(lifecycle)
       ?? ((WORKFLOW_RUN_SPENT_PHASES as readonly string[]).includes(run.currentPhase)
         ? null
         : run.currentPhase);
+    const failure = parkedPhase === "capture_error" ? workflowCaptureFailure(lifecycle) : null;
     return this.setRunState(run.id, "blocked", "round_limit", withInspectorGate({
       maxRepairRounds: run.maxRepairRounds,
       ...(parkedPhase ? { parkedPhase } : {}),
+      ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
     }, inspectorGateState(run)), now);
   }
 

@@ -446,6 +446,7 @@ test.describe("repository capture capacity", () => {
 
   for (const [recovery, title] of [
     ["retry", "retries the same round with its reserved images"],
+    ["parked retry", "retries its original capture after an over-budget fresh request without a grant"],
     ["direct grant", "publishes one fresh snapshot after a grant"],
     ["parked grant", "publishes one readable snapshot after a grant from parked round_limit"],
   ] as const) {
@@ -487,18 +488,20 @@ test.describe("repository capture capacity", () => {
       expect(captures(blocked)).toEqual(captures(initial));
       unlinkSync(fault);
       let request: { requestId: string; captureSubmissionId?: string };
-      const grant = recovery !== "retry";
+      const grant = recovery === "direct grant" || recovery === "parked grant";
+      if (recovery === "parked grant" || recovery === "parked retry") {
+        const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: { requestId: "over-budget" } });
+        expect(refused.status()).toBe(409);
+        expect(await refused.json()).toMatchObject({ code: "workflow_round_limit" });
+        const parked = await detail();
+        expect(parked.run).toMatchObject({ status: "blocked", currentPhase: "round_limit",
+          gateState: { parkedPhase: "capture_error", captureFailure: { code: "ENOSPC" } } });
+        expect(parked.summary.recovery?.resubmit?.captureSubmissionId).toBe(failed.id);
+        expect(parked.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
+        expect(captures(parked)).toEqual(captures(blocked));
+      }
       if (grant) {
         request = { requestId: "fresh-after-grant" };
-        if (recovery === "parked grant") {
-          const refused = await dashboard.request.post(daemon.baseURL + path + "/resubmit", { data: request });
-          expect(refused.status()).toBe(409);
-          expect(await refused.json()).toMatchObject({ code: "workflow_round_limit" });
-          const parked = await detail();
-          expect(parked.run).toMatchObject({ status: "blocked", currentPhase: "round_limit", gateState: { parkedPhase: "capture_error" } });
-          expect(parked.submissions.map(s => s.id)).toEqual(blocked.submissions.map(s => s.id));
-          expect(captures(parked)).toEqual(captures(blocked));
-        }
         await api(daemon, path + "/grant-rounds", { requestId: "grant-one-round", rounds: 1 });
         await api(daemon, path + "/resubmit", request);
       } else {
@@ -506,7 +509,7 @@ test.describe("repository capture capacity", () => {
         const header = dashboard.locator("header.wf-run-head");
         const retry = header.getByRole("button", { name: "Retry repository capture" });
         await expect(retry).toBeEnabled();
-        await shoot(header, "session-ENOSPC-at-repair-limit");
+        await shoot(header, recovery === "parked retry" ? "session-ENOSPC-after-round-limit" : "session-ENOSPC-at-repair-limit");
         const response = dashboard.waitForResponse(r => r.url() === daemon.baseURL + path + "/resubmit" && r.request().method() === "POST");
         await retry.click();
         const retried = await response;

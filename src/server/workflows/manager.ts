@@ -127,6 +127,7 @@ import {
 } from "@shared/workflow.ts";
 import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
+  WORKFLOW_RUN_PHASE_STATUSES,
   workflowResumption,
   workflowPreparationRecovery,
   preparationRecoveryDue,
@@ -136,7 +137,6 @@ import {
   workflowInspectorOnlyRepair,
   workflowCheckCleanupBlock,
   workflowResubmitRerunsWithheldChecks,
-  WORKFLOW_RUN_PHASE_STATUSES,
   workflowRoundLimitParkedPhase,
   workflowRunPhaseRecognized,
   type WorkflowRunPhase,
@@ -3873,49 +3873,21 @@ export class WorkflowManager {
     }
   }
 
-  /**
-   * Put a granted parked round back where its own observer can see it, or leave it alone.
-   *
-   * This is the half of the grant that used to be missing, and the argument for it is the
-   * one already written above the Inspector arm: nothing polls a blocked run. That was a
-   * complete answer while every parked round waited for a human's click. It stopped being
-   * one at built-in version 7, which handed the repair loop to `sweepResumptions` - and
-   * that sweep filters on `waiting_for_session` and nothing else. So on exactly the
-   * workflows whose whole posture is "the loop closes itself", the grant was the one place
-   * it could not: the number moved, the run stayed blocked, and the operator was left
-   * looking at a button that had done its job silently and a run that had not moved.
-   *
-   * Restoring the status does NOT restart the round, and that distinction is the reason
-   * this is safe to do unconditionally for a self-resuming run. The observer still asks
-   * whether the repository moved before it opens anything. A session that did the repair
-   * gets its next round within a tick; a session that did nothing leaves the run parked
-   * rather than spending a granted round re-reviewing identical bytes, which is precisely
-   * the waste that exhausted the budget in the first place.
-   *
-   * Two runs are deliberately left blocked. A run under `manual` resumption or `preview`
-   * delivery has no observer coming for it, so restoring the status would replace an honest
-   * "this stopped" with a "still working" that nothing is working on - the same trade the
-   * Inspector arm exists to avoid. And a run blocked by a build that never recorded its
-   * parked phase cannot say what to restore it to; guessing would drop it into a branch
-   * that never ran. Both keep exactly the behaviour they had: raise the budget, and the
-   * operator resumes by hand.
-   */
+  /** Return a parked session wait to its observer. Other grants leave Resubmit to the operator. */
   private parkedRestoreForGrant(run: WorkflowRun): {
     status: WorkflowRun["status"];
     phase: WorkflowRunPhase;
     gateState: WorkflowJson | null;
   } | null {
-    const recorded = workflowRoundLimitParkedPhase({
+    const parkedPhase = workflowRoundLimitParkedPhase({
       status: run.status,
       phase: run.currentPhase,
       gateState: run.gateState,
     });
-    // A phase this build does not declare is no restore target: putting a run back into a
-    // state nothing can act on would revive it into the same standstill. Those runs keep the
-    // documented behaviour for an unrecorded parked phase - the grant raises the budget and
-    // the operator resumes by hand.
-    const parkedPhase = recorded && workflowRunPhaseRecognized(recorded) ? recorded : null;
-    if (!parkedPhase || !WORKFLOW_RUN_PHASE_STATUSES[parkedPhase].includes("waiting_for_session")) return null;
+    // Resubmit can exhaust the budget from a blocked capture as well as from a session wait.
+    // Only phases owned by the session observer can be restored to waiting_for_session.
+    if (!parkedPhase || !workflowRunPhaseRecognized(parkedPhase)
+      || !WORKFLOW_RUN_PHASE_STATUSES[parkedPhase].includes("waiting_for_session")) return null;
     const binding = this.store.getBinding(run.bindingId);
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);
     if (!binding || !version) return null;

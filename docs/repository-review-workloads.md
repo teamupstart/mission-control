@@ -262,6 +262,8 @@ and scheduled retries in finished rounds. A reader already running can finish on
 The next round captures the current checkout. A retry or an evidence-recovery segment
 that can resume the unfinished review keeps its frozen input. Reattaching a session requires
 a fresh submission, so the parked round releases its claim once its last reader settles.
+Feedback from that round can still be delivered to the replacement session. Confirming
+delivery leaves same-round evidence recovery closed, including after a daemon restart.
 Terminal runs release unused
 claims across all rounds, including failed verdicts and reviews without Local Inspector.
 At End, queued repository readers and scheduled retries are cancelled even if the run

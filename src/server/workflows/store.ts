@@ -8138,6 +8138,28 @@ export class WorkflowStore {
     return (gate as unknown as WorkflowJson | null);
   }
 
+  private applyDeliveredRunState(run: WorkflowRun, delivery: WorkflowDelivery,
+    detail: { [key: string]: WorkflowJson } | null, now: number): void {
+    if (delivery.kind === "persona_feedback") {
+      // A delayed packet still gets its delivery receipt. Only the current submission
+      // can park the run, and reattachment requires a new round on the current checkout.
+      if (delivery.submissionId !== this.latestSubmissionIdentity(run.id)?.id
+          || run.currentPhase === "reattached_resubmit_required") return;
+      const reattachment = this.currentRoundReattachment(run.id);
+      if (reattachment) {
+        this.setRunState(run.id, "waiting_for_session", "reattached_resubmit_required",
+          withInspectorGate(reattachment, inspectorGateState(run)), now);
+        return;
+      }
+    }
+    const version = delivery.kind === "inspector_feedback" ? this.getWorkflowVersionById(run.workflowVersionId) : null;
+    const inspectorOnly = workflowInspectorOnlyRepair(version?.completionPolicy, inspectorGateState(run));
+    const status = DELIVERY_RUN_STATUS[delivery.kind]
+      ?? (delivery.kind === "inspector_feedback" && inspectorOnly ? "waiting_for_new_head" : "waiting_for_session");
+    const phase = DELIVERY_RUN_PHASE[delivery.kind] ?? run.currentPhase;
+    this.setRunStateCarryingPhase(run.id, status, phase, this.deliveryCarriedDetail(run, phase, detail), now);
+  }
+
   /**
    * Freeze one run's canonical acceptance criteria, the first writer winning.
    *
@@ -9286,6 +9308,18 @@ export class WorkflowStore {
         AND submission_id NOT IN (SELECT value FROM json_each(?))`).run(now, runId, throughRound, throughRound, JSON.stringify([...retained]));
   }
 
+  /** A new full or Inspector-only round ends the previous reattachment requirement.
+   * Event order also handles older runs whose feedback already overwrote their phase. */
+  currentRoundReattachment(runId: string): { priorNoteKey: string; noteKey: string } | null {
+    const row = this.db.prepare(`SELECT json_extract(payload_json,'$.priorNoteKey') AS priorNoteKey,
+        json_extract(payload_json,'$.noteKey') AS noteKey FROM (
+          SELECT event_kind, payload_json FROM workflow_events WHERE run_id=?
+            AND event_kind IN ('binding_reattached','submission_created','inspector_persona_bypass_used')
+          ORDER BY id DESC LIMIT 1
+        ) WHERE event_kind='binding_reattached'`).get(runId);
+    return row ? { priorNoteKey: String(row.priorNoteKey), noteKey: String(row.noteKey) } : null;
+  }
+
   releaseUnusedRepositoryClaims(runId: string): void {
     this.transact(db => {
       let claims = db.prepare(`SELECT s.id, s.round, s.segment FROM workflow_submissions s
@@ -9301,8 +9335,9 @@ export class WorkflowStore {
       const current = this.latestSubmissionMetadata(runId)!;
       // A new round always captures the checkout. Segments within the current
       // round, including a pending recovery child, can still inherit its input.
-      const returned = current.status === "waiting_for_session" || run.currentPhase === "reattached_resubmit_required";
-      const recoverable = returned
+      const requiresFresh = run.currentPhase === "reattached_resubmit_required" || !!this.currentRoundReattachment(runId);
+      const returned = current.status === "waiting_for_session" || requiresFresh;
+      const recoverable = returned && !requiresFresh
         // Apply the phase gate once the run parks. Its return may still be committing,
         // or an interrupted delivery may resume Persona feedback on the same input.
         && (run.status !== "waiting_for_session" || canOfferEvidenceRecovery(run, current))
@@ -10928,15 +10963,6 @@ export class WorkflowStore {
           WHERE id = ? AND state = 'sending'`,
       ).run(now, now, id);
       if (Number(changed.changes) !== 1) return null;
-      const version = delivery.kind === "inspector_feedback"
-        ? this.getWorkflowVersionById(run.workflowVersionId)
-        : null;
-      const inspectorOnly =
-        workflowInspectorOnlyRepair(version?.completionPolicy, inspectorGateState(run));
-      const nextStatus = DELIVERY_RUN_STATUS[delivery.kind]
-        ?? (delivery.kind === "inspector_feedback" && inspectorOnly
-          ? "waiting_for_new_head"
-          : "waiting_for_session");
       // The pickup anchor lands in the SAME transaction that marks the packet delivered.
       // Split across two writes, a daemon that stopped between them would leave an attempt
       // that knows a packet was sent and nothing about when - and "before the send" is the
@@ -10966,22 +10992,8 @@ export class WorkflowStore {
           );
         }
       }
-      // `parked_repair_reminder` maps to null, meaning LEAVE THE PHASE ALONE - which is also
-      // the only case in which the run's existing note is still this phase's note.
-      const deliveredPhase = DELIVERY_RUN_PHASE[delivery.kind] ?? run.currentPhase;
-      this.setRunStateCarryingPhase(
-        delivery.runId,
-        nextStatus,
-        deliveredPhase,
-        this.deliveryCarriedDetail(
-          run,
-          deliveredPhase,
-          delivery.kind === "persona_feedback" || delivery.kind === "session_action"
-            ? { deliveryId: delivery.id, transcriptAnchor }
-            : null,
-        ),
-        now,
-      );
+      this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback" || delivery.kind === "session_action"
+        ? { deliveryId: delivery.id, transcriptAnchor } : null, now);
       this.appendEvent(delivery.runId, "delivery_delivered", {
         deliveryId: delivery.id,
         transcriptAnchor: attribution && !attribution.clientMessageId && !attribution.terminalTurn ? null : transcriptAnchor,
@@ -11173,29 +11185,8 @@ export class WorkflowStore {
           && binding.sessionId === delivery.sessionId
           && binding.noteKey === delivery.noteKey
         ) {
-          const version = delivery.kind === "inspector_feedback"
-            ? this.getWorkflowVersionById(run.workflowVersionId)
-            : null;
-          const inspectorOnly =
-            workflowInspectorOnlyRepair(version?.completionPolicy, inspectorGateState(run));
-          const nextStatus = DELIVERY_RUN_STATUS[delivery.kind]
-            ?? (delivery.kind === "inspector_feedback" && inspectorOnly
-              ? "waiting_for_new_head"
-              : "waiting_for_session");
-          const resolvedPhase = DELIVERY_RUN_PHASE[delivery.kind] ?? run.currentPhase;
-          this.setRunStateCarryingPhase(
-            delivery.runId,
-            nextStatus,
-            resolvedPhase,
-            this.deliveryCarriedDetail(
-              run,
-              resolvedPhase,
-              delivery.kind === "persona_feedback"
-                ? { deliveryId: delivery.id, resolvedByOperator: true }
-                : null,
-            ),
-            now,
-          );
+          this.applyDeliveredRunState(run, delivery, delivery.kind === "persona_feedback"
+            ? { deliveryId: delivery.id, resolvedByOperator: true } : null, now);
           rearmed = this.rearmCompletionForDelivery(delivery, now);
           if (rearmed) {
             this.appendEvent(delivery.runId, "foreman_completion_rearmed", {
@@ -11537,7 +11528,8 @@ export class WorkflowStore {
       if (existing) return existing.parent_submission_id === input.parentId
         ? { submission: this.mustSubmission(String(existing.id)), idempotent: true } : null;
       const run = this.getRunMetadata(input.runId);
-      if (!run || !["blocked", "waiting_for_evidence_readiness", "waiting_for_session"].includes(run.status)) return null;
+      if (!run || !["blocked", "waiting_for_evidence_readiness", "waiting_for_session"].includes(run.status)
+          || run.currentPhase === "reattached_resubmit_required" || this.currentRoundReattachment(run.id)) return null;
       const binding = this.getBinding(run.bindingId);
       if (!binding?.sessionId || binding.state !== "active") return null;
       if (input.automatic) {

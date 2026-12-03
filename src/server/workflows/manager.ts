@@ -2778,7 +2778,7 @@ export class WorkflowManager {
   }
 
   private evidenceRecoveryFor(run: WorkflowRun, submission: WorkflowSubmission): WorkflowRunDetail["evidenceRecovery"] {
-    if (!canOfferEvidenceRecovery(run, submission)) return null;
+    if (!canOfferEvidenceRecovery(run, submission) || this.store.currentRoundReattachment(run.id)) return null;
     const binding = this.store.getBinding(run.bindingId);
     if (!binding?.sessionId || binding.state !== "active") return null;
     const session = this.registry.getSession(binding.sessionId);
@@ -2953,43 +2953,47 @@ export class WorkflowManager {
         current: conflict,
       };
     }
-    const updated = this.store.reattachBinding(binding.id, {
-      noteKey,
-      sessionId: session.id,
-      sessionAgent: session.agent,
-      sessionName: session.name,
-      sessionCwd: session.cwd,
-      sessionRepoRoot: session.repoRoot,
-    }, now);
-    if (!updated) return { ok: false, reason: "not_found", message: "No such workflow binding" };
-    this.publishBinding(updated.id);
-    const active = this.store.activeRunForBinding(binding.id);
-    if (active) {
-      for (const delivery of this.store.listDeliveries(active.id)) {
-        if (delivery.state !== "prepared" && delivery.state !== "refused") continue;
-        const held = this.store.requireDeliveryRetryConfirmation(delivery.id, now);
-        if (held) {
-          this.store.appendEvent(active.id, "delivery_retry_confirmation_required", {
-            deliveryId: delivery.id,
-            priorSessionId: delivery.sessionId,
-            priorNoteKey: delivery.noteKey,
-            sessionId: session.id,
-            noteKey,
-          }, now);
-        }
-      }
-      this.store.setRunState(active.id, "waiting_for_session", "reattached_resubmit_required", {
-        priorNoteKey: binding.noteKey,
-        noteKey,
-      }, now);
-      this.store.appendEvent(active.id, "binding_reattached", {
-        priorNoteKey: binding.noteKey,
+    const committed = this.store.transact(() => {
+      const updated = this.store.reattachBinding(binding.id, {
         noteKey,
         sessionId: session.id,
+        sessionAgent: session.agent,
+        sessionName: session.name,
+        sessionCwd: session.cwd,
+        sessionRepoRoot: session.repoRoot,
       }, now);
-      this.publishRun(active.id);
-    }
-    return { ok: true, value: updated };
+      if (!updated) return null;
+      const active = this.store.activeRunForBinding(binding.id);
+      if (active) {
+        for (const delivery of this.store.listDeliveries(active.id)) {
+          if (delivery.state !== "prepared" && delivery.state !== "refused") continue;
+          const held = this.store.requireDeliveryRetryConfirmation(delivery.id, now);
+          if (held) {
+            this.store.appendEvent(active.id, "delivery_retry_confirmation_required", {
+              deliveryId: delivery.id,
+              priorSessionId: delivery.sessionId,
+              priorNoteKey: delivery.noteKey,
+              sessionId: session.id,
+              noteKey,
+            }, now);
+          }
+        }
+        this.store.setRunState(active.id, "waiting_for_session", "reattached_resubmit_required", {
+          priorNoteKey: binding.noteKey,
+          noteKey,
+        }, now);
+        this.store.appendEvent(active.id, "binding_reattached", {
+          priorNoteKey: binding.noteKey,
+          noteKey,
+          sessionId: session.id,
+        }, now);
+      }
+      return { updated, runId: active?.id };
+    });
+    if (!committed) return { ok: false, reason: "not_found", message: "No such workflow binding" };
+    this.publishBinding(committed.updated.id);
+    if (committed.runId) this.publishRun(committed.runId);
+    return { ok: true, value: committed.updated };
   }
 
   retry(

@@ -17,7 +17,7 @@ const { seed, capture, repository, localExecutor, enableLocalInspector, audit, c
 const { recoveryFromFrozenEvidence } = await import("../src/server/workflows/evidence-recovery.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { Registry } = await import("../src/server/registry.ts");
-const { setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
+const { getWorkflowPolicy, setWorkflowPolicy } = await import("../src/server/workflows/config.ts");
 const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
 const { WorkflowCommandArtifactService } = await import("../src/server/workflows/command-artifacts.ts");
 const { WorkflowCheckOutcomeSchema, WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
@@ -468,9 +468,18 @@ for (const mappingFailed of [true, false]) test(mappingFailed
   await verifyParkedRecoveryInput(t, store, source.repo, id, baseline, mappingFailed ? "mapping" : null);
 });
 
-for (const parked of ["waiting_for_session", "failed"] as const) test(`reattaching a ${parked} submission with a mapping failure releases its snapshot before resubmission`, async t => {
-  const name = `reattached-mapping-${parked}`, runId = `run-${name}`;
-  const { store, source, id, baseline } = await captureWithMissingCoverage(t, name, true);
+for (const delivery of ["confirmed", "uncertain", "none"] as const) test(delivery === "none"
+  ? "reattaching a failed submission closes mapping recovery and releases its snapshot"
+  : `reattachment keeps recovery closed after ${delivery} feedback delivery and a fresh submission captures the checkout`, async t => {
+  const parked = delivery === "none" ? "failed" : "waiting_for_session";
+  const name = `reattached-feedback-${delivery}`, runId = `run-${name}`, id = `submission-${name}`;
+  const { store, source, baseline } = delivery === "confirmed"
+    ? await parkAfterEvidenceDecision(t, name, "passed")
+    : await captureWithMissingCoverage(t, name, true);
+  enableLocalInspector();
+  const previousPolicy = getWorkflowPolicy();
+  setWorkflowPolicy({ checksEnabled: true, liveEnabled: true, repoAllowlist: [source.repo] });
+  t.after(() => { setWorkflowPolicy(previousPolicy); });
   const service = WorkflowRepositoryArtifactService.forRoot(store);
   const original = service.activeSnapshot(id)!;
   const registry = new Registry();
@@ -479,7 +488,14 @@ for (const parked of ["waiting_for_session", "failed"] as const) test(`reattachi
     cwd: source.repo, gitBranch: "feature", gitRoot: source.repo, repoRoot: source.repo, pid: 42 + index,
     tty: `tty${index}`, terminals: [], startedAt: 1,
   })));
-  const manager = new WorkflowManager(registry, store);
+  const manager = new WorkflowManager(registry, store, {
+    compactContext: async raw => ({ ...context, evidence: raw.evidence }),
+    inject: async (session, payload) => {
+      assert.equal(session.id, `session-${name}-replacement`);
+      assert.equal(payload, "Repair the submission");
+      return { ok: delivery === "confirmed", pasted: true, submitVerified: delivery === "confirmed" };
+    },
+  });
   store.setSubmissionState(id, parked);
   if (parked === "failed") {
     store.setRunState(runId, "blocked", "evidence_reconciliation_error", { submissionId: id, error: "Mapping failed" });
@@ -489,9 +505,13 @@ for (const parked of ["waiting_for_session", "failed"] as const) test(`reattachi
   await service.reconcile();
   const before = manager.run(runId);
   assert.ok(before.kind === "found");
-  assert.equal(before.detail.evidenceRecovery?.kind, "mapping");
+  const recovery = delivery === "confirmed" ? "review" : "mapping";
+  assert.equal(before.detail.evidenceRecovery?.kind, recovery);
   assert.equal(await readClaimedFile(service, id, t.signal), "submitted");
 
+  const packetId = `feedback-${name}`;
+  if (delivery !== "none") store.prepareDelivery({ id: packetId, runId, submissionId: id, kind: "persona_feedback",
+    sessionId: `session-${name}`, noteKey: `note-${name}`, payload: "Repair the submission", payloadSha256: "a".repeat(64) });
   store.orphanBinding(`binding-${name}`, "session_disappeared");
   assert.equal(manager.reattach(`binding-${name}`, `session-${name}-replacement`).ok, true);
   const after = manager.run(runId);
@@ -500,6 +520,46 @@ for (const parked of ["waiting_for_session", "failed"] as const) test(`reattachi
   assert.equal(after.detail.evidenceRecovery, null);
   assert.equal(store.hasActiveRepositoryClaim(id), false);
   await until(() => !existsSync(join(home, "workflow-repositories", "digests", original.digest)) && service.status().bytes === baseline);
+  if (delivery === "none") return;
+
+  const binding = store.getBinding(`binding-${name}`)!;
+  const retried = await manager.retryDelivery(packetId, { requestId: "confirm-new-target",
+    expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey });
+  assert.ok(retried.ok);
+  assert.equal(retried.value.state, delivery === "confirmed" ? "delivered" : "uncertain");
+  if (delivery === "uncertain") {
+    const resolved = await manager.resolveDelivery(packetId, { requestId: "resolve-feedback", resolution: "mark_delivered" });
+    assert.ok(resolved.ok);
+  }
+  assert.equal(store.getDelivery(packetId)?.state, "delivered");
+  const delivered = manager.run(runId);
+  assert.ok(delivered.kind === "found");
+  assert.equal(delivered.detail.evidenceRecovery, null);
+  assert.equal(delivered.detail.run.currentPhase, "reattached_resubmit_required");
+  assert.deepEqual(delivered.detail.run.gateState, after.detail.run.gateState);
+
+  // Older daemons could already have restored the feedback phase before restart.
+  store.setRunState(runId, "waiting_for_session", "persona_feedback", { deliveryId: packetId });
+  const replayed = manager.run(runId);
+  assert.ok(replayed.kind === "found");
+  assert.equal(replayed.detail.evidenceRecovery, null);
+  assert.equal((await manager.recoverEvidence(runId, id, "recover-old")).ok, false);
+  assert.equal(store.reserveEvidenceRecovery({ id: `stale-child-${name}`, runId, parentId: id,
+    requestId: "stale-reservation", reason: recovery, now: Date.now() }), null);
+  assert.equal(store.listSubmissions(runId).length, 1);
+
+  writeFileSync(join(source.repo, "submitted.txt"), "replacement checkout\n");
+  const fresh = await manager.resubmit(runId, { requestId: `fresh-${name}`, resubmitUnchanged: true });
+  assert.ok(fresh.ok, JSON.stringify(fresh));
+  assert.equal(fresh.value.submission.round, 2);
+  assert.equal(fresh.value.submission.segment, 0);
+  assert.equal(store.currentRoundReattachment(runId), null);
+  const snapshot = service.activeSnapshot(fresh.value.submission.id);
+  assert.ok(snapshot);
+  assert.notEqual(snapshot.digest, original.digest);
+  assert.equal(await readClaimedFile(service, fresh.value.submission.id, t.signal), "replacement checkout");
+  store.cancelRun(runId, "test complete");
+  await service.reconcile();
 });
 
 async function verifyParkedRecoveryInput(t: TestContext, store: ReturnType<typeof seed>, checkout: string,

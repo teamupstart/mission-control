@@ -1,16 +1,17 @@
-import { HEADLESS_CWD, killLiveClaudeRuns, runClaudeText } from "../claude-cli.ts";
+import { HEADLESS_CWD, killLiveClaudeRuns, runClaudePrint } from "../claude-cli.ts";
 import { killLiveClaudeSdkRuns, runClaudeSdkOneShot } from "./claude-sdk.ts";
 import {
   CLAUDE_SANDBOX,
   claudeGrantSettings,
 } from "./claude-grant.ts";
-import { unwrapEnvelope } from "./structured.ts";
+import { parseReplyObject, unwrapEnvelope } from "./structured.ts";
+import { finishReviewConversation, ReviewConversationIdSchema } from "./review-conversation.ts";
 import { headlessTranscriptDir } from "../goal/prune.ts";
 import { DEFAULT_CLAUDE_TRANSPORT, grantRefusal } from "@shared/llm.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "./spend.ts";
 import { claudeEnvelopeModels } from "../harness/claude/envelope.ts";
 import type { ClaudeTransport, LlmRunOptions, LlmRunner } from "@shared/llm.ts";
-import type { LlmSpendReport, LlmSpendRole } from "@shared/llm-spend.ts";
+import { reviewCorrectionSpendId, type LlmSpendReport, type LlmSpendRole } from "@shared/llm-spend.ts";
 import type { ClaudeSdkOneShotDeps } from "../harness/claude/sdk-types.ts";
 
 // Claude's `LlmRunner`: one provider identity with print and SDK wire transports.
@@ -47,35 +48,32 @@ export { HEADLESS_CWD };
  * The envelope is READ rather than routed, and that is the whole design. Both transports
  * hand back everything the ledger wants - the run's own `session_id`, a cost figure Claude
  * calculated itself, and a per-model token breakdown - so accounting for a headless run
- * needs no exporter, no endpoint and no session identity invented for it. The alternative
- * considered and rejected was OTel: these runs DO export it, but every run mints a fresh
- * uuid (deliberately - see the flags-that-are-absent note in `claude-cli.ts`), so the rows
- * land under a key matching no card and no role. Making that attributable would have meant
- * `--session-id`, which is precisely the flag that would give these runs a resumable
- * conversation and cost the context isolation the whole subsystem depends on.
+ * needs no exporter. Claude also exports OTel under its session ID. A review correction
+ * uses the requested session for its ledger key and the returned session for OTel.
  *
  * The token reading itself lives in `claudeEnvelopeModels`, not here, because the Agent SDK
  * driver reads the SAME payload off its `result` frame - the CLI serializes one struct for
- * both transports. What stays here is the part that is genuinely this caller's: unwrapping
- * stdout, and the `role`/`runId` framing a headless run needs and a driven session does not.
+ * both transports. The headless runner adds the spend role and ledger identity.
  */
 export function claudeSpendReport(
-  raw: string,
+  reply: string | Record<string, unknown> | null,
   role: LlmSpendRole,
   requestedModel: string,
   ts: number,
+  turn?: LlmRunOptions["reviewConversation"],
 ): LlmSpendReport | null {
-  let envelope: Record<string, unknown>;
-  try {
-    envelope = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  if (!envelope || typeof envelope !== "object") return null;
-  const runId = typeof envelope.session_id === "string" ? envelope.session_id : "";
+  const envelope = typeof reply === "string" ? parseReplyObject(reply) : reply;
+  if (!envelope) return null;
+  const sessionId = typeof envelope.session_id === "string" ? envelope.session_id : "";
+  const resumeId = turn?.resume;
+  const otelSessionId = resumeId ? ReviewConversationIdSchema.safeParse(sessionId).data : undefined;
   const models = claudeEnvelopeModels(envelope, requestedModel);
   if (models.length === 0) return null;
-  const report: LlmSpendReport = { role, runner: "claude", runId, ts, models };
+  const report: LlmSpendReport = {
+    role, runner: "claude", ts, models,
+    runId: resumeId ? reviewCorrectionSpendId(resumeId) : sessionId,
+    ...(otelSessionId && { otelSessionId }),
+  };
   return spendReportIsRecordable(report) ? report : null;
 }
 
@@ -124,19 +122,22 @@ export const claudeRunner: LlmRunner = {
       const result = await runClaudeSdkOneShot(prompt, opts, sdkDeps);
       if (opts.role) {
         const report = claudeSpendReport(
-          JSON.stringify(result.envelope),
+          result.envelope,
           opts.role,
           opts.model ?? "",
           Date.now(),
+          opts.reviewConversation,
         );
         if (report) reportLlmSpend(report);
       }
+      finishReviewConversation(opts.reviewConversation, result.envelope.session_id);
       return result.text;
     }
-    // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudeText` applies
+    // No grant means no `tools`, no `cwd` and no `settings` - so `runClaudePrint` applies
     // its own defaults: every tool disabled, and the temp dir above. That is the safe
     // shape for every caller that embeds untrusted text, which is all of them but one.
-    const raw = await runClaudeText(prompt, {
+    const { stdout, envelope } = await runClaudePrint(prompt, {
+      reviewResumeId: opts.reviewConversation?.resume,
       model: opts.model,
       effort: opts.effort,
       thinking: opts.thinking,
@@ -152,13 +153,12 @@ export const claudeRunner: LlmRunner = {
     // Read for accounting BEFORE the envelope is discarded below - the usage lives in the
     // wrapper, not the text, so this is the only moment it exists.
     if (opts.role) {
-      const report = claudeSpendReport(raw, opts.role, opts.model ?? "", Date.now());
+      const report = claudeSpendReport(envelope, opts.role, opts.model ?? "", Date.now(), opts.reviewConversation);
       if (report) reportLlmSpend(report);
     }
-    // Unwrapped here, so no caller ever sees the `{ result: "…" }` envelope. It exists
-    // because THIS runner passes `--output-format json`; a caller that parsed it would be
-    // undoing its own runner's flag, and a different provider's envelope would break it.
-    return unwrapEnvelope(raw);
+    // Only the outer provider result frame can identify the conversation.
+    finishReviewConversation(opts.reviewConversation, envelope?.type === "result" ? envelope.session_id : undefined);
+    return unwrapEnvelope(stdout, envelope);
   },
 
   /**

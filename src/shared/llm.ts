@@ -295,6 +295,9 @@ export function resolveLlmEffort(
 }
 
 export interface LlmRunOptions {
+  /** Only a frozen Persona review may continue its first turn for a citation correction.
+   * Capture the provider's session metadata on a fresh call, or resume that specific ID. */
+  reviewConversation?: { capture: (id: string) => void; resume?: never } | { resume: string; capture?: never };
   /** Cancel this call, including any running provider process. */
   signal?: AbortSignal;
   /**
@@ -417,14 +420,14 @@ export interface LlmStructuredOutputSpec {
  *
  * ## The contract, which is not just the signature
  *
- * **Every `run` starts from an empty context.** This is the load-bearing property, and it
+ * **Every initial call starts from an empty context.** This is the load-bearing property, and it
  * is a correctness one rather than a nicety. The Foreman reviews MANY sessions: an
  * implementation that carried context between calls would grow that context monotonically
  * across every session it ever looked at, and would let session A's transcript decide the
  * verdict on session B.
  *
- * For `claude -p` the guarantee comes from three flags that are ABSENT - no `--resume`, no
- * `--continue`, no `--session-id` - so it reads like an omission and is not one. The
+ * A frozen Persona correction can explicitly resume its own first turn by ID.
+ * Other callers start fresh, regardless of which provider handled the last run. The
  * tempting way to lose it is a warm held-open process to skip the spawn: verified, a
  * held-open `--input-format stream-json` process does exactly the wrong thing (turn 2
  * answers questions about turn 1), and measured, the saving is only ~1.8-2.4s of a 4-6s
@@ -444,7 +447,8 @@ export interface LlmRunner {
   label: string;
 
   /**
-   * One prompt in, the model's text out. FRESH CONTEXT EVERY CALL - see above.
+   * One prompt in, the model's text out. Starts fresh unless a frozen Persona
+   * correction explicitly supplies its own first turn's provider conversation.
    *
    * The return value is the model's text with any provider envelope already removed
    * (`claude -p --output-format json` wraps it in `{ result: "…" }`). The envelope belongs
@@ -455,6 +459,13 @@ export interface LlmRunner {
    * honour. Never resolves with a partial answer.
    */
   run(prompt: string, opts?: LlmRunOptions): Promise<string>;
+
+  /**
+   * Bind a correction call's accounting to the transport's launch boundary. A runner
+   * with local resume prerequisites calls start after validating them and immediately
+   * before sending the turn. If start throws, the transport must not launch.
+   */
+  withReviewResumeStart?(start: () => void): LlmRunner["run"];
 
   /**
    * Optional: continue ONE conversation, keyed by `threadKey`.

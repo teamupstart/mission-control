@@ -35,6 +35,10 @@ test("first post-upgrade card and fleet reads include retained priced, unknown a
     assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: null, estimatedBurnPerHour: null, tokensToday: 63 });
     db.exec("UPDATE usage_ledger SET cost_known=1, cost_usd=0.5 WHERE window_end_ns='later'");
     assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: 1.75, estimatedBurnPerHour: 1.75, tokensToday: 63 });
+    db.exec(`INSERT INTO usage_ledger(note_key,model_id,window_end_ns,otel_session_id,ts,spend_kind,cost_usd,cost_known,input,output,cache_read,cache_write)
+      VALUES ('review','sdk','frozen:correction','headless',302,'automation',0.5,1,10,0,0,0)`);
+    assert.deepEqual(fleetSessionFigures(300, 300), { estimatedCostToday: 0, estimatedBurnPerHour: 0, tokensToday: 0 });
+    assert.deepEqual(automationSpendSince(300), [{ role: "review", costUsd: 0.5, tokens: 10, runs: 1 }]);
   } finally {
     closeDb();
   }

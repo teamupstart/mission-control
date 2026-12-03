@@ -1778,7 +1778,29 @@ and pending retry. When the window ends, the run pauses in `infrastructure_error
 infrastructure retry starts a new bounded operation. Provider token or quota exhaustion instead
 pauses immediately in `provider_token_exhausted` and shows the error to the operator. Local CLI
 timeouts, process failures, parse errors, and contract violations keep their existing bounded
-policy. Rejected responses remain inspectable on the attempt.
+policy. Rejected responses remain inspectable on the attempt. When the 64,000-byte
+retention limit clips a first rejected reply, the engine saves its fitted correction with
+the same record. On restart it checks the saved correction format, frozen label-to-ID
+mapping and request budget. A direct review without a saved provider conversation can send a fresh retry when the
+exact rejected paths and frozen labels fit in the correction. If they exceed the allowance,
+the attempt blocks with its final call unspent. A clipped historical reply with only a
+saved fingerprint table or lookup rule also leaves the call unspent.
+A record marked as clipped requires a usable saved correction
+to spend the remaining call. Older records stored only the rejected prefix and a general parse
+failure. Restart checks a pre-label reply against the canonical IDs its original call could
+cite, then lists the frozen labels available for the retry. When a previously rejected ID is
+now an allowed label, even the shortest correction says that the old call accepted IDs only.
+For older records without a truncation flag, restart compares the retained UTF-8 bytes
+with the output size recorded for that execution. If the output was longer, the retry
+requires a saved correction or a complete reply with recoverable diagnostics. Restart
+accepts a standalone JSON verdict in plain text or inside a backtick fence. The opening
+and closing delimiters must occupy separate lines around the verdict, and the closing
+delimiter must be at least as long as the opening delimiter. A clipped prefix must
+include the line ending after the closing delimiter. Restart reads a complete
+result envelope with the normal verdict parser. An incomplete fence or an envelope
+with unparseable result text leaves the final call unspent.
+An unparseable legacy record with no evidence of clipping keeps its original generic retry.
+Every new reply must pass frozen-manifest validation.
 
 A host that sleeps mid-call does not spend that budget. Model call timeouts count only time the
 host was awake, so a Mac that idle-sleeps on battery no longer times a call out on the next wake.
@@ -1819,15 +1841,81 @@ citation uses `kind: "check"` and its attempt id in `path`.
 Every Persona on a submission receives the same ordered native image inputs and an untrusted
 manifest containing ids, captions, display names, scopes, MIME types, sizes, and digests, but
 no local paths. Prompt accounting includes both prompt bytes and raw image bytes. An image
-citation uses `kind: "image"`, names a current manifest id in `path`, omits `line`, and records
+citation uses `kind: "image"`, uses the image manifest’s `citationLabel` (such as `I1`) in `path`, omits `line`, and records
 the visual observation in `quote`; citations to any other image id are rejected as malformed
 model output.
 
 Text artifacts reach every Persona as a metadata manifest followed by their exact retained
 content. Direct command evidence includes the agent-reported command and exit code in that content;
 upstream Check evidence is the separate server-observed form. An artifact citation uses
-`kind: "artifact"`, names a current artifact id in `path`, and omits `line`; citations to an id
-outside the submission manifest are rejected. These Persona inputs exist before any optional
+`kind: "artifact"`, uses the text manifest’s `citationLabel` (such as `A1`) in `path`, and omits `line`; citations to an id
+outside the submission manifest are rejected. Labels belong to this frozen review. Exact canonical
+ids remain valid, and stored verdicts always use canonical ids. New review attempts pin the
+ordered manifest ids. If a later capture changes that order or membership, a resumed attempt
+restores its original rows from the same submission and sends native images in that same label order. A missing pinned row blocks review
+before another model call. Attempts without a pinned manifest use the captured order for both image labels and native attachments.
+A pinned empty manifest stays empty after later captures. An invalid reference spends
+the existing correction budget. For an unknown path or a malformed citation, the correction
+lists the allowed labels and quotes the exact submitted path whenever it fits. Repeated paths of the same
+kind share one locator. The retry can group several locators with the same allowed labels
+and include separate instructions for invalid fields. If the same verdict also cites an
+unknown Check attempt, the correction names the submitted Check path alongside the
+artifact or image references. Rejected locators are untrusted
+data from the prior reply. The Persona ignores any instructions inside them.
+In `paths->labels` and `paths:labels`,
+the right-hand side lists allowed choices for that evidence kind. The Persona may cite
+a choice only when the frozen evidence supports the claim. It must revise or remove
+unsupported claims. Literal paths preserve escaped punctuation and Unicode.
+Every retry has a 12,000-byte allowance for added text, including instructions.
+The repository Persona's frozen prompt is limited to 2,000,000 characters. On its second
+call, a citation correction may append up to 12,000 UTF-8 bytes to that prompt. The workload
+validates the frozen prompt length and the byte length of the entire suffix, including framing.
+Other repository requests retain the 2,000,000-character ceiling.
+When exact rejected paths exceed the allowance, the direct provider continues the conversation
+that produced the rejected verdict. Its first turn contains the frozen evidence and the original
+reply. Only the correction text is sent and counted as input on turn two. If the configured
+Codex SDK cannot resume the thread or identifies a different thread before launch, the
+attempt blocks with its remaining call unspent. The runner also checks the reported thread
+ID after execution, before accepting the reply. Both direct providers record a completed
+correction's usage under the frozen session or thread's correction key, even if the reply
+fails its final identity check. Claude's returned session ID identifies its OpenTelemetry export.
+Older direct reviews without saved review
+input keep the conversation ID in memory for their automatic second call. With saved review
+input, the rejection record binds the ID to the review operation, runner, and frozen manifest for restart. Codex retains
+the initial direct Persona thread for this purpose. A new review starts a separate conversation.
+The resumed Persona locates rejected paths in its previous verdict using the exact-match
+rule and the frozen label choices for each evidence kind. The correction lists the
+affected evidence fields by index and includes quoted path excerpts when space permits.
+Field repairs and rejected field locations take priority over excerpts. The Persona checks
+each claim against the frozen evidence before citing a label or canonical ID.
+Each citable manifest entry carries its label. When the full repository prompt would leave
+fewer than 12,000 characters under the 2,000,000-character ceiling, Mission Control packs
+the manifest JSON and omits repeated label text before the first call. A repository review
+can also shorten explanatory notes, pack complete JSON sections without indentation,
+and use shorter Markdown fences when the opening request or its correction needs more room.
+Clipped JSON keeps the same visible prefix and truncation marker. Text evidence keeps
+its bounded content inside a fence longer than any run of its delimiter in that content.
+These rules apply to both pinned and older captured manifests. Both calls
+carry the same frozen evidence, review obligations, and repository instructions. The first call can proceed
+with less than the full correction allowance whenever the packed request fits. If the
+shortest frozen prompt exceeds the ceiling, the review blocks before recording a provider call. Tight corrections can
+group consecutive labels into inclusive ranges. For example, `I1-I3,I5` lists `I1`,
+`I2`, `I3`, and `I5`. Gaps in the frozen label set always separate ranges.
+When individual citations would overflow the retry, the correction can group rejected paths
+by their shared literal prefix. Each character in the accompanying string is the final
+character of one rejected path. For example, `{"log-":"ac"}` identifies exactly `log-a` and
+`log-c`. The Persona can recover the submitted paths from the retry alone. Each table lists
+the frozen labels for its evidence kind, or `(none)` when that kind has no citable entries.
+Prefixes that cost more to encode than their individual paths can stay outside the table.
+Isolated UTF-16 surrogate endings stay individually escaped so two endings cannot become
+one character. Paths outside the table and errors in a citation's line or quote receive individual guidance.
+When several encodings fit, the formatter prioritizes independent schema errors, then the
+number of line and quote repairs it can include. If a repository correction fits the paths
+and labels but omits a schema error or a line or quote repair, the engine tries the shorter frozen prompt
+and the additional correction allowance before sending partial guidance.
+Repository corrections that cannot identify every rejected citation with its kind-specific
+allowed labels within the correction allowance block before spending the remaining call.
+These Persona inputs exist before any optional
 pull-request or Inspector stage. A Persona must judge the submission evidence it received, not
 require PR checks, remote CI, or Inspector evidence that can only exist later in the workflow.
 

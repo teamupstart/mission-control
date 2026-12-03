@@ -134,31 +134,37 @@ export interface LlmSpendModelUsage {
   reportedCostUsd: number | null;
 }
 
+export const REVIEW_CORRECTION_SPEND_SUFFIX = ":correction";
+
+/** Each frozen review has at most one correction on its provider's session or thread. */
+export function reviewCorrectionSpendId(providerId: string): string {
+  return providerId + REVIEW_CORRECTION_SPEND_SUFFIX;
+}
+
 /**
  * One finished headless run, as the runner that spawned it observed it.
  *
  * This is the wire shape between a runner and the ledger, and it crosses a process
- * boundary: the Foreman worker POSTs it, the daemon writes it. It therefore says nothing
- * about SQL and carries no session - a run has no card by construction.
+ * boundary: the Foreman worker POSTs it, the daemon writes it. The role owns the spend.
+ * A provider session ID can match an OTel export without attributing the run to a card.
  */
 export interface LlmSpendReport {
   role: LlmSpendRole;
   /** Which provider ran it. Lands in `usage_ledger.agent`. */
   runner: string;
   /**
-   * The run's own identity, from the provider: `claude -p`'s `session_id`, `codex exec`'s
-   * `thread_id`.
+   * The provider session or thread ID. A resumed review appends `:correction`
+   * so the two turns have separate ledger entries. Corrections use the session or thread ID saved
+   * by the first turn for this key, including when the correction fails its identity check.
    *
    * The DEDUP KEY, which is the whole reason it is required rather than nice to have. It
    * lands in `window_end_ns` - the ledger's "identity of this datapoint" column - so a
-   * report the worker retried after a failed POST replaces its own row instead of adding a
-   * second one. A run that reports no id is dropped rather than guessed at: losing one row
-   * is recoverable, double-counting silently is not.
-   *
-   * It is also what lets a claude run's OTel twin be recognised and excluded from session
-   * spend - see `automationTwinKeys` in `db.ts`.
+   * report the worker retried after a failed POST contributes only once.
+   * Recording requires a stable run ID from the provider or the frozen review.
    */
   runId: string;
+  /** The session Claude actually reported, used to deduplicate its OTel export. */
+  otelSessionId?: string;
   /** Epoch ms the run finished. The ledger's `ts`, so range queries work. */
   ts: number;
   models: LlmSpendModelUsage[];

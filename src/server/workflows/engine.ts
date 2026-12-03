@@ -1,3 +1,4 @@
+import { PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
@@ -59,11 +60,12 @@ import { ModelReplyMiss, replyMissClause, runStructured } from "../llm/structure
 import type { StructuredAttemptObserver } from "../llm/structured.ts";
 import { DEFAULT_REVIEW_CONCURRENCY, createReviewScheduler } from "../llm/review-scheduler.ts";
 import type { ReviewScheduler } from "../llm/review-scheduler.ts";
-import { buildPersonaPrompt } from "./prompt.ts";
+import { canonicalOnlyCitations, frozenPersonaCitations, restorePersonaManifest } from "./persona-citations.ts";
+import { buildPersonaPrompt, directCitationCorrection, fitPersonaCorrection, personaCorrectionFits, PRE_LABEL_RETRY_GUIDANCE } from "./prompt.ts";
 import { resolvePersonaExecution, resolveWorkflowNodeExecution } from "./personas.ts";
 import { type WorkflowStore, type WorkflowRunMetadata, workflowJson } from "./store.ts";
 import { readinessReviewDisagreementEvent } from "./readiness-disagreement.ts";
-import { normalizePersonaVerdict, parsePersonaVerdictReply, verdictRequestedChanges } from "./verdict.ts";
+import { normalizePersonaVerdict, parsePersonaVerdictReply, PersonaVerdictMiss, recoverClippedPersonaVerdictMiss, verdictRequestedChanges } from "./verdict.ts";
 import { workflowLog } from "./log.ts";
 import { resolveSubmissionImageInputs } from "./images.ts";
 import { getWorkflowPolicy } from "./config.ts";
@@ -1210,23 +1212,41 @@ export class WorkflowEngine {
         return;
       }
     }
-    const basePrompt = buildPersonaPrompt(
+    let images: readonly LlmImageInput[];
+    let reviewEvidence;
+    try {
+      const pinned = claimed.reviewInput?.citationManifest;
+      const evidence = context.data.evidence;
+      reviewEvidence = {
+        ...evidence,
+        artifacts: restorePersonaManifest(pinned?.artifacts, evidence.artifacts, () => this.store.listSubmissionTextArtifacts(submission.id)),
+        images: restorePersonaManifest(pinned?.images, evidence.images, () => this.store.listSubmissionImages(submission.id)),
+      };
+      images = resolveSubmissionImageInputs(this.store, submission.id, reviewEvidence.images.map(image => image.id));
+    } catch (error) {
+      this.handleInfrastructureFailure(claimed, run.id, `Workflow evidence unavailable: ${String(error)}`);
+      return;
+    }
+    const citations = frozenPersonaCitations(reviewEvidence,
+      new Set(images.map(image => image.id)));
+    const renderPrompt = (evidenceNotes: "full" | "brief") => buildPersonaPrompt(
       node.persona,
-      context.data,
+      { ...context.data, evidence: reviewEvidence },
       claimed.operatorDirective ?? null,
       claimed.checkEvidence ?? [],
       claimed.reviewInput,
+      citations,
+      evidenceNotes,
     );
-    const prompt = readRepository ? basePrompt + "\n\nRead the submitted checkout through the repository MCP. Page truncated results. History is bounded; respect history_boundary and revision_out_of_range. Cite a returned item using only {kind: 'repository', operationId, evidenceHandleId}, copied from that query. Shell, writes, host files and network are unavailable." : basePrompt;
-    let images: readonly LlmImageInput[];
-    try {
-      images = resolveSubmissionImageInputs(this.store, submission.id);
-    } catch (error) {
-      this.handleInfrastructureFailure(claimed, run.id, `Workflow image evidence unavailable: ${String(error)}`);
+    const maxPromptChars = readRepository ? PERSONA_WORKLOAD_PROMPT_CHARS : Infinity;
+    const fullPrompt = renderPrompt("full");
+    const usesBriefNotes = fullPrompt.length > maxPromptChars;
+    const prompt = usesBriefNotes ? renderPrompt("brief") : fullPrompt;
+    if (prompt.length > maxPromptChars) {
+      this.handleInfrastructureFailure(claimed, run.id,
+        "The frozen Persona prompt exceeds the repository request limit. The review call was not sent.", true);
       return;
     }
-    const currentImageIds = new Set(images.map((image) => image.id));
-    const currentArtifactIds = new Set((context.data.evidence.artifacts ?? []).map((artifact) => artifact.id));
     const currentCheckAttemptIds = new Set(
       (claimed.checkEvidence ?? []).map((evidence) => evidence.attemptId),
     );
@@ -1242,6 +1262,9 @@ export class WorkflowEngine {
     // Set when the call that just failed overlapped a host suspension. Read once per
     // execution, right after `runStructured` returns.
     let hostSuspended = false;
+    let unavailableCorrection: string | null = null;
+    let firstConversationId: string | undefined;
+    let resumeId: string | undefined;
     const observer: StructuredAttemptObserver = {
       start: (attempt, request) => {
         if (
@@ -1267,7 +1290,7 @@ export class WorkflowEngine {
           startedAt: this.now(),
           finishedAt: null,
           durationMs: null,
-          inputBytes: llmRunInputBytes(request, images),
+          inputBytes: llmRunInputBytes(request, resumeId ? [] : images),
           outputBytes: 0,
           costUsd: null,
           errorCode: null,
@@ -1275,7 +1298,10 @@ export class WorkflowEngine {
       },
       finish: (attempt, callResult) => {
         const id = callIds.get(attempt);
-        if (!id) return;
+        if (!id) {
+          if (resumeId && callResult.error) unavailableCorrection = `${callResult.error}. The correction call was not sent.`;
+          return;
+        }
         const mark = callMarks.get(attempt);
         // A token limit is the provider's answer and stands whenever it arrives. Any other
         // failure of a call the host slept through is evidence about the host.
@@ -1310,11 +1336,81 @@ export class WorkflowEngine {
     let failure = "Persona review execution budget exhausted";
     let providerFailure: ProviderFailureKind | null = null;
     const priorRejection = claimed.reviewInput
-      ? this.store.personaOperationRejectionBasis(claimed.reviewInput.operationId) : null;
-    let violation = priorRejection === "parse" ? null : priorRejection;
-    // What was wrong with the previous execution's reply, when it was a parse miss this
-    // process observed. A restart only knows the persisted basis, so it keeps the generic text.
+      ? this.store.lastPersonaOperationRejection(claimed.reviewInput.operationId) : null;
+    let violation = priorRejection?.basis === "parse" ? null : priorRejection?.basis ?? null;
+    const parseReply = (raw: string, lookup = citations) => parsePersonaVerdictReply(raw, lookup, currentCheckAttemptIds, readRepository);
+    const correctionSuffix = (reason: string) =>
+      `\n\nCorrection required: ${reason}. Return a complete valid review. Classify substantive findings honestly; registration and access issues cannot become author repairs.`;
+    let preLabelRejection = false;
+    // Both renderings use the evidence and citation index captured above. Try the
+    // original first, then reclaim explanatory prose for the exact citation list.
+    const fitRetry = (suffix: string, rejection?: ModelReplyMiss | string,
+      hasCitationIssues = rejection instanceof PersonaVerdictMiss && rejection.details.some(issue => typeof issue !== "string")) => {
+      const canExtend = readRepository && !!claimed.reviewInput && hasCitationIssues;
+      const fit = (base: string, limit: number, requireAllRepairs: boolean): {
+        request: string; suffix: string;
+        hasCitationIssues?: true;
+        format: "exact_paths_v1" | "direct_conversation_v1"; conversationId?: string;
+      } | null => {
+        const request = base + suffix;
+        const fitted = rejection === undefined
+          ? (personaCorrectionFits(base, request, limit) ? request : null)
+          : fitPersonaCorrection(base, request, rejection, limit, preLabelRejection, requireAllRepairs);
+        if (fitted !== null) return { request: fitted, suffix: fitted.slice(base.length), format: "exact_paths_v1",
+          ...(hasCitationIssues ? { hasCitationIssues: true } : {}) };
+        if (readRepository || rejection === undefined) return null;
+        const identified = directCitationCorrection(rejection, preLabelRejection, citations);
+        if (identified === null) return null;
+        // A bounded summary identifies oversized paths only in their original conversation.
+        return { request: identified, suffix: identified, format: "direct_conversation_v1", conversationId: firstConversationId };
+      };
+      // Exhaust the repository layouts before spending the call with a known field repair omitted.
+      const fitted = fit(prompt, maxPromptChars, canExtend);
+      if (fitted !== null || !readRepository || !claimed.reviewInput) return fitted;
+      const brief = usesBriefNotes ? prompt : renderPrompt("brief");
+      const compact = usesBriefNotes ? null : fit(brief, maxPromptChars, canExtend);
+      if (compact || !hasCitationIssues) return compact;
+      // Only a citation correction may extend an independently valid frozen prompt.
+      const base = brief.length <= maxPromptChars ? brief : prompt;
+      return fit(base, base.length + WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes, false);
+    };
+    const parseReason = (miss: ModelReplyMiss | null) => {
+      if (!miss) return "the prior reply could not be executed or parsed";
+      const rules = preLabelRejection ? PRE_LABEL_RETRY_GUIDANCE + " " : "";
+      return rules + `the prior reply ${replyMissClause(miss)}`;
+    };
+    const manifestDigest = () => createHash("sha256")
+      .update(JSON.stringify([[...citations.artifact.labels], [...citations.image.labels]])).digest("hex");
+    let preparedRetry: ReturnType<typeof fitRetry> | undefined;
     let replyMiss: ModelReplyMiss | null = null;
+    if (consumed === 1 && priorRejection?.basis === "parse") {
+      const saved = priorRejection.correction;
+      // Pre-label calls used exact canonical IDs, even if their spelling is now a label.
+      preLabelRejection = !claimed.reviewInput?.citationManifest && priorRejection.rawTruncated === undefined;
+      const lookup = preLabelRejection ? canonicalOnlyCitations(citations) : citations;
+      if (priorRejection.legacyClipped && !saved) {
+        replyMiss = recoverClippedPersonaVerdictMiss(priorRejection.raw, lookup, currentCheckAttemptIds, readRepository);
+      }
+      if (priorRejection.rawTruncated || (priorRejection.legacyClipped && !replyMiss) || saved?.format === "direct_conversation_v1") {
+        const conversation = saved?.conversation;
+        const nativeRetry = saved?.format === "direct_conversation_v1";
+        if (!saved || !(saved.format === "exact_paths_v1" || (!readRepository && nativeRetry))
+          || saved.manifestDigest !== manifestDigest()
+          || (nativeRetry && (!conversation || conversation.runner !== execution.runner.id
+            || conversation.operationId !== claimed.reviewInput?.operationId))) {
+          this.handleInfrastructureFailure(claimed, run.id,
+            "The retained Persona reply has no recoverable correction for this frozen manifest. The correction call was not sent.", true);
+          return;
+        }
+        preparedRetry = fitRetry(saved.suffix, undefined, saved.hasCitationIssues === true);
+        if (nativeRetry && conversation && preparedRetry) {
+          preparedRetry = { ...preparedRetry, format: "direct_conversation_v1", request: preparedRetry.suffix, conversationId: conversation.id };
+        }
+      } else if (!replyMiss) {
+        const previous = parseReply(priorRejection.raw, lookup);
+        if (previous instanceof ModelReplyMiss && previous.kind === "schema") replyMiss = previous;
+      }
+    }
     for (let index = consumed; index < (claimed.reviewInput ? 2 : 1); index++) {
       if (readRepository && !featureEnabled(PERSONA_REPOSITORY_ACCESS_FLAG_ID)) {
         this.handleInfrastructureFailure(claimed, run.id, "Persona repository access preview is off", true);
@@ -1328,23 +1424,28 @@ export class WorkflowEngine {
         this.blockProviderRetryExhausted(claimed, run.id, failure);
         return;
       }
-      const correction = violation
-        ?? (replyMiss ? `the prior reply ${replyMissClause(replyMiss)}` : "the prior reply could not be executed or parsed");
+      const correction = violation ?? parseReason(replyMiss);
+      let runDirect = runner?.run.bind(runner);
+      let citationCorrectionOffset: number | undefined;
       const result = await runStructured(
         (request) => readRepository ? this.repositoryReview.run({
           attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
+          ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
           accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
           execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
           images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-        }, this.checkShutdown.signal) : runner!.run(request, {
+        }, this.checkShutdown.signal) : runDirect!(request, {
           model: execution.model.id,
           ...(effort ? { effort } : {}),
           timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-          images,
+          images: resumeId ? [] : images,
+          ...(resumeId ? { reviewConversation: { resume: resumeId } } : request === prompt ? {
+            reviewConversation: { capture(id: string) { firstConversationId = id; } },
+          } : {}),
         }),
-        index === 0 ? prompt : `${prompt}\n\nCorrection required: ${correction}. Return a complete valid review. Classify substantive findings honestly; registration and access issues cannot become author repairs.`,
+        index === 0 ? prompt : prompt + correctionSuffix(correction),
         (raw) => {
-          const reply = parsePersonaVerdictReply(raw, currentImageIds, currentArtifactIds, currentCheckAttemptIds, readRepository);
+          const reply = parseReply(raw);
           replyMiss = reply instanceof ModelReplyMiss ? reply : null;
           const parsed = replyMiss ? null : reply as PersonaVerdict;
           violation = parsed && claimed.reviewInput ? personaContractViolation(parsed) : null;
@@ -1356,13 +1457,66 @@ export class WorkflowEngine {
             this.store.retainRejectedPersonaVerdict(claimed.id, index + 1, violation, raw);
             return null;
           }
-          if (!parsed && claimed.reviewInput) this.store.retainRejectedPersonaVerdict(claimed.id, index + 1, "parse", raw);
+          if (replyMiss && claimed.reviewInput) {
+            // Capture the complete fitted guidance before retention discards any of the reply.
+            // A null fit leaves the final execution available, both live and after restart.
+            if (index === 0) {
+              const reason = parseReason(replyMiss);
+              preparedRetry = fitRetry(correctionSuffix(reason), replyMiss.issues.length ? replyMiss : reason);
+            }
+            this.store.retainRejectedPersonaVerdict(claimed.id, index + 1, "parse", raw,
+              index === 0 && preparedRetry ? {
+                format: preparedRetry.format, manifestDigest: manifestDigest(), suffix: preparedRetry.suffix,
+                ...(preparedRetry.hasCitationIssues ? { hasCitationIssues: true } : {}),
+                ...(preparedRetry.conversationId ? { conversation: { id: preparedRetry.conversationId,
+                  runner: execution.runner.id, operationId: claimed.reviewInput.operationId } } : {}),
+              } : undefined);
+          }
           return parsed ?? replyMiss;
         },
         `${node.persona.name} Persona`,
-        { start: (_attempt, request) => observer.start(index + 1, request), finish: (_attempt, result) => observer.finish(index + 1, result) },
-        claimed.reviewInput || readRepository ? { shapeGuaranteed: true } : undefined,
+        // Legacy reviews take their second call inside runStructured. Reviews
+        // with a saved input advance the outer index between executions.
+        {
+          start: (attempt, request) => {
+            const start = () => observer.start(index + attempt, request);
+            if (!resumeId || !runner?.withReviewResumeStart) return start();
+            // The selected transport checks the actual client's resume support before it
+            // records this call. Recheck cancellation there, immediately before launch.
+            runDirect = runner.withReviewResumeStart(() => {
+              if (start() === false) throw new Error("Persona review stopped before its correction");
+            });
+          },
+          finish: (attempt, result) => observer.finish(index + attempt, result),
+        },
+        {
+          shapeGuaranteed: !!claimed.reviewInput || readRepository,
+          preparePrompt: request => {
+            if (request === prompt) return prompt;
+            const fitted = index === 1 && preparedRetry !== undefined
+              ? preparedRetry : fitRetry(request.slice(prompt.length), replyMiss?.issues.length ? replyMiss : correction);
+            if (!fitted) {
+              unavailableCorrection = "The frozen prompt leaves too little room for a correction instruction. The correction call was not sent.";
+              return null;
+            }
+            resumeId = fitted.conversationId;
+            if (readRepository && fitted.request.length > maxPromptChars) {
+              citationCorrectionOffset = fitted.request.length - fitted.suffix.length;
+            }
+            if (fitted.format === "direct_conversation_v1" && !resumeId) {
+              unavailableCorrection = consumed === 1
+                ? "The exact rejected citations exceed the correction allowance and this review has no saved provider conversation. The correction call was not sent."
+                : "The provider did not identify the first Persona conversation. The correction call was not sent.";
+              return null;
+            }
+            return fitted.request;
+          },
+        },
       );
+      if (unavailableCorrection) {
+        this.handleInfrastructureFailure(claimed, run.id, unavailableCorrection, true);
+        return;
+      }
       if (result.kind === "ok") { verdict = result.value; break; }
       if (readRepository && this.repositoryReview.pendingCancellations(run.id, node.id).length) {
         this.handleInfrastructureFailure(claimed, run.id, result.reason, true);

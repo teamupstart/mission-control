@@ -14,10 +14,7 @@ import { claudeProviderFailure, ProviderFailure } from "./provider-failure.ts";
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
 
-// One fresh SDK query for one app-owned model call. This is deliberately separate from
-// `harness/claude/sdk.ts`: that adapter owns a long-lived, human-reachable conversation,
-// while this one owns the opposite contract, one prompt with no context before it and no
-// follow-up after it.
+// One SDK query per app-owned call. Human sessions are owned by harness/claude/sdk.ts.
 
 export interface ClaudeSdkOneShotResult {
   /** Model text, or the JSON encoding of provider-validated structured output. */
@@ -189,16 +186,12 @@ export async function runClaudeSdkOneShot(
     // filesystem settings without disabling this payload. The subprocess-boundary test
     // pins that composition so an SDK change cannot silently detach the rules.
     //
-    // The OPTIONS THAT ARE NOT HERE are load-bearing, and this comment is the only thing
-    // saying so. There is no `resume`, no `sessionId`, no `forkSession`: without one of
-    // those, every `query()` mints a new session with an empty context. That is what makes
-    // each run start clean, and it is a correctness property, not a default worth tidying
-    // away.
+    // Every initial query starts with an empty context. The sole continuation is
+    // an oversized citation correction scoped to the frozen review's prior turn.
     //
     // It matters because these reviewers inspect MANY unrelated sessions and submissions.
     // Anything that let one invocation see another's context would grow context across
-    // them and let one review influence the next. A fresh `query()` per call is therefore
-    // part of the result's correctness, not an optimization choice.
+    // them and let one review influence the next. Every review starts its own session.
     //
     // `persistSession: false` is deliberately NOT passed. It would stop these runs writing
     // a transcript at all, which sounds tidy but deletes the only record of what a
@@ -219,6 +212,7 @@ export async function runClaudeSdkOneShot(
         ? prompt
         : oneUserMessage(claudeImageUserMessage(prompt, images)),
       options: {
+        ...(opts.reviewConversation?.resume ? { resume: opts.reviewConversation.resume } : {}),
         tools: grant ? [...grant.tools] : [],
         ...(grant ? { settings: claudeGrantSettings(grant) } : {}),
         settingSources: [],

@@ -30,9 +30,119 @@
 export const PR_CREATE_RE =
   /(?:^|[\s;&|(`])gh\s+(?:-{1,2}\S+\s+)*pr\s+(?:-{1,2}\S+\s+)*create(?:\s|$)/;
 
+/**
+ * The REST form of opening a pull request, which is the one Mission Control's instructions
+ * give (`openPullRequestCommand`). `gh pr create` always reads the repository's `parent`, so
+ * on a fork of an org that enforces SAML SSO it fails for any token not authorized there,
+ * `--repo` or not. `POST repos/{owner}/{repo}/pulls` names one repository and nothing else.
+ *
+ * Strict in the same direction as `PR_CREATE_RE`, and in one more: the command must print
+ * only `.html_url`. The full JSON response carries the description, and a description that
+ * mentions another pull request's URL would hand the URL half of the provenance rule a PR
+ * nobody here opened. With `--jq .html_url` the output is exactly the one URL `gh pr create`
+ * would have printed. A command without it opens an uninspected PR, the cheap direction.
+ */
+const GH_API_RE = /(?:^|[\s;&|(`])gh\s+(?:-{1,2}\S+\s+)*api(?=\s)/g;
+/** Read literal argument boundaries without evaluating shell substitutions or variables. */
+export function commandWords(text) {
+  const words = [];
+  let word = "";
+  let quote = "";
+  let started = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\\" && quote !== "'") {
+      if (++i === text.length) return [];
+      if (quote === '"' && !'"\\$`\n'.includes(text[i])) word += "\\";
+      if (text[i] !== "\n") word += text[i];
+    } else if (quote) {
+      if (c === quote) quote = "";
+      else word += c;
+    } else if (c === "'" || c === '"') quote = c;
+    else if (";&|\n)`".includes(c) || (!started && c === "#")) break;
+    else if (/\s/.test(c)) {
+      if (started) words.push(word);
+      word = "";
+      started = false;
+      continue;
+    } else word += c;
+    started = true;
+  }
+  if (quote) return [];
+  if (started) words.push(word);
+  return words;
+}
+
+function opensPullRequestViaApi(command) {
+  for (const match of command.matchAll(GH_API_RE)) {
+    const args = commandWords(command.slice(match.index + match[0].length));
+    let endpoint = false;
+    let write = false;
+    let onlyUrl = false;
+    let valid = true;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      const flag = /^(--method|-X|--field|--raw-field|-[fF]|--input|--jq|-q|--hostname|-H|--header)(?:=(.*))?$/s.exec(arg);
+      if (!flag) {
+        if (!endpoint && /^\/?repos\/[^\s/]+(?:\/[^\s/]+)?\/pulls$/.test(arg)) endpoint = true;
+        else valid = false;
+        continue;
+      }
+      const value = flag[2] ?? args[++i];
+      if (!value) valid = false;
+      if (["--method", "-X"].includes(flag[1])) {
+        if (value !== "POST") valid = false;
+        else write = true;
+      } else if (["--jq", "-q"].includes(flag[1])) {
+        if (value !== ".html_url") valid = false;
+        else onlyUrl = true;
+      } else if (["--field", "--raw-field", "-f", "-F", "--input"].includes(flag[1])) write = true;
+    }
+    if (valid && endpoint && write && onlyUrl) return true;
+  }
+  return false;
+}
+
 /** Whether `command` opens a pull request. Non-strings are never a match. */
 export function opensPullRequest(command) {
-  return typeof command === "string" && PR_CREATE_RE.test(command);
+  return (
+    typeof command === "string" &&
+    (PR_CREATE_RE.test(command) || opensPullRequestViaApi(command))
+  );
+}
+
+/**
+ * The shell line that sets `$repo` to the checkout's `origin` as `owner/name`.
+ *
+ * Every instruction that names a repository reads it this way rather than through gh's
+ * `{owner}/{repo}` placeholders or a bare `gh` call: those resolve through gh's
+ * base-repository choice, which outside a terminal prefers a remote named `upstream` - on a
+ * fork, the parent this exists to avoid. Skills are markdown and copy this line verbatim;
+ * `test/skills-catalog.test.ts` holds each copy to it.
+ */
+export const originRepositoryShell =
+  "repo=$(git remote get-url origin | sed -E 's#^.*github\\.com[:/]##; s#\\.git$##')";
+
+/** The command every Mission Control instruction gives for opening a pull request on `base`. */
+export function openPullRequestCommand(base, stackedPrUrl) {
+  let target = originRepositoryShell;
+  let head = '"$(git branch --show-current)"';
+  if (stackedPrUrl !== undefined) {
+    const parent = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+\/?$/i.exec(stackedPrUrl);
+    if (!parent) throw new Error("Expected a github.com pull request URL for the stack");
+    // The agent fills in the repository that received the child branch when pushing.
+    // A remote name inferred from the base would be ambiguous in fork checkouts.
+    target = `repo=${parent[1]} && head_repo='<owner/repo receiving the child push>' && ` +
+      'head=$(git branch --show-current) && test -n "$head" && ' +
+      'if [ "$head_repo" != "$repo" ]; then head="${head_repo%%/*}:$head"; fi';
+    head = '"$head" -f head_repo="${head_repo#*/}"';
+  }
+  const literalBase = /^[A-Za-z0-9_./-]+$/.test(base) ? base : "'" + base.replaceAll("'", "'\\''") + "'";
+  return (
+    `${target} && ` +
+    `gh api "repos/$repo/pulls" -f head=${head} -f base=${literalBase} ` +
+    `-f title="<title>" -F body=@<body-file> --hostname github.com --jq .html_url`
+  );
 }
 
 /**

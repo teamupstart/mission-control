@@ -1204,6 +1204,16 @@ test("a sibling evidence-readiness hold is visible until a new submission releas
   assert.equal(f.store.runDetail(primary.run.id)?.deliveryHold, null);
 });
 
+test("malformed sibling ownership is contained in summaries and blocks delivery arbitration", async () => {
+  const { f, runs } = await twoLiveRuns();
+  const [waiting, owner] = runs;
+  assert.ok(waiting && owner);
+  db.prepare("UPDATE workflow_deliveries SET state = 'sending' WHERE id = ?").run(owner.delivery.id);
+  db.prepare("UPDATE workflow_runs SET gate_state_json = 'broken' WHERE id = ?").run(owner.run.id);
+  assert.equal(f.store.listRunSummaries().find(summary => summary.id === waiting.run.id)?.deliveryHold, null);
+  assert.throws(() => f.store.conversationDeliveryHold(waiting.delivery));
+});
+
 test("a BLOCKED run's unresolved packet never holds its siblings hostage", async () => {
   const { f, runs } = await twoLiveRuns();
   const [first, second] = runs;

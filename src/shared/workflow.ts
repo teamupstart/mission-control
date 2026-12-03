@@ -5236,6 +5236,7 @@ export interface WorkflowRunSummary {
   recovery?: WorkflowRunRecovery;
   /** Live queue owner and Inspector reason, shared with run detail. Display only, never a session blocker. */
   deliveryHold?: WorkflowRunDetail["deliveryHold"];
+  previewInspectorFeedbackPrepared?: boolean;
   gateWaitReason?: WorkflowGateWaitReason | null;
   resumption?: WorkflowRunDetail["resumption"];
   round: number;

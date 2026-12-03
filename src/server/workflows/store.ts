@@ -469,6 +469,11 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
             WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.state = 'prepared'
             ORDER BY wd.created_at, wd.id LIMIT 1
          ) END AS prepared_note_key,
+         CASE WHEN r.status = 'waiting_for_new_head' AND b.delivery_mode = 'preview' THEN (
+           SELECT wd.state FROM workflow_deliveries wd
+            WHERE wd.run_id = r.id AND wd.submission_id = ls.id AND wd.kind = 'inspector_feedback'
+            ORDER BY wd.created_at DESC, wd.id DESC LIMIT 1
+         ) END AS preview_inspector_delivery,
          COALESCE(ls.segment, 0) AS latest_segment,
          CASE WHEN EXISTS (
            SELECT 1 FROM workflow_submissions s
@@ -5979,7 +5984,7 @@ export class WorkflowStore {
     const { attemptsBySubmission, corruptSubmissionIds } =
       this.summaryAttemptsForSubmissions(submissionIds);
     const owners = this.deliveryOwners(rows.flatMap(row =>
-      typeof row.prepared_note_key === "string" ? [row.prepared_note_key] : []));
+      typeof row.prepared_note_key === "string" ? [row.prepared_note_key] : []), "summary");
     return rows.flatMap((row) => {
       const submissionId = typeof row.latest_submission_id === "string"
         ? row.latest_submission_id
@@ -6111,6 +6116,7 @@ export class WorkflowStore {
           ? { repoRoot: row.run_repo_root }
           : {}),
         deliveryHold,
+        ...(row.preview_inspector_delivery === "prepared" ? { previewInspectorFeedbackPrepared: true } : {}),
         gateWaitReason: gateState?.waitReason ?? null,
         resumption: this.runResumptionState(row.withheld_payload, {
           deliveryMode: readDeliveryMode(row.binding_delivery_mode),
@@ -13006,13 +13012,13 @@ export class WorkflowStore {
    * behind a blocked run would turn one operator's unanswered question into a stalled fleet.
    */
   conversationDeliveryHold(delivery: WorkflowDelivery): WorkflowDelivery | null {
-    const owner = this.deliveryOwners([delivery.noteKey]).get(delivery.noteKey)
+    const owner = this.deliveryOwners([delivery.noteKey], "arbitration").get(delivery.noteKey)
       ?.find(candidate => candidate.runId !== delivery.runId);
     return owner ? this.getDelivery(owner.deliveryId) : null;
   }
 
   /** Queue arbitration and Fleet use the same ordered, payload-free ownership projection. */
-  private deliveryOwners(notes: string[]) {
+  private deliveryOwners(notes: string[], purpose: "summary" | "arbitration") {
     const owners = new Map<string, NonNullable<WorkflowRunDetail["deliveryHold"]>[]>();
     const keys = [...new Set(notes)];
     for (let offset = 0; offset < keys.length; offset += 400) {
@@ -13037,18 +13043,27 @@ export class WorkflowStore {
                AND (r.status IN ('waiting_for_session', 'waiting_for_evidence_readiness')
                     OR d.kind = 'evidence_capture_repair')))))
          ORDER BY b.repo_root, d.created_at, d.id`).all(...chunk);
+      const unreadable = new Set<string>();
       for (const row of rows) {
-        const run = parseRunMetadata(row);
-        const kind = z.enum(WORKFLOW_DELIVERY_KINDS).parse(row.kind);
-        const state = z.enum(WORKFLOW_DELIVERY_STATES).parse(row.state);
-        if (state === "delivered" && kind === "evidence_capture_repair"
-            && run.status !== "waiting_for_session" && run.status !== "waiting_for_evidence_readiness"
-            && workflowPreparationRecovery(runLifecycleRecord(run))?.state !== "pending") continue;
         const key = String(row.note_key);
-        const list = owners.get(key) ?? [];
-        list.push({ runId: run.id, deliveryId: String(row.delivery_id),
-          repoRoot: typeof row.repo === "string" ? row.repo : null, kind, state });
-        owners.set(key, list);
+        if (unreadable.has(key)) continue;
+        try {
+          const run = parseRunMetadata(row);
+          const kind = z.enum(WORKFLOW_DELIVERY_KINDS).parse(row.kind);
+          const state = z.enum(WORKFLOW_DELIVERY_STATES).parse(row.state);
+          if (state === "delivered" && kind === "evidence_capture_repair"
+              && run.status !== "waiting_for_session" && run.status !== "waiting_for_evidence_readiness"
+              && workflowPreparationRecovery(runLifecycleRecord(run))?.state !== "pending") continue;
+          const list = owners.get(key) ?? [];
+          list.push({ runId: run.id, deliveryId: String(row.delivery_id),
+            repoRoot: typeof row.repo === "string" ? row.repo : null, kind, state });
+          owners.set(key, list);
+        } catch (error) {
+          if (purpose === "arbitration") throw error;
+          diagnose(error);
+          unreadable.add(key);
+          owners.delete(key);
+        }
       }
     }
     return owners;

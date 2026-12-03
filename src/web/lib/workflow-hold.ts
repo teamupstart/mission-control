@@ -42,6 +42,9 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
       return { ...describe("Blocker owner", workflowResumptionWithheldSentence("session_blocked", run.round)!),
         ...(blocker.waitingOn ? { actorLabel: blocker.waitingOn } : {}) };
     }
+    if (run.phase === "inspector_reviewed_tree_changed" && run.gateWaitReason === "reviewed_tree_changed") {
+      return describe("Operator", gateWaitSentence(run.gateWaitReason));
+    }
     if (!workflowRunResumesItself(run)) {
       return describe("Operator", run.deliveryMode === "preview"
         ? "Review feedback is ready in preview; start the next round."
@@ -64,6 +67,9 @@ function workflowRunHold(run: WorkflowRunSummary, blocker?: Pick<SessionBlocker,
       : run.actionWait && sessionActionWaitsOnOperator(run.actionWait) ? "Operator" : "Session",
       run.actionWait ? actionWaitSentence(run.actionWait) : "Session action in progress.",
       !run.actionWait || !sessionActionWaitsOnOperator(run.actionWait));
+  }
+  if (run.status === "waiting_for_new_head" && run.deliveryMode === "preview" && run.previewInspectorFeedbackPrepared) {
+    return describe("Operator", "Inspector feedback is ready in preview. Send it to the session from the run.");
   }
   if (run.gateWaitReason && (run.status === "waiting_for_pr"
     || run.status === "waiting_for_inspector" || run.status === "waiting_for_new_head")) {

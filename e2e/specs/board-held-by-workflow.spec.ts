@@ -719,6 +719,15 @@ test("Fleet renders distinct Inspector, sibling and automated waits from live su
   const holds = dashboard.getByLabel("Workflow holds");
   await expect(holds).toContainText("has not adopted");
   await expect(holds).toContainText("Action needed · Operator");
+  await update({ ...summary, status: "waiting_for_new_head", phase: "inspector_findings",
+    gateWaitReason: "findings", deliveryMode: "preview", previewInspectorFeedbackPrepared: true });
+  await expect(holds).toContainText("Inspector feedback is ready in preview");
+  await expect(holds).toContainText("Action needed · Operator");
+  await update({ ...summary, status: "waiting_for_session", phase: "inspector_reviewed_tree_changed",
+    gateWaitReason: "reviewed_tree_changed", resumptionPolicy: "auto", deliveryMode: "live" });
+  await expect(holds).toContainText("Review the pushed head to continue");
+  await expect(holds).toContainText("Action needed · Operator");
+  await update({ ...summary, status: "waiting_for_pr", phase: "inspector_unadopted_pr", gateWaitReason: "unadopted_pr" });
   const sibling = { ...summary, id: "sibling-wait", repoRoot: "/repos/backend",
     deliveryMode: "live" as const, resumptionPolicy: "auto" as const, resumption: null, deliveryHold: {
     runId, deliveryId: "owner-packet", repoRoot: "/repos/frontend", kind: "persona_feedback", state: "delivered",

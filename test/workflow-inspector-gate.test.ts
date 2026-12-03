@@ -2563,8 +2563,11 @@ for (const policy of ["restart_workflow", "inspector_only"] as const) {
       now: seeded.now + 1,
     });
     assert.ok(prepared);
+    assert.equal(seeded.store.runSummary(seeded.ids.run)?.previewInspectorFeedbackPrepared,
+      policy === "inspector_only" ? true : undefined);
 
     seeded.store.updateBinding(seeded.ids.binding, { deliveryMode: "live" }, seeded.now + 2);
+    assert.equal(seeded.store.runSummary(seeded.ids.run)?.previewInspectorFeedbackPrepared, undefined);
     setWorkflowPolicy({ liveEnabled: true, repoAllowlist: ["/repo"] });
     const injected: string[] = [];
     const recovered = new WorkflowManager(seeded.registry, seeded.store, {

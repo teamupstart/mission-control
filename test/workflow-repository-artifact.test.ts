@@ -1694,6 +1694,8 @@ for (const interference of ["staging swap", "occupied previous", "swap before in
     if (interference === "staging swap" || interference === "swap before install") {
       assert.equal(readFileSync(join(pending, "artifact", "keep"), "utf8"), "replacement");
       assert.equal(existsSync(previous), false);
+      await assert.rejects(storage.write(f.root, join(f.root, "probe"), "x", "additional", signal),
+        { code: "artifact_storage_limit" });
       renameSync(pending, join(f.root, "replacement"));
       renameSync(saved, pending);
     } else if (interference === "occupied previous") {
@@ -1742,13 +1744,14 @@ test("replay retains staging for an invalid or changed publication intent", asyn
   }
 
   writeFileSync(intent, digest);
-  const measure = storage.restoreAbandoned.bind(storage);
-  const changed = t.mock.method(storage, "restoreAbandoned", async (...args: Parameters<typeof measure>) => {
-    await measure(...args);
-    writeFileSync(intent, "0".repeat(64));
+  const readIntent = cleanup.readPublicationIntent;
+  const changed = t.mock.method(cleanup, "readPublicationIntent", async (...args: Parameters<typeof readIntent>) => {
+    const observed = await readIntent(...args);
+    if (observed === digest) writeFileSync(intent, "0".repeat(64));
+    return observed;
   });
   await retained();
-  assert.equal(changed.mock.callCount(), 1);
+  assert.deepEqual(await Promise.all(changed.mock.calls.map(call => call.result)), [digest, "0".repeat(64)]);
   changed.mock.restore();
   writeFileSync(intent, digest);
   assert.deepEqual(await f.service.reconcile(), { deleted: 1, orphans: 0 });

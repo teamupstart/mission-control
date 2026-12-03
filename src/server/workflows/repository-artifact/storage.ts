@@ -18,7 +18,9 @@ async function payloadBytes(path: string, depth: number): Promise<number> {
 
 /** Shared by all pending candidates and reader leases in this state root. */
 export class RepositoryArtifactStorage {
-  private readonly accounts = new Map<string, { required: number; total: number; displaced: number; cleanupTicket?: string }>();
+  private readonly accounts = new Map<string, {
+    required: number; total: number; displaced: number; cleanupTicket?: string; unmeasured?: true;
+  }>();
   private temporaryBytes = 0;
   private writingBytes = 0;
 
@@ -48,7 +50,7 @@ export class RepositoryArtifactStorage {
       throw Object.assign(new Error("Temporary repository artifacts exceed storage limit"), { code: "artifact_storage_limit" });
   }
 
-  /** A legacy proof already reserves the full allowance. Bound a promotion rename
+  /** An unmeasured allocation already reserves the full allowance. Bound a promotion rename
    * by the bytes that can coexist there, without reducing that conservative charge. */
   async reservedPromotionMove(pending: string, retained: "artifact" | "previous") {
     const reserved = this.accounts.get(pending)?.total ?? 0;
@@ -88,12 +90,17 @@ export class RepositoryArtifactStorage {
     const old = previous?.total ?? 0;
     const reserved = Math.max(old, this.temporaryLimit);
     this.temporaryBytes += reserved - old;
-    this.accounts.set(path, { required: 0, total: reserved, displaced: 0, cleanupTicket: cleanupTicket ?? previous?.cleanupTicket });
+    this.accounts.set(path, { required: 0, total: reserved, displaced: 0, unmeasured: true,
+      cleanupTicket: cleanupTicket ?? previous?.cleanupTicket });
     return reserved;
   }
 
   hasCharge(path: string) {
     return this.accounts.has(path);
+  }
+
+  hasUnmeasuredReservation(path: string) {
+    return this.accounts.get(path)?.unmeasured === true;
   }
 
   /** Only the issuer can attest that this charge predates removal under this ticket. */

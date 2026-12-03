@@ -464,7 +464,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       await verifyAllocation();
       // An external identity proof predates our cleanup ticket. The writer
       // may still have an uncommitted publication to recover at this point.
-      if (basename(parent) === "pending") await this.recoverPromotion(path, verifyAllocation, true);
+      if (basename(parent) === "pending") await this.recoverPromotion(path, verifyAllocation);
       await syncCleanupDirectory(parent);
       await verifyAllocation();
       await renameNoReplaceAsync(proof, join(parent, base));
@@ -595,10 +595,11 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       },
     };
   }
-  private async recoverPromotion(pending: string, verifyAllocation: VerifyAllocation, reserved = false, observedDigest?: string) {
+  private async recoverPromotion(pending: string, verifyAllocation: VerifyAllocation, observedDigest?: string) {
     const digest = await readPromotionIntent(pending, verifyAllocation);
     if (observedDigest !== undefined && observedDigest !== digest) unavailable();
     if (digest === undefined) return;
+    const reserved = this.storage.hasUnmeasuredReservation(pending);
     const root = await this.namespace("digests", false);
     const path = root && join(root, digest);
     const published = path && await lstatIfPresent(path);
@@ -941,7 +942,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
       for (const pending of promotions) {
         try {
           if ("observedDigest" in pending) {
-            await this.recoverPromotion(pending.path, pending.verifyAllocation, false, pending.observedDigest);
+            await this.recoverPromotion(pending.path, pending.verifyAllocation, pending.observedDigest);
             await pending.verifyAllocation();
             await this.removeDirectory(pending);
           } else {

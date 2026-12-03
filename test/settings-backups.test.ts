@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import {
   canonicalSettingsBackupJson,
   inspectSettingsBackupValue,
@@ -37,6 +38,7 @@ const { createSettingsBackupEnvelope, settingsBackupDigest, settingsBackupFileTe
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { SETTINGS_BACKUPS_DIR } = await import("../src/server/config.ts");
+const { applyFeatureFlagIntent, reloadFeatureFlags } = await import("../src/server/feature-flags/index.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
@@ -143,6 +145,33 @@ function makeSnapshot(
   };
   return createSettingsBackupEnvelope(body);
 }
+
+test("settings backup capture includes the Factory preview preference but not its credential file", (t) => {
+  const keyPath = join(process.env.HARNESS_HOME!, "FACTORY_API_KEY");
+  const fixtureKey = "factory-backup-fixture-not-a-credential";
+  t.after(() => {
+    rmSync(keyPath, { force: true });
+    db.prepare("DELETE FROM app_config WHERE key = ?").run(APP_CONFIG_ENTRIES.featureFlags.key);
+    reloadFeatureFlags();
+  });
+  reloadFeatureFlags();
+
+  for (const enabled of [false, true]) {
+    applyFeatureFlagIntent({ kind: "flag", id: "factory-droid-preview", enabled });
+    const withoutKey = settingsBackupFileText(makeSnapshot());
+    writeFileSync(keyPath, fixtureKey, { mode: 0o600 });
+    const snapshot = makeSnapshot();
+    assert.deepEqual(snapshot.domains.find(({ domain }) => domain === "feature-flags")?.payload, {
+      enableAll: false,
+      overrides: { "factory-droid-preview": enabled },
+    });
+    const backup = settingsBackupFileText(snapshot);
+    assert.equal(backup, withoutKey);
+    assert.ok(!backup.includes("FACTORY_API_KEY"));
+    assert.ok(!backup.includes(fixtureKey));
+    rmSync(keyPath);
+  }
+});
 
 test("canonical JSON and digest parsing are deterministic and fail closed", () => {
   assert.equal(

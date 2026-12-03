@@ -211,6 +211,8 @@ interface Harness {
    * moving the work and prove the observer stays put.
    */
   transcript: { anchor: number };
+  /** The check lease the daemon's runtime would report for a blocked run's check node. */
+  checkLease: { live: boolean; attention: string | null };
 }
 
 /**
@@ -246,8 +248,11 @@ function harness(
   /** Run once inside the next repository read. See `readEvidenceProbe` below. */
   const duringProbe: { fn: (() => void) | null } = { fn: null };
   const transcript = { anchor: 0 };
+  const checkLease: Harness["checkLease"] = { live: false, attention: null };
   const manager = new WorkflowManager(registry, store, {
     queueManager: queues,
+    unresolvedCheckLease: () => checkLease.live,
+    checkCleanupAttention: () => checkLease.attention,
     requireSkill: () => ({ ok: true, command: "/mission-pull-request" }),
     ...(resumptionIntervalMs === undefined ? {} : { resumptionIntervalMs }),
     ...(parkedReminderMs === undefined ? {} : { parkedReminderMs }),
@@ -339,7 +344,9 @@ function harness(
     personas,
     workflows: manager,
   });
-  return { registry, store, manager, app, injected, head, probe, probedArtifacts, transcript, duringProbe };
+  return {
+    registry, store, manager, app, injected, head, probe, probedArtifacts, transcript, duringProbe, checkLease,
+  };
 }
 
 /**
@@ -2008,6 +2015,37 @@ test("a resubmission of a run blocked on check cleanup is accepted for an unchan
   );
   assert.equal(h.store.getRun(h.runId)?.currentPhase, "persona_feedback");
   await h.manager.stop();
+});
+
+/**
+ * The resubmission above is the recovery only once the blocked check's tree is accounted for.
+ * While its lease is still live, a fresh round would lease a second tree beside the first,
+ * so the button refuses with what is still pending and opens no round.
+ */
+test("a resubmission waits while the blocked check's worktree lease is still live", async () => {
+  const h = await personaFeedbackRun("cleanup-live", "v-cleanup-live", "auto");
+  h.store.setRunState(h.runId, "blocked", "check_cleanup_unresolved", {
+    nodeId: "persona",
+    attempts: 1,
+    error: "the worktree could not be handed back (timed out after 30 s), and the lease is kept",
+  });
+  h.checkLease.live = true;
+
+  const pending = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-1", evidence: [] });
+  assert.equal(pending.ok, false);
+  assert.equal(pending.ok === false && pending.reason, "conflict");
+  assert.match(pending.ok === false ? pending.message : "", /still being cleaned up/);
+
+  h.checkLease.attention = "operator action needed: move /tmp/check-1 out of the way.";
+  const needsYou = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-2", evidence: [] });
+  assert.match(needsYou.ok === false ? needsYou.message : "", /needs you first\. operator action needed: move/);
+  assert.equal(h.store.listSubmissions(h.runId).length, 1, "a round opened beside a live check lease");
+  assert.equal(h.store.getRun(h.runId)?.currentPhase, "check_cleanup_unresolved");
+
+  h.checkLease.live = false;
+  const accepted = await h.manager.resubmit(h.runId, { requestId: "cleanup-live-3", evidence: [] });
+  assert.equal(accepted.ok, true, accepted.ok === false ? accepted.message : "");
+  assert.equal(h.store.latestSubmission(h.runId)?.round, 2);
 });
 
 /**

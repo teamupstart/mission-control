@@ -402,7 +402,8 @@ test("the repair refuses a remnant two registrations name, and keeps both and it
 
   const returned = await new GitCheckTreeProvider().handBack(scannedRef(ref));
   assert.equal(returned.code, 1);
-  assert.match(returned.stderr, /^operator action needed: .*\(2 Git worktree registrations name it - refusing to repair it\)/);
+  assert.match(returned.stderr, /^operator action needed: 2 Git worktree registrations name .*-dup, .*\. None was removed\./);
+  assert.ok(returned.stderr.includes(`delete ${path}; otherwise move it out of ${path}`), returned.stderr);
   assert.equal(existsSync(join(path, ".git")), false, "the refused repair wrote a .git file");
   assert.ok(existsSync(join(path, "src", "left.txt")), "the refused repair removed files");
   assert.deepEqual(adminDirs(repo), [admin, `${admin}-dup`], "the refused repair changed a registration");
@@ -671,9 +672,15 @@ test("a replacement without .git stays whole on every later pass, across a resta
 });
 
 /** Make a live Git row look like one an earlier build wrote: no recorded tree identity. */
+/**
+ * What a row an earlier build wrote looks like: nothing recorded about the tree or its
+ * registration, so the repair can only find the registration by scanning all of them.
+ */
 function asPreUpgradeRow(attemptId: string): void {
-  db.prepare("UPDATE workflow_check_leases SET tree_identity = NULL, cleanup_state = 'returning' WHERE attempt_id = ?")
-    .run(attemptId);
+  db.prepare(`UPDATE workflow_check_leases
+                 SET tree_identity = NULL, tree_registration = NULL, tree_registration_identity = NULL,
+                     cleanup_state = 'returning'
+               WHERE attempt_id = ?`).run(attemptId);
 }
 
 for (const remnant of ["an empty directory", "no directory at all"] as const) {
@@ -1969,6 +1976,66 @@ test("a locked intact pre-upgrade tree is not handed to git, and the copied unlo
   await pass();
   assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
   assert.equal(existsSync(path), false);
+});
+
+test("once its remnant is moved, a doubly-registered pre-upgrade path names the registrations, not the old step", async () => {
+  const { repo, head } = mkRepo("git-provider-legacy-two-registrations-moved");
+  const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase }).reclaimLeaked();
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase });
+  const ref = attemptRef();
+  const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  asPreUpgradeRow(ref.attemptId);
+  const [admin] = adminDirs(repo);
+  cpSync(join(repo, ".git", "worktrees", admin!), join(repo, ".git", "worktrees", `${admin}-dup`), { recursive: true });
+  rmSync(join(path, ".git"));
+
+  await pass();
+  const first = leaseRows.get(ref.attemptId)?.attention ?? "";
+  assert.ok(first.includes(`delete ${path}; otherwise move it out of ${path}`), first);
+
+  // The person moves the remnant; both registrations still name the path.
+  renameSync(path, `${path}-kept`);
+  await pass();
+  const now = leaseRows.get(ref.attemptId)?.attention ?? "";
+  assert.match(now, /2 Git worktree registrations name .*-dup, .*\. None was removed\. Move the ones this check did not make out of /);
+  assert.doesNotMatch(now, /delete .*; otherwise move it out of/, "the request repeats a step already taken");
+  assert.deepEqual(adminDirs(repo), [admin, `${admin}-dup`]);
+
+  rmSync(join(repo, ".git", "worktrees", `${admin}-dup`), { recursive: true, force: true });
+  await pass();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+});
+
+test("a registration locked while it is being removed keeps its gitdir and asks for an unlock", async () => {
+  const { repo, head } = mkRepo("git-provider-locked-mid-removal");
+  let registration = "";
+  let locked = false;
+  const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+    if (!locked && name === "HEAD") {
+      // After the entries were listed, someone locks the registration.
+      locked = true;
+      writeFileSync(join(registration, "locked"), "being inspected\n");
+    }
+    await removeEntryAnchored(directory, name);
+  });
+  const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
+  const ref = attemptRef();
+  const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  registration = join(repo, ".git", "worktrees", leaseRows.get(ref.attemptId)!.treeRegistration!);
+  interruptRemoval(path);
+
+  const released = await leases.releaseForAttempt(ref.attemptId);
+  assert.ok(locked, "the lock never arrived");
+  assert.equal(released.outcome, "retry");
+  assert.match(released.outcome === "retry" ? released.reason : "", /is locked, so it was left in place\. .* unlocked by running: git -C /);
+  assert.doesNotMatch(released.outcome === "retry" ? released.reason : "", /was replaced/);
+  assert.ok(existsSync(join(registration, "gitdir")), "gitdir went while a lock stood beside it");
+  assert.ok(existsSync(join(registration, "locked")));
+
+  execFileSync("git", ["-C", repo, "worktree", "unlock", path]);
+  await new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) }).reclaimLeaked();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.deepEqual(adminDirs(repo), []);
 });
 
 test("a registration replaced after its final read is left whole", async () => {

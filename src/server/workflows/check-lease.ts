@@ -1033,7 +1033,19 @@ async function clearInterruptedRemoval(
       const scanned = registrationsNaming(gitDirectory, adminRoot, target);
       if (!scanned.ok) return refuse(`its Git worktree registrations could not be read: ${scanned.reason}`);
       if (scanned.admins.length > 1) {
-        return refuse(`${scanned.admins.length} Git worktree registrations name it - refusing to repair it`);
+        // Named, so a person can tell which ones this check did not make - and asked about now,
+        // in place of whatever an earlier pass asked, since that step may already be done.
+        const names = scanned.admins.map((found) => join(adminRoot, found.name)).join(", ");
+        const remnantStep = tree !== null && treeIdentity === null && !unprovenEmpty
+          ? ` ${path} was leased before Mission Control recorded check tree identities and cannot be proven to be`
+            + ` this check's tree, so it was left intact too: if it is the check's leftover, delete ${path};`
+            + ` otherwise move it out of ${path}.`
+          : "";
+        return needsOperator(
+          `${scanned.admins.length} Git worktree registrations name ${path}: ${names}. None was removed. Move`
+            + ` the ones this check did not make out of ${adminRoot}.${remnantStep}`
+            + " The next reclamation pass then settles the lease.",
+        );
       }
       admin = scanned.admins[0];
       // The registration a lease without a record was found to have is recorded before anything
@@ -1125,7 +1137,15 @@ async function clearInterruptedRemoval(
         return refuse(`its Git worktree registration ${admin.name} changed before it was removed - refusing to remove it`);
       }
       // `gitdir` last: until it goes, an interrupted pass leaves a registration the next can find.
-      await emptyHeld(registration, removeEntry, "gitdir");
+      try {
+        await emptyHeld(registration, removeEntry, "gitdir");
+      } catch (err) {
+        // Locked while it was being removed: the lock is someone's decision, so say how to lift it.
+        if (err instanceof EntriesArrivedError && err.names.includes("locked")) {
+          return needsOperator(lockRequest(repoRoot, path, join(adminRoot, admin.name), ""));
+        }
+        throw err;
+      }
       const removed = removeEmptyName(worktrees, admin.name);
       if (removed !== null) return refuse(`its Git worktree registration ${removed}`);
       // The name is gone - but was it this directory that went? One moved away while it was
@@ -1421,7 +1441,19 @@ export async function removeEntryAnchored(directory: number, name: string): Prom
 async function emptyHeld(directory: number, removeEntry: EntryRemover, last?: string): Promise<void> {
   const names = nativePlanFiles().readPlanDirectory(directory);
   for (const name of names) if (name !== last) await removeEntry(directory, name);
-  if (last !== undefined && names.includes(last)) await removeEntry(directory, last);
+  if (last === undefined) return;
+  // Listed again before `last` goes: anything that arrived meanwhile - a lock, say - stops the
+  // removal while `last` still identifies the directory, rather than being stranded beside it.
+  const arrived = nativePlanFiles().readPlanDirectory(directory).filter((name) => name !== last);
+  if (arrived.length > 0) throw new EntriesArrivedError(arrived);
+  if (names.includes(last)) await removeEntry(directory, last);
+}
+
+/** Entries that appeared in a directory while it was being emptied. */
+class EntriesArrivedError extends Error {
+  constructor(readonly names: string[]) {
+    super(`${names.join(", ")} appeared while it was being removed`);
+  }
 }
 
 /**

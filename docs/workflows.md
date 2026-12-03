@@ -2676,6 +2676,9 @@ blocked on a fault that has since cleared, `check_cleanup_unresolved` once its p
 came back, is recoverable from the page rather than reading as terminal. A resubmission of a
 run blocked at `check_cleanup_unresolved` is not refused when the repository is unchanged: its
 checks were withheld, not failed, so it reviews the same repository again in a new round.
+It is refused while that check's worktree lease is still live, because a new round would lease
+a second tree beside the first: the refusal says the cleanup is still pending, or repeats what
+**Worktree cleanup needs you** asks for, and opens no round.
 
 **`blocked` is deliberately not a terminal status**, and the reason is written down beside
 `WORKFLOW_RUN_TERMINAL_STATUSES` in `src/shared/workflow.ts` because it looks like an

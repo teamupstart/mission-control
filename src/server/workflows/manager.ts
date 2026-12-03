@@ -134,6 +134,7 @@ import {
   workflowInspectorGate,
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
+  workflowCheckCleanupBlock,
   workflowResubmitRerunsWithheldChecks,
   workflowRoundLimitParkedPhase,
   workflowRunPhaseRecognized,
@@ -2705,6 +2706,25 @@ export class WorkflowManager {
         ok: false,
         reason: "round_limit",
         message: "The workflow has exhausted its configured repair rounds",
+      };
+    }
+    // A run blocked on check cleanup still owns that check's tree until its lease settles. A
+    // fresh round now would lease a second tree beside it, which is the very gate the engine
+    // keeps before its own retry, so the button waits for the same answer.
+    const cleanup = workflowCheckCleanupBlock({
+      status: run.status,
+      phase: run.currentPhase,
+      gateState: run.gateState,
+    });
+    if (cleanup && this.options.unresolvedCheckLease?.(latest.id, cleanup.nodeId)) {
+      const attention = this.options.checkCleanupAttention?.(latest.id, cleanup.nodeId) ?? null;
+      return {
+        ok: false,
+        reason: "conflict",
+        message: attention === null
+          ? "The check's worktree is still being cleaned up; the run retries it on its own once"
+            + " the cleanup settles"
+          : `The check's worktree cleanup needs you first. ${attention}`,
       };
     }
     /*

@@ -33,7 +33,8 @@ export const FEATURE_FLAGS = [
     id: WORKFLOW_HISTORY_RETENTION_FLAG,
     label: "Workflow history retention",
     description: "Expire finished history by age and automatically cancel stale blocked runs.",
-    // Existing installations migrate automatically on recovery, using their saved duration when present.
+    // The operator explicitly approved automatic migration on upgrade, including for existing
+    // installations. A valid saved duration takes precedence over the 30-day default.
     stage: "default-on",
     sessionSetting: "Enabling this policy authorizes unattended cancellation and deletion of workflow history.",
     keywords: ["history", "workflow", "retention", "cleanup", "blocked"],

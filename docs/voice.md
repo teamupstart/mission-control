@@ -320,7 +320,10 @@ when the matching grant arrives.
 The daemon accepts a direct release only under the currently valid grant it served to the
 listener. Key-down must be at or after grant issuance. Key-up must be after key-down and
 no later than the current host time. Both the hold duration and the time from key-up to
-submission must be less than two minutes.
+submission must be less than two minutes. A new hold's key-down must be strictly after
+the most recent direct key-up the daemon has recorded. The daemon advances this boundary
+when it validates the release, before it checks the audio cutoff or accepts the utterance
+for delivery.
 
 If the daemon has already recorded the hold, the submitted key-up must match its recorded
 timestamp exactly. Without a matching record, the daemon rejects a hold if a reported
@@ -332,7 +335,9 @@ If the release passes validation but the audio ends past key-up, the daemon retu
 `{ accepted: false }` with the hold's revision in `x-voice-release-revision` and the release time rounded down to milliseconds
 in `x-voice-release-host-ms`. When the revision matches, clip the audio at that cutoff,
 decode it again, and retry with the same revision and exact original `x-voice-local-release-us`.
-Changing the release by even one microsecond invalidates the retry. Once the daemon accepts
+The clipped retry is valid only while this key-up is still the most recent direct release.
+Validating a newer direct release or changing the timestamp by even one microsecond
+invalidates the clipped retry. Once the daemon accepts
 the utterance, it rejects further submissions for that hold.
 If the upload itself times out, the listener retries the same encoded utterance and hold
 identity within its three-attempt, 55-second delivery budget.

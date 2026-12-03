@@ -11,12 +11,12 @@ import { tempDir } from "../../test/temp-root.mjs";
 // Give discovery and this test the same private socket so another fixture's retired pane
 // cannot receive this extension's hooks or review before its eviction timer expires.
 // oxlint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
-test.use({ daemonEnv: async ({}, use) => {
+test.use({ daemonEnv: async ({}, provide) => {
   const dir = tempDir("mc-pi-tmux-");
   const bin = join(dir, "tmux-private");
   writeFileSync(bin, `#!/bin/sh\nexec tmux -S ${quote(join(dir, "socket"))} "$@"\n`, { mode: 0o755 });
   try {
-    await use({ MISSION_TMUX_BIN: bin, MISSION_POLL_MS: "300", MISSION_USAGE_POLL_MS: "300" });
+    await provide({ MISSION_TMUX_BIN: bin, MISSION_POLL_MS: "300", MISSION_USAGE_POLL_MS: "300" });
   } finally {
     spawnSync(bin, ["kill-server"]);
     rmSync(dir, { recursive: true, force: true });
@@ -26,7 +26,7 @@ test.use({ outsideSessions: true });
 const tmuxMissing = spawnSync("tmux", ["-V"], { stdio: "ignore" }).status !== 0;
 const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 
-test("hand-run Pi loads the extension, blocks on a dashboard answer and reports live metadata and cost", async ({ daemon, daemonEnv, dashboard }) => {
+test("hand-run Pi loads the extension, files a question the dashboard answers by message and reports live metadata and cost", async ({ daemon, daemonEnv, dashboard }) => {
   test.skip(tmuxMissing, "tmux is required for passive terminal discovery");
   const tmux = daemonEnv.MISSION_TMUX_BIN!;
   const dir = join(daemon.home, "pi-proof"); mkdirSync(dir);
@@ -87,36 +87,45 @@ test("hand-run Pi loads the extension, blocks on a dashboard answer and reports 
     await expect.poll(async () => (await sessions()).find((s) => s.name === session)?.agentSessionId).toBeTruthy();
 
     execFileSync(tmux, ["send-keys", "-t", session, "probe", "Enter"]);
-    const review = detail.getByRole("button", { name: /to review/ });
+    // The question is filed: the call hands Pi the receipt at once, Pi settles its turn, and the
+    // session then waits on the operator's answer.
+    const review = detail.getByRole("button", { name: /waiting on your answer/ });
     await expect(review).toBeVisible();
     await expect(detail).toContainText("Pi Probe");
     await expect(detail).toContainText("high");
-    // Still blocked: there cannot yet be a final result or second provider request.
-    if (livePi) expect(requests).toBe(1);
-    else expect(readFileSync(log, "utf8")).not.toContain("PI_EXTENSION_RESUMED");
+    if (livePi) await expect.poll(() => requests).toBe(2);
+    else {
+      await expect.poll(() => readFileSync(log, "utf8")).toContain("PI_EXTENSION_RESUMED");
+      expect(readFileSync(log, "utf8")).toContain("Filed, not answered: your question");
+    }
+    await expect.poll(async () => (await sessions()).find((s) => s.name === session)?.state).toBe("idle");
+    await expect(detail).toContainText("25%");
+    await expect(detail).toContainText(/\$0\.0[235]/);
+    if (!livePi) {
+      // Effort changes report live while the question waits. Checked before the answer, because
+      // this fixture reads every line typed into its pane, the answer's included, as a prompt.
+      for (const effort of ["minimal", "off"]) {
+        execFileSync(tmux, ["send-keys", "-t", session, effort, "Enter"]);
+        await expect(detail.getByLabel(`Reasoning effort: ${effort}`, { exact: true })).toBeVisible();
+      }
+    }
     await review.click();
     const modal = dashboard.getByRole("dialog", { name: "Review request" });
     await expect(modal).toContainText("Pi extension proof: continue?");
     await expectContentClearsBorder(modal);
     const evidence = artifactsDir("pi-extension"); mkdirSync(evidence, { recursive: true });
-    await modal.screenshot({ path: join(evidence, livePi ? "live-blocked.png" : "fake-blocked.png") });
+    await modal.screenshot({ path: join(evidence, livePi ? "live-filed.png" : "fake-filed.png") });
     await modal.getByRole("radio", { name: "Continue" }).check();
     await modal.getByRole("button", { name: "Submit" }).click();
     await expect(modal).toBeHidden();
-    await expect.poll(async () => (await sessions()).find((s) => s.name === session)?.state).toBe("idle");
-    await expect(detail).toContainText("25%");
-    await expect(detail).toContainText(/\$0\.0[235]/);
+    // The answer reaches Pi as a message typed into its own pane.
+    const pane = () => execFileSync(tmux, ["capture-pane", "-p", "-J", "-t", session, "-S", "-200"]).toString();
+    await expect.poll(pane, { timeout: 30_000 }).toContain("Mission Control answer to question");
     if (livePi) {
-      expect(requests).toBe(2);
+      await expect.poll(() => requests, { timeout: 30_000 }).toBeGreaterThan(2);
       const payload = payloads[0] as { tools: { function: { name: string; parameters: unknown } }[] };
       expect(payload.tools.some((tool) => tool.function.name === "request_input")).toBe(true);
-      console.log("Installed Pi: provider observed Mission tools, dashboard answer resumed the call, settled card reports high effort, 25% context and priced usage; zero external model requests.");
-    } else {
-      expect(readFileSync(log, "utf8")).toContain("PI_EXTENSION_RESUMED");
-      for (const effort of ["minimal", "off"]) {
-        execFileSync(tmux, ["send-keys", "-t", session, effort, "Enter"]);
-        await expect(detail.getByLabel(`Reasoning effort: ${effort}`, { exact: true })).toBeVisible();
-      }
+      console.log("Installed Pi: provider observed Mission tools, the filed question's dashboard answer reached Pi as a message, settled card reports high effort, 25% context and priced usage; zero external model requests.");
     }
     await detail.screenshot({ path: join(evidence, livePi ? "live-settled.png" : "fake-settled.png") });
   } catch (error) { console.log(readFileSync(log, "utf8")); throw error; }

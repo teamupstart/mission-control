@@ -117,6 +117,14 @@ export const REPOSITORY_HISTORY_POLICY_V1 =
     overflow: "stop_before_overflow",
     timestampCutoff: null,
   });
+// New artifacts expose HEAD history metadata and keep a distinct base for comparisons.
+const SubmissionHistoryPolicySchema = z.strictObject({
+  version: z.literal(2),
+  traversal: z.literal("head_only"),
+});
+export const SUBMISSION_HISTORY_POLICY = SubmissionHistoryPolicySchema.parse({
+  version: 2, traversal: "head_only",
+});
 export const RepositoryBudgetsSchema = z.strictObject({
   callBytes: z.number().int().min(4096).max(1048576).default(1048576),
   callItems: z.number().int().min(1).max(1000).default(100),
@@ -185,7 +193,7 @@ export const RepositoryViewFieldsSchema = z
     indexTree: oid,
     worktreeTree: oid,
     worktreeDiffTree: oid.optional(),
-    historyPolicy: RepositoryHistoryPolicyV1Schema,
+    historyPolicy: z.discriminatedUnion("version", [RepositoryHistoryPolicyV1Schema, SubmissionHistoryPolicySchema]),
     retainedRevisions: z
       .array(
         z.strictObject({ id: oid, parents: z.array(oid).max(MAX_REPOSITORY_REVISION_PARENTS), tree: oid }),
@@ -214,6 +222,7 @@ export const RepositoryViewDescriptorSchema = RepositoryViewFieldsSchema.extend(
 }).superRefine((v, ctx) => {
     const ids = new Set(v.retainedRevisions.map((r) => r.id));
     if (
+      (v.historyPolicy.version === 2 && (ids.size > 1 || v.retainedBlobBytes !== 0)) ||
       ids.size !== v.retainedRevisions.length ||
       ids.size !== v.retainedCommitCount ||
       (v.head !== null && v.retainedRevisions[0]?.id !== v.head)
@@ -439,6 +448,8 @@ export const RepositoryResultSchema = z.strictObject({
 });
 export type RepositoryResult = z.infer<typeof RepositoryResultSchema>;
 export const REPOSITORY_EVIDENCE_CAPABILITY = "repository_evidence_v1" as const;
+export const PERSONA_WORKLOAD_PROMPT_CHARS = 2_000_000;
+
 export const PersonaWorkloadRequestSchema = z.strictObject({
   version: z.literal(1),
   workloadId: id,
@@ -457,7 +468,9 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
     model: id,
     effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   }),
-  prompt: z.string().max(2000000),
+  prompt: z.string().max(PERSONA_WORKLOAD_PROMPT_CHARS + WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes),
+  /** UTF-16 boundary between the frozen prompt and its byte-limited citation correction. */
+  citationCorrectionOffset: count.max(PERSONA_WORKLOAD_PROMPT_CHARS).optional(),
   images: z
     .array(
       z.strictObject({
@@ -481,7 +494,14 @@ export const PersonaWorkloadRequestSchema = z.strictObject({
   cancellationGeneration: count,
   requiredCapability: z.literal(REPOSITORY_EVIDENCE_CAPABILITY),
 }).refine(request => (request.accounting.purpose === "persona_review") === Boolean(request.persona),
-  "Persona workload identity must match the review purpose");
+  "Persona workload identity must match the review purpose").refine(request => {
+    const offset = request.citationCorrectionOffset;
+    if (offset === undefined) return request.prompt.length <= PERSONA_WORKLOAD_PROMPT_CHARS;
+    const length = request.prompt.length - offset;
+    return request.accounting.purpose === "persona_review" && request.accounting.attempt === 2
+      && length > 0 && length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes
+      && new TextEncoder().encode(request.prompt.slice(offset)).length <= WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes;
+  }, "Only a second Persona call may append a bounded citation correction to its frozen prompt");
 export type PersonaWorkloadRequest = z.infer<
   typeof PersonaWorkloadRequestSchema
 >;
@@ -556,7 +576,8 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     status: z.literal("failed"),
     providerRunId: id.optional(),
     capabilityReason: capabilityReason.optional(),
-    providerFailure: z.enum(["retryable", "token_exhausted"]).optional(),
+    providerFailure: z.enum(["retryable", "token_exhausted", "authentication"]).optional(),
+    diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),
       z.number().nonnegative().finite(),
@@ -571,6 +592,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
       "cancelled",
       "deadline",
       "capability_mismatch",
+      "provider_authentication_required",
     ]),
   }),
 ]);

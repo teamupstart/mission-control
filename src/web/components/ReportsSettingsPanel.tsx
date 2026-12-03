@@ -7,7 +7,7 @@ import { relativeTime } from "../lib/format.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /**
- * Settings > Reports (`inbox` flag): the two noise controls that are settings rather than inbox
+ * Settings > Reports: the two noise controls that are settings rather than inbox
  * actions.
  *
  * **Report guidance** is the text that tells agents when to post a report. It is the editable

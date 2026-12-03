@@ -54,13 +54,12 @@ for reaches a terminal status, and prunes a key no session has held for the goal
 `last_held_at` records when a live session was last seen holding the key, so that window counts
 observed absence and a restart does not reset it.
 
-`session_awaitings` (schema 44) holds one [declared wait on a background process](sessions.md#sessions-awaiting-a-background-process-preview)
+`session_awaitings` (schema 44) holds one [declared wait on a background process](sessions.md#sessions-awaiting-a-background-process)
 per note key, with the bound `task_id` recorded for the terminal-task clear. It is created in
 `migrate()`, so an older database gains an empty table on its next open. The Registry loads it at
 construction, moves a row on every note-key rotation as it moves a blocker, and deletes a row on
 the session's next turn, when the session is removed after it exits, after three minutes with no
-live session holding its key, on a clear, when its task reaches a terminal status, and when the
-`session-awaiting` preview is off. A blocker replacing a wait deletes the wait's row in the same
+live session holding its key, on a clear, and when its task reaches a terminal status. A blocker replacing a wait deletes the wait's row in the same
 transaction that writes the blocker.
 `settled_at` records when the declaring turn was seen to end, which is what tells the wake from
 the rest of that turn: a reading that leaves the session's turn for idle, or, for a wait declared
@@ -80,7 +79,7 @@ yet, so a restart before that prompt arrives can still decide whose turn it was.
 `redeclared_in_turn` marks that the session declared its wait again during that turn: the turn
 is still decided, so a delivery that started it is used up, but it no longer ends the wait.
 `session_id` is the last session seen holding the wait, so a clear with no live holder (a prune
-after a restart, the preview switched off) still files its `session_awaiting_cleared` row under a
+after a restart) still files its `session_awaiting_cleared` row under a
 session.
 `judged_turn_at` is the transcript time of the latest turn start the wait has already judged,
 so a transcript turn marker is compared in the transcript's own time rather than against when a
@@ -345,3 +344,32 @@ task before the daemon submits the terminal command. Acknowledgement or failure 
 field in the same transaction that records the outcome. After an interrupted submission,
 startup uses the receipt to check whether the wrapper could still be running. Existing tasks
 upgrade with an empty receipt field.
+
+## Workflow resumption failure streak
+
+Schema 71 adds `workflow_runs.resumption_failure_json`, the resumption failures the sweep has
+seen in a row for one run, counted two ways: failures of the current reason, and failures of any
+reason. It records which branch failed (`resumption_failed` for a parked `waiting_for_session`
+run, `evidence_readiness_resumption_failed` for an evidence-readiness handoff), the submission,
+a fingerprint of the full error, two counts, and a `pending` flag. `count` is the run of the
+current reason; `consecutive` is every failure since that branch last succeeded on the round,
+whatever the reason, and also paces the log and caps Timeline entries. Both branches keep a
+streak, and a failure on one branch never continues the other's counts. Only the parked-run
+branch uses them to block: after eight identical failures, or 32 consecutive failures of any
+reason, it blocks the run and clears the streak in the same transaction. An evidence-readiness
+streak only paces the summarized log lines and Timeline entries and is never blocked on. The
+streak is stored so both parked-run counts survive daemon restarts.
+
+Before each attempt on a run with a streak, the sweep marks it `pending`, and only a failure of
+that attempt replaces it with the next count. A pending streak is never continued, so a success
+whose clear failed, or an attempt a restart interrupted, starts the count over instead of
+blocking early. Either branch clears its streak when its attempt stops failing. Any other run
+the sweep reaches, one that is neither `waiting_for_session` nor in an evidence-readiness state,
+has its streak marked `pending` and then cleared on that pass, so a clear that fails still
+cannot be continued if the run returns. A failure from an attempt whose round was superseded
+while it ran (a resubmission opened a newer one) is not counted against the newer round. The
+sweep skips runs whose binding is being transferred and runs the evidence-preparation recovery
+owns before either branch, so their streak is left as it is until they reach one of those
+states. A run that moves from `waiting_for_session` into an evidence-readiness state is in the
+readiness branch from then on, so a readiness failure records a new streak there rather than
+clearing. Existing runs upgrade with no streak.

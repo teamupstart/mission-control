@@ -445,8 +445,6 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
   const css = readFileSync(new URL("../src/web/styles.css", import.meta.url), "utf8");
   for (const cls of [
     "attention-inbox",
-    "inbox-section",
-    "inbox-entry",
     "inbox-item",
     "inbox-decision",
     "inbox-reviews",
@@ -517,7 +515,6 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     group: "halted", prUrl: null, costTokens: null, updatedAt: 5,
   };
   const result = foldAttention({
-    sessionControlRequestsEnabled: true,
     sessions: [
       mkSession({ id: "s-control", sessionControlRequest: { id: "control", reason: "Help another session", requestedAt: 1 } }),
       mkSession({ id: "s-ask", name: "Asking" }),
@@ -542,7 +539,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
   assert.deepEqual(result.items.map((item) => item.kind), [...INBOX_SECTION_ORDER]);
 });
 
-// ---- Stuck rows (`inbox` flag) ----
+// ---- Stuck rows ----
 
 test("a stall becomes one Stuck row, counted once, directly between Waiting on you and Stuck finalizations", () => {
   const order = [...INBOX_SECTION_ORDER] as string[];
@@ -562,7 +559,7 @@ test("a stall becomes one Stuck row, counted once, directly between Waiting on y
   assert.equal(result.total, 3);
 });
 
-test("without stalls, as with the flag off, the fold draws no Stuck rows", () => {
+test("without stalls, the fold draws no Stuck rows", () => {
   const sessions = [mkSession({ id: "s-quiet", state: "idle" })];
   assert.deepEqual(foldAttention({ sessions, reviews: [], ensembles: [] }).items, []);
   assert.deepEqual(foldAttention({ sessions, reviews: [], ensembles: [], stalls: [] }).items, []);
@@ -635,7 +632,7 @@ test("Stuck rows lead with the longest stuck", () => {
   assert.deepEqual(result.items.map((item) => item.id), ["stuck:b", "stuck:a"]);
 });
 
-// ---- agent reports (`inbox` flag) ----
+// ---- agent reports ----
 
 test("reports fold into one row per author, authors ordered by their oldest report", () => {
   const steve = { key: "resident:steve", name: "Steve", residentProfileId: "steve" };
@@ -735,7 +732,7 @@ test("a pending control request leaves the inbox and answer count when granted, 
     sessionControlRequest: { id: "request", requestedAt: 1, reason: "Help another session" },
   });
   const fold = (session: Session) =>
-    foldAttention({ sessions: [session], reviews: [], ensembles: [], sessionControlRequestsEnabled: true });
+    foldAttention({ sessions: [session], reviews: [], ensembles: [] });
 
   const pending = fold(asker);
   assert.deepEqual(pending.items.map((item) => item.kind), ["session_control_request"]);
@@ -763,7 +760,7 @@ test("while dismissals are unknown, control requests and unread reports remain a
   assert.deepEqual(held.items.map((item) => item.kind), ["session_control_request", "agent_reports"]);
   assert.equal(held.toRead, 1);
   assert.equal(held.total, 1);
-  // With the flag off the caller passes no reports, and the held fold is empty, as it always was.
+  // With no reports passed ("Agent reports are listed in the inbox" off), the held fold is empty.
   assert.deepEqual(foldWhileDismissalsUnknown(undefined), { items: [], total: 0, toRead: 0 });
 });
 
@@ -785,7 +782,7 @@ test("a held inbox says its answers are held rather than that there is nothing t
   assert.match(heldHtml, /<strong>Answers held<\/strong>/);
   assert.match(heldHtml, /once your inbox dismissals can be read/);
   assert.doesNotMatch(heldHtml, /Nothing to answer/);
-  assert.match(heldHtml, /<h4 class="inbox-section">Reports<\/h4>/);
+  assert.match(heldHtml, /<div class="inbox-split-heading"><span aria-hidden="true">Reports<\/span>/);
   assert.match(draw(false), /<strong>Nothing to answer<\/strong>/);
 });
 
@@ -794,82 +791,80 @@ test("with no reports passed the fold is the one every older caller gets", () =>
   assert.deepEqual(result, { items: [], total: 0, toRead: 0 });
 });
 
-test("the inbox draws Stuck finalizations, then Reports, then Snoozed", async () => {
+test("the inbox lists Stuck finalizations under Opens elsewhere, then Reports, then Snoozed", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   const snoozedSession = mkSession({ id: "s-snooze", name: "Snoozer" });
+  const report = mkReport({
+    id: "r-7", title: "Build failure diagnosed", version: 2, rootId: "r-6",
+    author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" },
+  });
   const result = foldAttention({
     sessions: [snoozedSession],
     reviews: [],
     ensembles: [mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" })],
-    reports: [mkReport({
-      id: "r-7", title: "Build failure diagnosed", version: 2, rootId: "r-6",
-      author: { key: "resident:steve", name: "Steve", residentProfileId: "steve" },
-    })],
+    reports: [report],
   });
-  const draw = (openReportId: string | null) => renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { inbox: true } } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold: result,
-        snoozed: [{ review: review({ id: "q-snoozed", sessionId: "s-snooze" }), session: snoozedSession }],
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls(openReportId).controls,
-      }))),
+  const draw = (fold: ReturnType<typeof foldAttention>, openReportId: string | null) => renderToStaticMarkup(
+    withOverlayHost(createElement(AttentionInbox, {
+      fold,
+      snoozed: [{ review: review({ id: "q-snoozed", sessionId: "s-snooze" }), session: snoozedSession }],
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls(openReportId).controls,
+    })),
   );
-  const html = draw(null);
-  const headings = [...html.matchAll(/<h4 class="inbox-section">([^<]+)<\/h4>/g)].map((m) => m[1]);
-  assert.deepEqual(headings, ["Stuck finalizations", "Reports", "Snoozed"]);
-  // Collapsed: the title is the toggle, with the author, and the chain's note; no body, no Mark read.
-  assert.match(html, /aria-expanded="false"[^>]*data-inbox-action="toggle"[^>]*>Build failure diagnosed<\/button>/);
-  assert.match(html, /updated 1 time</);
-  assert.doesNotMatch(html, /data-inbox-action="mark-read"/);
+  const html = draw(result, null);
+  const groups = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(groups, ["Opens elsewhere", "Reports", "Snoozed"]);
+  // The report selected but not open: the title is the toggle, with the author, and the chain's
+  // note; no body, no Mark read.
+  const collapsed = draw(foldAttention({ sessions: [], reviews: [], ensembles: [], reports: [report] }), null);
+  assert.match(collapsed, /aria-expanded="false"[^>]*data-inbox-action="toggle"[^>]*>Build failure diagnosed<\/button>/);
+  assert.match(collapsed, /updated 1 time</);
+  assert.doesNotMatch(collapsed, /data-inbox-action="mark-read"/);
   // A report row has no Dismiss: Mark read is how it leaves.
-  assert.match(html, /aria-label="Reports from Steve"/);
-  assert.doesNotMatch(html, /Dismiss Steve from the inbox/);
-  assert.match(html, /1 to read/);
+  assert.match(collapsed, /aria-label="Reports from Steve"/);
+  assert.doesNotMatch(collapsed, /Dismiss Steve from the inbox/);
+  assert.match(collapsed, /1 to read/);
   // The open card is the one the dashboard's `openReportId` names, and only that one has Mark read.
-  const open = draw("r-7");
+  const open = draw(result, "r-7");
   assert.match(open, /aria-expanded="true"[^>]*data-inbox-action="toggle"[^>]*>Build failure diagnosed<\/button>/);
   assert.match(open, /data-inbox-action="mark-read"[^>]*>Mark read<\/button>/);
 });
 
-test("a report opened from a notification that no section lists is drawn alone above the sections", async () => {
+test("a report opened from a notification that no section lists is listed alone above the sections", async () => {
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   const read = mkReport({ id: "r-9", title: "Old news", body: "Already **read**.", readAt: 5, readBy: "mark-read" });
   const fold = foldAttention({ sessions: [], reviews: [], ensembles: [mkEnsembleSummary({ id: "run-stuck", status: "finalizing", error: "ref vanished" })] });
-  const draw = (pinned: Parameters<typeof AttentionInbox>[0]["pinned"], inbox = true) => renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { inbox } } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold,
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: mkReportControls("r-9").controls,
-        pinned,
-      }))),
+  const draw = (pinned: Parameters<typeof AttentionInbox>[0]["pinned"]) => renderToStaticMarkup(
+    withOverlayHost(createElement(AttentionInbox, {
+      fold,
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: mkReportControls("r-9").controls,
+      pinned,
+    })),
   );
   const html = draw({ status: "ready", report: read });
-  const headings = [...html.matchAll(/<h4 class="inbox-section">([^<]+)<\/h4>/g)].map((m) => m[1]);
+  const groups = [...html.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]);
   // Above every section, and outside the fold: no Reports heading, no to read figure.
-  assert.deepEqual(headings, ["Opened from a notification", "Stuck finalizations"]);
-  assert.match(html, /aria-label="Opened from a notification"/);
+  assert.deepEqual(groups, ["Opened from a notification", "Opens elsewhere"]);
+  assert.match(html, /role="option" aria-selected="true"[^>]*data-entry-key="pinned:r-9"/);
   assert.match(html, /<strong>read<\/strong>/);
-  assert.doesNotMatch(html, /to read/);
+  assert.doesNotMatch(html, /\d+ to read/);
   // A read report has nothing left to mark.
   assert.doesNotMatch(html, /data-inbox-action="mark-read"/);
   assert.match(draw({ status: "failed" }), /role="alert">This report could not be loaded\.</);
-  assert.doesNotMatch(draw({ status: "ready", report: read }, false), /Opened from a notification/);
 });
 
 test("an open report shows its body, its link and Mark read", async () => {
@@ -916,19 +911,17 @@ async function drawInbox(
   const { createElement } = await import("react");
   const { renderToStaticMarkup } = await import("react-dom/server");
   const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
-  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
   const { withOverlayHost } = await import("./helpers/overlay-host.ts");
   return renderToStaticMarkup(
-    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { inbox: true } } },
-      withOverlayHost(createElement(AttentionInbox, {
-        fold,
-        onClose: () => {},
-        onDismiss: async () => null,
-        onOpenEnsemble: () => {},
-        onOpenSession: () => {},
-        reports: controls,
-        pinned,
-      }))),
+    withOverlayHost(createElement(AttentionInbox, {
+      fold,
+      onClose: () => {},
+      onDismiss: async () => null,
+      onOpenEnsemble: () => {},
+      onOpenSession: () => {},
+      reports: controls,
+      pinned,
+    })),
   );
 }
 
@@ -939,7 +932,7 @@ test("the Reports heading carries Mark all read, click-only, once however many a
   ];
   const html = await drawInbox(foldAttention({ sessions: [], reviews: [], ensembles: [], reports }), mkReportControls().controls);
   assert.equal((html.match(/data-inbox-action="mark-all-read"/g) ?? []).length, 1);
-  assert.match(html, /<div class="inbox-section-head"><h4 class="inbox-section">Reports<\/h4>(?:<span[^>]*>)?<button[^>]*data-inbox-action="mark-all-read"[^>]*>Mark all read<\/button>/);
+  assert.match(html, /<div class="inbox-split-heading"><span aria-hidden="true">Reports<\/span>(?:<span[^>]*>)?<button[^>]*data-inbox-action="mark-all-read"[^>]*>Mark all read<\/button>/);
   assert.match(html, /Mark the 2 listed reports read/);
   // No Reports section, no Mark all read.
   const none = await drawInbox(foldAttention({ sessions: [], reviews: [], ensembles: [] }), mkReportControls().controls);
@@ -961,8 +954,8 @@ test("a listed report offers Mute; a muted author's report opened from its notif
   const muted = new Set([loud.key]);
   const fold = foldAttention({ sessions: [], reviews: [], ensembles: [], reports: [report], mutedAuthors: muted });
   const band = await drawInbox(fold, mkReportControls("r-1", undefined, muted).controls, { status: "ready", report });
-  const headings = [...band.matchAll(/<h4 class="inbox-section">([^<]+)<\/h4>/g)].map((m) => m[1]);
-  assert.deepEqual(headings, ["Opened from a notification"]);
+  const groups = [...band.matchAll(/role="group" aria-label="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(groups, ["Opened from a notification"]);
   assert.doesNotMatch(band, /Reports from Loud/);
   assert.doesNotMatch(band, /\d+ to read/, "no to read figure");
   assert.match(band, /What I found\./, "its body is readable");
@@ -970,4 +963,85 @@ test("a listed report offers Mute; a muted author's report opened from its notif
   assert.match(band, /Loud&#x27;s reports are muted, so they raise no notification and are not listed in the\s+inbox\. Unmute in Settings &gt; Reports\./);
   // Still unread, so Mark read is still there.
   assert.match(band, /data-inbox-action="mark-read"/);
+});
+
+test("with voice on, a Stuck row drawn by the inbox is headed by the title with the quoted call sign, named by the title, and hinted by the call sign", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  const { VoiceHintsContext } = await import("../src/web/lib/agent-names.ts");
+  const { withOverlayHost } = await import("./helpers/overlay-host.ts");
+  const session = mkSession({
+    id: "s-granite", name: "fix-parser", state: "working",
+    task: mkTaskSummary({ id: "t-granite", title: "Fix the parser", callSign: "Granite" }),
+  });
+  const result = foldAttention({
+    sessions: [session], reviews: [], ensembles: [],
+    stalls: [stall("s-granite", { kind: "silent-working", reason: "No output for a while.", facts: { kind: "silent-working", activity: null, quietSince: 1 }, fingerprint: "g" })],
+  });
+  assert.deepEqual(result.items.map((item) => item.kind), ["session_stuck"]);
+  const draw = (voice: boolean) => renderToStaticMarkup(
+    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides: { voice } } },
+      createElement(VoiceHintsContext.Provider, { value: true },
+        withOverlayHost(createElement(AttentionInbox, {
+          fold: result,
+          onClose: () => {},
+          onDismiss: async () => null,
+          onOpenEnsemble: () => {},
+          onOpenSession: () => {},
+          reports: mkReportControls(null).controls,
+        })))),
+  );
+  const html = draw(true);
+  const stuck = html.match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];
+  const head = stuck.match(/<div class="inbox-head">([\s\S]*?)<span class="inbox-meta">/)![1]!;
+  // The header: the title, then the call sign in quotes in the board's badge, never the call sign alone.
+  assert.match(head, /<strong>Fix the parser<\/strong><span class="cs-mark cs-badge">/);
+  assert.match(head, /<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>$/);
+  assert.doesNotMatch(head, /<strong>Granite<\/strong>/);
+  // Accessible names follow the visible title.
+  assert.match(stuck, /aria-label="Fix the parser is stuck"/);
+  assert.match(stuck, /aria-label="Dismiss Fix the parser from the inbox"/);
+  assert.match(stuck, /<textarea[^>]*aria-label="Message Fix the parser"/);
+  // Spoken hints address the call sign, which is what the operator says.
+  assert.match(stuck, /Granite, nudge/i);
+  assert.doesNotMatch(stuck, /Fix the parser, nudge/i);
+
+  // Voice off: the title alone, with no pill.
+  const off = draw(false).match(/<section[^>]*class="inbox-item inbox-stuck"[\s\S]*?<\/section>/)![0];
+  assert.match(off, /<div class="inbox-head">[\s\S]*?<strong>Fix the parser<\/strong><span class="inbox-meta">/);
+  assert.doesNotMatch(off, /cs-mark/);
+  assert.match(off, /aria-label="Fix the parser is stuck"/);
+});
+
+test("with voice on, an inbox row whose call sign reads the same as its title still draws the quoted call sign", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  const { withOverlayHost } = await import("./helpers/overlay-host.ts");
+  const session = mkSession({
+    id: "s-same", name: "granite-session", state: "idle",
+    task: mkTaskSummary({ id: "t-same", title: "Granite", callSign: "Granite" }),
+  });
+  const result = foldAttention({ sessions: [session], reviews: [review({ id: "q-same", sessionId: "s-same" })], ensembles: [] });
+  const draw = (overrides: Record<string, boolean>) => renderToStaticMarkup(
+    createElement(FeatureFlagsContext.Provider, { value: { enableAll: false, overrides } },
+      withOverlayHost(createElement(AttentionInbox, {
+        fold: result,
+        onClose: () => {},
+        onDismiss: async () => null,
+        onOpenEnsemble: () => {},
+        onOpenSession: () => {},
+        reports: mkReportControls(null).controls,
+      }))),
+  );
+  const badge = /<strong>Granite<\/strong><span class="cs-mark cs-badge">[\s\S]*?<span class="sr-only">Call sign <\/span>&quot;Granite&quot;<\/span>/;
+  // The list row and its pane header.
+  const split = draw({ voice: true });
+  assert.match(split, /<span class="inbox-split-row-meta"><strong>Granite<\/strong><span class="cs-mark cs-rail">[\s\S]*?&quot;Granite&quot;<\/span>/);
+  assert.match(split, badge);
+  // Voice off: the title alone.
+  assert.doesNotMatch(draw({ voice: false }), /cs-mark/);
 });

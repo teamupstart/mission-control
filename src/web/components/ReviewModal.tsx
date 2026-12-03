@@ -29,7 +29,7 @@ import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFi
 import { QuestionBody } from "./QuestionBody.tsx";
 import { questionStatusLine, questionWait, useQuestionAgent, type QuestionAgent } from "../lib/async-questions.ts";
 import { useNow } from "../useNow.ts";
-import { useAgentName, useAgentNamesEnabled } from "../lib/agent-names.ts";
+import { useAgentName } from "../lib/agent-names.ts";
 import { QuestionVoiceHint, VoiceAnswerFooter } from "./VoiceAnswerFooter.tsx";
 import { VoiceAnswersContext } from "../lib/voice-open-cards.ts";
 import { VoiceRosterContext } from "../lib/voice-roster.ts";
@@ -93,7 +93,7 @@ export function ReviewModal({
     : undefined;
   const tourTargetRef = useTourTaskTargetRef<HTMLElement>("see-work:review-modal", session.task?.id);
   const pending = reviews.length + (dialog ? 1 : 0);
-  const name = useAgentName(session, session.name);
+  const name = useAgentName(session);
   // Close automatically once the session has nothing left pending: no review and no menu.
   useEffect(() => {
     if (pending === 0) onClose();
@@ -154,12 +154,13 @@ export function ReviewCard({
   onMovedToChat,
   checkoutPaths = null,
   onOpenPath,
+  namesAsker = true,
 }: {
   review: ReviewItem;
   /** The inbox uses this to land the keyboard at a particular question. */
   titleRef?: Ref<HTMLHeadingElement>;
   /**
-   * The session that asked, live. A message-mode question (`async-input`) reads it for its status
+   * The session that asked, live. A message-mode question reads it for its status
    * line: whether the agent is still working past the question or has stopped on it. Every other
    * review ignores it.
    */
@@ -174,6 +175,12 @@ export function ReviewCard({
    * operator goes next.
    */
   onMovedToChat?: (sessionId: string) => void;
+  /**
+   * Whether the head names who asked. The inbox passes false: its row header above the card
+   * already names the agent, with its call sign, and a second, narrower copy here only got cut
+   * short.
+   */
+  namesAsker?: boolean;
 }): React.JSX.Element {
   // Everything typed or picked lives in the review-draft map, not in this mount, so closing
   // the modal, folding the inbox or reloading the page brings it back on the next open.
@@ -193,10 +200,9 @@ export function ReviewCard({
   // The asking session, marked when it is a resident the operator paused (`questionAgentStatus`).
   const agent = useQuestionAgent(session);
   const wait = questionWait(review, agent);
-  // Who asked, by the one naming rule: a line in the head while the `inbox` flag is on, and the
-  // name the question's spoken hints address. Nothing new is drawn with the flag off.
-  const namesOn = useAgentNamesEnabled();
-  const asker = useAgentName(session ?? { name: "" }, session?.name ?? "");
+  // Who asked, by the one naming rule: a line in the head, and the name the question's spoken
+  // hints address.
+  const asker = useAgentName(session ?? { name: "" });
   const question = review.kind === "input";
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
@@ -337,7 +343,7 @@ export function ReviewCard({
           {review.kind === "plan-decisions" ? "decisions" : review.kind}
         </span>
         {review.snooze?.remindedAt != null && <span className="kind-tag kind-reminder">reminder</span>}
-        {namesOn && session && <AgentName view={asker} className="review-agent" />}
+        {namesAsker && session && <AgentName view={asker} className="review-agent" />}
         <h3 ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{review.title}</h3>
         <RevisionTag review={review} />
         {foremanAvailable && (
@@ -360,7 +366,7 @@ export function ReviewCard({
         But suppressing the body outright would flatten a long or multi-line free-text
         question into a bold heading with its newlines collapsed. Past the clip the body says
         something the header does not, and it is rendered in full as the readable paragraph it
-        should be (Markdown, with the `markdown-questions` preview on). The whole block is
+        should be (Markdown). The whole block is
         skipped when there is nothing to put in it, because `.review-content` is a bordered,
         margined box and an empty one is an artifact.
       */}
@@ -522,7 +528,7 @@ export function ReviewCard({
 }
 
 /**
- * Under a message-mode question's title (`async-input`): whether its agent is still working past
+ * Under a message-mode question's title: whether its agent is still working past
  * it, with the agent's own meanwhile line, or has stopped on it, and how long ago it was asked.
  * Nothing for a question its agent waits on inside the call, which reads exactly as it always has.
  */

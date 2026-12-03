@@ -197,7 +197,8 @@ test("with every name held but one finished task's, a launch reuses that exact n
     entry({ key: "task:finished", name: freed!, taskId: "finished", state: "not-running" }),
   ];
   const dispatcher = new Dispatcher(registry, undefined, {
-    assignCallSign: (task) => allocateCallSign(task, roster, registry.listTasks()),
+    // All other holders in this scenario are on its roster. Earlier tests share the database.
+    assignCallSign: (task) => allocateCallSign(task, roster, [task]),
     resolveBases: async () => { throw new Error("stopped before provisioning"); },
   });
   const unnamed = tasks.create({

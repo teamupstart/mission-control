@@ -268,7 +268,7 @@ test("changing the app provider refreshes effective Persona values in the SSE sn
   assert.equal(changed.status, 200);
   const execution = registry.snapshot().personas[0]?.execution;
   assert.equal(execution?.runner.id, "codex");
-  assert.equal(execution?.model.id, "gpt-6-sol");
+  assert.equal(execution?.model.id, "gpt-6.2-sol");
 });
 
 test("an effort the merged provider and model cannot run is a 400 that leaves the row unchanged", async () => {

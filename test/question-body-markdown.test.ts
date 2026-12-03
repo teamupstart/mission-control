@@ -3,39 +3,18 @@ import test from "node:test";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReviewItem } from "../src/shared/types.ts";
-import { FEATURE_FLAGS, MARKDOWN_QUESTIONS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
-import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
 import { DECISION_CONTEXT_RULE, inputReviewBody } from "../src/shared/decision-asks.ts";
-import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
+import { residentInstructionQuestion } from "../src/shared/resident-instructions.ts";
 import { QuestionBody, questionLinkPath } from "../src/web/components/QuestionBody.tsx";
 import { ClosedQuestionCard } from "../src/web/components/AskedQuestion.tsx";
 
-const ON: FeatureFlagsConfig = { enableAll: false, overrides: { [MARKDOWN_QUESTIONS_FLAG_ID]: true } };
-
-function render(element: ReactElement, config: FeatureFlagsConfig = ON): string {
-  return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: config }, element));
+function render(element: ReactElement): string {
+  return renderToStaticMarkup(element);
 }
 
 const BULLETED = "Two ways to ship this:\n\n- keep the old name\n- rename it everywhere\n\n## Found\n\nCI runs `npm test` only.";
 
-test("the Markdown questions flag ships as an off-by-default preview", () => {
-  const flag = FEATURE_FLAGS.find((candidate) => candidate.id === MARKDOWN_QUESTIONS_FLAG_ID);
-  assert.equal(flag?.stage, "preview");
-  assert.equal(
-    renderToStaticMarkup(createElement(QuestionBody, { className: "question", text: "- a" })),
-    '<p class="question">- a</p>',
-    "with no provider the dashboard's defaults hold, and a preview is off",
-  );
-  assert.equal(FEATURE_FLAGS_DEFAULTS.enableAll, false);
-});
-
-test("with the flag off the body is the plain paragraph it always was", () => {
-  const html = render(createElement(QuestionBody, { className: "question", text: BULLETED }), FEATURE_FLAGS_DEFAULTS);
-  assert.equal(html, `<p class="question">${BULLETED}</p>`);
-  assert.doesNotMatch(html, /<li>/);
-});
-
-test("with the flag on a bulleted context renders as list items, headings and code", () => {
+test("a bulleted context renders as list items, headings and code", () => {
   const html = render(createElement(QuestionBody, { className: "question", text: BULLETED }));
   assert.match(html, /^<div class="question markdown question-markdown">/);
   assert.match(html, /<ul>\s*<li>keep the old name<\/li>\s*<li>rename it everywhere<\/li>\s*<\/ul>/);
@@ -49,6 +28,26 @@ test("a plain-text body keeps its paragraphs and its line breaks", () => {
     text: "First line\nsecond line\n\nA new paragraph.",
   }));
   assert.match(html, /<p>First line<br\/>\s*second line<\/p>\s*<p>A new paragraph\.<\/p>/);
+});
+
+test("resident proposal passages keep whitespace and nested Markdown fences as literal text", () => {
+  const original = "  Keep this indentation\n\n# Keep this literal";
+  const replacement = "  Show this example:\n````sh\necho hello\n````\n\n- Keep this literal too";
+  const { question } = residentInstructionQuestion({
+    profileName: "Queue watcher",
+    profileRevision: 1,
+    personaName: null,
+    summary: "",
+    changes: [
+      { target: "profile", title: "Update example", rationale: "", find: original, replace: replacement },
+      { target: "profile", title: "Drop the old reminder", rationale: "", find: "**Obsolete**", replace: "" },
+    ],
+  });
+
+  const html = render(createElement(QuestionBody, { className: "question", text: question }));
+  const passages = [...html.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g)].map((match) => match[1]);
+  assert.deepEqual(passages, [`${original}\n`, `${replacement}\n`, "**Obsolete**\n"]);
+  assert.match(html, /Drop the old reminder/);
 });
 
 test("raw HTML in a context is shown as text, never rendered", () => {
@@ -92,9 +91,6 @@ test("the conversation's question card renders the same Markdown", () => {
   const on = render(createElement(ClosedQuestionCard, { review }));
   assert.match(on, /<div class="review-asked-question markdown question-markdown">/);
   assert.match(on, /<li>keep the old name<\/li>/);
-  const off = render(createElement(ClosedQuestionCard, { review }), FEATURE_FLAGS_DEFAULTS);
-  assert.match(off, /<p class="review-asked-question">Two ways to ship this:/);
-  assert.doesNotMatch(off, /<li>/);
 });
 
 test("the decision rule asks for Markdown context and prescribes no layout", () => {

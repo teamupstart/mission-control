@@ -18,8 +18,9 @@ import { argvValue, recordsIn } from "../fixtures/records.ts";
  * SDK) runtime; what it was TOLD is read off what the fake `claude` recorded - its argv and
  * its `initialize` frame; and the question is asked by launching the exact Mission Control
  * MCP server that launch was handed (`--mcp-config`) from the task's own checkout and calling
- * `request_input` the way the agent does. The card is then answered in the browser and the
- * answer is read back from the blocked tool call.
+ * `request_input` the way the agent does. The call files the question and returns its receipt
+ * at once; the card is then answered in the browser and the answer is read back from the
+ * message that carries it to the agent, which the fake echoes into its conversation.
  *
  * Against the code before this change it fails: an SDK task kept `AskUserQuestion`, was told
  * nothing about context or tradeoffs, and `request_input` had no `context`, so the background
@@ -109,10 +110,30 @@ async function missionTools(daemon: DaemonHandle, launch: LaunchRecord): Promise
 
 async function openReview(page: Page): Promise<Locator> {
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
-  await page.locator(".console-detail").getByRole("button", { name: "to review" }).click();
+  // A filed question: the badge counts it while the agent works and says it waits once it stops.
+  await page.locator(".console-detail")
+    .getByRole("button", { name: /question open|waiting on your answer/ }).click();
   const modal = page.getByRole("dialog", { name: "Review request" });
   await expect(modal).toBeVisible();
   return modal;
+}
+
+/** Call `request_input`, which files the question and returns its receipt at once. */
+async function fileQuestion(tools: Client, args: Record<string, unknown>): Promise<string> {
+  const result = await tools.callTool({ name: "request_input", arguments: args });
+  const text = (result.content as { type: string; text: string }[]).map((item) => item.text).join("\n");
+  expect(result.isError, text).toBeFalsy();
+  expect(text).toMatch(/^Filed, not answered: your question/);
+  const id = text.match(/\(review ([^)]+)\)/)?.[1];
+  expect(id, "the receipt names the filed review").toBeTruthy();
+  return id!;
+}
+
+/** The message that carried the answer to the agent, as the fake echoes it back. */
+async function deliveredAnswer(page: Page, reviewId: string): Promise<string> {
+  const reply = page.locator(".console-detail .turn-assistant", { hasText: `answer to question ${reviewId}` });
+  await expect(reply).toHaveCount(1, { timeout: 30_000 });
+  return await reply.innerText();
 }
 
 test("a task's decision reaches the operator with its context and tradeoffs, and the answer returns", async ({
@@ -142,22 +163,15 @@ test("a task's decision reaches the operator with its context and tradeoffs, and
     const listed = (await tools.listTools()).tools.find((tool) => tool.name === "request_input");
     expect(listed?.description, "the tool itself states the same rule").toContain("states its tradeoff");
 
-    // Blocks until the operator answers on the card, exactly as the agent's call does.
-    const answered = tools.callTool(
-      {
-        name: "request_input",
-        arguments: {
-          question: QUESTION,
-          context: CONTEXT,
-          options: [
-            { label: "biome", detail: BIOME_TRADEOFF },
-            { label: "eslint", detail: ESLINT_TRADEOFF, recommended: true },
-          ],
-        },
-      },
-      undefined,
-      { timeout: 120_000 },
-    );
+    // Filed exactly as the agent's call files it: the receipt comes back at once.
+    const reviewId = await fileQuestion(tools, {
+      question: QUESTION,
+      context: CONTEXT,
+      options: [
+        { label: "biome", detail: BIOME_TRADEOFF },
+        { label: "eslint", detail: ESLINT_TRADEOFF, recommended: true },
+      ],
+    });
 
     const modal = await openReview(dashboard);
 
@@ -188,11 +202,8 @@ test("a task's decision reaches the operator with its context and tradeoffs, and
     await modal.getByRole("button", { name: /^Submit/ }).click();
     await expect(modal).toBeHidden();
 
-    // The blocked call returns the operator's choice to the agent.
-    const result = await answered;
-    const text = (result.content as { type: string; text: string }[]).map((item) => item.text).join("\n");
-    expect(result.isError, text).toBeFalsy();
-    expect(text).toContain("→ eslint\n  Context: Please keep the flat config.");
+    // The operator's choice reaches the agent as a message.
+    expect(await deliveredAnswer(dashboard, reviewId)).toMatch(/→ eslint\s+Context: Please keep the flat config\./);
   } finally {
     await tools.close();
   }
@@ -205,38 +216,28 @@ test("a legacy allowOther false still lets the operator submit a typed answer by
   await dispatch(dashboard, daemon);
   const tools = await missionTools(daemon, await dispatchedLaunch(daemon));
   try {
-    const [result] = await Promise.all([
-      tools.callTool(
-        {
-          name: "request_input",
-          arguments: {
-            question: QUESTION,
-            options: [{ label: "biome" }, { label: "eslint" }],
-            allowOther: false,
-          },
-        },
-        undefined,
-        { timeout: 120_000 },
-      ),
-      (async () => {
-        const modal = await openReview(dashboard);
-        const group = modal.getByRole("group", { name: QUESTION });
-        await expect(group.getByRole("radio", { name: "biome" })).toBeVisible();
-        await expect(group.getByRole("radio", { name: "Chat about it" })).toBeVisible();
-        const text = group.getByRole("textbox", { name: /^Other answer or context/ });
-        await expect(text).toBeVisible();
-        const submit = modal.getByRole("button", { name: "Submit" });
-        await expect(submit).toBeDisabled();
-        await text.fill("Use oxlint instead.");
-        await expect(submit).toBeEnabled();
-        await evidence(modal, "decision-with-typed-answer");
-        await submit.click();
-        await expect(modal).toBeHidden();
-      })(),
-    ]);
-    const text = (result.content as { type: string; text: string }[]).map((item) => item.text).join("\n");
-    expect(result.isError, text).toBeFalsy();
-    expect(text).toBe(`Answered:\n\n• ${QUESTION}\n  Other: Use oxlint instead.`);
+    const reviewId = await fileQuestion(tools, {
+      question: QUESTION,
+      options: [{ label: "biome" }, { label: "eslint" }],
+      allowOther: false,
+    });
+    const modal = await openReview(dashboard);
+    const group = modal.getByRole("group", { name: QUESTION });
+    await expect(group.getByRole("radio", { name: "biome" })).toBeVisible();
+    await expect(group.getByRole("radio", { name: "Chat about it" })).toBeVisible();
+    const typed = group.getByRole("textbox", { name: /^Other answer or context/ });
+    await expect(typed).toBeVisible();
+    const submit = modal.getByRole("button", { name: "Submit" });
+    await expect(submit).toBeDisabled();
+    await typed.fill("Use oxlint instead.");
+    await expect(submit).toBeEnabled();
+    await evidence(modal, "decision-with-typed-answer");
+    await submit.click();
+    await expect(modal).toBeHidden();
+    // The typed answer by itself reaches the agent, with no option chosen.
+    const delivered = await deliveredAnswer(dashboard, reviewId);
+    expect(delivered).toMatch(/Answered:\s+• Which linter should this repo use\?\s+Other: Use oxlint instead\./);
+    expect(delivered).not.toContain("→");
   } finally {
     await tools.close();
   }

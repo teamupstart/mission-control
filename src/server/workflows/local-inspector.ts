@@ -5,7 +5,7 @@ import { resolveMaxDiffBytes } from "../inspector/review-core.ts";
 import { planLocalReview, SEVERITY_RANK } from "../inspector/verdict.ts";
 import { buildLocalReviewPrompt } from "../inspector/prompt.ts";
 import { renderLocalInspectorFindings } from "../inspector/findings-text.ts";
-import { scrubSecrets } from "../inspector/scrub.ts";
+import { scrubSecrets } from "../util/scrub-secrets.ts";
 import { run } from "../util/exec.ts";
 import { FULL_SHA, resolveCapturedCommit } from "./commit-id.ts";
 import { reviewChangedPaths, type ReviewComparison } from "./review-comparison.ts";
@@ -23,14 +23,16 @@ export interface LocalInspectorInput {
   goal: string;
   round: number;
   previous: () => { findings: readonly LocalInspectorFinding[]; incomplete?: boolean };
+  /** The model the review will run on; it picks the diff byte cap's default. */
+  model?: string | null;
 }
 
 export function localInspectorFindingsText(findings: readonly LocalInspectorFinding[], budgetBytes: number) {
   return renderLocalInspectorFindings(findings, { budgetBytes }).text;
 }
 
-async function submittedDiff(root: string, mergeBase: string, head: string) {
-  const cap = resolveMaxDiffBytes();
+async function submittedDiff(root: string, mergeBase: string, head: string, model: string | null | undefined) {
+  const cap = resolveMaxDiffBytes(model);
   if (!Number.isSafeInteger(cap) || cap <= 0) throw new Error("The Inspector diff byte cap is invalid");
   const gitDiff = async (paths: string[], budget: number, filter?: "D" | "ACMTUX") => {
     // Ask Git for NUL-delimited paths from the same file pairs as the patch. Account for
@@ -133,7 +135,7 @@ export async function runLocalInspector(input: RunCheckInput): Promise<CheckResu
     if (!provenance.publicationTree || !local.hasArtifact()) {
       return block("Local Inspector requires the submitted checkout. Submit again to capture an active repository artifact.");
     }
-    const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head);
+    const diff = await submittedDiff(input.repoRoot, comparison.mergeBase, comparison.head, local.model);
     const changedPaths = new Set(diff.paths);
     const { prompt, prompted } = buildLocalReviewPrompt({
       goal: local.goal, diff: diff.text, changedPaths: diff.paths, open: previous, round: local.round,

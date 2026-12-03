@@ -353,7 +353,26 @@ test("the new No-Mistakes stage uses YAML defaults without tuning",async({dashbo
  await dashboard.getByRole("tab",{name:/^Evidence/}).click();
  await dashboard.getByRole("button",{name:"Continue to review"}).click();
  await expect.poll(async()=>{const d=await detail(daemon,r.id);return d.attempts.find(a=>a.nodeId==="nmr-check-coderabbit")?.output;},{timeout:60000}).toMatchObject({status:"skipped",warning:expect.any(String)});
- await dashboard.goto(`${daemon.baseURL}/#/runs/${r.id}`);await dashboard.getByRole("tab",{name:/^Review worklist/}).click();await dashboard.getByRole("group",{name:"Worklist segment"}).getByRole("button",{name:/^Passed/}).click();await dashboard.getByRole("button",{name:/^Skipped Command · coderabbit/}).click();await expect(dashboard.getByRole("main")).toContainText("Neither root .coderabbit.yaml nor .coderabbit.config.ts exists");await dashboard.locator(".wf-run-summary").filter({hasText:"Neither root .coderabbit.yaml nor .coderabbit.config.ts exists"}).scrollIntoViewIfNeeded();await shot(dashboard,"no-mistakes-yaml-gate");
+ // The graph keeps going after the skip, and the run settles a moment later. Settling adds the
+ // run's attention banner above the tabs, so a click made while it lands hits a moving target:
+ // the Review worklist click missed that way on CI. Read the page only once the run is still.
+ await expect.poll(async()=>(await detail(daemon,r.id)).run.status,{timeout:60000}).not.toMatch(/^(capturing|running)$/);
+ await dashboard.goto(`${daemon.baseURL}/#/runs/${r.id}`);
+ await dashboard.reload();
+ const worklistTab = dashboard.getByRole("tab", { name: /^Review worklist/ });
+ await worklistTab.click();
+ await expect(worklistTab).toHaveAttribute("aria-selected", "true");
+ // A stage selection from Evidence must also open its detail in the worklist.
+ await dashboard.getByRole("tab", { name: /^Evidence/ }).click();
+ await expect(dashboard.getByRole("tabpanel", { name: /^Evidence/ })).toBeVisible();
+ const pipeline = dashboard.getByRole("group", { name: "Workflow run pipeline" });
+ await pipeline.getByRole("button", { name: /^Command · coderabbit .*Skipped/ }).click();
+ await expect(worklistTab).toHaveAttribute("aria-selected", "true");
+ const warning = "Neither root .coderabbit.yaml nor .coderabbit.config.ts exists";
+ const summary = dashboard.getByRole("region", { name: "Review worklist" }).getByRole("status").filter({hasText: warning});
+ await expect(summary).toContainText(warning);
+ await summary.scrollIntoViewIfNeeded();
+ await shot(dashboard, "no-mistakes-yaml-gate");
 });
 
 test("No-Mistakes runs its enabled CodeRabbit stage with --deep by default", async ({ dashboard, daemon }) => {

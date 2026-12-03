@@ -159,7 +159,7 @@ const BACKGROUND_AGENTS_COPY: Record<BackgroundAgentsStyle, Omit<DisplayChoiceOp
 };
 
 /**
- * Where an Always-on card draws its call sign beside the session's title. Each says what it
+ * Where a card draws its call sign, while voice can hear it, beside the session's title. Each says what it
  * costs the card, since that is what the operator weighs on a dense board.
  */
 const CALL_SIGN_CARD_COPY: Record<CallSignCardStyle, Omit<DisplayChoiceOption<CallSignCardStyle>, "id">> = {
@@ -232,7 +232,7 @@ export const DISPLAY_CHOICES: readonly AnyDisplayChoice[] = [
     group: "card",
     label: "Call sign",
     description:
-      "How a card shows the name voice answers to while Always-on is listening. The card keeps the session's title either way. In Push-to-talk the call sign is the card's title whatever this says.",
+      "How a card shows the name voice answers to while Always-on is listening or the Push-to-talk shortcut is held. The card keeps the session's title either way.",
     options: CALL_SIGN_CARD_STYLES.map((id) => ({ id, ...CALL_SIGN_CARD_COPY[id] })),
     flag: VOICE_FLAG,
   },

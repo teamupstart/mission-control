@@ -175,6 +175,7 @@ test("status reports partial retention failures without hiding committed work", 
       compactedRunIds: ["compacted"],
       deletedRunIds: ["deleted"],
       failedRunCount: 1,
+      finishedBatchFull: false,
     }),
   });
   registry.applyDiscovery([]);
@@ -196,7 +197,7 @@ test("artifact reconciliation leaves unused storage absent and reports failures 
   clearWorkflowTables(db);
   const registry = new Registry();
   const manager = new WorkflowManager(registry, new WorkflowStore(db), {
-    runRetention: () => ({ compactedRunIds: ["compacted"], deletedRunIds: ["deleted"], failedRunCount: 0 }),
+    runRetention: () => ({ compactedRunIds: ["compacted"], deletedRunIds: ["deleted"], failedRunCount: 0, finishedBatchFull: false }),
   });
   const root = join(home, "workflow-repositories");
   await manager.repositoryArtifacts.reconcile();
@@ -206,13 +207,12 @@ test("artifact reconciliation leaves unused storage absent and reports failures 
   registry.applyDiscovery([]);
   try {
     manager.start();
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await t.waitFor(() => assert.ok(errors.mock.calls.some(call =>
+      call.arguments[0] === "[workflow] event=repository_reconcile_failed error=artifact_unavailable")));
     const status = manager.status();
     assert.equal(status.lastRetentionError, null);
     assert.equal(status.lastRetentionCompacted, 1);
     assert.equal(status.lastRetentionDeleted, 1);
-    assert.ok(errors.mock.calls.some(call =>
-      call.arguments[0] === "[workflow] event=repository_reconcile_failed error=artifact_unavailable"));
   } finally {
     await manager.stop();
     rmSync(root);

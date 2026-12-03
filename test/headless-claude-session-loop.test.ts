@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { MOD_VERSION, POLL_INTERVAL_MS } from "../src/mod/constants.ts";
 import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
-import { runDispatchCommand } from "../src/mod/flows/command.ts";
+import { launcherStarter, runDispatchCommand } from "../src/mod/flows/command.ts";
+import { createFlowGate } from "../src/mod/flows/gate.ts";
 import type { ModAskAnswer, ModAskQuestion } from "../src/mod/host.ts";
 import { createPaneController } from "../src/mod/pane/controller.ts";
 import type { PaneView } from "../src/mod/pane/types.ts";
@@ -54,7 +55,7 @@ function inboxOf(items: HomeDispatchInboxItem[]): HomeDispatchInbox {
  * one source of truth: a dispatch adds to it, an answer settles in it, and a test scripts the
  * task the way the real worker would (raise a question, finish).
  */
-function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQuestion) => ModAskAnswer; placed?: boolean } = {}) {
+function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQuestion) => ModAskAnswer; placed?: boolean; launcher?: boolean } = {}) {
   const tasks: HomeDispatchInboxItem[] = [...(options.seed ?? [])];
   const posts: Record<string, unknown>[] = [];
   const drafts = new Map<string, { id: string; kind: keyof typeof TASK_KIND_INFO; words: string }>();
@@ -110,7 +111,9 @@ function loop(options: { seed?: HomeDispatchInboxItem[]; answers?: (q: ModAskQue
   const answers = options.answers ?? ((q: ModAskQuestion): ModAskAnswer =>
     q.header === "Confirm" ? { kind: "pick", label: "Start now" } : { kind: "pick", label: q.options[0]!.label });
   const fake = createFakeModHost({ daemon, answers, placed: options.placed });
-  const core = createModCore(fake.host, FACTS);
+  // The launcher, wired as the adapter wires it (spec 7.4): the daemon offers it on the registration answer.
+  const gate = createFlowGate();
+  const core = createModCore(fake.host, FACTS, options.launcher ? { onLauncher: launcherStarter(() => ({ host: fake.host, session: SESSION, gate }), (error) => { throw error; }) } : {});
   let redraws = 0;
   const ctl = createPaneController({
     host: fake.host,
@@ -151,17 +154,16 @@ test("at session start the pane opens on Needs you, with the banner, and shows N
   assert.equal(w.fake.banners.length, 1, "the banner is drawn above the prompt");
   assert.ok(w.fake.banners[0]!.length > 0);
   assert.equal(w.fake.toasts.length, 0, "the first poll toasts nothing: the banner and band already say what waits");
-  assert.match(w.fake.bands.at(-1)!.text, /1 task needs you/);
+  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +1 running · 1 waiting · \d+\/\d+ slots/);
 
   // Docked at 160 columns.
   const docked = w.draw("dock", 160);
   assert.equal(docked.tab, "needs-you");
-  // A sole ask opens at once; Back returns to the list.
+  // The first ask is open in place, under its row: answering needs no step into it and no Back.
   assert.match(text(docked), /Keep or delete the old logger\?/);
-  await w.fake.press("b Back");
-  assert.match(text(w.draw("dock", 160)), /Needs you · 1/);
+  assert.match(text(docked), /Needs you · 1/);
   w.ctl.selectTab("tasks");
-  assert.match(text(w.draw("dock", 160)), /● flaky test +running/);
+  assert.match(text(w.draw("dock", 160)), /● flaky test/);
 
   // Inline at 100 columns: the same content, within the width.
   w.ctl.selectTab("needs-you");
@@ -170,7 +172,26 @@ test("at session start the pane opens on Needs you, with the banner, and shows N
   assert.match(text(inline), /Keep or delete the old logger\?/);
   for (const line of inline.lines) assert.ok(line.length <= 100, "inline line over 100 columns: " + line.length);
   w.ctl.selectTab("tasks");
-  assert.match(text(w.draw("inline", 100)), /● flaky test +running/);
+  assert.match(text(w.draw("inline", 100)), /● flaky test/);
+});
+
+test("the launcher opens as Claude launches, and Dispatch through the description lands one task in the pane", async () => {
+  const w = loop({ launcher: true });
+  await w.core.start();
+  for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  // Before any prompt: the banner is up, the pane is open, and Start is the first dialog.
+  assert.equal(w.fake.banners.length, 1);
+  assert.deepEqual(w.fake.dialogs.map((d) => d.header), ["Mission Control", "Kind", "After work"]);
+  assert.deepEqual(w.fake.prompts, ["/mission-dispatch "]);
+  assert.deepEqual(w.filed, []);
+
+  // The description typed after the guided choices is the task, and the pane lists it after one poll.
+  await runDispatchCommand(w.fake.host, SESSION, "add retries to the webhook client");
+  assert.deepEqual(w.filed, ["start"]);
+  assert.deepEqual(w.tasks.map((t) => t.taskId), ["mc-new1"]);
+  await w.poll();
+  w.ctl.selectTab("tasks");
+  assert.match(text(w.draw()), /● add retries to the webhook client/);
 });
 
 test("dispatching from the conversation files a task that the pane's Tasks lists after one poll", async () => {
@@ -187,21 +208,19 @@ test("dispatching from the conversation files a task that the pane's Tasks lists
   assert.doesNotMatch(text(w.draw()), /add retries to the webhook client/);
   await w.poll();
   w.ctl.selectTab("tasks");
-  assert.match(text(w.draw()), /● add retries to the webhook client +running/);
+  assert.match(text(w.draw()), /● add retries to the webhook client/);
 });
 
-test("a question raises one toast, the band, the status entry and a Needs you row, and answering it in the pane posts the answer with its receipt", async () => {
+test("a question raises one toast, the band and a Needs you row, and answering it in the pane posts the answer with its receipt", async () => {
   const w = loop({ seed: [task({ taskId: "mc-r", title: "flaky test", state: "running" })] });
   await w.core.start();
-  assert.equal(w.fake.bands.at(-1), undefined, "nothing needs the person yet, so no band");
-  assert.equal(w.fake.statuses.at(-1), undefined);
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "nothing needs the person yet, so only the idle row");
 
   w.set("mc-r", { state: "waiting", pending: QUESTION });
   await w.poll();
   assert.deepEqual(w.fake.toasts, ['Mission Control: "flaky test" asks a question']);
-  assert.match(w.fake.bands.at(-1)!.text, /1 task needs you/);
-  assert.equal(w.fake.bands.at(-1)!.button.hotkey, "1");
-  assert.match(w.fake.statuses.at(-1)!, /flaky test needs you/);
+  assert.match(w.fake.bands.at(-1)!.text, /▲ Mission Control +0 running · 1 waiting · \d+\/\d+ slots/);
+  assert.equal(w.fake.bands.at(-1)!.button?.hotkey, "1");
   // The same ask on the next poll is not announced again.
   await w.poll();
   assert.equal(w.fake.toasts.length, 1);
@@ -215,8 +234,7 @@ test("a question raises one toast, the band, the status entry and a Needs you ro
   assert.equal(w.ctl.needsYou().length, 0, "the answered row left Needs you");
   assert.match(text(after), /Nothing needs you right now\./);
   await w.poll();
-  assert.equal(w.fake.bands.at(-1), undefined, "the band clears once nothing needs the person");
-  assert.equal(w.fake.statuses.at(-1), undefined);
+  assert.equal(w.fake.bands.at(-1)?.glyph, "", "the band drops to the idle row once nothing needs the person");
 });
 
 test("approving a plan names its revision, refuses a stale one, and sends the current revision's hash", async () => {
@@ -225,7 +243,8 @@ test("approving a plan names its revision, refuses a stale one, and sends the cu
   const drawn = w.draw();
   const approve = drawn.buttons.find((b) => b.label === "Approve rev rev01234")!;
   assert.ok(approve, "the button shows the revision");
-  assert.equal(approve.autoFocus, true, "it is focused and confirmed with Enter");
+  assert.equal(approve.primary, true, "it is the primary button, confirmed with Enter");
+  assert.equal(approve.hotkey, undefined, "approval has no hotkey: one stray key must not approve a plan");
 
   // The plan is revised after the draw and a poll has read the new revision.
   w.set("mc-p", { pending: { ...PLAN, revisionHash: REV_2 } });
@@ -249,7 +268,7 @@ test("a task that finishes raises a toast and its Tasks row shows ready with its
   assert.deepEqual(w.fake.toasts, ['Mission Control: "docs sweep" is ready']);
   w.ctl.selectTab("tasks");
   const tasks = text(w.draw());
-  assert.match(tasks, /✓ docs sweep +ready/);
+  assert.match(tasks, /✓ docs sweep/);
   assert.match(tasks, /PR #412 https:\/\/github\.com\/acme\/repo\/pull\/412 · checks passing/);
 });
 
@@ -261,7 +280,6 @@ test("with the flag off nothing is shown: no pane, no banner, no band; and turni
   assert.deepEqual(off.fake.paneOpens, []);
   assert.deepEqual(off.fake.banners, []);
   assert.deepEqual(off.fake.bands, []);
-  assert.deepEqual(off.fake.statuses, []);
   assert.deepEqual(off.fake.toasts, []);
   assert.equal(off.daemon.requests.filter((r) => r.path === "/dispatch/inbox").length, 0, "no inbox is even read while the flag is off");
 
@@ -272,7 +290,6 @@ test("with the flag off nothing is shown: no pane, no banner, no band; and turni
   on.daemon.setFlag(false);
   await on.poll();
   assert.equal(on.fake.bands.at(-1), undefined);
-  assert.equal(on.fake.statuses.at(-1), undefined);
   assert.equal(on.fake.paneCloses, 1, "the pane is taken back when the flag goes off");
 });
 
@@ -292,9 +309,9 @@ test("dismissing a dialog or leaving the pane sends nothing", async () => {
   await open.onSubmit("   ");
   assert.deepEqual(w.posts, []);
 
-  // Back out of the open ask: no request of any kind goes to the daemon and no answer is posted.
+  // Moving between tabs with the ask open sends nothing: no request goes to the daemon and no answer is posted.
   const before = w.daemon.requests.length;
-  await w.fake.press("b Back");
+  await w.fake.press("t Tasks");
   w.draw();
   assert.equal(w.daemon.requests.length, before);
   assert.deepEqual(w.posts, []);

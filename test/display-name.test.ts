@@ -1,4 +1,4 @@
-// One rule names an agent on every surface (`inbox` preview flag). These pin every rank with
+// One rule names an agent on every surface. These pin every rank with
 // whether it is a spoken name, the fallbacks between them, and the resident join the dashboard
 // and the alert engine share.
 import { test } from "node:test";
@@ -7,11 +7,12 @@ import {
   AGENT_NAME_FALLBACK,
   agentDisplayName,
   agentNameColor,
+  agentNamePair,
   sessionDisplayNameInput,
   withCurrentReferenceNames,
   type ResidentNameSource,
 } from "../src/shared/display-name.ts";
-import { agentNameView } from "../src/web/lib/agent-names.ts";
+import { agentNamePairView, agentNameView } from "../src/web/lib/agent-names.ts";
 import { detectAlerts, stuckAlert } from "../src/shared/alerts.ts";
 import type { Stall } from "../src/shared/stall.ts";
 import { mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
@@ -70,12 +71,10 @@ test("a session with no resident run is named by its task title, with no colour"
   assert.equal(agentDisplayName(sessionDisplayNameInput({ name: "bare", task: null }, runs)).name, "bare");
 });
 
-test("with the flag off a surface prints exactly what it printed before", () => {
+test("a surface prints the name the rule gives", () => {
   const session = { name: "watcher-1", task: { id: "t-resident", title: "Watch lint", kind: "resident" as const } };
-  assert.deepEqual(agentNameView(session, "watcher-1", false, runs), { name: "watcher-1", colorId: null });
-  assert.deepEqual(agentNameView({ name: "", task: null }, "(unnamed)", false, runs), { name: "(unnamed)", colorId: null });
-  assert.deepEqual(agentNameView(session, "watcher-1", true, runs), { name: "Linter watcher", colorId: "teal" });
-  assert.deepEqual(agentNameView({ name: "fix", task: { id: "t", title: "Fix it", kind: "ship" as const } }, "fix", true, runs),
+  assert.deepEqual(agentNameView(session, runs), { name: "Linter watcher", colorId: "teal" });
+  assert.deepEqual(agentNameView({ name: "fix", task: { id: "t", title: "Fix it", kind: "ship" as const } }, runs),
     { name: "Fix it", colorId: null });
 });
 
@@ -85,23 +84,22 @@ test("with voice on, a session's call sign is its name, above its task title", (
   assert.equal(input.callSign, "Alice");
   assert.deepEqual(agentDisplayName(input), { name: "Alice", source: "call-sign", spoken: true });
   assert.equal(agentNameColor(input, agentDisplayName(input)), null, "a session has no board colour");
-  assert.deepEqual(agentNameView(session, "s-9", true, runs, true), { name: "Alice", colorId: null });
-  assert.equal(agentNameView(session, "s-9", false, runs, true).name, "s-9", "the inbox flag off still prints what it printed before");
+  assert.deepEqual(agentNameView(session, runs, true), { name: "Alice", colorId: null });
 });
 
 test("with voice off, a saved call sign or reference name names nothing, and the ranks below answer", () => {
   const session = { name: "s-9", task: { id: "t-plain", title: "Fix the parser", kind: "ship" as const, callSign: "Alice" } };
   assert.equal(sessionDisplayNameInput(session, runs).callSign, null, "off unless the caller says voice is on");
   assert.equal(sessionDisplayNameInput(session, runs, false).callSign, null);
-  assert.deepEqual(agentNameView(session, "s-9", true, runs), { name: "Fix the parser", colorId: null });
-  assert.deepEqual(agentNameView(session, "s-9", true, runs, false), { name: "Fix the parser", colorId: null });
+  assert.deepEqual(agentNameView(session, runs), { name: "Fix the parser", colorId: null });
+  assert.deepEqual(agentNameView(session, runs, false), { name: "Fix the parser", colorId: null });
   const named: ResidentNameSource[] = [
     { taskId: "t-resident", settings: { identity: { name: "Release Captain", referenceName: "Sage" }, board: { colorId: "teal" } } },
   ];
   const resident = { name: "w", task: { id: "t-resident", title: "Cut releases", kind: "resident" as const } };
   assert.equal(sessionDisplayNameInput(resident, named).resident?.referenceName, null);
-  assert.deepEqual(agentNameView(resident, "w", true, named, false), { name: "Release Captain", colorId: "teal" });
-  assert.deepEqual(agentNameView(resident, "w", true, named, true), { isReferenceName: true, name: '"Sage"', colorId: "teal" });
+  assert.deepEqual(agentNameView(resident, named, false), { name: "Release Captain", colorId: "teal" });
+  assert.deepEqual(agentNameView(resident, named, true), { isReferenceName: true, name: '"Sage"', colorId: "teal" });
 });
 
 test("an alert names its agent by a call sign only while voice is on, in a toast and a stuck line alike", () => {
@@ -136,12 +134,12 @@ test("a resident's task never names it by a call sign, the rule the voice roster
   ];
   const resident = { name: "w", task: { id: "t-resident", title: "Cut releases", kind: "resident" as const, callSign: "Will" } };
   assert.equal(sessionDisplayNameInput(resident, named, true).callSign, null);
-  assert.deepEqual(agentNameView(resident, "w", true, named, true), { isReferenceName: true, name: '"Sage"', colorId: "teal" }, "its reference name answers");
+  assert.deepEqual(agentNameView(resident, named, true), { isReferenceName: true, name: '"Sage"', colorId: "teal" }, "its reference name answers");
   const plain: ResidentNameSource[] = [
     { taskId: "t-resident", settings: { identity: { name: "Release Captain" }, board: { colorId: "teal" } } },
   ];
-  assert.deepEqual(agentNameView(resident, "w", true, plain, true), { name: "Release Captain", colorId: "teal" }, "or, with none, its profile name");
-  assert.deepEqual(agentNameView(resident, "w", true, [], true), { name: "Cut releases", colorId: null },
+  assert.deepEqual(agentNameView(resident, plain, true), { name: "Release Captain", colorId: "teal" }, "or, with none, its profile name");
+  assert.deepEqual(agentNameView(resident, [], true), { name: "Cut releases", colorId: null },
     "and with its run not listed yet, its task title rather than the call sign");
 });
 
@@ -162,4 +160,39 @@ test("the naming rule reads a running resident's reference name from its profile
   assert.equal(nameOf("t-c"), "Kept", "a run whose profile is not listed keeps its pinned reference name");
   assert.equal(current[1]!.settings.identity.name, "Linter watcher", "the profile name stays pinned");
   assert.equal(withCurrentReferenceNames(pinned, []).length, 3);
+});
+
+test("a name pair keeps the title and carries the call sign or reference name beside it", () => {
+  const full = { callSign: "Granite", resident: null, taskTitle: "Split the header", sessionName: "split-header" };
+  assert.deepEqual(agentNamePair(full), {
+    display: { name: "Split the header", source: "task-title", spoken: false },
+    spoken: "Granite",
+  });
+  assert.deepEqual(agentNamePair({ resident, taskTitle: "Watch lint", sessionName: "w" }), {
+    display: { name: "Linter watcher", source: "resident", spoken: true },
+    spoken: "Steve",
+  });
+  assert.equal(agentNamePair({ ...full, callSign: "  " }).spoken, null, "a blank call sign is no call sign");
+  assert.equal(agentNamePair({ callSign: "Echo", resident, sessionName: "w" }).spoken, "Echo", "a call sign outranks a reference name");
+  assert.deepEqual(agentNamePair({ callSign: "Granite", taskTitle: "granite" }), {
+    display: { name: "granite", source: "task-title", spoken: false },
+    spoken: "Granite",
+  }, "a call sign that reads the same as the title is still carried, so its pill still shows");
+  assert.deepEqual(agentNamePair({ sessionName: "bare" }), {
+    display: { name: "bare", source: "session-name", spoken: false },
+    spoken: null,
+  });
+});
+
+test("a pair view prints the title with the call sign beside it only while voice is on", () => {
+  const session = { name: "s-9", task: { id: "t-plain", title: "Fix the parser", kind: "ship" as const, callSign: "Alice" } };
+  assert.deepEqual(agentNamePairView(session, runs, true), { name: "Fix the parser", colorId: null, callSign: "Alice" });
+  assert.deepEqual(agentNamePairView(session, runs, false), { name: "Fix the parser", colorId: null });
+  const named: ResidentNameSource[] = [
+    { taskId: "t-resident", settings: { identity: { name: "Release Captain", referenceName: "Sage" }, board: { colorId: "teal" } } },
+  ];
+  const residentSession = { name: "w", task: { id: "t-resident", title: "Cut releases", kind: "resident" as const } };
+  assert.deepEqual(agentNamePairView(residentSession, named, true),
+    { name: "Release Captain", colorId: "teal", callSign: "Sage" });
+  assert.deepEqual(agentNamePairView(residentSession, named, false), { name: "Release Captain", colorId: "teal" });
 });

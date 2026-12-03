@@ -30,18 +30,16 @@ export const AWAITING_WAKE_PHRASES: Record<SessionAwaitingWakeSource, string> = 
 /**
  * The sessions inside a declared wait at `now`, which is the set the Idle column draws under
  * its Awaiting rule. An overdue wait is not in it: leaving the group is how an overdue card
- * says so. Empty while the preview is off, so a stale frame never draws the section.
+ * says so.
  *
  * A join over the sessions rather than a property the ordering reads off each one, for the
- * reason `heldSessionIds` is: the answer depends on something outside a Session (the clock and
- * the flag), and `orderSessions` stays pure by being handed it.
+ * reason `heldSessionIds` is: the answer depends on something outside a Session (the clock),
+ * and `orderSessions` stays pure by being handed it.
  */
 export function awaitingSessionIds(
   sessions: readonly Session[],
-  enabled: boolean,
   now: number,
 ): ReadonlySet<string> {
-  if (!enabled) return NO_AWAITING_SESSIONS;
   let ids: Set<string> | null = null;
   for (const s of sessions) {
     if (!isAwaiting(s, now)) continue;
@@ -63,8 +61,8 @@ export function keepAwaitingIds(previous: ReadonlySet<string>, next: ReadonlySet
 }
 
 /** Whether any session declared a wait, so a view knows to keep a clock running. */
-export function anyAwaiting(sessions: readonly Session[], enabled: boolean): boolean {
-  return enabled && sessions.some((s) => s.awaiting != null);
+export function anyAwaiting(sessions: readonly Session[]): boolean {
+  return sessions.some((s) => s.awaiting != null);
 }
 
 /** Soonest due first, then the oldest wait: the order the Awaiting section reads in. */

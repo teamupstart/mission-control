@@ -1,8 +1,9 @@
+import { operatorInputGuidance } from "../server/ask-channel-prompt.ts";
 import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BASE_URL, envVar, readClientToken, MISSION_AGENT_SESSION_ID_ENV, MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV,
+  BASE_URL, envVar, readClientToken, MISSION_AGENT_SESSION_ID_ENV, MISSION_PI_DISPATCH_INSTRUCTIONS_ENV, MISSION_SESSION_ID_ENV, SCOUT_SESSION_LOCATOR_ENV,
 } from "@shared/harness-runtime.mjs";
 import { postHookEvent } from "@shared/hook-bridge.mjs";
 import type { PiApi, PiContext, PiEvent } from "./api.ts";
@@ -107,7 +108,11 @@ function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv): void {
   for (const name of ["model_select", "thinking_level_select", "turn_end"]) pi.on(name, safe(async (event, ctx) => {
     await postStatus(event, ctx);
   }));
+  const dispatchInstructions = mcpEnv ? undefined : process.env[MISSION_PI_DISPATCH_INSTRUCTIONS_ENV];
   pi.on("before_agent_start", safe(async (event, ctx) => {
+    if (dispatchInstructions !== undefined) {
+      return { systemPrompt: [event.systemPrompt, operatorInputGuidance(), dispatchInstructions].filter(Boolean).join("\n\n") };
+    }
     if (event.systemPromptOptions?.appendSystemPrompt) return;
     const query = new URLSearchParams({ repoPath: ctx.cwd, agent: "pi", runtime: "terminal" });
     const delivery = await daemonRequest(`/api/instructions/resolved?${query}`) as { text?: string } | null;

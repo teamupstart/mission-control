@@ -18,7 +18,7 @@ export interface TerminalEnvironmentPatch {
 
 function terminalEnvironmentPatch(launch: { cwd: string; stateHome: string }, named: NamedAgentEnvironment): TerminalEnvironmentPatch {
   const isolated = agentSubprocessEnv({}, { cwd: launch.cwd, stateHome: launch.stateHome, loopbackAccess: true, extraEnv: named.extraEnv });
-  const patch: TerminalEnvironmentPatch = { set: {}, unset: [...named.missing] };
+  const patch: TerminalEnvironmentPatch = { set: {}, unset: [...named.missing, ...(named.unread ?? [])] };
   for (const [name, value] of Object.entries(named.extraEnv)) {
     if (Object.hasOwn(isolated, name) && isolated[name] === value) patch.set[name] = isolated[name];
     else patch.unset.push(name);

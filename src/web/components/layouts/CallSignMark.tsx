@@ -1,8 +1,8 @@
 import type { CallSignCardStyle } from "@shared/protocol.ts";
 
 /**
- * A session's call sign drawn beside its title while Always-on listens (`voiceCardCallSignMode`
- * is `element`), in the style the operator picked under Settings > Display > Board card >
+ * A session's call sign drawn beside its title while Always-on listens or the Push-to-talk
+ * shortcut is held (`voiceCardsShowCallSigns`), in the style the operator picked under Settings > Display > Board card >
  * Call sign. The card's title stays the session's own; this is the name voice answers to.
  *
  * Every style reads the same to a screen reader, "Call sign Marlin", so the visible shape is

@@ -1,6 +1,7 @@
+import { claudeInitVersion } from "./harness/claude/envelope.ts";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
-import { unwrapEnvelope } from "./llm/structured.ts";
+import { parseReplyObject, unwrapEnvelope } from "./llm/structured.ts";
 import { locateExecutable } from "./executables/locator.ts";
 import { claudeImageUserMessage } from "./llm/claude-input.ts";
 import { validateLlmImages } from "./llm/images.ts";
@@ -74,6 +75,29 @@ export const CLAUDE_DEFAULT_TIMEOUT_MS = Number(
  */
 export const HEADLESS_CWD = tmpdir();
 
+/**
+ * Claude Code's own switch for the connectors an operator added on claude.ai.
+ *
+ * Those connectors are not settings, so `--setting-sources` and `settingSources: []` leave
+ * them on, and `--tools ""` restricts only the built-in tools. Claude Code connects them in
+ * the background and adds their tools to the first request made after they finish. On a
+ * well-connected account that is hundreds of tool schemas: one Foreman triage run reached
+ * 451 tools (about 938 KB). Haiku cannot defer tool schemas, so the request overflowed its
+ * context and failed with `prompt_too_long`. That happened on the third turn, after a schema
+ * retry, and the first turn was only 24 KB.
+ *
+ * A headless run that asks for no connector tool gets connectors switched off. The one
+ * caller that names a connector tool on purpose (the Jira sweep's
+ * `mcp__claude_ai_Atlassian_Rovo__…`) keeps them.
+ */
+export const CLAUDE_AI_CONNECTORS_ENV = "ENABLE_CLAUDEAI_MCP_SERVERS";
+const CLAUDE_AI_CONNECTOR_TOOL_PREFIX = "mcp__claude_ai_";
+
+/** Whether a comma-separated `--tools` list names a claude.ai connector tool. */
+export function namesClaudeAiConnectorTool(tools: string | undefined): boolean {
+  return (tools ?? "").split(",").some((tool) => tool.trim().startsWith(CLAUDE_AI_CONNECTOR_TOOL_PREFIX));
+}
+
 /** Children we spawned, so a process exit doesn't leave them burning tokens. */
 const live = new Set<ReturnType<typeof spawn>>();
 
@@ -117,6 +141,7 @@ export { unwrapEnvelope as resultText };
  * API key in this path, and usage bills through whatever the CLI is logged in as.
  */
 export interface ClaudeRunOptions {
+  reviewResumeId?: string;
   model?: string;
   /** Maps to the harness's own launch flag (`--effort`); omit for the CLI default. */
   effort?: ThinkingLevel;
@@ -162,27 +187,11 @@ export interface ClaudeRunOptions {
 
 type ClaudeOutputFormat = "json" | "stream-json";
 
-function providerFailureFromOutput(stdout: string, format: ClaudeOutputFormat): Error | null {
-  const frames = format === "stream-json" ? stdout.trim().split("\n").reverse() : [stdout];
-  for (const frame of frames) {
-    try {
-      const parsed: unknown = JSON.parse(frame);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const failure = claudeProviderFailure(parsed as Record<string, unknown>);
-        if (failure) return failure;
-      }
-    } catch {
-      // A partial or non-JSON CLI response provides no provider-origin evidence.
-    }
-  }
-  return null;
-}
-
 async function runClaudeRaw(
   prompt: string,
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
-): Promise<string> {
+): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
   const executable = await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
@@ -215,12 +224,8 @@ async function runClaudeRaw(
     // session. That covers discovery; `headlessEnv()` covers the other way in - the
     // hooks this run fires - which would otherwise bind it to a real card.
     //
-    // The FLAGS THAT ARE NOT HERE are load-bearing, and this comment is the only thing
-    // saying so. There is no `--resume`, no `--continue`, no `--session-id`: without one
-    // of those, every `claude -p` mints a new session with an empty context. That is what
-    // makes each run start clean, and it is a correctness property, not a default worth
-    // tidying away. Note the contrast with the options above - `tools`, `cwd` and
-    // `settings` are deliberately per-caller; context isolation is deliberately not.
+    // Each call starts fresh. Only a frozen Persona correction can supply the
+    // exact session ID from the result envelope of that same review's first call.
     //
     // It matters because the Foreman reviews MANY sessions. Anything that let one
     // invocation see another's context would (a) grow the context monotonically across
@@ -245,8 +250,9 @@ async function runClaudeRaw(
     // `cwd` writes outside what that sweep walks, which is a gap in the pruner rather
     // than an argument for this flag.)
     const args = ["-p", "--output-format", outputFormat];
-    // Claude Code requires verbose mode when stream-json is used with `-p`. The stream is
-    // selected only by callers that need raw tool events; ordinary text callers retain the
+    if (opts.reviewResumeId) args.push("--resume", opts.reviewResumeId);
+    // Claude Code requires verbose mode when stream-json is used with `-p`. The stream provides tool events or
+    // the CLI version for review corrections. Ordinary text callers retain the
     // historical JSON envelope byte for byte.
     if (outputFormat === "stream-json") args.push("--verbose");
     if (images.length > 0) args.push("--input-format", "stream-json");
@@ -255,14 +261,13 @@ async function runClaudeRaw(
     if (opts.settingSources?.length) {
       args.push("--setting-sources", opts.settingSources.join(","));
     }
-    // Unlike the deliberately absent resume flags above, this constrains only the reply
-    // shape. It cannot connect this fresh invocation to any previous conversation.
     if (opts.schema) args.push("--json-schema", opts.schema);
     if (opts.model) args.push("--model", opts.model);
     if (opts.effort) args.push(...(capabilitiesFor("claude").effort?.launchArgs(opts.effort) ?? []));
     if (opts.settings) args.push("--settings", opts.settings);
     if (opts.systemPrompt !== undefined) args.push("--system-prompt", opts.systemPrompt);
     const env = headlessEnv();
+    if (!namesClaudeAiConnectorTool(opts.tools)) env[CLAUDE_AI_CONNECTORS_ENV] = "false";
     // The CLI reads this before any settings layer, and zero turns extended thinking off.
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
     const child = (() => {
@@ -319,9 +324,21 @@ async function runClaudeRaw(
     });
     child.on("close", (code) => {
       if (!done()) return;
-      const providerFailure = providerFailureFromOutput(out, outputFormat);
-      if (providerFailure) reject(providerFailure);
-      else if (code === 0) resolve(out);
+      const frames = outputFormat === "stream-json" ? out.trim().split("\n").reverse() : [out];
+      let envelope: Record<string, unknown> | null = null;
+      let cliVersion: string | undefined;
+      for (const frame of frames) {
+        const parsed = parseReplyObject(frame);
+        if (!parsed) continue;
+        const failure = claudeProviderFailure(parsed);
+        if (failure) {
+          reject(failure);
+          return;
+        }
+        if (outputFormat === "json" || (!envelope && parsed.type === "result")) envelope = parsed;
+        cliVersion ??= claudeInitVersion(parsed);
+      }
+      if (code === 0) resolve({ stdout: out, envelope, cliVersion });
       else reject(new Error(`claude exited ${code}: ${err.slice(0, 300)}`));
     });
     // `child.on("error")` above is the ChildProcess's (spawn failures); stdin is a
@@ -353,8 +370,13 @@ async function runClaudeRaw(
   });
 }
 
-export function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {
-  return runClaudeRaw(prompt, opts, "json");
+export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}) {
+  // The init frame identifies how this executable accounts for resumed usage.
+  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json");
+}
+
+export async function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {
+  return (await runClaudePrint(prompt, opts)).stdout;
 }
 
 /** One completed tool call captured from Claude Code's provider event stream. */
@@ -460,7 +482,8 @@ export async function runClaudeToolTrace(
   prompt: string,
   opts: ClaudeRunOptions = {},
 ): Promise<ClaudeToolTrace> {
-  return parseClaudeToolTrace(await runClaudeRaw(prompt, opts, "stream-json"));
+  const { stdout } = await runClaudeRaw(prompt, opts, "stream-json");
+  return parseClaudeToolTrace(stdout);
 }
 
 /**

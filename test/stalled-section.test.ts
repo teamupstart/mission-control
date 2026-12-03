@@ -1,8 +1,8 @@
-// What is at stake: with the `idle-stalled` preview on, every stall is drawn in exactly one place.
-// An idle stall is a card in Idle's Stalled section and is not an inbox row; every other stall is
-// still a Stuck row. A helper that let an idle stall through to both, or to neither, would show
-// one problem twice or lose it, and a dismissal keyed differently on the two surfaces would bring a
-// dismissed stall back when the flag is switched.
+// What is at stake: every stall is drawn in exactly one place. An idle stall is a card in Idle's
+// Stalled section and is not an inbox row; every other stall is still a Stuck row. A helper that
+// let an idle stall through to both, or to neither, would show one problem twice or lose it, and a
+// dismissal keyed differently on the two surfaces would bring a dismissed stall back when the stall
+// moves from one to the other.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isIdleStall, legacyStallFingerprint, stallFingerprint, type Stall, type StallFacts } from "../src/shared/stall.ts";
@@ -37,15 +37,15 @@ function drawnBy(
 ) {
   const order = orderSessions(
     sessions, new Set(), false, undefined, undefined, pinned, undefined, awaiting,
-    stalledSessions(stalls, true, new Map()),
+    stalledSessions(stalls, new Map()),
   );
   return stalledInOrder(order.groups);
 }
 
 const idleSession = (id: string) => mkSession({ id, name: id, state: "idle", activity: null });
 
-test("flag on: Idle draws the idle stalls and the inbox keeps only the others", () => {
-  assert.deepEqual([...stalledSessions(ALL, true, new Map()).keys()], ["s-idle", "s-parked"]);
+test("Idle draws the idle stalls and the inbox keeps only the others", () => {
+  assert.deepEqual([...stalledSessions(ALL, new Map()).keys()], ["s-idle", "s-parked"]);
   const sessions = ["s-idle", "s-parked", "s-silent", "s-escalated"].map(idleSession);
   const drawn = drawnBy(sessions, ALL);
   assert.deepEqual([...drawn].sort(), ["s-idle", "s-parked"]);
@@ -68,8 +68,7 @@ test("an idle stall on a session the fleet does not hold keeps its Stuck row", (
   assert.deepEqual(inboxStalls(ALL, onlyParked), [IDLE_WORK, SILENT, ESCALATED]);
 });
 
-test("flag off: Idle draws nothing and the inbox keeps every stall, the same array", () => {
-  assert.equal(stalledSessions(ALL, false, new Map()), NO_STALLED_SESSIONS);
+test("with nothing drawn in Idle the inbox keeps every stall, the same array", () => {
   assert.equal(inboxStalls(ALL, NO_STALLED_DRAWN), ALL);
   // Nothing drawn among these: the inbox's input is handed back untouched.
   const others = [SILENT, ESCALATED];
@@ -79,25 +78,26 @@ test("flag off: Idle draws nothing and the inbox keeps every stall, the same arr
 test("a dismissed stall leaves the section until its facts change", () => {
   const key = stallDismissalKey(IDLE_WORK.sessionId, IDLE_WORK);
   const dismissed = new Map([[key.itemId, key.occurrence]]);
-  assert.deepEqual([...stalledSessions(ALL, true, dismissed).keys()], ["s-parked"]);
+  assert.deepEqual([...stalledSessions(ALL, dismissed).keys()], ["s-parked"]);
   // New facts on the same session are a new stall, drawn again.
   const moved = { ...IDLE_WORK, fingerprint: "a different open task" };
-  assert.deepEqual([...stalledSessions([moved], true, dismissed).keys()], ["s-idle"]);
+  assert.deepEqual([...stalledSessions([moved], dismissed).keys()], ["s-idle"]);
   // Dismissals not read yet hide nothing.
-  assert.deepEqual([...stalledSessions(ALL, true, null).keys()], ["s-idle", "s-parked"]);
-  assert.equal(stalledSessions(undefined, true, null), NO_STALLED_SESSIONS);
+  assert.deepEqual([...stalledSessions(ALL, null).keys()], ["s-idle", "s-parked"]);
+  assert.equal(stalledSessions(undefined, null), NO_STALLED_SESSIONS);
 });
 
 test("a card and an inbox row dismiss a stall under one key", () => {
-  // Folded as a Stuck row (flag off), the row's dismissal key is the card's.
+  // Folded as a Stuck row (as it is for a session the fleet does not hold), the row's dismissal key
+  // is the card's.
   const session = mkSession({ id: IDLE_WORK.sessionId, name: "amber-lynx", state: "idle" });
   const fold = foldAttention({ sessions: [session], reviews: [], ensembles: [], stalls: [IDLE_WORK] });
   const row = fold.items.find((item) => item.kind === "session_stuck");
-  assert.ok(row, "the idle stall is a Stuck row with the flag off");
+  assert.ok(row, "the idle stall is a Stuck row when Idle does not draw it");
   assert.deepEqual(attentionDismissalKeys(row), [stallDismissalKey(session.id, IDLE_WORK)]);
 });
 
-test("with the preview on, Silent while working and an unanswered escalation stay Stuck rows", () => {
+test("Silent while working and an unanswered escalation stay Stuck rows", () => {
   // The inbox fold as App builds it: the stalls minus the ones Idle drew. A silent-working session
   // is in Working and an escalation is a decision for a person, so neither is drawn in Idle, and
   // both keep their rows; the two idle stalls are cards in Idle and are not rows.
@@ -221,7 +221,7 @@ test("board and inbox honor the old reason hash only for a fingerprintless daemo
   const dismissed = new Map([["stuck:s-parked", "f782ee25"]]);
   for (const [raw, visible] of [[legacy, false], [current, true]] as const) {
     const stalls = captureStalls([raw], [session]);
-    assert.equal(stalledSessions(stalls, true, dismissed).has(session.id), visible);
+    assert.equal(stalledSessions(stalls, dismissed).has(session.id), visible);
     const fold = foldAttention({ sessions: [session], reviews: [], ensembles: [], stalls, dismissed });
     assert.equal(fold.items.some(item => item.kind === "session_stuck"), visible);
     assert.notEqual(stallDismissalKey(session.id, stalls[0]!).occurrence, "f782ee25");

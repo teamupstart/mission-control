@@ -4,16 +4,13 @@ import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { say, voiceToken } from "../fixtures/voice.ts";
-import type { ReviewItem, Session, Task } from "../../src/shared/types.ts";
+import type { Session, Task } from "../../src/shared/types.ts";
 import type { VoiceCard } from "../../src/shared/voice-routing.ts";
-import { VOICE_REQUIRED_FLAGS } from "../../src/shared/voice.ts";
 
 test("spoken words and the exact delivered payload in both conversation views", async ({ dashboard: page, daemon, request }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1440, height: 1200 });
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "task-hibernation", "voice"]) {
-    expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
-  }
+  expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id: "voice", enabled: true } })).ok()).toBe(true);
   expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: true, seconds: 30 } } })).ok()).toBe(true);
   const created = await request.post(`${daemon.baseURL}/api/tasks`, { data: {
     repoRoot: daemon.repo, title: "Inspect the build", intent: "Inspect the build", callSign: "Steve",
@@ -137,9 +134,7 @@ test("spoken words and the exact delivered payload in both conversation views", 
 });
 
 test("an earlier spoken failure stays visible when a newer card updates in the same render", async ({ dashboard: page, daemon, request }) => {
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"]) {
-    expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id, enabled: true } })).ok()).toBe(true);
-  }
+  expect((await request.put(`${daemon.baseURL}/api/feature-flags`, { data: { kind: "flag", id: "voice", enabled: true } })).ok()).toBe(true);
   expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: true, seconds: 30 } } })).ok()).toBe(true);
   const resident = await request.post(`${daemon.baseURL}/api/residents/profiles`, { data: { settings: {
     identity: { name: "Marlowe", description: "Reviews builds" }, persona: { personaId: "builtin:code-risk-reviewer" },
@@ -216,14 +211,14 @@ test("a spoken message waiting behind a compatible question moves from the visib
   const flag = (id: string, enabled: boolean) => request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id, enabled },
   });
-  expect((await flag("async-input", false)).ok()).toBe(true);
+  // A child that polls rather than returning a receipt, so the ask waits in its call.
   const ask = await request.post(`${daemon.baseURL}/mcp/reviews`, { headers, data: {
-    env: {}, sessionId: session.id, kind: "input", title, body: title, snoozable: true, asyncCapable: true, convertible: true,
+    env: {}, sessionId: session.id, kind: "input", title, body: title, snoozable: true, convertible: true,
   } });
   expect(ask.ok(), await ask.text()).toBe(true);
   const review = await ask.json();
   expect(review.wait).toBe("call");
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"]) expect((await flag(id, true)).ok()).toBe(true);
+  expect((await flag("voice", true)).ok()).toBe(true);
   expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: false } } })).ok()).toBe(true);
 
   await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: session.name }).first().click();
@@ -245,42 +240,4 @@ test("a spoken message waiting behind a compatible question moves from the visib
     mkdirSync(dir, { recursive: true });
     await reply.screenshot({ path: join(dir, "delivered-reply.png") });
   }
-});
-
-test("speech releases the SDK agent's own request_input call and reaches its next turn", async ({ dashboard: page, daemon, request }) => {
-  const flag = (id: string, enabled: boolean) => request.put(`${daemon.baseURL}/api/feature-flags`, {
-    data: { kind: "flag", id, enabled },
-  });
-  expect((await flag("async-input", false)).ok()).toBe(true);
-  const created = await request.post(`${daemon.baseURL}/api/tasks`, { data: {
-    repoRoot: daemon.repo, title: "Choose the toolchain", intent: "Choose the toolchain", callSign: "Steve",
-    kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
-  } });
-  expect(created.ok(), await created.text()).toBe(true);
-  const task = await created.json() as Task;
-  let session!: Session;
-  await expect.poll(async () => {
-    const sessions = await (await request.get(`${daemon.baseURL}/api/sessions`)).json() as Session[];
-    session = sessions.find(s => s.task?.id === task.id)!;
-    return session?.agentSessionId && session.state;
-  }, { timeout: 60_000 }).toBe("idle");
-  await page.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row", { hasText: session.name }).first().click();
-  const detail = page.locator(".console-detail");
-  const composer = detail.getByPlaceholder(/^Reply to this session/);
-  await composer.fill("ask me which linter to use");
-  await composer.press("Enter");
-  await composer.blur();
-  let question: ReviewItem | undefined;
-  await expect.poll(async () => {
-    const reviews = await (await request.get(`${daemon.baseURL}/api/reviews`)).json() as ReviewItem[];
-    question = reviews.find(r => r.sessionId === session.id && r.title === "Which linter?");
-    return question?.status === "pending" && (question.waitMode ?? "call");
-  }).toBe("call");
-
-  for (const id of [...VOICE_REQUIRED_FLAGS, "voice"]) expect((await flag(id, true)).ok()).toBe(true);
-  expect((await request.put(`${daemon.baseURL}/api/voice/config`, { data: { muted: false, cancelWindow: { enabled: false } } })).ok()).toBe(true);
-  expect(await (await say(daemon, "Steve, inspect the toolchain", { id: "active-sdk-ask" })).json()).toEqual({ accepted: true });
-  const receipt = detail.getByText(/request_input answered: Filed, not answered:/);
-  await expect(receipt.first()).toContainText(`(review ${question!.id})`, { timeout: 30_000 });
-  await expect(detail.getByText(/Mock reply to: inspect the toolchain/).first()).toBeVisible({ timeout: 30_000 });
 });

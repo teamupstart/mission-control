@@ -53,6 +53,30 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+test("schema 87 migrates expired review ownership independently of PR adoption", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`
+      DROP TABLE workflow_expired_review_owners;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_run_id TEXT;
+      ALTER TABLE inspector_prs ADD COLUMN expired_review_started_at INTEGER;
+      PRAGMA user_version = 87;
+      INSERT INTO inspector_prs (key, url, owner, repo, number, source, state, local_review_head_sha, adopted_at, updated_at)
+        VALUES ('o/r#1', 'https://github.com/o/r/pull/1', 'o', 'r', 1, 'hook', 'open', 'reviewed-head', 1, 1);
+      UPDATE inspector_prs SET expired_review_run_id='old-review', expired_review_started_at=123;
+    `);
+    upgradeDatabaseToCurrentSchema(d);
+    const pr = d.prepare("SELECT * FROM inspector_prs WHERE key = 'o/r#1'").get();
+    assert.equal(pr?.local_review_head_sha, "reviewed-head");
+    const marker = d.prepare("SELECT run_id, started_at FROM workflow_expired_review_owners WHERE pr_key='o/r#1'").get();
+    assert.equal(marker?.run_id, "old-review");
+    assert.equal(marker?.started_at, 123);
+  } finally {
+    d.close();
+  }
+});
+
 test("a CREATE that fails leaves no part of the schema behind and reports SQLite's error", () => {
   const { d } = freshDatabase();
   // Near the end of the schema, after a hundred other tables: `CREATE TABLE IF NOT EXISTS`
@@ -107,4 +131,171 @@ test("a failed schema upgrade preserves saved settings across reopen and can be 
   } finally {
     reopened.close();
   }
+});
+
+test("the SDK child upgrade compacts closed records and keeps the active driver and unresolved lifetimes", () => {
+  const {d} = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec("ALTER TABLE sdk_sessions DROP COLUMN tracked_child_daemon");
+    d.exec(`INSERT INTO sdk_sessions(id, agent, cwd, status, driver_instance, created_at, updated_at)
+      VALUES('sdk:upgrade', 'claude', '/repo', 'running', 'current', 1, 1)`);
+    const child = d.prepare(`INSERT INTO sdk_child_lifetimes(session_id, driver_instance, daemon_instance, pid, closed)
+      VALUES(?,?,?,?,?)`);
+    child.run("sdk:upgrade", "current", "current-daemon", 11, 1);
+    child.run("sdk:upgrade", "previous", "previous-daemon", 12, 1);
+    child.run("sdk:upgrade", "previous", "previous-daemon", 13, 0);
+    child.run("never-adopted", "failed", "another-daemon", 14, 1);
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal(d.prepare("SELECT tracked_child_daemon FROM sdk_sessions WHERE id='sdk:upgrade'").get()?.tracked_child_daemon, "current-daemon");
+    assert.deepEqual(d.prepare("SELECT pid FROM sdk_child_lifetimes").all().map(row => row.pid), [13]);
+  } finally { d.close(); }
+});
+
+test("the v79 upgrade retains staged SDK receipts across PID changes and recalls ambiguous attachment commands unchecked", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    const previous = JSON.stringify([1234, "native", "/repo", "episode", "task"]);
+    for (const id of ["sdk:restored", "proc:terminal"]) {
+      d.prepare(`INSERT INTO operator_request_deliveries (request_id, session_id, channel, delivered_at, caller_identity, receipt)
+        VALUES (?, ?, 'typed', 1, ?, ?)`).run(id, id, previous, id + "-receipt");
+    }
+    const queue = d.prepare(`INSERT INTO pending_turns (id, note_key, seq, text, state, created_at, updated_at, answer_choice, answer_policy)
+      VALUES (?, 'native', ?, ?, 'queued', 1, 1, 1, 'explicit')`);
+    queue.run("command", 1, "Did CI pass? Answer aloud.\n\n/uploads/build.png");
+    queue.run("checked", 2, "Did CI pass?\n\n/uploads/build.png");
+    d.exec("PRAGMA user_version = 79");
+    upgradeDatabaseToCurrentSchema(d);
+    const identity = (id: string) => d.prepare("SELECT caller_identity FROM operator_request_deliveries WHERE request_id = ?").get(id)?.caller_identity;
+    assert.equal(identity("sdk:restored"), JSON.stringify([null, "native", "/repo", "episode", "task"]));
+    assert.equal(identity("proc:terminal"), previous);
+    const choice = (id: string) => ({ ...d.prepare("SELECT answer_choice, answer_command, answer_policy FROM pending_turns WHERE id = ?").get(id) });
+    assert.deepEqual(choice("command"), { answer_choice: null, answer_command: 1, answer_policy: "explicit" });
+    assert.deepEqual(choice("checked"), { answer_choice: 1, answer_command: null, answer_policy: "explicit" });
+  } finally { d.close(); }
+});
+
+test("v80 uses its historical command grammar to restore attachment rows from v79", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    const rows = [
+      { words: "Build status? Please respond out loud, please.", restoreCommand: true },
+      { words: "Status, REPLY ALOUD!", restoreCommand: true },
+      { words: "Answer aloud: did CI pass?", restoreCommand: false }, // Still recognized with paths attached.
+      { words: "Status? Speak aloud.", restoreCommand: false }, // Outside the v80 vocabulary.
+      { words: "Status? “Answer aloud.”", restoreCommand: false },
+      { words: "Status?\n> Answer aloud.", restoreCommand: false },
+      { words: "Status?\n    Answer aloud.", restoreCommand: false },
+      { words: "Status?\n~~~\nAnswer aloud.\n~~~", restoreCommand: false },
+      { words: "Status? `Answer aloud.`", restoreCommand: false },
+    ];
+    const insert = d.prepare(`INSERT INTO pending_turns (id, note_key, seq, text, state, created_at, updated_at, answer_choice, answer_policy)
+      VALUES (?, 'v79', ?, ?, 'queued', 1, 1, 1, 'explicit')`);
+    for (const [i, row] of rows.entries()) {
+      insert.run(String(i), i, row.words + "\n\n/uploads/build.png");
+    }
+    d.exec("PRAGMA user_version = 79");
+    upgradeDatabaseToCurrentSchema(d);
+    const saved = d.prepare("SELECT answer_command, answer_choice FROM pending_turns WHERE id = ?");
+    for (const [i, row] of rows.entries()) {
+      assert.deepEqual({ ...saved.get(String(i)) }, row.restoreCommand
+        ? { answer_command: 1, answer_choice: null }
+        : { answer_command: null, answer_choice: 1 }, row.words);
+    }
+  } finally { d.close(); }
+});
+
+test("the v80 upgrade preserves unproven request lines as operator text", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP INDEX idx_operator_marker_waiting;
+      ALTER TABLE operator_request_deliveries DROP COLUMN request_record_id;
+      ALTER TABLE operator_request_deliveries DROP COLUMN request_fingerprints;
+      ALTER TABLE pending_turns DROP COLUMN operator_fingerprint;
+      INSERT INTO operator_request_deliveries (request_id, session_id, channel, delivered_at, request_seen)
+        VALUES ('old-request', 'old-session', 'typed', 1, 1);
+      PRAGMA user_version = 80`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT request_seen, request_record_id, request_fingerprints FROM operator_request_deliveries WHERE request_id = 'old-request'").get();
+    assert.deepEqual({ ...row }, { request_seen: 1, request_record_id: null, request_fingerprints: null });
+  } finally { d.close(); }
+});
+
+test("v81 upgrade replays the verified user record for native attribution and preserves issued receipts", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE operator_request_deliveries DROP COLUMN native_reply_cursor;
+      PRAGMA user_version = 81`);
+    const insert = d.prepare(`INSERT INTO operator_request_deliveries
+      (request_id, session_id, channel, delivered_at, request_record_id, request_seen, scan_offset, staged_at, receipt)
+      VALUES (?, 'sdk:bound', 'typed', 1, 'user-record', 1, 100, ?, ?)`);
+    insert.run("unstaged", null, null);
+    insert.run("staged", 10, "previous-receipt");
+    upgradeDatabaseToCurrentSchema(d);
+    const read = d.prepare("SELECT request_record_id, request_seen, scan_offset, receipt FROM operator_request_deliveries WHERE request_id = ?");
+    assert.deepEqual({ ...read.get("unstaged") }, { request_record_id: "user-record", request_seen: 0, scan_offset: 0, receipt: null });
+    assert.deepEqual({ ...read.get("staged") }, { request_record_id: "user-record", request_seen: 1, scan_offset: 100, receipt: "previous-receipt" });
+  } finally { d.close(); }
+});
+
+test("v82 deliveries retain their receipts without acquiring a proposed final digest", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE operator_request_deliveries DROP COLUMN proposed_final_hash;
+      INSERT INTO operator_request_deliveries (request_id, session_id, channel, delivered_at, staged_at, receipt)
+        VALUES ('old-proposal', 'sdk:bound', 'typed', 1, 2, 'issued-receipt');
+      PRAGMA user_version = 82`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT proposed_final_hash, receipt FROM operator_request_deliveries WHERE request_id = 'old-proposal'").get();
+    assert.deepEqual({ ...row }, { proposed_final_hash: null, receipt: "issued-receipt" });
+  } finally { d.close(); }
+});
+
+test("v87 pending ordinary Codex replies retain tagged and untagged legacy evidence on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE operator_request_deliveries DROP COLUMN legacy_untagged_hash;
+      PRAGMA user_version = 87`);
+    const insert = d.prepare(`INSERT INTO operator_request_deliveries
+      (request_id, session_id, channel, delivered_at, staged_at, native_reply_cursor, legacy_final_hash)
+      VALUES (?, 'sdk:codex', 'typed', 1, 2, 'turn:owner', ?)`);
+    insert.run("untagged", "provisional-digest");
+    insert.run("owned", "owned-digest/message");
+    upgradeDatabaseToCurrentSchema(d);
+    const read = d.prepare("SELECT legacy_final_hash, legacy_untagged_hash FROM operator_request_deliveries WHERE request_id = ?");
+    assert.deepEqual({ ...read.get("untagged") }, { legacy_final_hash: null, legacy_untagged_hash: "provisional-digest" });
+    assert.deepEqual({ ...read.get("owned") }, { legacy_final_hash: "owned-digest/message", legacy_untagged_hash: null });
+  } finally { d.close(); }
+});
+
+test("v97 slots gain both optional install proofs on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE worktree_slots DROP COLUMN deps_installed_roots;
+      ALTER TABLE worktree_slots DROP COLUMN returned_install_proof;
+      PRAGMA user_version = 97`);
+    upgradeDatabaseToCurrentSchema(d);
+    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?");
+    for (const name of ["deps_installed_roots", "returned_install_proof"]) {
+      assert.deepEqual({ ...column.get(name) }, { name, dflt_value: null });
+    }
+  } finally { d.close(); }
+});
+
+test("v98 slots have no evidence for ordinary files from earlier returns", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec("ALTER TABLE worktree_slots DROP COLUMN returned_install_proof; PRAGMA user_version = 98");
+    upgradeDatabaseToCurrentSchema(d);
+    const column = d.prepare("SELECT name, dflt_value FROM pragma_table_info('worktree_slots') WHERE name = ?").get("returned_install_proof");
+    assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });
+  } finally { d.close(); }
 });

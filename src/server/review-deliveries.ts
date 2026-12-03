@@ -16,7 +16,7 @@ import { HUMAN_ECHO_TTL_MS, injectionFingerprint } from "./injections.ts";
 import { steerEchoOf } from "./review-steer-echo.ts";
 
 /**
- * Which transcript turn carried a review message to the agent (`async-input`), durably.
+ * Which transcript turn carried a review message to the agent, durably.
  *
  * The daemon marks every outbox message it writes about a review with one first line
  * (`@shared/review-message-envelope.ts`). The line is a label for the agent and a filter for
@@ -290,8 +290,7 @@ export interface ReviewMessageTurns {
 
 /**
  * Recognize the review messages on one page of turns. Reads only the delivery table and the
- * transcript, both durable, so it survives a restart and works on all history, and it never reads
- * the flag: a conversation with marked turns keeps its cards when the flag is off.
+ * transcript, both durable, so it survives a restart and works on all history.
  */
 export function reviewMessageTurns(
   conversation: DeliveryConversation | null | undefined,

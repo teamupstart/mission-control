@@ -57,10 +57,7 @@ tell ${APP}
   return rows
 end tell`;
 
-export function macosTerminalEmulator(
-  exec: TerminalExec = defaultExec,
-  enabled = () => false,
-): TerminalEmulator {
+export function macosTerminalEmulator(exec: TerminalExec = defaultExec): TerminalEmulator {
   const osa = (script: string) =>
     exec(FIXED_OS_EXECUTABLES.osascript, [], { input: script, timeoutMs: TIMEOUT_MS });
 
@@ -72,7 +69,6 @@ export function macosTerminalEmulator(
     dispatchUnavailable: "Choose a multiplexer for dispatch, then select macOS Terminal under Opens in.",
     bin: {
       id: MACOS_TERMINAL_ID,
-      enabled,
       unsupportedReason: (platform) => platform === "darwin" ? null : "Terminal.app is available on macOS only.",
     },
     hostProcess: { commands: ["Terminal"] },
@@ -85,7 +81,6 @@ export function macosTerminalEmulator(
       return tty ? { paneId: tty, tabId: tty } : null;
     },
     list: async () => {
-      if (!enabled()) return null;
       const result = await osa(listScript);
       return result.code === 0 && !result.outcomeUnknown && !result.overflowed ? parsePanes(result.stdout) : null;
     },
@@ -93,7 +88,7 @@ export function macosTerminalEmulator(
       granularity: "pane",
       raise: async ({ paneId }) => {
         const tty = terminalTty(paneId);
-        if (!enabled() || !tty) return { ok: false, outcomeUnknown: false };
+        if (!tty) return { ok: false, outcomeUnknown: false };
         const result = await osa(`
 if not (${APP} is running) then error "Terminal is not running"
 tell ${APP}
@@ -115,7 +110,6 @@ end tell`);
     },
     spawn: {
       async tab({ cwd, argv, title }) {
-        if (!enabled()) return { ok: false, outcomeUnknown: false, target: null };
         const command = `${cwd ? `cd -- ${shellCommand([cwd])} && ` : ""}exec ${shellCommand(argv)}`;
         const launch = shellCommand(["/bin/sh", "-c", command]);
         const result = await osa(`

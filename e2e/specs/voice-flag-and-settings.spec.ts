@@ -5,15 +5,15 @@ import type { Page, Route } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
-import { expectRowStatus, openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
+import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
 import { beListener, enableVoice, say, sendHello, voiceToken, type Listener } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 // Voice addressing's first phase, end to end against the shipped registry: the flag row toggles,
 // the Voice category appears with it in every open window, a cancel window change persists across
-// a reload, the Setup family's Voice previews row turns the three flags voice needs on and then
-// passes, and the mode line reads unavailable until a stand-in listener says hello, then
-// listening, with every change of state reaching a second window without a reload. No microphone,
+// a reload, the mode line's Open Setup reaches the Setup family's Voice rows, and the mode line
+// reads unavailable until a stand-in listener says hello, then listening, with every change of
+// state reaching a second window without a reload. No microphone,
 // model or agent is involved: `beListener` posts hellos under the daemon's token.
 
 const EVIDENCE = process.env.MC_E2E_EVIDENCE ? artifactsDir("voice-flag-and-settings") : null;
@@ -28,11 +28,6 @@ async function voiceConfig(daemon: DaemonHandle): Promise<{ listeningMode: strin
   const response = await fetch(`${daemon.baseURL}/api/voice/config`);
   expect(response.status).toBe(200);
   return ((await response.json()) as { config: Awaited<ReturnType<typeof voiceConfig>> }).config;
-}
-
-async function storedFlags(daemon: DaemonHandle): Promise<Record<string, boolean>> {
-  const response = await fetch(`${daemon.baseURL}/api/feature-flags`);
-  return ((await response.json()) as { config: { overrides: Record<string, boolean> } }).config.overrides;
 }
 
 const rail = (window: Page) => window.getByRole("tablist", { name: "Settings categories" });
@@ -128,9 +123,11 @@ test("end-of-speech delay saves shorter and longer choices independently and sur
   await expect(cancel).toHaveValue("4");
 });
 
-test("reopening Voice settings preserves pending Clear and indicator saves, their errors, and retry", async ({ dashboard: page, daemon }) => {
+test("reopening Voice settings preserves pending Clear and indicator saves, their errors, and retry", async ({ page, daemon }) => {
   await enableVoice(daemon);
-  expect((await say(daemon, "Retained test utterance")).ok).toBe(true);
+  // Seed history before a browser connects so this capture doesn't depend on
+  // a dictation focus reply while the dashboard's Voice handlers start up.
+  expect(await (await say(daemon, "Retained test utterance")).json()).toEqual({ accepted: true });
   await page.goto(daemon.baseURL + "/#/settings/voice");
   const history = page.getByRole("region", { name: "Recently heard" });
   const clear = history.getByRole("button", { name: "Clear" });
@@ -283,7 +280,7 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     expect(peerNavigations, "the second window changed without navigating").toBe(0);
 
     await expect(modeLine(peer)).toContainText("Not listening");
-    await expect(modeLine(peer)).toContainText("a preview it needs is off and no listener is running.");
+    await expect(modeLine(peer)).toContainText("no listener is running.");
     await expect(modeLine(peer).getByRole("button", { name: "Open Setup" })).toBeVisible();
     await capture(peer, "settings-unavailable");
 
@@ -314,26 +311,16 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     await modeLine(peer).getByRole("button", { name: "Open Setup" }).click();
     await expect(peer.getByRole("tab", { name: "Setup", selected: true })).toBeVisible();
     await expect(peer.locator("#setup-family-voice")).toHaveAttribute("aria-current", "true");
-    const previews = setupRow(peer, "dependency-voice-previews");
-    await expectRowStatus(peer, "dependency-voice-previews", "Needs setup");
-    await expect(previews).toContainText("Ask without stopping, Reports and inbox upgrades and File plan decisions are off.");
-    await capture(peer, "setup-voice-previews");
-    await previews.getByRole("button", { name: "Turn on all three" }).click();
-    await expectRowStatus(peer, "dependency-voice-previews", "Ready");
-    await expect(previews).toContainText("Ask without stopping, Reports and inbox upgrades and File plan decisions are on");
-    const flags = await storedFlags(daemon);
-    expect([flags["async-input"], flags.inbox, flags["filed-plan-decisions"]]).toEqual([true, true, true]);
-    // The previews row is ready; the microphone and the speech model are Phase 8's rows and are
-    // not, on a machine with neither (`voice-model-setup.spec.ts` drives them).
-    await expect(peer.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 1 of 3 ready");
-    await capture(peer, "setup-voice-ready");
+    // The microphone and the speech model are not ready on a machine with neither
+    // (`voice-model-setup.spec.ts` drives them).
+    await expect(peer.locator("#setup-family-voice")).toHaveAccessibleName("Voice: 0 of 2 ready");
+    await capture(peer, "setup-voice-family");
 
     await page.goto(`${daemon.baseURL}/#/settings/voice`);
     await peer.goto(`${daemon.baseURL}/#/settings/voice`);
     peerNavigations = 0;
     await expect(modeLine(page)).toContainText("Not listening");
     await expect(modeLine(page)).toContainText("no listener is running.");
-    await expect(modeLine(page)).not.toContainText("a preview it needs is off");
 
     listener = await beListener(daemon);
     await expect(modeLine(page)).toContainText("Listening");
@@ -359,14 +346,14 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
     // its row and its repair button off the page, with no reload.
     await peer.goto(`${daemon.baseURL}/#/settings/setup`);
     await openSetupFamily(peer, "voice");
-    await expect(setupRow(peer, "dependency-voice-previews")).toBeVisible();
+    await expect(setupRow(peer, "dependency-voice-model")).toBeVisible();
     await peer.route("**/api/setup/checks*", () => { /* held: never answered */ });
     peerNavigations = 0;
     await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
     await flagToggle(page).click();
     await expect(flagToggle(page)).toHaveAccessibleName("Voice addressing: off");
     await expect(peer.locator("#setup-family-voice")).toHaveCount(0);
-    await expect(setupRow(peer, "dependency-voice-previews")).toHaveCount(0);
+    await expect(setupRow(peer, "dependency-voice-model")).toHaveCount(0);
     await expect(peer.locator("#setup-family-agents")).toHaveAttribute("aria-current", "true");
     await expect(voiceTab(peer)).toHaveCount(0);
     expect(peerNavigations, "the family left the second window without a reload").toBe(0);
@@ -377,9 +364,9 @@ test("the voice flag brings Settings > Voice and the Setup family, and the mode 
   }
 });
 
-// The two write paths that can be refused. Each refusal is scripted in the browser, so the daemon
-// is untouched by it and the stored state shows what reached it.
-test("a refused Voice settings write rolls the control back and says why; a refused flag stops the Setup fix there", async ({ dashboard: page, daemon }) => {
+// A refused settings write. The refusal is scripted in the browser, so the daemon is untouched by
+// it and the stored state shows what reached it.
+test("a refused Voice settings write rolls the control back and says why", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   const voiceOn = await fetch(`${daemon.baseURL}/api/feature-flags`, {
     method: "PUT", headers: { "content-type": "application/json" },
@@ -416,38 +403,6 @@ test("a refused Voice settings write rolls the control back and says why; a refu
   await expect.poll(async () => (await voiceConfig(daemon)).cancelWindow.seconds).toBe(6);
   await expect(panel.getByText(/That change didn't stick/)).toHaveCount(0);
   await expect(length).toHaveValue("6");
-
-  // Setup > Voice: the daemon refuses the middle flag. The first is turned on, the fix stops at
-  // the refusal and says which flag it was, and the third is never written.
-  const written: string[] = [];
-  await page.route("**/api/feature-flags", async (route) => {
-    const request = route.request();
-    if (request.method() !== "PUT") return route.continue();
-    const intent = request.postDataJSON() as { id?: string };
-    written.push(intent.id ?? "");
-    if (intent.id === "inbox") {
-      await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "save_failed" }) });
-      return;
-    }
-    await route.continue();
-  });
-  await page.goto(`${daemon.baseURL}/#/settings/setup`);
-  await openSetupFamily(page, "voice");
-  const previews = setupRow(page, "dependency-voice-previews");
-  await expectRowStatus(page, "dependency-voice-previews", "Needs setup");
-  await previews.getByRole("button", { name: "Turn on all three" }).click();
-  // Named by its label, as Settings > Feature flags shows it, not by its id.
-  await expect(previews.getByRole("status")).toContainText("Reports and inbox upgrades could not be turned on: save_failed");
-  await expect(previews.getByRole("status")).toContainText("Switch it in Settings > Feature flags, then press Re-check.");
-  expect(written).toEqual(["async-input", "inbox"]);
-  const flags = await storedFlags(daemon);
-  expect(flags["async-input"]).toBe(true);
-  expect(flags.inbox).not.toBe(true);
-  expect(flags["filed-plan-decisions"], "the flag after the refusal is never switched on").not.toBe(true);
-  await expectRowStatus(page, "dependency-voice-previews", "Needs setup");
-  await expect(previews).toContainText("Ask without stopping is on. Reports and inbox upgrades and File plan decisions are off.");
-  await expect(previews.getByRole("button", { name: "Turn on the two that are off" })).toBeVisible();
-  await capture(page, "setup-fix-refused");
 });
 
 // Two edits while the first is still being saved: the first is held and then refused, the second

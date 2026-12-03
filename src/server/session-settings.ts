@@ -1,7 +1,6 @@
 import { bodyLimit } from "hono/body-limit";
 import type { Context, Hono } from "hono";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { SESSION_SETTINGS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { SCOUT_SUBMISSION_CREDENTIAL_HEADER } from "@shared/harness-runtime.mjs";
 import {
   SETTINGS_BODY_MAX_BYTES, SettingsRequestSchema, settingsFailure,
@@ -10,7 +9,6 @@ import { SESSION_SETTINGS_ACCESS } from "@shared/session-settings-metadata.ts";
 import { SESSION_SETTINGS_DESKTOP_REQUIRED, SessionSettingsAuthorizationSchema } from "@shared/session-control-authorization.ts";
 import { checkToken } from "./auth.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
-import { featureEnabled } from "./feature-flags/index.ts";
 import { parseBody } from "./http-body.ts";
 import type { Registry } from "./registry.ts";
 import { sessionControlCaller, sessionControlCallerRefusal } from "./session-control.ts";
@@ -43,7 +41,7 @@ export function registerSessionSettingsRoutes(
       if (!sessionControlCaller(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER))) {
         return settingsFailure("unauthorized");
       }
-      if (!featureEnabled(SESSION_SETTINGS_FLAG_ID) || !sessionSettingsAccess()) {
+      if (!sessionSettingsAccess()) {
         return settingsFailure("access_disabled");
       }
       return null;

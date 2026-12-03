@@ -9,11 +9,11 @@ import type { ManagedPlanRevision } from "../../src/shared/managed-plans.ts";
 import type { Session, Task } from "../../src/shared/types.ts";
 
 /**
- * What is at stake: a managed plan's final bundle, answered from the split inbox's pane
- * (`inbox-split` preview), offers "Approve all future bundles for this task" exactly as the
- * per-session review modal does, and ticking it there grants the standing approval, so the
- * task's next bundle is approved without a prompt. A `request_input` approval question and a plan
- * form bound to no managed plan never offer it: the daemon does not mark them eligible.
+ * What is at stake: a managed plan's final bundle, answered from the split inbox's pane, offers
+ * "Approve all future bundles for this task" exactly as the per-session review modal does, and
+ * ticking it there grants the standing approval, so the task's next bundle is approved without a
+ * prompt. A `request_input` approval question and a plan form bound to no managed plan never
+ * offer it: the daemon does not mark them eligible.
  */
 
 const EVIDENCE = artifactsDir("inbox-split-standing-approval");
@@ -29,12 +29,6 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   });
   if (!response.ok) throw new Error(`${path} answered ${response.status}: ${await response.text()}`);
   return await response.json() as T;
-}
-
-async function setFlag(daemon: DaemonHandle, id: string, enabled: boolean): Promise<void> {
-  const { config } = await api<{ config: { overrides: Record<string, boolean> } }>(
-    daemon, "/api/feature-flags", { kind: "flag", id, enabled }, "PUT");
-  expect(config.overrides[id]).toBe(enabled);
 }
 
 async function openInbox(page: Page): Promise<Locator> {
@@ -62,7 +56,6 @@ test("the split inbox offers and grants approve all future bundles on a managed 
     session = (await api<Session[]>(daemon, "/api/sessions")).find((s) => s.task?.id === task.id)!;
     return session?.agentSessionId ? session.state : null;
   }, { timeout: 60_000 }).toBe("idle");
-  await setFlag(daemon, "inbox-split", true);
 
   const post = (route: string, body: object) => fetch(`${daemon.baseURL}${route}`, { method: "POST",
     headers: { "content-type": "application/json", "x-harness-token": token(daemon) },

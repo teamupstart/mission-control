@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: a managed Pi session that looks dispatched and is running something
@@ -208,6 +209,21 @@ test("standing instructions ride Pi's system-prompt append, not turn one", async
   // And a launch with no standing instructions appends nothing rather than an empty string.
   const none = await launch({ standingInstructions: "" });
   assert.deepEqual(none.sdk.created[0]!.appendSystemPrompt, []);
+});
+
+test("a dispatched Pi SDK session carries operator input guidance on launch and resume", async () => {
+  for (const resume of [null, "pi-session-1"]) {
+    const { sdk, handle } = await launch(
+      { missionToolsRequired: true, standingInstructions: "Watch the release branches.", resume, prompt: resume ? "" : "do the thing" },
+      (sdk) => sdk.sessions.set("pi-session-1", "/fake/sessions/one.jsonl"),
+    );
+    const [guidance, standing] = sdk.created[0]!.appendSystemPrompt;
+    assert.match(guidance!, /use Mission Control's `request_input` MCP tool/);
+    assert.match(guidance!, /approval of a plan, use `request_plan_decisions`/);
+    assert.equal(standing, "Watch the release branches.");
+    assert.deepEqual(sdk.runtime.session.deliveries.map(({ text }) => text), resume ? [] : ["do the thing"]);
+    await handle.stop();
+  }
 });
 
 test("a resume with no intent still delivers the standing-instruction block", async () => {
@@ -538,6 +554,33 @@ test("stop aborts before disposing, reports an exit, and ends the stream", async
   const exited = eventOfKind(events.at(-1), "exited");
   assert.equal(exited.resumable, true);
 });
+
+for (const succeeds of [true, false]) {
+  test(`Pi runtime closure evidence ${succeeds ? "resolves after disposal" : "stays absent after disposal rejects"}`, async t => {
+    const {sdk, handle, done} = await launch();
+    const entered = deferred();
+    const finish = deferred();
+    const dispose = t.mock.method(sdk.runtime, "dispose", async () => {
+      entered.resolve();
+      await finish.promise;
+      if (!succeeds) throw new Error("fixture disposal failed");
+    });
+    assert.equal(handle.runtimeClosed, undefined);
+    const stopping = handle.stop();
+    await entered.promise;
+    assert.equal(handle.runtimeClosed, undefined);
+    finish.resolve();
+    if (!succeeds) {
+      await assert.rejects(stopping, /fixture disposal failed/);
+      assert.equal(handle.runtimeClosed, undefined);
+      dispose.mock.restore();
+      await handle.stop();
+    } else await stopping;
+    await done;
+    assert.ok(handle.runtimeClosed);
+    await handle.runtimeClosed;
+  });
+}
 
 test("every control refuses after the driver has stopped", async () => {
   const { handle } = await launch();

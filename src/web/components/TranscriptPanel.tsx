@@ -1,3 +1,5 @@
+import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
+import { AnswerAloud, useAnswerAvailability } from "./AnswerAloud.tsx";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
@@ -24,7 +26,8 @@ import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import { api, fetchSubagentLaunch, fetchTranscriptBefore } from "../lib/api.ts";
-import { clearDraft, readDraft, writeDraft } from "../lib/drafts.ts";
+import { composerAnswerCommand, inputCommandDraft, pastedCommandDraft, recalledCommandDraft, type CommandDraft } from "../lib/answer-command-draft.ts";
+import { clearDraft, draftAnswerChecked, readDraft, readDraftPaste, writeDraft } from "../lib/drafts.ts";
 import { useComposerActivity } from "../lib/composer-activity.ts";
 import { composerEditorRequested, composerKeysHint } from "../lib/composer-editor.ts";
 import { chordFromEvent, formatChord, useKeybindings } from "../lib/keybindings.ts";
@@ -236,6 +239,7 @@ function useOffscreenInFlight(
 ): boolean {
   const [offscreen, setOffscreen] = useState(false);
   const watching = useRef<{ observer: IntersectionObserver; rows: Element[] } | null>(null);
+  // oxlint-disable-next-line react-hooks/exhaustive-deps -- Runs after every render on purpose (see above): row elements change without any dep changing. Its one direct setState writes false, which React bails out of once held, so it cannot loop.
   useEffect(() => {
     const root = logRef.current;
     const rows = root
@@ -391,7 +395,7 @@ export function TranscriptPanel({
    */
   reviewHistory?: ReviewHistory;
   /**
-   * Every report this session posted, every version (`inbox` flag; empty while it is off), each
+   * Every report this session posted, every version, each
    * drawn where it was posted (`useSessionReports`).
    */
   reports?: ReportItem[];
@@ -399,7 +403,7 @@ export function TranscriptPanel({
   reportControls?: ReportEntryControls;
   /**
    * Open the card that answers this session's open questions, from an Asked entry
-   * (`async-input`). Without it an open Asked entry has no Answer button.
+   *. Without it an open Asked entry has no Answer button.
    */
   onAnswerQuestion?: () => void;
   /**
@@ -648,7 +652,20 @@ export function TranscriptPanel({
    * (`collapseSteerEchoes`).
    */
   const voiceEnabled = useFeatureFlag("voice");
-  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)), [messages, voiceEnabled]);
+  const { visible: showAnswerControl, unavailable } = useAnswerAvailability(sessionId, canSend);
+  const [answerFor, setAnswerFor] = useState<string | null>(null);
+  useEffect(() => { setAnswerFor(draftAnswerChecked(sessionId, "reply") ? sessionId : null); }, [sessionId, resetNonce, showAnswerControl]);
+  const answerAloud = showAnswerControl && !unavailable && answerFor === sessionId;
+  const visible = useMemo(() => collapseSteerEchoes(projectLaunchPresentation(messages, voiceEnabled)).map(message => {
+    if (message.verifiedReplyReceipt) {
+      const final = parseWrittenReply(message.text);
+      if (final?.receipt === message.verifiedReplyReceipt) return { ...message, text: final.answer };
+    }
+    if (message.verifiedRequestId && !message.presentation) {
+      return { ...message, text: withoutRequestLine(message.text, message.verifiedRequestId) };
+    }
+    return message;
+  }), [messages, voiceEnabled]);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
@@ -922,7 +939,7 @@ export function TranscriptPanel({
     // Show whatever this session already has while the stream connects, instead of
     // clearing to "Loading…" and throwing away scroll-back the map still holds.
     const held = readHistory(sessionId);
-    let refreshFrom = voiceEnabled && held && (held.spokenDeferred || held.voiceRefreshFrom !== undefined) ? markVoiceRefresh(held) : undefined;
+    let refreshFrom = held && (held.spokenDeferred || (voiceEnabled && held.voiceRefreshFrom !== undefined)) ? markVoiceRefresh(held) : undefined;
     if (held && !voiceEnabled) markVoiceRefresh(held);
     setMessages(flattenHistory(held));
     setCanLoadOlder(backAnchor(held) !== null);
@@ -948,7 +965,7 @@ export function TranscriptPanel({
     const proofAbort = new AbortController();
     const retryDisclosure = (end: number) => {
       const heldPage = readHistory(sessionId);
-      if (!voiceEnabled || !heldPage || closed) return;
+      if (!heldPage || closed) return;
       heldPage.spokenDeferred = true;
       if (proofRetry !== undefined) return;
       // Probe in the background. The existing stream keeps advancing while proof is
@@ -978,7 +995,7 @@ export function TranscriptPanel({
       if (closed) return;
       // A byte resume only returns new turns. Refresh the held range to acquire spoken attribution.
       const cached = readHistory(sessionId);
-      if (voiceEnabled && cached?.spokenDeferred) refreshFrom = markVoiceRefresh(cached);
+      if (cached?.spokenDeferred) refreshFrom = markVoiceRefresh(cached);
       const from = refreshFrom === undefined ? resumeAnchor(sessionId) : null;
       const base = `/api/sessions/${encodeURIComponent(sessionId)}/transcript/stream`;
       const params = new URLSearchParams();
@@ -1118,12 +1135,12 @@ export function TranscriptPanel({
   // scrollback paging, including its scroll anchoring, cancellation and retry controls.
   useEffect(() => {
     const restore = voiceHistoryRestore.current;
-    if (!voiceEnabled || !restore) return;
+    if (!restore) return;
     const held = readHistory(sessionId);
     if (!held) return;
     const anchor = backAnchor(held);
     if (anchor === null || anchor <= restore.to) {
-      delete held.voiceRefreshFrom;
+      if (voiceEnabled) delete held.voiceRefreshFrom;
       voiceHistoryRestore.current = null;
     } else if (!loadingOlder && !olderError && !pagingStalled(restore.askedFrom, anchor, loadingOlder)) {
       restore.askedFrom = anchor;
@@ -1295,9 +1312,12 @@ export function TranscriptPanel({
     // this guard is a nuisance if it slips; this one silently answers a question.
     if (dialogOpen || drop.uploading || sending || (!text && ready.length === 0)) return;
     setSending(true);
-    const r = await api.injectPrompt(sessionId, withAttachments(text, ready));
+    const delivered = withAttachments(text, ready);
+    const command = composerAnswerCommand(inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), delivered);
+    const r = await api.injectPrompt(sessionId, delivered, true, answerAloud || undefined, command);
     setSending(false);
     if (r.ok) {
+      setAnswerFor(null);
       const confirmation = sdkDeliveryConfirmation(r.delivery);
       if (confirmation) {
         showFlash({ text: confirmation, ok: true }, 5000);
@@ -1320,9 +1340,9 @@ export function TranscriptPanel({
    * uncontrolled, so React will not push this value in, and the draft is what re-hydrates it
    * on the next mount. Updating only one would look right until the card was collapsed.
    */
-  function stageComposerText(next: string): void {
+  function stageComposerText(next: string, paste?: CommandDraft): void {
     const el = inputRef.current;
-    writeDraft(sessionId, "reply", next);
+    writeDraft(sessionId, "reply", next, paste ?? null);
     setComposerEditorText(null);
     if (!el) return;
     el.value = next;
@@ -1347,7 +1367,8 @@ export function TranscriptPanel({
       turn,
       restore: (text) => {
         input.value = text;
-        writeDraft(sessionId, "reply", text);
+        setAnswerFor(turn.answerChoice === true ? sessionId : null);
+        writeDraft(sessionId, "reply", text, recalledCommandDraft(text, turn.answerCommand ?? (turn.answerChoice === false ? false : undefined)) ?? null, turn.answerChoice === true);
         input.focus();
         input.setSelectionRange(text.length, text.length);
       },
@@ -1404,7 +1425,7 @@ export function TranscriptPanel({
   const received = useSteerReceipts(session.steerReceipts ?? NO_STEER_RECEIPTS, messages);
   const sendingRows = outboxRows.filter((turn) => turn.state === "sending");
   const inFlight = [
-    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.text, since: turn.acceptedAt })),
+    ...steered.map((turn) => ({ id: turn.id, label: "Steered", text: turn.operatorWords ?? turn.text, since: turn.acceptedAt })),
     ...sendingRows.map((turn) => ({ id: turn.id, label: "Sent", text: turn.text, since: turn.claimedAt ?? turn.updatedAt })),
   ];
   const inFlightPill = inFlight[0] ? { ...inFlight[0], more: inFlight.length - 1 } : null;
@@ -1744,10 +1765,15 @@ export function TranscriptPanel({
             onFocus={composerActivity.onFocus}
             onBlur={composerActivity.onBlur}
             onChange={(e) => {
-              writeDraft(sessionId, "reply", e.currentTarget.value);
+              writeDraft(sessionId, "reply", e.currentTarget.value, inputCommandDraft(readDraftPaste(sessionId, "reply"), e.currentTarget, e.nativeEvent) ?? null);
               composerActivity.onInput();
             }}
-            onPaste={drop.onPaste}
+            onPaste={event => {
+              drop.onPaste(event);
+              if (event.defaultPrevented) return;
+              const paste = pastedCommandDraft(readDraftPaste(sessionId, "reply"), event.currentTarget, event.clipboardData.getData("text/plain"));
+              if (paste) writeDraft(sessionId, "reply", paste.text, paste);
+            }}
             onKeyDown={(e) => {
               if (
                 latestEditable &&
@@ -1837,6 +1863,11 @@ export function TranscriptPanel({
             <span className="pty-sendkey">{composerKeysHint(expandChord)}</span>
           )}
         </div>
+        {showAnswerControl && <AnswerAloud checked={answerAloud} unavailable={unavailable} busy={dialogOpen || sending}
+          onChange={checked => {
+            setAnswerFor(checked ? sessionId : null);
+            writeDraft(sessionId, "reply", inputRef.current?.value ?? "", readDraftPaste(sessionId, "reply"), checked);
+          }} />}
         {flash && (
           <span className={`action-flash${flash.ok ? " is-ok" : ""}`} role="status">
             {flash.text}
@@ -1851,6 +1882,7 @@ export function TranscriptPanel({
       {composerEditorText !== null && (
         <ComposerEditorModal
           text={composerEditorText}
+          paste={readDraftPaste(sessionId, "reply")}
           reopenHint={formatChord(expandChord)}
           // This panel's own handle, not a second one: one client id, one lease, one
           // heartbeat across both boxes. See the prop's note.
@@ -1873,6 +1905,7 @@ export function TranscriptPanel({
     // the same harness, and the stylesheet then names no agent to colour them.
     <div
       className="transcript"
+      role="presentation"
       data-view={view}
       style={agentAccentStyle(agent)}
       onClick={(e) => e.stopPropagation()}

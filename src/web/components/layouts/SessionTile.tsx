@@ -109,7 +109,6 @@ export function SessionTile({
   pipelineRun = null,
   pipelineCommission = null,
   shortcutChord = null,
-  callSign,
   callSignElement,
   resident = null,
   residentLoopFeedback,
@@ -117,11 +116,9 @@ export function SessionTile({
   onDismissStall,
 }: {
   session: Session;
-  callSign?: string;
   /**
-   * The call sign to draw BESIDE the title while Always-on listens, in the operator's
-   * `callSignCardStyle`. `callSign` above replaces the title instead (Push-to-talk); App hands
-   * a card one or the other, never both.
+   * The call sign to draw BESIDE the title while Always-on listens or the Push-to-talk shortcut
+   * is held, in the operator's `callSignCardStyle`. The title stays the session's own.
    */
   callSignElement?: string;
   /** The board's arrow-key cursor. Selection does not open the tile until Enter. */
@@ -192,7 +189,7 @@ export function SessionTile({
   resident?: ResidentSessionMark | null;
   residentLoopFeedback?: ResidentLoopFeedbackBinding;
   /**
-   * The idle stall this card sits under Idle's Stalled rule for (`idle-stalled`), or null. The
+   * The idle stall this card sits under Idle's Stalled rule for, or null. The
    * view passes it only for a card it draws in that section, so the tag, the fact sheet and the
    * section rule cannot disagree about one card.
    */
@@ -248,7 +245,7 @@ export function SessionTile({
   // and the run owns its next turn. Same source as the `held` flag above, so the tag and the
   // refusal cannot disagree about one tile.
   const droppable = canAcceptTask(session, draggingRepo, workflowRuns);
-  const openName = residentActionName(resident, session.name ? sessionTitleDetail(session) : "unnamed session", callSign);
+  const openName = residentActionName(resident, session.name ? sessionTitleDetail(session) : "unnamed session");
 
   // Which optional items this operator asked the card to draw. ONE registry
   // (`lib/board-card.ts`) owns the ids and the prose the settings panel prints, and this
@@ -371,7 +368,7 @@ export function SessionTile({
   const residentProfileName = residentNameStyles.size > 0 ? residentCardProfileName(resident) : null;
   const nameSubtitle = residentNameStyles.has("subtitle") ? residentProfileName : null;
   const chipName = residentNameStyles.has("chip") ? residentProfileName ?? undefined : undefined;
-  const tileName = residentCardTitle(resident, session.name || "(unnamed)", callSign);
+  const tileName = residentCardTitle(resident, session.name || "(unnamed)");
   const callSignStyle = useDisplayChoice("callSignCardStyle");
   const callSignMark = callSignElement && callSignStyle !== "off" ? callSignStyle : null;
   const callSignTab = callSignMark === "tab" && callSignElement
@@ -397,6 +394,9 @@ export function SessionTile({
         residentMark ? " is-resident" : ""
       }${paused ? " is-paused" : ""}${priority ? " is-priority" : ""}`}
       style={residentMark ? residentAccentStyle(residentMark.colorId) : undefined}
+      // The pointer half of opening the session; the stretched `.tile-open` button below is
+      // the keyboard half, so the root itself has no role to announce.
+      role="presentation"
       onDragOver={(e) => {
         if (!droppable) return;
         e.preventDefault();
@@ -522,7 +522,7 @@ export function SessionTile({
           this tree, so without the stop every menu action would also open the session. */}
       {resident?.loop && <span className="resident-card-loop">
         <ResidentLoopStatusLine loop={resident.loop} session={session} />
-        <span className="resident-card-loop-menu" onClick={(event) => event.stopPropagation()}>
+        <span className="resident-card-loop-menu" role="presentation" onClick={(event) => event.stopPropagation()}>
           <SessionToolbarMenu label={RESIDENT_LOOP_CONTROLS_LABEL} title={RESIDENT_LOOP_CONTROLS_LABEL} icon={<span aria-hidden>⋯</span>}>
             {() => <ResidentLoopControls mark={resident} menu feedback={residentLoopFeedback} />}
           </SessionToolbarMenu>
@@ -687,7 +687,7 @@ export function SessionTile({
           </span>
         )}
         {session.pendingReviews > 0 && <span className="tile-flag tf-review">review</span>}
-        {/* Message-mode questions (`async-input`): listed while the agent keeps working, in the
+        {/* Message-mode questions: listed while the agent keeps working, in the
             working blue rather than amber. Once the agent stops on them the tile's tone turns
             amber through `stateDisplay`, and the flag stays to say what it is waiting on. */}
         {openQuestionCount(session) > 0 && (

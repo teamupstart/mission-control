@@ -1,12 +1,14 @@
 // Headless mode phase 8: the mod core. The controller, the glance layer and the daemon link run
 // against the fake host and the fake daemon, so no engine and no model tokens are involved.
 import assert from "node:assert/strict";
+import { bannerReasonLine } from "../src/shared/home-dispatch-banner.ts";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { bandFor, nextAttention, statusFor } from "../src/mod/attention.ts";
+import { bandFor, nextAttention } from "../src/mod/attention.ts";
+import { statusLine } from "../src/shared/home-dispatch-status.ts";
 import { bannerLines } from "../src/mod/banner.ts";
 import { MOD_API, MOD_VERSION } from "../src/mod/constants.ts";
-import { createModCore, DAEMON_DOWN_NOTICE, type ModSessionFacts } from "../src/mod/core.ts";
+import { createModCore, type ModSessionFacts } from "../src/mod/core.ts";
 import { daemonBaseUrl, readDaemonToken, tokenFileCandidates } from "../src/mod/daemon-link.ts";
 import type { ModState } from "../src/mod/host.ts";
 import type { HomeDispatchInbox } from "../src/shared/home-dispatch.ts";
@@ -50,12 +52,13 @@ function setup(opts: { flag?: boolean; interactive?: boolean } = {}) {
 
 const daemonPaths = (daemon: ReturnType<typeof createFakeDaemon>) => daemon.requests.map((r) => `${r.method} ${r.path}`);
 
-test("flag off: the mod shows and opens nothing, and registers nothing", async () => {
+test("flag off: the mod shows only the reason line, and opens and registers nothing", async () => {
   const { daemon, fake, core } = setup({ flag: false });
   await core.start();
   await core.tick();
   assert.equal(core.phase(), "connecting");
-  assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), []);
+  // The only thing drawn is the one line saying why, and it is drawn once.
+  assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), [{ type: "hint", line: bannerReasonLine("headless-off") }]);
   assert.deepEqual(daemonPaths(daemon), ["GET /api/health", "GET /api/health"]);
 });
 
@@ -72,7 +75,6 @@ test("the flag turning on later connects without a restart, and turning off clea
   await core.tick();
   assert.equal(core.phase(), "connecting");
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
   assert.equal(fake.banners.at(-1), undefined);
   assert.equal(fake.paneCloses, 1);
   // It reopens the pane when the flag comes back.
@@ -81,23 +83,142 @@ test("the flag turning on later connects without a restart, and turning off clea
   assert.equal(fake.paneOpens.length, 2);
 });
 
-test("daemon down: one notice per outage, then it connects when the daemon starts", async () => {
+test("daemon down: one visible line per outage, cleared when the daemon starts", async () => {
   const { daemon, fake, core } = setup();
   daemon.setDown(true);
   await core.start();
   await core.tick();
   await core.tick();
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  assert.match(fake.hints[0]!, /^◆ Mission Control isn't running\. Open the app, then run \/mission-dispatch\.$/);
+  assert.deepEqual(fake.notices, []);
   assert.equal(fake.paneOpens.length, 0);
   daemon.setDown(false);
   await core.tick();
   assert.equal(core.phase(), "active");
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.ok(fake.banners.at(-1), "the normal banner takes the line's place");
   // A second outage says so again.
   daemon.setDown(true);
   await core.tick();
-  assert.deepEqual(fake.notices, [DAEMON_DOWN_NOTICE, DAEMON_DOWN_NOTICE]);
+  assert.deepEqual(fake.hints.slice(2), [bannerReasonLine("daemon-down")]);
   assert.equal(fake.bands.at(-1), undefined);
+});
+
+test("a daemon that returns but turns this mod away clears the daemon-down line and goes inert", async () => {
+  let incompatible = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, minModApi: incompatible ? MOD_API + 1 : 1 } }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  incompatible = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "inert");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.equal(fake.activeClocks(), 0);
+});
+
+test("a daemon that answers health but refuses the token clears the stale reason line (the token notice names the cause)", async () => {
+  let refuse = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (refuse ? { status: 401, body: { error: "bad token" } } : { body: CANNED_REGISTRATION }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  refuse = true;
+  daemon.setDown(false);
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+  assert.match(fake.notices.at(-1)!, /mctl doctor/);
+});
+
+test("a transient registration failure (500) keeps the reason line until a registration succeeds", async () => {
+  let failing = false;
+  const daemon = createFakeDaemon({
+    routes: { "POST /dispatch/sessions": () => (failing ? { status: 500, body: { error: "boom" } } : { body: CANNED_REGISTRATION }) },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  daemon.setDown(true);
+  await core.start();
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")]);
+  failing = true;
+  daemon.setDown(false);
+  await core.tick();
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down")], "still visible: nothing has recovered yet");
+  failing = false;
+  await core.tick();
+  assert.equal(core.phase(), "active");
+  assert.deepEqual(fake.hints, [bannerReasonLine("daemon-down"), undefined]);
+});
+
+test("headless mode off: one visible line, cleared when the flag comes back, and again if it goes off mid-session", async () => {
+  const { daemon, fake, core } = setup({ flag: false });
+  await core.start();
+  await core.tick();
+  assert.deepEqual(fake.hints, ["◆ Headless mode is off. Turn it on in Settings › Feature flags."]);
+  daemon.setFlag(true);
+  await core.tick();
+  assert.deepEqual(fake.hints.at(-1), undefined);
+  assert.equal(core.phase(), "active");
+  daemon.setFlag(false);
+  await core.tick();
+  assert.equal(fake.hints.at(-1), bannerReasonLine("headless-off"));
+  assert.equal(fake.banners.at(-1), undefined);
+});
+
+test("headless mode off answered by registration (health is fine): one visible line, cleared by the next successful tick", async () => {
+  let off = true;
+  const daemon = createFakeDaemon({
+    routes: {
+      "POST /dispatch/sessions": () => (off ? { status: 404, body: { feature: "headless-mode" } } : { body: CANNED_REGISTRATION }),
+    },
+  });
+  const fake = createFakeModHost({ daemon });
+  const core = createModCore(fake.host, FACTS);
+  await core.start();
+  await core.tick();
+  assert.equal(core.phase(), "connecting");
+  assert.deepEqual(fake.hints, [bannerReasonLine("headless-off")]);
+  assert.deepEqual(fake.notices, []);
+  off = false;
+  await core.tick();
+  assert.equal(core.phase(), "active");
+  assert.deepEqual(fake.hints, [bannerReasonLine("headless-off"), undefined]);
+});
+
+test("a daemon that answers but does not offer the launcher draws no reason line", async () => {
+  for (const source of ["resume", "clear", "compact"] as const) {
+    const fake = createFakeModHost({ daemon: createFakeDaemon({}) });
+    const core = createModCore(fake.host, { ...FACTS, source });
+    await core.start();
+    assert.deepEqual(fake.hints, [], source);
+  }
+  const quiet = setup({ interactive: false });
+  await quiet.core.start();
+  assert.deepEqual(quiet.fake.hints, []);
+  const off = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, offerLauncher: false } }) } });
+  const fake = createFakeModHost({ daemon: off });
+  await createModCore(fake.host, FACTS).start();
+  assert.deepEqual(fake.hints, []);
+});
+
+test("a version mismatch keeps the banner's own line and draws no reason", async () => {
+  const mismatched = createFakeDaemon({ routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, banner: undefined, daemonVersion: "0.0.0-other" } }) } });
+  const fake = createFakeModHost({ daemon: mismatched });
+  await createModCore(fake.host, FACTS).start();
+  assert.deepEqual(fake.hints, []);
+  assert.deepEqual(fake.banners.at(-1), ["◆ mod and daemon versions differ | run mctl doctor"]);
 });
 
 test("the pane opens once at session start, unfocused on Needs you, and not again on later polls", async () => {
@@ -123,7 +244,8 @@ test("the band's button opens the pane on Needs you with focus", async () => {
   const { fake, core } = setup();
   await core.start();
   const band = fake.bands.at(-1);
-  assert.deepEqual(band?.button, { label: "1 Open Needs you", hotkey: "1" });
+  // The pane opened itself at start, so the one toggle says Close.
+  assert.deepEqual(band?.button, { label: "1 Close", hotkey: "1" });
   await core.openNeedsYou();
   assert.deepEqual(fake.paneOpens.at(-1), { tab: "needs-you", focus: true });
 });
@@ -139,6 +261,7 @@ test("registration carries the mod's version and the inbox is read for this sess
 });
 
 test("banner: the daemon's lines show at start and go away at the first prompt", async () => {
+  // (The pane opens after the banner is drawn; the banner is then rebuilt to say close, see the pane key tests.)
   const daemon = createFakeDaemon({
     routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, banner: ["one", "two", "three"] } }) },
   });
@@ -151,13 +274,16 @@ test("banner: the daemon's lines show at start and go away at the first prompt",
   assert.deepEqual(fake.banners, [["one", "two", "three"], undefined]);
 });
 
-test("banner: with no lines from the daemon the mod builds the same three from the shared builder", () => {
-  const lines = bannerLines({ ...CANNED_REGISTRATION, daemonVersion: MOD_VERSION });
-  assert.equal(lines.length, 3);
-  assert.match(lines[0]!, /Mission Control/);
-  assert.match(lines[2]!, /1 running \| 1 waiting on you \| I will ask how you want to start/);
-  const mismatched = bannerLines({ ...CANNED_REGISTRATION, daemonVersion: "9.9.9" });
-  assert.match(mismatched[2]!, /run mctl doctor/);
+test("banner: with no lines from the daemon the mod builds the same one line from the shared builder", () => {
+  const answer = { ...CANNED_REGISTRATION, banner: undefined, daemonVersion: MOD_VERSION, offerLauncher: true };
+  assert.deepEqual(bannerLines(answer), ["◆ Mission Control  1 running · 1 waiting · ctrl+x tab 1 pane"]);
+  assert.deepEqual(bannerLines(answer, "open"), ["◆ Mission Control  1 running · 1 waiting · ctrl+x tab 1 close"]);
+  // No launcher: the command hint is added, and dropped first when 72 columns cannot hold it (it cannot beside two counts).
+  assert.deepEqual(bannerLines({ ...answer, offerLauncher: false }), ["◆ Mission Control  1 running · 1 waiting · ctrl+x tab 1 pane"]);
+  const quiet = { running: 0, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 0, ceiling: 20 } };
+  assert.deepEqual(bannerLines({ ...answer, offerLauncher: false, global: quiet }), ["◆ Mission Control  idle · ctrl+x tab 1 pane · /mission-dispatch"]);
+  assert.deepEqual(bannerLines({ ...answer, global: { running: 3, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } } }), ["◆ Mission Control  3 running · 0 waiting · ctrl+x tab 1 pane"]);
+  assert.deepEqual(bannerLines({ ...answer, daemonVersion: "9.9.9" }), ["◆ mod and daemon versions differ | run mctl doctor"]);
 });
 
 test("a prompt typed before the first connection does not bring the banner back", async () => {
@@ -185,7 +311,7 @@ test("toasts are for new items only: none for what waited at start, one for each
   assert.deepEqual(fake.toasts, ['Mission Control: "second task" asks a question']);
   await core.tick();
   assert.equal(fake.toasts.length, 1);
-  assert.equal(fake.bands.at(-1)?.text, "◆ 2 tasks need you");
+  assert.equal(fake.bands.at(-1)?.text, "▲ Mission Control  1 running · 2 waiting · 1/4 slots");
 });
 
 test("a task that becomes ready or fails toasts once", async () => {
@@ -214,31 +340,30 @@ test("a bad inbox reply keeps what is shown, then the next good one updates it",
   const { daemon, fake, core } = setup();
   await core.start();
   const band = fake.bands.at(-1);
-  const status = fake.statuses.at(-1);
-  assert.ok(band && status);
-  const shown = fake.bands.length + fake.statuses.length;
+  assert.ok(band);
+  const shown = fake.bands.length;
 
   daemon.override("GET /dispatch/inbox", () => ({ status: 500, body: { error: "boom" } }));
   await core.tick();
   daemon.override("GET /dispatch/inbox", () => ({ body: { items: "not an inbox" } }));
   await core.tick();
   assert.equal(core.phase(), "active");
-  assert.equal(fake.bands.length + fake.statuses.length, shown);
+  assert.equal(fake.bands.length, shown);
   assert.equal(fake.bands.at(-1), band);
   assert.equal(core.inbox()?.needsYou.length, 1);
   assert.equal(fake.paneCloses, 0);
 
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
-  assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
+  assert.equal(fake.bands.at(-1)?.button?.label, "1 Close", "the idle row keeps the pane toggle");
 });
 
 test("the first prompt touches nothing while the flag is off or after a modApi mismatch", async () => {
   const off = setup({ flag: false });
   await off.core.start();
+  const drawnAtStart = off.fake.calls.length;
   off.core.promptSubmitted();
-  assert.deepEqual(off.fake.calls.filter((c) => c.type !== "fetch"), []);
+  assert.deepEqual(off.fake.calls.slice(drawnAtStart), []);
 
   const daemon = createFakeDaemon({
     routes: { "POST /dispatch/sessions": () => ({ body: { ...CANNED_REGISTRATION, minModApi: MOD_API + 1 } }) },
@@ -250,25 +375,33 @@ test("the first prompt touches nothing while the flag is off or after a modApi m
   assert.deepEqual(fake.calls.filter((c) => c.type !== "fetch"), []);
 });
 
-test("band and status exist only while something needs you", async () => {
+test("the band is the needs-you row while something waits, the dim idle row when nothing does, and there is no status entry", async () => {
   const { daemon, fake, core } = setup();
   await core.start();
-  assert.equal(fake.bands.at(-1)?.tone, "warning");
-  assert.match(fake.statuses.at(-1)!, /logging cleanup needs you/);
+  const band = fake.bands.at(-1);
+  assert.equal(band?.glyph, "▲");
+  assert.equal(band?.role, "waiting");
+  assert.match(band?.text ?? "", /^▲ Mission Control {2}1 running · 1 waiting · 1\/4 slots$/);
+  assert.equal(band?.button?.label, "1 Close");
+  assert.equal(band?.button?.hotkey, "1");
+  assert.equal(fake.calls.some((c) => (c as { type: string }).type === "status"), false);
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await core.tick();
-  assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
+  const idle = fake.bands.at(-1);
+  assert.equal(idle?.text, "Mission Control  1 running · 0 waiting · 1/4 slots");
+  assert.equal(idle?.button?.label, "1 Close", "the idle row keeps the pane toggle");
+  assert.equal(idle?.role, "meta");
 });
 
-test("a blocked item makes the band an error and the pure helpers agree", () => {
+test("a blocked item makes the band's worst-state glyph blocked and the pure helpers agree", () => {
   const blocked: HomeDispatchInbox = {
     ...CANNED_INBOX,
     items: CANNED_INBOX.items.map((item) => (item.state === "waiting" ? { ...item, state: "blocked" as const, pending: undefined } : item)),
   };
-  assert.equal(bandFor(blocked)?.tone, "error");
-  assert.equal(bandFor(NOTHING_WAITS), undefined);
-  assert.equal(statusFor(NOTHING_WAITS), undefined);
+  assert.equal(bandFor(blocked)?.glyph, "✗");
+  assert.equal(bandFor(blocked)?.role, "blocked");
+  assert.equal(bandFor(NOTHING_WAITS)?.button?.label, "1 Open");
+  assert.equal(bandFor(NOTHING_WAITS, true)?.button?.label, "1 Close");
   assert.deepEqual(nextAttention(null, CANNED_INBOX).toasts, []);
   const seen = nextAttention(null, CANNED_INBOX).memory;
   assert.deepEqual(nextAttention(seen, CANNED_INBOX).toasts, []);
@@ -368,7 +501,6 @@ test("a token refused during an active poll clears the display once and recovers
   await core.tick();
   assert.equal(core.phase(), "connecting");
   assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
   assert.equal(fake.banners.at(-1), undefined);
   assert.equal(fake.paneCloses, 1);
   assert.equal(fake.notices.filter((n) => /mctl doctor/.test(n)).length, 1);
@@ -390,8 +522,7 @@ test("the scheduled clock callback polls the inbox and updates the display", asy
   daemon.override("GET /dispatch/inbox", () => ({ body: NOTHING_WAITS }));
   await fake.tick();
   assert.equal(daemon.requests.filter((r) => r.pattern === "/dispatch/inbox").length, before + 1);
-  assert.equal(fake.bands.at(-1), undefined);
-  assert.equal(fake.statuses.at(-1), undefined);
+  assert.equal(fake.bands.at(-1)?.button?.label, "1 Close", "the idle row keeps the pane toggle");
 });
 
 test("a replaced ask on the same task toasts once, and not again on the next poll", async () => {
@@ -642,11 +773,11 @@ test("a 404 that is not the flag-off answer is an error, not the flag being off"
   assert.equal(core.phase(), "connecting");
 });
 
-test("registration tells the daemon the launcher is off while its gate is closed, so no banner promises it", async () => {
+test("registration tells the daemon the launcher is on now that its gate is open (S11 met the merge gate)", async () => {
   const { daemon, core } = setup();
   await core.start();
   const registration = daemon.requests.find((r) => r.pattern === "/dispatch/sessions")!;
-  assert.equal((registration.body as { launcherDisabled: boolean }).launcherDisabled, true);
+  assert.equal((registration.body as { launcherDisabled: boolean }).launcherDisabled, false);
 });
 
 test("the mod-calls scan ignores a path quoted in a comment and still catches a real call", () => {
@@ -862,4 +993,116 @@ test("the mod-calls scan reads source with a real tokenizer: no regex, comment o
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a pane read that never answers does not hold the band or the toasts back", async () => {
+  const daemon = createFakeDaemon({ routes: { "GET /dispatch/inbox": () => ({ body: CANNED_INBOX }) } });
+  const fake = createFakeModHost({ daemon });
+  let ticks = 0;
+  const core = createModCore(fake.host, FACTS, { onTick: () => { ticks += 1; return new Promise<void>(() => undefined); } });
+  await core.start();
+  assert.ok(fake.bands.at(-1), "the band is up although the pane's read has not answered");
+  assert.equal(ticks, 1);
+  // The next poll is not stuck behind it either.
+  await core.tick();
+  assert.equal(ticks, 2);
+});
+
+test("a health check that never answers does not hold the band, the toasts or the next poll back", async () => {
+  let held = true;
+  const daemon = createFakeDaemon({ routes: { "GET /dispatch/inbox": () => ({ body: CANNED_INBOX }) } });
+  const real = createFakeModHost({ daemon });
+  let healthReads = 0;
+  // Registration reads health once; after the session is up, every further health read hangs.
+  const host = {
+    ...real.host,
+    fetch: (path: string, init?: Parameters<typeof real.host.fetch>[1]) => {
+      if (path === "/api/health") {
+        healthReads += 1;
+        if (healthReads > 1 && held) return new Promise<never>(() => undefined);
+      }
+      return real.host.fetch(path, init);
+    },
+  };
+  const core = createModCore(host, FACTS);
+  await core.start();
+  // The first poll's band and toast were not waiting for the hung health read.
+  assert.ok(real.bands.at(-1), "the band is up although the health read has not answered");
+  const bands = real.bands.length;
+  const inbox2 = { ...CANNED_INBOX, items: [...CANNED_INBOX.items, { ...CANNED_INBOX.items[0]!, taskId: "mc-second", title: "second task", changedAt: CANNED_INBOX.items[0]!.changedAt + 1 }], needsYou: [...CANNED_INBOX.needsYou, "mc-second"] };
+  daemon.override("GET /dispatch/inbox", () => ({ body: inbox2 }));
+  await core.tick();
+  assert.ok(real.bands.length > bands, "the next poll ran and updated the band");
+  assert.match(real.bands.at(-1)!.text, /2 waiting/);
+  assert.ok(real.toasts.some((t) => /second task/.test(t)), "and toasted the new question");
+});
+
+/* ------------------------------------------------ the always-on band (global status) */
+
+const GLOBAL = { running: 3, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 4, ceiling: 20 } };
+
+test("idle: one dim row with the global counts, worded by the shared status line, and the pane toggle", () => {
+  const band = bandFor({ ...NOTHING_WAITS, global: GLOBAL });
+  assert.equal(band?.text, statusLine(GLOBAL));
+  assert.equal(band?.text, "Mission Control  3 running · 0 waiting · 4/20 slots");
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
+  assert.equal(band?.glyph, "");
+  assert.ok(band?.spans.every((part) => part.role === "meta"));
+});
+
+test("needs you: the coloured row and its 1 Open button use the global counts, not this session's", () => {
+  const global = { running: 3, waiting: 2, blocked: 1, queued: 4, ready: 0, slots: { used: 4, ceiling: 20 } };
+  const band = bandFor({ ...CANNED_INBOX, global });
+  assert.equal(band?.text, `✗ ${statusLine(global)}`);
+  assert.equal(band?.glyph, "✗");
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
+  assert.deepEqual(
+    band?.spans.filter((part) => part.role !== "meta").map((part) => [part.text, part.role]),
+    [["Mission Control", "strong"], ["  ", "plain"], ["3 running", "running"], ["2 waiting", "waiting"], ["1 blocked", "blocked"]],
+  );
+});
+
+test("work waiting in another repository still lights the needs-you row for a session that has none of its own", () => {
+  const global = { ...GLOBAL, waiting: 1 };
+  const band = bandFor({ ...NOTHING_WAITS, global });
+  assert.equal(band?.glyph, "▲");
+  assert.equal(band?.text, "▲ Mission Control  3 running · 1 waiting · 4/20 slots");
+  assert.deepEqual(band?.button, { label: "1 Open", hotkey: "1" });
+});
+
+test("the setting hides the idle row only, never the needs-you row", () => {
+  assert.equal(bandFor({ ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: true } }), undefined);
+  assert.ok(bandFor({ ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: false } }));
+  assert.ok(bandFor({ ...NOTHING_WAITS, global: { ...GLOBAL, blocked: 1 }, prefs: { idleBandHidden: true } })?.button);
+});
+
+test("a daemon without the global block falls back to this session's counts", () => {
+  assert.equal(bandFor(NOTHING_WAITS)?.text, "Mission Control  1 running · 0 waiting · 1/4 slots");
+  assert.equal(bandFor(CANNED_INBOX)?.text, "▲ Mission Control  1 running · 1 waiting · 1/4 slots");
+});
+
+test("through the core: the idle row follows the setting on the next poll, and a down daemon or a flag turned off clears it", async () => {
+  const { daemon, fake, core } = setup();
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL } }));
+  await core.start();
+  assert.equal(fake.bands.at(-1)?.text, "Mission Control  3 running · 0 waiting · 4/20 slots");
+
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: true } } }));
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
+
+  daemon.override("GET /dispatch/inbox", () => ({ body: { ...NOTHING_WAITS, global: GLOBAL, prefs: { idleBandHidden: false } } }));
+  await core.tick();
+  assert.ok(fake.bands.at(-1));
+
+  daemon.setDown(true);
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
+  daemon.setDown(false);
+  await core.tick();
+  assert.ok(fake.bands.at(-1));
+
+  daemon.setFlag(false);
+  await core.tick();
+  assert.equal(fake.bands.at(-1), undefined);
 });

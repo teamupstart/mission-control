@@ -3,6 +3,7 @@ import type { TaskKind } from "@shared/types.ts";
 import { LAUNCHER_ENABLED } from "../constants.ts";
 import type { ModHost, ModPaneOpen } from "../host.ts";
 import { DRAFT_EXPIRED_RESTART_NOTICE, PANE_WIDER_NOTICE, describeDraft, remindOrDropWaitingDraft, runDispatchFlow, type FlowResult } from "./dispatch.ts";
+import type { FlowGate } from "./gate.ts";
 import type { FlowSession } from "./routes.ts";
 
 /**
@@ -13,7 +14,7 @@ import type { FlowSession } from "./routes.ts";
  * | `{kind} {text}`            | The fast path: the dialogs start at After work                    |
  * | `inbox`                    | Opens the pane on Needs you                                       |
  * | `check`, `check {taskId}`  | Opens the pane on Tasks, or on that task's row                    |
- * | `pane`                     | Opens the pane as it was                                          |
+ * | `pane`                     | Toggles the pane: opens it as it was, or closes it when it is open |
  * | `{taskId}`                 | Opens the pane on that task, when the inbox lists it              |
  * | any text, a draft waiting  | The description, word for word (a new brief if the draft expired) |
  * | any other text             | A brief: the dialogs start at Kind                                |
@@ -24,7 +25,7 @@ import type { FlowSession } from "./routes.ts";
 
 export { PANE_WIDER_NOTICE };
 
-type CommandHost = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneState">;
+type CommandHost = Pick<ModHost, "ask" | "notice" | "toast" | "fetch" | "fillPrompt" | "paneOpen" | "paneClose" | "paneIsOpen" | "paneState">;
 
 /** Whether a word names a kind the command offers (chat is never one). */
 function kindNamed(word: string): TaskKind | null {
@@ -46,6 +47,17 @@ async function openPane(host: CommandHost, session: FlowSession, open: ModPaneOp
   if (session.live && !session.live()) return { outcome: "cancelled", line: "cancelled" };
   // Opening the pane returns no text, or one line when it cannot be placed (7.11).
   if (!placed.isPlaced) host.notice(PANE_WIDER_NOTICE);
+  return { outcome: "pane", line: "" };
+}
+
+/**
+ * `/mission-dispatch pane` (spec 7.22): the toggle that works from the prompt on any engine, since a mod
+ * cannot receive a chord. Closing keeps the pane's state, so opening again lands where the person left off.
+ */
+async function togglePane(host: CommandHost, session: FlowSession): Promise<FlowResult> {
+  if (session.live && !session.live()) return { outcome: "cancelled", line: "cancelled" };
+  if (!host.paneIsOpen()) return openPane(host, session, {});
+  host.paneClose();
   return { outcome: "pane", line: "" };
 }
 
@@ -84,7 +96,7 @@ export async function runDispatchCommand(host: CommandHost, session: FlowSession
   if (words.length === 1) {
     if (lowered === "inbox") return openPane(host, session, { tab: "needs-you" });
     if (lowered === "check") return openPane(host, session, { tab: "tasks" });
-    if (lowered === "pane") return openPane(host, session, {});
+    if (lowered === "pane") return togglePane(host, session);
     if (await listedTask(host, first)) return openPane(host, session, { taskId: first });
   } else if (words.length === 2 && lowered === "check" && (await listedTask(host, words[1]!))) {
     return openPane(host, session, { taskId: words[1]! });
@@ -111,5 +123,22 @@ export async function runLauncher(
   enabled: boolean = LAUNCHER_ENABLED,
 ): Promise<FlowResult | null> {
   if (!enabled || !registration.offerLauncher) return null;
-  return runDispatchFlow(host, session, { entry: "first-message" });
+  return runDispatchFlow(host, session, { entry: "first-message", launcher: true });
+}
+
+/**
+ * The adapter's `onLauncher` (spec 7.4): runs the launcher through the session's flow gate, so it
+ * never interleaves with the command or the tool, and reports a thrown flow instead of leaving it
+ * unhandled. Fire and forget, because the core never waits for the person. `register.ts` calls it
+ * with the session's live host, session and gate; the fake-host tests call it the same way.
+ */
+export function launcherStarter(
+  current: () => { host: CommandHost; session: FlowSession; gate: FlowGate } | null,
+  onError: (error: unknown, session: FlowSession) => void,
+): (registration: { offerLauncher: boolean }) => void {
+  return (registration) => {
+    const now = current();
+    if (!now) return;
+    void now.gate.run(() => runLauncher(now.host, now.session, registration)).catch((error: unknown) => onError(error, now.session));
+  };
 }

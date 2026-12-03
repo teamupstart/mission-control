@@ -113,7 +113,7 @@ export interface FleetToneGroup extends ToneGroup {
    */
   awaitingCount: number;
   /**
-   * Where this group's stalled sessions are (`idle-stalled`), or null when it has none.
+   * Where this group's stalled sessions are, or null when it has none.
    *
    * A span between the free sessions and the held ones: free first, because it is what an
    * operator dispatches to, then stalled, because it is what they act on, then held, which a

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { MOD_NAME as PLUGIN_NAME } from "../mod/constants.ts";
@@ -139,6 +139,47 @@ async function sweepStaleSiblings(dest: string): Promise<void> {
     if (pid !== process.pid && isRunning(pid)) continue;
     if (match[1] === "old" && !published) continue;
     await rm(join(parent, entry), { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Every file, symlink and directory under `root`, as sorted relative paths with a kind. */
+async function listTree(root: string, prefix = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of (await readdir(join(root, prefix), { withFileTypes: true })).sort((x, y) => (x.name < y.name ? -1 : 1))) {
+    const rel = prefix === "" ? entry.name : join(prefix, entry.name);
+    if (entry.isDirectory()) {
+      out.push("d " + rel, ...(await listTree(root, rel)));
+    } else out.push((entry.isSymbolicLink() ? "l " : "f ") + rel);
+  }
+  return out;
+}
+
+/**
+ * Whether the published mod is already exactly this build: the same files, symlinks and folders, and
+ * the same bytes in every file. Then staging would copy, validate and swap the same bytes back in, and
+ * the swap's moment with no mod at the published path would be paid for nothing. Any difference, an
+ * extra or missing file anywhere in the tree, or anything that cannot be read, means stage as usual.
+ */
+export async function publishedIsCurrent(source: string, published: string): Promise<boolean> {
+  try {
+    const [a, b] = await Promise.all([listTree(source), listTree(published)]);
+    if (a.length !== b.length || a.some((entry, i) => entry !== b[i])) return false;
+    // A build always has its plugin manifest; two empty folders are not a mod to skip over.
+    if (!a.includes("f " + join(PLUGIN_NAME, ".claude-plugin", "plugin.json"))) return false;
+    for (const entry of a) {
+      const kind = entry[0];
+      const rel = entry.slice(2);
+      if (kind === "d") continue;
+      if (kind === "l") {
+        if ((await readlink(join(source, rel))) !== (await readlink(join(published, rel)))) return false;
+        continue;
+      }
+      const [x, y] = await Promise.all([readFile(join(source, rel)), readFile(join(published, rel))]);
+      if (!x.equals(y)) return false;
+    }
+    return true;
+  } catch {
+    return false;
   }
 }
 

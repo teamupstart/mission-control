@@ -1565,6 +1565,66 @@ test("at capacity the router rejects new cards but preserves deadlines, picks, c
   assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state], ["overflow", "pending"]);
 });
 
+async function directHoldSubmitter() {
+  await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk", cancelWindow: { enabled: true, seconds: 20 } }) });
+  await post("/voice/listener/hello", { backend: "fluidaudio", version: "4.3", devices: [], microphone: "granted", modelLoaded: true }, token);
+  await post("/voice/shell-report", { registeredHotkey: "cmd+ctrl+alt+v", capabilities: { hotkey: { available: true } },
+    reportedAtHostUs: voiceHostTimeUs(), pushToTalkSession: voiceStateStore.state().pushToTalkSession }, token);
+  const headers = { "x-harness-token": token, "x-voice-listener-id": listenerId };
+  const directive = await (await app.request("/voice/listener/directive", { headers })).json();
+  assert.ok(directive.localHold);
+  return async function hold() {
+    const press = voiceHostTimeUs();
+    await new Promise(resolve => setTimeout(resolve, 3));
+    const release = voiceHostTimeUs();
+    const capturedAt = Date.now();
+    return async (id: string, signal?: AbortSignal) => (await app.request(utterancePath(`${directive.localHold.grant}:${press}`), {
+      signal,
+      method: "POST", headers: { ...headers, "content-type": "application/json", "x-voice-local-release-us": String(release),
+        "x-voice-capture-start-host-us": String(press), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+      body: JSON.stringify({ ...capture("Will wait", id), capturedAt }),
+    })).json();
+  };
+}
+
+test("a capacity-refused direct hold can retry its ID once when a card slot opens", async () => {
+  const hold = await directHoldSubmitter();
+  for (let i = 0; i < 50; i++) assert.deepEqual(await (await hold())("card-" + i), { accepted: true });
+  const retry = await hold();
+  assert.deepEqual(await retry("overflow"), { accepted: false });
+  await act("card-0", "cancel");
+  assert.deepEqual(await retry("other-id"), { accepted: false });
+  const attempts = await Promise.all([retry("overflow"), retry("overflow")]);
+  assert.equal(attempts.filter(result => result.accepted).length, 1);
+  assert.deepEqual(await retry("overflow"), { accepted: false });
+});
+
+test("an aborted direct upload can retry once while its original focus probe is pending", async t => {
+  const hold = await directHoldSubmitter();
+  const submit = await hold();
+  const probed = deferred(), finish = deferred();
+  t.mock.method(registry.voiceRouter!, "resolveDictation", async () => {
+    probed.resolve();
+    await finish.promise;
+    return undefined;
+  }, { times: 1 });
+  const controller = new AbortController();
+  const first = submit("timed-out", controller.signal);
+  try {
+    await probed.promise;
+    assert.deepEqual(await submit("timed-out"), { accepted: false }, "original upload still owns the release");
+    controller.abort();
+    assert.deepEqual(await submit("other-id"), { accepted: false });
+    assert.deepEqual(await submit("timed-out"), { accepted: true });
+  } finally {
+    finish.resolve();
+  }
+  assert.deepEqual(await first, { accepted: false });
+  assert.deepEqual(await submit("timed-out"), { accepted: false }, "late focus reply cannot reopen an accepted retry");
+  assert.equal((await readHeard()).filter(row => row.id === "timed-out").length, 1);
+});
+
 test("out-of-order unsure captures keep the five newest choices, including when the incoming card is oldest", async () => {
   const postUnsure = (id: string, capturedAt: number) =>
     post(utterancePath(), { ...capture("Steven ask Will about the build", id), capturedAt }, token);
@@ -1678,13 +1738,18 @@ test("a pre-release cancel onset arriving after key-up reserves the countdown un
   assert.deepEqual(queued("Will"), []);
 });
 
-async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION) {
+async function setupOnsetCountdown(t: TestContext, version: string = VOICE_LISTENER_PROTOCOL_VERSION, reconcilesDirectOnsets = false, captureSeconds?: 120 | 300) {
   const now = Date.now();
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
   const hostUs = voiceStateStore.hostNowUs();
   t.mock.method(voiceStateStore, "hostNowUs", () => hostUs + (Date.now() - now) * 1000);
+  if (captureSeconds !== undefined) {
+    assert.equal((await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+      body: JSON.stringify({ captureSeconds }) })).status, 200);
+  }
   const hello = await post("/voice/listener/hello", { backend: "fluidaudio", version,
-    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true }, token);
+    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true,
+    ...(captureSeconds !== undefined && { configurableCapture: true }), ...(reconcilesDirectOnsets && { reconcilesDirectOnsets: true }) }, token);
   assert.deepEqual(await hello.json(), { accepted: true, protocol: VOICE_LISTENER_PROTOCOL_VERSION });
   return { hostUs, revision: voiceStateStore.directive().revision };
 }
@@ -1708,6 +1773,22 @@ test("capture overflow cancels the reserved addressed message after its countdow
   assert.deepEqual(registry.snapshot().voiceCards ?? [], []);
   t.mock.timers.tick(90_000);
   assert.deepEqual(queued("Will"), []);
+});
+
+test("a configurable listener reports the selected 120-second limit in the card and history", async () => {
+  const config = (captureSeconds: number) => app.request("/api/voice/config", { method: "PUT",
+    headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify({ captureSeconds }) });
+  assert.equal((await config(120)).status, 200);
+  assert.equal((await post("/voice/listener/hello", { backend: "fluidaudio", version: "4.2", configurableCapture: true,
+    devices: [], microphone: "granted", modelLoaded: true, reportsSpeechOnset: true }, token)).status, 200);
+  const directive = voiceStateStore.directive();
+  assert.equal(directive.captureSeconds, 120);
+  const response = await post("/voice/listener/speech?revision=" + directive.revision,
+    { phase: "capture-limit", speechStartUs: voiceStateStore.hostNowUs() }, token);
+  assert.deepEqual(await response.json(), { accepted: true });
+  const message = "Voice capture exceeded 120 seconds. Repeat the message in shorter parts.";
+  assert.equal(cards.at(-1)?.detail, message);
+  assert.equal((await readHeard())[0]?.detail, message);
 });
 
 test("overflow reported after dated key-up cancels the message reserved during that hold", async t => {
@@ -1745,8 +1826,163 @@ test("overflow reported after dated key-up cancels the message reserved during t
   assert.deepEqual(queued("Will"), []);
 });
 
+async function setupDirectCountdown(t: TestContext, captureSeconds?: 300) {
+  await setupOnsetCountdown(t, "4.3", true, captureSeconds);
+  const config = await app.request("/api/voice/config", { method: "PUT", headers: { host: "localhost", "content-type": "application/json" },
+    body: JSON.stringify({ listeningMode: "push-to-talk" }) });
+  assert.equal(config.status, 200);
+  const state = voiceStateStore.state();
+  await post("/voice/shell-report", { registeredHotkey: state.configuredHotkey, capabilities: { hotkey: { available: true } },
+    pushToTalkSession: state.pushToTalkSession, reportedAtHostUs: voiceStateStore.hostNowUs() }, token);
+  const poll = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
+  const { localHold } = await poll.json();
+  assert.ok(localHold?.grant);
+  const submit = async (press: number, text: string, release?: number) => {
+    const res = await app.request(utterancePath(`${localHold.grant}:${press}`), { method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
+        "x-voice-capture-start-host-us": String(press), "x-voice-speech-start-host-us": String(press),
+        "x-voice-capture-end-host-ms": String(Math.floor(voiceStateStore.hostNowUs() / 1000)),
+        ...(release !== undefined && { "x-voice-local-release-us": String(release) }) },
+      body: JSON.stringify(capture(text)) });
+    return res.json();
+  };
+  return { submit, localHold };
+}
+
+for (const replaceGrant of [false, true]) {
+  test(`withdrawing the direct grant during an armed countdown cancels delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
+    const { submit, localHold } = await setupDirectCountdown(t);
+    const press = voiceStateStore.hostNowUs();
+    t.mock.timers.tick(100);
+    assert.deepEqual(await submit(press, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+    assert.equal(cards.at(-1)?.state, "pending");
+
+    const toggle = (enabled: boolean) => applyFeatureFlagIntent({ kind: "flag", id: "voice-local-holds", enabled });
+    t.after(() => toggle(true));
+    const readDirective = () => app.request("/voice/listener/directive", {
+      headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+    });
+    toggle(false);
+    assert.equal((await (await readDirective()).json()).localHold, undefined);
+    if (replaceGrant) {
+      toggle(true);
+      const replacement = (await (await readDirective()).json()).localHold;
+      assert.ok(replacement && replacement.grant !== localHold.grant);
+    }
+
+    t.mock.timers.tick(2_500);
+    const afterDeadline = await readDirective();
+    assert.equal(afterDeadline.headers.get("x-voice-onset-check"), null);
+    assert.equal(cards.at(-1)?.state, "cancelled");
+    assert.deepEqual(queued("Will"), []);
+  });
+}
+
+test("direct countdown reconciles a stalled spoken Cancel before sending, even without shell key-down", async t => {
+  const { submit, localHold } = await setupDirectCountdown(t);
+  const first = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(first, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "pending");
+  t.mock.timers.tick(100);
+  const press = voiceStateStore.hostNowUs();
+  const start = async (grant: string, stamp: number) => (await post(`/voice/listener/speech?revision=${grant}:${stamp}`,
+    { phase: "start", speechStartUs: press }, token)).json();
+  // Run the overdue countdown timer before either listener request gets a turn.
+  t.mock.timers.setTime(Date.now() + 8_000);
+  t.mock.timers.tick(0);
+  assert.equal(cards.at(-1)?.state, "pending");
+  const listenerHeaders = { "x-harness-token": token, "x-voice-listener-id": listenerId };
+  const check = async () => {
+    const directive = await app.request("/voice/listener/directive", { headers: listenerHeaders });
+    const id = directive.headers.get("x-voice-onset-check");
+    assert.ok(id);
+    const deadline = Number(directive.headers.get("x-voice-onset-deadline-us"));
+    assert.ok(deadline > press && deadline <= voiceStateStore.hostNowUs());
+    return id;
+  };
+  const acknowledge = async (id: string, reported = true) =>
+    (await post("/voice/listener/onset-check", { id, reported }, token)).json();
+  const id = await check();
+  assert.deepEqual(await start(randomUUID(), press), { accepted: false });
+  assert.deepEqual(await start(localHold.grant, press + 1), { accepted: false });
+  assert.deepEqual(await start(localHold.grant, press), { accepted: true });
+  assert.deepEqual(await acknowledge(id), { accepted: true });
+  t.mock.timers.tick(2000);
+  assert.deepEqual(await submit(press, "Cancel."), { accepted: false });
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(await submit(press, "Cancel.", voiceStateStore.hostNowUs()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "cancelled");
+  assert.deepEqual(queued("Will"), []);
+
+  // A quiet listener permits normal automatic delivery. A duplicate check cannot settle another card.
+  t.mock.timers.tick(1);
+  const fresh = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(fresh, "Will run the tests", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(await acknowledge(id), { accepted: false });
+  assert.deepEqual(await acknowledge(await check()), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "queued");
+
+  t.mock.timers.tick(1);
+  const last = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(last, "Will check the logs", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  assert.deepEqual(await acknowledge(await check(), false), { accepted: true });
+  assert.equal(cards.at(-1)?.state, "cancelled");
+});
+
+for (const ageUs of [330_000_000, 330_000_001]) {
+  test(`a delayed direct onset aged ${ageUs} µs ${ageUs === 330_000_000 ? "reserves the pending countdown" : "allows normal delivery"}`, async t => {
+    const { submit, localHold } = await setupDirectCountdown(t, 300);
+    const firstPress = voiceStateStore.hostNowUs();
+    t.mock.timers.tick(100);
+    assert.deepEqual(await submit(firstPress, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+    const id = cards.at(-1)!.id;
+    const pendingCards = () => registry.snapshot().voiceCards?.map(card => [card.id, card.state]) ?? [];
+    assert.deepEqual(pendingCards(), [[id, "pending"]]);
+
+    // Record a short second hold during the countdown. Its delayed onset is still authorized by that release.
+    t.mock.timers.tick(10);
+    const press = voiceStateStore.hostNowUs();
+    const { configuredHotkey, pushToTalkSession } = voiceStateStore.state();
+    const shell = { registeredHotkey: configuredHotkey, capabilities: { hotkey: { available: true } }, pushToTalkSession };
+    await post("/voice/shell-report", { ...shell, pushToTalk: true, pushToTalkPressedAtHostUs: press, reportedAtHostUs: press }, token);
+    t.mock.timers.tick(10);
+    const arrivalMs = Date.now() + 330_000;
+    t.mock.timers.tick(10);
+    const release = voiceStateStore.hostNowUs();
+    await post("/voice/shell-report", { ...shell, pushToTalk: false, pushToTalkReleasedAtHostUs: release, reportedAtHostUs: release }, token);
+    const revision = `${localHold.grant}:${press}`;
+    assert.ok(voiceStateStore.releasedCapture(revision));
+
+    // Let the overdue timer request reconciliation at receipt time, before the buffered onset arrives.
+    t.mock.timers.setTime(arrivalMs);
+    t.mock.timers.tick(0);
+    const directive = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
+    const check = directive.headers.get("x-voice-onset-check");
+    assert.ok(check);
+    const speechStartUs = voiceStateStore.hostNowUs() - ageUs;
+    assert.ok(press <= speechStartUs && speechStartUs < release);
+    const report = (phase: string) => post("/voice/listener/speech?revision=" + revision, { phase, speechStartUs }, token);
+    assert.deepEqual(await (await report("start")).json(), { accepted: true });
+    assert.deepEqual(await (await post("/voice/listener/onset-check", { id: check, reported: true }, token)).json(), { accepted: true });
+    if (ageUs === 330_000_000) {
+      assert.deepEqual(pendingCards(), [[id, "pending"]]);
+      assert.deepEqual(queued("Will"), []);
+      assert.deepEqual(await (await report("finish")).json(), { accepted: true });
+    }
+    assert.deepEqual(pendingCards(), []);
+    assert.deepEqual(queued("Will"), ["check the build"]);
+  });
+}
+
 test("a hold that outlasts the decode budget keeps its reserved countdown until its transcript arrives after key-up", async t => {
-  await setupOnsetCountdown(t);
+  await setupOnsetCountdown(t, "4.3", false, 120);
+  assert.equal(voiceStateStore.directive().captureSeconds, 120);
   const id = "long-hold-target";
   await say("Will check the build", id);
   assert.equal(cards.at(-1)?.state, "pending");
@@ -1764,8 +2000,8 @@ test("a hold that outlasts the decode budget keeps its reserved countdown until 
   const speechStartUs = voiceStateStore.hostNowUs();
   const started = await post("/voice/listener/speech?revision=" + held, { phase: "start", speechStartUs }, token);
   assert.deepEqual(await started.json(), { accepted: true });
-  // The key stays down past the 90-second decode budget, still inside the two-minute hold.
-  for (let i = 0; i < 10; i++) {
+  // Keep the hold alive for 160 seconds, past the 120-second capture plus 30-second decode budget.
+  for (let i = 0; i < 16; i++) {
     t.mock.timers.tick(10_000);
     await reportKey(true);
   }
@@ -1786,57 +2022,63 @@ test("a hold that outlasts the decode budget keeps its reserved countdown until 
   assert.deepEqual(queued("Will"), []);
 });
 
-test("a held reservation that never gets its transcript releases the message at the hold limit plus the decode budget", async t => {
-  await setupOnsetCountdown(t);
-  const id = "abandoned-hold-target";
-  await say("Will check the build", id);
-  assert.equal(cards.at(-1)?.state, "pending");
-  t.mock.timers.tick(100);
-  const pressed = voiceStateStore.hostNowUs();
-  const reportKey = (down: boolean) => {
-    const now = voiceStateStore.hostNowUs();
-    return post("/voice/shell-report", { callActive: true, pushToTalk: down, reportedAtHostUs: now,
-      ...(down ? { pushToTalkPressedAtHostUs: pressed } : { pushToTalkReleasedAtHostUs: now }) }, token);
-  };
-  await reportKey(true);
-  const held = voiceStateStore.directive().revision;
-  t.mock.timers.tick(100);
-  const started = await post("/voice/listener/speech?revision=" + held,
-    { phase: "start", speechStartUs: voiceStateStore.hostNowUs() }, token);
-  assert.deepEqual(await started.json(), { accepted: true });
-  const deadline = 120_000 + 90_000; // VOICE_MAX_HOLD_MS plus the long-capture decode budget, from the onset.
-  for (let i = 0; i < 11; i++) {
-    t.mock.timers.tick(10_000);
+for (const [captureSeconds, automaticDeadline, heldDeadline] of [
+  [120, 150_000, 480_000],
+  [300, 330_000, 660_000],
+] as const) {
+  test(`a held reservation with ${captureSeconds}s capture expires at ${heldDeadline} ms`, async t => {
+    await setupOnsetCountdown(t, "4.3", false, captureSeconds);
+    const id = `abandoned-hold-target-${captureSeconds}`;
+    await say("Will check the build", id);
+    assert.equal(cards.at(-1)?.state, "pending");
+    t.mock.timers.tick(100);
+    const pressed = voiceStateStore.hostNowUs();
+    const reportKey = (down: boolean) => {
+      const now = voiceStateStore.hostNowUs();
+      return post("/voice/shell-report", { callActive: true, pushToTalk: down, reportedAtHostUs: now,
+        ...(down ? { pushToTalkPressedAtHostUs: pressed } : { pushToTalkReleasedAtHostUs: now }) }, token);
+    };
     await reportKey(true);
-  }
-  t.mock.timers.tick(20);
-  await reportKey(false);
-  // No transcript and no finish ever arrive for this hold.
-  t.mock.timers.tick(deadline - 110_020 - 1);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(registry.snapshot().voiceCards?.map(card => card.id), [id], "the reservation holds until its combined deadline");
-  assert.deepEqual(queued("Will"), []);
-  t.mock.timers.tick(2);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "at the deadline the unanswered reservation lets the message go");
-  assert.equal(queued("Will").length, 1);
-});
+    const held = voiceStateStore.directive().revision;
+    t.mock.timers.tick(100);
+    const started = await post("/voice/listener/speech?revision=" + held,
+      { phase: "start", speechStartUs: voiceStateStore.hostNowUs() }, token);
+    assert.deepEqual(await started.json(), { accepted: true });
+    for (let i = 0; i < 11; i++) {
+      t.mock.timers.tick(10_000);
+      await reportKey(true);
+    }
+    t.mock.timers.tick(20);
+    await reportKey(false);
+    // No transcript and no finish ever arrive for this hold.
+    t.mock.timers.tick(heldDeadline - 110_020 - 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(registry.snapshot().voiceCards?.map(card => [card.id, card.state]), [[id, "pending"]], "the reservation holds until its combined deadline");
+    assert.deepEqual(queued("Will"), []);
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "at the deadline the unanswered reservation lets the message go");
+    assert.equal(queued("Will").length, 1);
+  });
 
-test("an Always-on onset still releases its reserved countdown after the 90-second decode budget", async t => {
-  const { revision } = await setupOnsetCountdown(t);
-  const id = "automatic-budget-target";
-  await say("Will check the build", id);
-  t.mock.timers.tick(100);
-  const speechStartUs = voiceStateStore.hostNowUs();
-  const started = await post("/voice/listener/speech?revision=" + revision, { phase: "start", speechStartUs }, token);
-  assert.deepEqual(await started.json(), { accepted: true });
-  t.mock.timers.tick(89_000);
-  assert.deepEqual(registry.snapshot().voiceCards?.map(card => card.id), [id], "the countdown waits for the phrase's result");
-  t.mock.timers.tick(2_000);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "an unanswered automatic phrase stops holding the message at the budget");
-  assert.equal(queued("Will").length, 1);
-});
+  test(`an Always-on reservation with ${captureSeconds}s capture expires at ${automaticDeadline} ms`, async t => {
+    const { revision } = await setupOnsetCountdown(t, "4.2", false, captureSeconds);
+    const id = `automatic-budget-target-${captureSeconds}`;
+    await say("Will check the build", id);
+    t.mock.timers.tick(100);
+    const speechStartUs = voiceStateStore.hostNowUs();
+    const started = await post("/voice/listener/speech?revision=" + revision, { phase: "start", speechStartUs }, token);
+    assert.deepEqual(await started.json(), { accepted: true });
+    t.mock.timers.tick(automaticDeadline - 1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(registry.snapshot().voiceCards?.map(card => [card.id, card.state]), [[id, "pending"]], "the countdown waits for the phrase's result");
+    assert.deepEqual(queued("Will"), []);
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(registry.snapshot().voiceCards ?? [], [], "an unanswered automatic phrase stops holding the message at the budget");
+    assert.equal(queued("Will").length, 1);
+  });
+}
 
 test("a capture-limit report for an unauthorized revision leaves the reserved card alone and publishes no recovery", async t => {
   const { revision } = await setupOnsetCountdown(t);
@@ -2147,6 +2389,24 @@ test("a revoked owner cannot claim a field while an onset probe is pending", asy
   assert.deepEqual(await response.json(), { accepted: false });
 });
 
+for (const [captureSeconds, deadlineMs] of [[undefined, 210_000], [120, 480_000], [300, 660_000]] as const) {
+  const peer = captureSeconds === undefined ? "fixed 60s capture" : `${captureSeconds}s capture`;
+  test(`a dictation claim with ${peer} expires at ${deadlineMs} ms`, async t => {
+    const { revision, hostUs } = await setupOnsetCountdown(t, "4.2", false, captureSeconds);
+    const router = registry.voiceRouter!;
+    t.mock.method(router, "resolveDictation", async () => ({ windowId: "dashboard", target: "draft" }));
+    const start = await post("/voice/listener/speech?revision=" + revision, { phase: "start", speechStartUs: hostUs }, token);
+    assert.deepEqual(await start.json(), { accepted: true });
+    assert.equal(start.headers.get("x-voice-dictation"), "1");
+    const key = JSON.stringify([listenerId, revision, hostUs]);
+    // Observing the claim through the router leaves its last-probe deadline intact.
+    t.mock.timers.tick(deadlineMs - 1);
+    assert.equal(router.hasSpeechOnset(key), true);
+    t.mock.timers.tick(1);
+    assert.equal(router.hasSpeechOnset(key), false);
+  });
+}
+
 test("new onsets preserve an active dictation claim and abandoned onsets expire", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const router = registry.voiceRouter!;
@@ -2159,7 +2419,7 @@ test("new onsets preserve an active dictation claim and abandoned onsets expire"
   for (let i = 1; i <= 51; i++) router.speechStarted("other-" + i, onset + i);
   assert.equal(router.hasSpeechOnset(key), true);
   assert.equal((await post(path, { phase: "preview", speechStartUs: onset, text: "Steve" }, token)).headers.get("x-voice-dictation"), "1");
-  t.mock.timers.tick(5 * 60_000);
+  t.mock.timers.tick(7 * 60_000);
   assert.equal(router.hasSpeechOnset(key), false);
   assert.equal(router.hasSpeechOnset("other-51"), false);
   router.speechStarted(key, onset); // A delayed retry cannot revive an expired claim as a session command.

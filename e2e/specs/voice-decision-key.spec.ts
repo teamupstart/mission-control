@@ -30,16 +30,16 @@ const test = base.extend<{ decisions: DecisionServer; environmentKey: string | n
   environmentKey: [null, { option: true }],
   // The stand-in exists before the daemon starts: the daemon reads its address at launch.
   // eslint-disable-next-line no-empty-pattern -- Playwright requires destructured fixture dependencies.
-  decisions: async ({}, use) => {
+  decisions: async ({}, provide) => {
     const server = await startDecisionServer();
     try {
-      await use(server);
+      await provide(server);
     } finally {
       await server.close();
     }
   },
-  daemonEnv: async ({ decisions, environmentKey }, use) => {
-    await use({ ...decisions.env, ...(environmentKey ? { OPENAI_API_KEY: environmentKey } : {}) });
+  daemonEnv: async ({ decisions, environmentKey }, provide) => {
+    await provide({ ...decisions.env, ...(environmentKey ? { OPENAI_API_KEY: environmentKey } : {}) });
   },
 });
 
@@ -60,11 +60,9 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** Voice and the three previews it needs, with a cancel window long enough that no card sends. */
+/** Voice, with a cancel window long enough that no card sends. */
 async function turnVoiceOn(daemon: DaemonHandle): Promise<void> {
-  for (const id of ["async-input", "inbox", "filed-plan-decisions", "voice"]) {
-    await api(daemon, "/api/feature-flags", { kind: "flag", id, enabled: true }, "PUT");
-  }
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "voice", enabled: true }, "PUT");
   await api(daemon, "/api/voice/config", { cancelWindow: { enabled: true, seconds: 30 } }, "PUT");
 }
 
@@ -1050,7 +1048,6 @@ test("the voice preview gates the routing controls and background job live", asy
     method: "PUT", headers: { "content-type": "application/json" },
     body: JSON.stringify({ runners: { "voice-routing": "codex" } }),
   })).status).toBe(404);
-  await api(daemon, "/api/feature-flags", { kind: "flag", id: "background-reasoning-effort", enabled: true }, "PUT");
   await expect(page.getByRole("combobox", { name: "Goal effort", exact: true })).toBeVisible();
   const changeVoiceEffort = () => page.request.put(`${daemon.baseURL}/api/llm/config`, {
     data: { efforts: { "voice-routing": "high" } },

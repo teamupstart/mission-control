@@ -106,6 +106,7 @@ export interface ClaudeSdkInterruptReceipt {
 export interface ClaudeSdkQuery extends AsyncIterable<ClaudeSdkMessage> {
   /** Exact local child launched by sdk-deps; absent on non-process test transports. */
   readonly recoveryProcessId?: number | null;
+  readonly runtimeClosed?: Promise<void>;
   /** Close the streaming query and wait for its subprocess-backed transport to drain. */
   return(value: void | PromiseLike<void>): Promise<IteratorResult<ClaudeSdkMessage, void>>;
   interrupt(): Promise<ClaudeSdkInterruptReceipt | undefined>;
@@ -230,6 +231,7 @@ export interface ClaudeSdkQueryOptions {
  * a validated grant may populate tools and inline deny settings.
  */
 export interface ClaudeSdkOneShotQueryOptions {
+  resume?: string;
   cwd: string;
   pathToClaudeCodeExecutable: string;
   env: Record<string, string | undefined>;
@@ -261,7 +263,10 @@ export interface ClaudeSdkOneShotQueryOptions {
  * can load the 4MB vendor bundle lazily; nothing about the protocol needs it.
  */
 export interface ClaudeSdkDeps {
+  /** A failed constructor reports outstanding child lifetimes separately from its rejection. */
   query(params: {
+    childOwner?: import("../types.ts").SdkChildOwner;
+    onFailedStartClosure?: (closed: Promise<void>) => void;
     prompt: AsyncIterable<ClaudeSdkUserMessage>;
     options: ClaudeSdkQueryOptions;
   }): Promise<ClaudeSdkQuery>;
@@ -271,6 +276,19 @@ export interface ClaudeSdkDeps {
   env(cwd?: string, stateHome?: string, namedEnvironment?: NamedAgentEnvironment): Record<string, string | undefined>;
   /** How long a resident's start waits to confirm its MCP servers. Production uses the default. */
   residentMcpSettleMs?: number;
+  /**
+   * How long a resident start that is about to be refused waits for its process to report how its
+   * start went, so a late authentication failure is named instead of a server. Production uses the
+   * default.
+   */
+  residentAuthOutcomeMs?: number;
+  /**
+   * What is wrong with the `claude` login under this environment, or null when nothing is or
+   * it cannot be told. Asked before every resident start - launch, resume, and the relaunch after
+   * a lost login - ahead of its Claude Code process and its MCP check, so an expired login is
+   * refused as itself rather than as a server that never appeared. Absent: no preflight is run.
+   */
+  authProblem?(executable: string, env: Record<string, string | undefined>, cwd?: string): Promise<string | null>;
   /**
    * How long an `authentication_failed` frame may wait for the `result` that normally
    * closes its turn before the driver closes the turn itself. Production uses the default.

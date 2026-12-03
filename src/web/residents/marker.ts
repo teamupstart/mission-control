@@ -63,12 +63,13 @@ export function residentCardProfileName(mark: ResidentSessionMark | null | undef
 
 /**
  * The one name precedence for a card, its Open control and its rail row: a resident's listening
- * title, then a session's call sign, then the ordinary name.
+ * title, then the ordinary name. A session's call sign never replaces its title; it is drawn
+ * beside it (`CallSignMark`).
  */
 export function residentCardTitle(
-  mark: ResidentSessionMark | null | undefined, ordinaryName: string, callSign?: string,
+  mark: ResidentSessionMark | null | undefined, ordinaryName: string,
 ): string {
-  return mark?.listeningTitle || callSign || ordinaryName;
+  return mark?.listeningTitle || ordinaryName;
 }
 
 /**
@@ -76,9 +77,9 @@ export function residentCardTitle(
  * their ordinary name, which the card's own title leaves out.
  */
 export function residentActionName(
-  mark: ResidentSessionMark | null | undefined, ordinaryName: string, callSign?: string,
+  mark: ResidentSessionMark | null | undefined, ordinaryName: string,
 ): string {
-  const title = residentCardTitle(mark, ordinaryName, callSign);
+  const title = residentCardTitle(mark, ordinaryName);
   return mark?.listeningTitle && mark.sharedListeningTitle ? `${title} (${ordinaryName})` : title;
 }
 

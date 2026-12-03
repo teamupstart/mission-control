@@ -1,7 +1,9 @@
 import type { NamedAgentEnvironment } from "../../executables/named-variable.ts";
-import { spawn } from "node:child_process";
+import type { spawn } from "node:child_process";
+import { spawnSdkChild } from "../../sdk/spawn-child.ts";
 import { agentSubprocessEnv, dropTerminalIdentityEnv } from "../../agent-subprocess-env.ts";
 import { locateExecutable } from "../../executables/locator.ts";
+import { readClaudeAuthProblem } from "./auth-diagnosis.ts";
 import type {
   ClaudeSdkDeps,
   ClaudeSdkOneShotDeps,
@@ -55,6 +57,7 @@ export function sdkSubprocessEnv(
 ): Record<string, string | undefined> {
   const inherited = { ...base };
   for (const name of namedEnvironment?.missing ?? []) delete inherited[name];
+  for (const name of namedEnvironment?.unread ?? []) delete inherited[name];
   const env = agentSubprocessEnv(inherited, { loopbackAccess: true, cwd, stateHome, extraEnv: namedEnvironment?.extraEnv });
   dropTerminalIdentityEnv(env);
   return env;
@@ -68,12 +71,22 @@ export function sdkSubprocessEnv(
  * it on every file that reaches the harness registry. esbuild still inlines it into
  * `dist/server/index.mjs`, so this resolves nothing at runtime in a packaged build.
  */
+const FAILED_START_GRACE_MS = 3000;
+
 type StartQueryParams =
   | Parameters<ClaudeSdkDeps["query"]>[0]
   | Parameters<ClaudeSdkOneShotDeps["query"]>[0];
 
 async function startQuery(params: StartQueryParams): Promise<ClaudeSdkQuery> {
   const { query } = await import("@anthropic-ai/claude-agent-sdk");
+  return startClaudeQuery(params, query);
+}
+
+/** The vendor constructor receives the same tracked child-spawn boundary for every session. */
+export async function startClaudeQuery(
+  params: StartQueryParams,
+  query: typeof import("@anthropic-ai/claude-agent-sdk").query,
+): Promise<ClaudeSdkQuery> {
   type VendorParams = Parameters<typeof query>[0];
   type VendorOptions = NonNullable<VendorParams["options"]>;
 
@@ -107,13 +120,15 @@ async function startQuery(params: StartQueryParams): Promise<ClaudeSdkQuery> {
     options = { ...params.options };
   }
   let recoveryProcessId: number | null = null;
+  const children: { child: ReturnType<typeof spawn>; closed: Promise<void> }[] = [];
   if ("canUseTool" in params.options) {
     // The vendor query deliberately exposes no PID. Its supported local-spawn seam
     // lets the owning driver supply exact lifetime evidence without guessing by cwd
     // or replacing the SDK's stdin, abort, or process-cleanup protocol.
     options.spawnClaudeCodeProcess = ({ command: executable, args, cwd, env, signal }) => {
-      const child = spawn(executable, args, { cwd, env, signal, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+      const child = spawnSdkChild(executable, args, { cwd, env, signal, windowsHide: true }, "childOwner" in params ? params.childOwner : undefined);
       recoveryProcessId = child.pid ?? null;
+      children.push({ child, closed: new Promise<void>(resolve => child.once("close", () => resolve())) });
       child.stderr.setEncoding("utf8");
       child.stderr.on("data", (data: string) => {
         options.stderr?.(data);
@@ -122,12 +137,52 @@ async function startQuery(params: StartQueryParams): Promise<ClaudeSdkQuery> {
       return child;
     };
   }
-  const started = query({
-    prompt: params.prompt as VendorParams["prompt"],
-    options,
-  });
-  Object.defineProperty(started, "recoveryProcessId", { get: () => recoveryProcessId });
-  return started as unknown as ClaudeSdkQuery;
+  const allChildrenClosed = () => Promise.all(children.map(({ closed }) => closed)).then(() => {});
+  try {
+    const started = query({
+      prompt: params.prompt as VendorParams["prompt"],
+      options,
+    });
+    Object.defineProperty(started, "recoveryProcessId", { get: () => recoveryProcessId });
+    Object.defineProperty(started, "runtimeClosed", {
+      get: () => children.length ? allChildrenClosed() : undefined,
+    });
+    return started as unknown as ClaudeSdkQuery;
+  } catch (error) {
+    const closed = allChildrenClosed();
+    if ("onFailedStartClosure" in params) params.onFailedStartClosure?.(closed);
+    for (const { child } of children) {
+      // A helper can keep inherited output descriptors open after the owned child
+      // exits. At that point the failed query has no consumer for these streams.
+      const releasePipes = () => {
+        child.stdin?.destroy();
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      };
+      if (child.exitCode !== null || child.signalCode !== null) releasePipes();
+      else child.once("exit", releasePipes);
+    }
+    const signal = (name: NodeJS.Signals) => {
+      for (const { child } of children) {
+        if (child.exitCode !== null || child.signalCode !== null) continue;
+        try { child.kill(name); } catch { /* A stop request supplies no closure proof. */ }
+      }
+    };
+    signal("SIGTERM");
+    const force = setTimeout(() => signal("SIGKILL"), FAILED_START_GRACE_MS);
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      // The caller can report the construction failure even if the OS never
+      // confirms termination. Only the original close promise supplies evidence.
+      await Promise.race([closed, new Promise<void>(resolve => {
+        deadline = setTimeout(resolve, FAILED_START_GRACE_MS * 2);
+      })]);
+    } finally {
+      clearTimeout(force);
+      clearTimeout(deadline);
+    }
+    throw error;
+  }
 }
 
 /** A no-turn catalog probe uses the same pinned CLI and SDK transport as a session. */
@@ -154,6 +209,7 @@ export const defaultClaudeSdkDeps: ClaudeSdkDeps = {
   query: startQuery,
   executable: claudeExecutable,
   env: (cwd, stateHome, named) => sdkSubprocessEnv(process.env, cwd, stateHome, named),
+  authProblem: readClaudeAuthProblem,
 };
 
 /** The same lazy vendor import and binary/env answers, narrowed for one fresh query. */

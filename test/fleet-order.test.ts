@@ -658,7 +658,7 @@ test("awaiting sessions lead idle soonest-due first, under their own rule, with 
   const fleet = [plain("alpha", IDLE), awaiting("bravo", 20 * 60_000), awaiting("charlie", 5 * 60_000), plain("delta", IDLE)];
   const ordered = orderSessions(
     fleet, new Set(), false, undefined, undefined, undefined, undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(names(idle.sessions), ["charlie", "bravo", "alpha", "delta"]);
@@ -684,7 +684,7 @@ test("with repository grouping on, the Awaiting section keeps its deadline order
   ];
   const ordered = orderSessions(
     fleet, new Set(), true, undefined, undefined, undefined, undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(names(idle.sessions), ["charlie", "bravo", "alpha", "delta", "echo"]);
@@ -701,7 +701,7 @@ test("a pinned resident inside a wait sits above the Free rule, which counts onl
   const lone = [awaiting("alpha-resident", 30 * 60_000), plain("delta", IDLE)];
   const loneIdle = orderSessions(
     lone, new Set(["plain-delta"]), false, undefined, undefined, new Set(["plain-alpha-resident"]), undefined,
-    awaitingSessionIds(lone, true, AT),
+    awaitingSessionIds(lone, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(rowsOf(loneIdle), ["alpha-resident", "--held:1", "delta"]);
   assert.deepEqual(idleHeadCounts(loneIdle), { awaiting: 1, free: 0, stalled: null, held: 1 });
@@ -713,7 +713,7 @@ test("a pinned resident inside a wait sits above the Free rule, which counts onl
   ];
   const idle = orderSessions(
     fleet, new Set(["plain-delta"]), false, undefined, undefined,
-    new Set(["plain-alpha-resident", "plain-bravo-resident"]), undefined, awaitingSessionIds(fleet, true, AT),
+    new Set(["plain-alpha-resident", "plain-bravo-resident"]), undefined, awaitingSessionIds(fleet, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(rowsOf(idle), ["alpha-resident", "--free:2", "bravo-resident", "charlie", "--held:1", "delta"]);
   assert.deepEqual(idleHeadCounts(idle), { awaiting: 1, free: 2, stalled: null, held: 1 });
@@ -726,7 +726,7 @@ test("a pinned resident that is the only wait, with nothing held, still has the 
   const rowsOf = (byRepo: boolean, sessions: Session[]) => {
     const idle = orderSessions(
       sessions, new Set(), byRepo, undefined, undefined, new Set(["plain-alpha-resident"]), undefined,
-      awaitingSessionIds(sessions, true, AT),
+      awaitingSessionIds(sessions, AT),
     ).groups.find((g) => g.tone === "idle")!;
     return { idle, rows: fleetRows(idle) };
   };
@@ -756,7 +756,7 @@ test("pinned free residents above an Awaiting section sit under a Free rule of t
   const fleet = [plain("alpha-resident", IDLE), awaiting("bravo", 60_000), plain("charlie", IDLE)];
   const idle = orderSessions(
     fleet, new Set(), false, undefined, undefined, new Set(["plain-alpha-resident"]), undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   ).groups.find((g) => g.tone === "idle")!;
   const rows = fleetRows(idle).map((r) => (r.kind === "section" ? `--${r.section}:${r.count}` : r.kind === "session" ? r.session.name : "cluster"));
   assert.deepEqual(rows, ["--free:1", "alpha-resident", "--awaiting:1", "bravo", "--free:1", "charlie"]);
@@ -767,7 +767,7 @@ test("pinned free residents above an Awaiting section sit under a Free rule of t
   const both = [awaiting("alpha-resident", 30 * 60_000), plain("bravo-resident", IDLE), awaiting("charlie", 60_000), plain("delta", IDLE)];
   const bothIdle = orderSessions(
     both, new Set(), false, undefined, undefined, new Set(["plain-alpha-resident", "plain-bravo-resident"]), undefined,
-    awaitingSessionIds(both, true, AT),
+    awaitingSessionIds(both, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(
     fleetRows(bothIdle).map((r) => (r.kind === "section" ? `--${r.section}:${r.count}` : r.kind === "session" ? r.session.name : "cluster")),
@@ -784,40 +784,37 @@ test("a paused idle session is counted as free by the head and the Free rule ali
   const freeRuleTotal = (g: FleetToneGroup) =>
     fleetRows(g).reduce((n, r) => n + (r.kind === "section" && r.section === "free" ? r.count : 0), 0);
   const idle = orderSessions(
-    fleet, new Set(), false, undefined, undefined, undefined, undefined, awaitingSessionIds(fleet, true, AT),
+    fleet, new Set(), false, undefined, undefined, undefined, undefined, awaitingSessionIds(fleet, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(idleHeadCounts(idle), { awaiting: 1, free: 2, stalled: null, held: null });
   assert.equal(freeRuleTotal(idle), 2, "the Free rule and the head disagree about a paused agent");
   const held = orderSessions(
-    fleet, new Set(["plain-delta"]), false, undefined, undefined, undefined, undefined, awaitingSessionIds(fleet, true, AT),
+    fleet, new Set(["plain-delta"]), false, undefined, undefined, undefined, undefined, awaitingSessionIds(fleet, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(idleHeadCounts(held), { awaiting: 1, free: 1, stalled: null, held: 1 });
   assert.equal(freeRuleTotal(held), 1);
-  // No wait at all (the preview off): a held column with a paused agent counts it free as it always did.
+  // No wait at all: a held column with a paused agent counts it free as it always did.
   const plainHeld = orderSessions([plain("charlie", { ...IDLE, pause }), plain("delta", IDLE)], new Set(["plain-delta"]), false)
     .groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(idleHeadCounts(plainHeld), { awaiting: 0, free: 1, stalled: null, held: 1 });
   assert.equal(freeRuleTotal(plainHeld), 1);
 });
 
-test("an overdue wait leaves the section, and the preview off draws no section at all", () => {
+test("an overdue wait leaves the section", () => {
   const fleet = [awaiting("alpha", -60_000), awaiting("bravo", 60_000), plain("charlie", IDLE)];
   const idleOf = (ids: ReadonlySet<string>) => orderSessions(
     fleet, new Set(), false, undefined, undefined, undefined, undefined, ids,
   ).groups.find((g) => g.tone === "idle")!;
-  const on = idleOf(awaitingSessionIds(fleet, true, AT));
+  const on = idleOf(awaitingSessionIds(fleet, AT));
   assert.deepEqual(names(on.sessions), ["bravo", "alpha", "charlie"], "the overdue one sorts as a plain idle card");
   assert.deepEqual(on.awaiting, { startIndex: 0, length: 1 });
-  const off = idleOf(awaitingSessionIds(fleet, false, AT));
-  assert.equal(off.awaiting, null);
-  assert.deepEqual(fleetRows(off).filter((r) => r.kind === "section"), []);
 });
 
 test("awaiting, free and held compose: three rules, and nothing straddles a boundary", () => {
   const fleet = [plain("alpha", IDLE), awaiting("bravo", 60_000), plain("charlie", IDLE)];
   const ordered = orderSessions(
     fleet, new Set(["plain-charlie"]), false, undefined, undefined, undefined, undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(names(idle.sessions), ["bravo", "alpha", "charlie"]);
@@ -837,7 +834,7 @@ test("a pinned resident inside a wait keeps its pinned place but counts as await
   ];
   const ordered = orderSessions(
     fleet, new Set(["plain-delta"]), false, undefined, undefined, new Set(["plain-alpha-resident"]), undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   // Pinned first, then the Awaiting section, then free, then held.
@@ -850,7 +847,7 @@ test("a pinned resident inside a wait keeps its pinned place but counts as await
   // includes the pin: the total would not say how many can take work.
   const unheld = orderSessions(
     fleet, new Set(), false, undefined, undefined, new Set(["plain-alpha-resident"]), undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   ).groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(idleHeadCounts(unheld), { awaiting: 2, free: 2, stalled: null, held: null });
   // Neither awaiting nor held: one kind of thing, one number.
@@ -940,7 +937,7 @@ test("a stall outranks a declared wait: the waiting session leaves Awaiting for 
   const fleet = [stalledWaiting, waiting, free];
   const ordered = orderSessions(
     fleet, new Set(), false, undefined, undefined, undefined, undefined,
-    awaitingSessionIds(fleet, true, AT), new Map([[stalledWaiting.id, stallFor(stalledWaiting, 25)]]),
+    awaitingSessionIds(fleet, AT), new Map([[stalledWaiting.id, stallFor(stalledWaiting, 25)]]),
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   assert.deepEqual(
@@ -983,7 +980,7 @@ test("a stalled pinned resident inside a wait lands in Stalled, never unpinned i
   const stalled = new Map([waitingResident, stalledResident].map((s) => [s.id, stallFor(s, 25)]));
   const ordered = orderSessions(
     fleet, new Set(), false, undefined, undefined, new Set([waitingResident.id, stalledResident.id]), undefined,
-    awaitingSessionIds(fleet, true, AT), stalled,
+    awaitingSessionIds(fleet, AT), stalled,
   );
   const idle = ordered.groups.find((g) => g.tone === "idle")!;
   const rows = fleetRows(idle).map((r) => (r.kind === "section" ? `--${r.section}:${r.count}` : r.kind === "session" ? r.session.name : r.kind));
@@ -1020,7 +1017,7 @@ test("Idle rail sections keep counts and navigation order across pinned resident
   const ordered = orderSessions(
     fleet, new Set(["plain-held"]), false, undefined, undefined,
     new Set(["plain-pinned-awaiting", "plain-pinned-free"]), undefined,
-    awaitingSessionIds(fleet, true, AT),
+    awaitingSessionIds(fleet, AT),
   );
   const idle = ordered.columns.find((column) => column.id === "idle")!;
   const sections = idleRailSections(idle);

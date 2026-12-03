@@ -1,10 +1,8 @@
 import { useState } from "react";
 import type { Session, SessionAwaiting, SessionAwaitingWakeSource } from "@shared/types.ts";
-import { SESSION_AWAITING_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { api } from "../lib/api.ts";
 import { awaitingTitle, readAwaiting, type AwaitingReading } from "../lib/awaiting.ts";
 import { blockerHref } from "../lib/blocker.ts";
-import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { useNow } from "../useNow.ts";
 import { Markdown } from "./Markdown.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -16,8 +14,7 @@ import { Tooltip } from "./Tooltip.tsx";
  * deadline, or past it.
  *
  * Grey while it waits and amber once overdue. Never red: a wait is not a blocker, nobody is
- * asked to do anything, and it must not read as an alarm. Every surface here renders nothing
- * while the `session-awaiting` preview is off.
+ * asked to do anything, and it must not read as an alarm.
  *
  * The clock ticks every 15 seconds while a track is on screen. That is fine enough for a bar
  * measured in minutes and coarse enough that a column of awaiting cards costs nothing.
@@ -25,10 +22,9 @@ import { Tooltip } from "./Tooltip.tsx";
 
 const TICK_MS = 15_000;
 
-/** The awaiting surfaces' shared clock, and whether the preview lets them draw at all. */
+/** The awaiting surfaces' shared clock, and whether there is a wait to draw. */
 function useAwaiting(awaiting: SessionAwaiting | null): { shown: boolean; now: number } {
-  const enabled = useFeatureFlag(SESSION_AWAITING_FLAG_ID);
-  const shown = enabled && awaiting != null;
+  const shown = awaiting != null;
   return { shown, now: useNow(shown, TICK_MS) };
 }
 

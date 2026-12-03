@@ -123,6 +123,7 @@ test("GET /api/worktrees reports disposable check-lease provenance and retention
   assert.ok(!diagnostics.includes(root), "no repository path in the response");
   assert.ok(["configured", "report-only", "enforce"].includes(retention.mode));
   assert.ok(["off", "report-only", "enforce"].includes(retention.orphanReclaim));
+  assert.ok(["off", "report-only", "enforce"].includes(retention.nativeLeaseReturn));
   assert.ok(Array.isArray(retention.entries));
   assert.ok(Number.isInteger(retention.total));
   assert.equal(store.get(attemptId)?.cleanupState, "returning");

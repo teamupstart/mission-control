@@ -34,7 +34,7 @@ export class TranscriptPreview {
   // A final decode can arrive after audio or partials for the next onset.
   private readonly onsets = new Map<number, { highestCounts: Map<string, number>; visible: boolean; freshUntil: number }>();
 
-  constructor(readonly grant: string, readonly owner: string) {}
+  constructor(readonly grant: string, readonly owner: string, readonly directPress?: number) {}
 
   get text(): string { return transcriptTail(this.committed + " " + this.interim); }
 
@@ -83,7 +83,7 @@ export class TranscriptPreview {
       // A first decode for the current utterance can follow a long audio-only interval.
       const firstWordsOfCurrentOnset = !superseded && onset.highestCounts.size === 0;
       if (!firstWordsOfCurrentOnset && now >= onset.freshUntil) return;
-      if (this.interimOnset === sample.onset || (words.length > 0 && this.interimOnset < sample.onset)) {
+      if (words.length > 0 && this.interimOnset <= sample.onset) {
         this.interim = "";
         this.interimOnset = -1;
       }

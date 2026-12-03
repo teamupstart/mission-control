@@ -1,9 +1,22 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Page } from "@playwright/test";
+import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+
+test.use({ daemonEnv: { OPENAI_API_KEY: "fixture", ANTHROPIC_API_KEY: "fixture" } });
+
+async function expectDigestRemoved(daemon: DaemonHandle, digest: string) {
+  await expect.poll(() => ({
+    directoryExists: existsSync(join(daemon.home, "workflow-repositories", "digests", digest)),
+    charges: withDaemonDb(daemon, db => db.prepare(`SELECT
+      (SELECT count(*) FROM workflow_repository_artifacts WHERE digest=?) +
+      (SELECT count(*) FROM workflow_repository_digest_removals WHERE digest=?) AS charges`)
+      .get(digest, digest)?.charges),
+  }), { timeout: 30_000 }).toEqual({ directoryExists: false, charges: 0 });
+}
 
 async function captureState(page: Page, state: string, target = page.getByRole("region", { name: "Repository queries" })) {
   if (!process.env.MC_E2E_EVIDENCE) return;
@@ -56,7 +69,7 @@ test("repository access is opt-in and survives reload for custom and built-in re
     await expect(grant).toHaveValue("read");
     const disclosure = dashboard.getByText("What the reviewer can read");
     await disclosure.click();
-    await expect(dashboard.getByText(/History includes up to 2,048 commits/)).toBeVisible();
+    await expect(dashboard.getByText(/New snapshots expose only HEAD to history queries/)).toBeVisible();
     if (reviewer.builtin) await expect(dashboard.getByText(/This local override applies/)).toBeVisible();
     await captureState(dashboard, reviewer.builtin ? "builtin" : "custom", grant);
     await grant.selectOption("none");
@@ -122,6 +135,7 @@ test("duplicating a read-enabled Persona requires a fresh grant on the copy", as
 const scenarios = [
   { title: "claude reviews the submitted dirty checkout and cites exact MCP ranges", provider: "claude", marker: "Inspect submitted.txt." },
   { title: "codex reviews the submitted dirty checkout and cites exact MCP ranges", provider: "codex", marker: "Inspect submitted.txt." },
+  { title: "query history shows the reviewed parent after an end-only continuation releases the snapshot", provider: "claude", marker: "E2E_END_ONLY_QUERY_HISTORY" },
   { title: "query history labels file ranges with each round's submitted snapshot", provider: "claude", marker: "E2E_QUERY_SNAPSHOTS" },
   { title: "a fresh daemon confirms local provider and lease cleanup before retrying", provider: "claude", marker: "E2E_LOCAL_CLEANUP_RESTART" },
   { title: "a fresh daemon holds a mismatched lease until local ownership is verified", provider: "codex", marker: "E2E_LOCAL_CLEANUP_RESTART_MISMATCH" },
@@ -129,6 +143,8 @@ const scenarios = [
   { title: "MCP failure retries and blocks without a verdict", provider: "claude", marker: "E2E_REPOSITORY_MCP_FAILURE" },
   { title: "a read-enabled review retains the rejected verdict and corrects it against the same digest", provider: "codex", marker: "E2E_REVIEW_CORRECTION" },
   { title: "retained history exposes the boundary and withholds omitted commit information", provider: "codex", marker: "E2E_HISTORY_LIMIT" },
+  { title: "a read-enabled persona blocks after Claude rejects its login", provider: "claude", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
+  { title: "a read-enabled persona blocks after Codex rejects its login", provider: "codex", marker: "E2E_INSPECTOR_REJECT_LOGIN" },
   { title: "provider token exhaustion blocks the read-enabled review immediately", provider: "claude", marker: "E2E_REPOSITORY_QUOTA" },
   { title: "a historical omitted grant uses ordinary prompt review without a capture or query", provider: "claude", marker: "E2E_PASS_VERDICT" },
 ] as const;
@@ -164,15 +180,8 @@ for (const { title, provider, marker } of scenarios) {
     execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-m", "fixture"], { cwd });
     let guidance = marker as string;
     if (marker === "E2E_HISTORY_LIMIT") {
-      // Fast-import makes a 2,049-commit linear fixture without a process per commit.
       const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
-      const previous = git("rev-parse", "HEAD");
-      const branch = "refs/heads/fixture-retained-history";
-      const commits = Array.from({ length: 2048 }, (_, i) =>
-        `commit ${branch}\nmark :${i + 1}\ncommitter Fixture <fixture@example.invalid> ${1700000000 + i} +0000\ndata 1\nx\nfrom ${i ? ":" + i : previous}\n\n`);
-      execFileSync("git", ["fast-import", "--quiet"], { cwd, input: commits.join("") + "done\n" });
-      git("update-ref", "HEAD", git("rev-parse", branch), previous);
-      guidance += " FRONTIER=" + git("rev-parse", "HEAD~2047") + " OMITTED=" + previous;
+      guidance += " FRONTIER=" + git("rev-parse", "HEAD") + " OMITTED=" + git("rev-parse", "HEAD^");
     }
     writeFileSync(file, "staged line\n");
     execFileSync("git", ["add", "submitted.txt"], { cwd });
@@ -184,27 +193,37 @@ for (const { title, provider, marker } of scenarios) {
     const persona = await post("/api/personas", {
       name: "Repository reviewer", guidanceMarkdown: guidance, ...(marker === "E2E_PASS_VERDICT" ? {} : { repositoryAccess: "read" }), runner: "claude",
     });
+    let action: { id: string } | undefined;
+    if (marker === "E2E_END_ONLY_QUERY_HISTORY") {
+      expect((await dashboard.request.put(daemon.baseURL + "/api/workflows/config", {
+        data: { liveEnabled: true, repoAllowlist: [daemon.repo] },
+      })).ok()).toBe(true);
+      action = await post("/api/session-actions", { name: "Finish review", promptMarkdown: "Confirm the review is complete.",
+        completion: { kind: "session_turn" } });
+    }
     const { workflow } = await post("/api/workflows", {
       name: "Repository review", draft: {
         nodes: [
           { id: "session", kind: "session", position: { x: 0, y: 0 } },
           { id: "review", kind: "persona", personaId: persona.id, position: { x: 200, y: 0 },
             executionOverride: { runner: provider, model: provider === "claude" ? "claude-sonnet-4-6" : "gpt-5.6-sol" } },
+          ...(action ? [{ id: "action", kind: "session_action", sessionActionId: action.id, position: { x: 320, y: 0 } }] : []),
           { id: "end", kind: "end", outcome: "Complete", position: { x: 400, y: 0 } },
         ],
         edges: [
           { id: "submitted", source: "session", sourcePort: "submitted", target: "review", targetPort: "activate" },
-          { id: "pass", source: "review", sourcePort: "pass", target: "end", targetPort: "terminal" },
+          { id: "pass", source: "review", sourcePort: "pass", target: action ? "action" : "end", targetPort: action ? "activate" : "terminal" },
+          ...(action ? [{ id: "complete", source: "action", sourcePort: "complete", target: "end", targetPort: "terminal" }] : []),
           { id: "fail", source: "review", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
         ],
       },
     });
     const { version } = await post(`/api/workflows/${workflow.id}/publish`, { expectedDraftRevision: 1 });
-    const binding = await post("/api/workflow-bindings", { workflowVersionId: version.id, sessionId: session!.id, deliveryMode: "preview" });
+    const binding = await post("/api/workflow-bindings", { workflowVersionId: version.id, sessionId: session!.id, deliveryMode: action ? "live" : "preview" });
     const { run } = await post(`/api/workflow-bindings/${binding.id}/submit`, { requestId: "review-checkout" });
     const detail = async () => (await dashboard.request.get(daemon.baseURL + "/api/workflow-runs/" + run.id)).json();
     // HTTP 202 reserves a submission. The captured event marks the sealed checkout.
-    await expect.poll(async () => (await detail()).events.some((e: { kind: string }) => e.kind === "submission_captured"), { timeout: marker === "E2E_HISTORY_LIMIT" ? 85_000 : 20_000 }).toBe(true);
+    await expect.poll(async () => (await detail()).events.some((e: { kind: string }) => e.kind === "submission_captured"), { timeout: 20_000 }).toBe(true);
     writeFileSync(file, "later checkout\n");
     if (marker === "E2E_LOCAL_CLEANUP_RESTART" || marker === "E2E_LOCAL_CLEANUP_RESTART_MISMATCH") {
       await expect.poll(() => existsSync(join(daemon.home, "repository-provider-started")), { timeout: 40_000 }).toBe(true);
@@ -246,9 +265,25 @@ for (const { title, provider, marker } of scenarios) {
       expect(withDaemonDb(daemon, db => db.prepare("SELECT count(*) AS n FROM workflow_repository_local_owners").get()?.n)).toBe(0);
       expect(existsSync(lease)).toBe(false);
       expect(existsSync(String(owner.home_path))).toBe(false);
+      await expectDigestRemoved(daemon, result.repositoryReview.snapshot.digest);
       return;
     }
+    const reviewedDigest = action ? (await detail()).repositoryReview.snapshot.digest as string : undefined;
     writeFileSync(join(daemon.home, "repository-review-ready"), "ready");
+    if (reviewedDigest) {
+      await expect.poll(async () => (await detail()).run.status, { timeout: 80_000 }).toBe("completed");
+      const [parent, child] = (await detail()).submissions;
+      expect(child).toMatchObject({ parentSubmissionId: parent.id, continuationNodeId: "action" });
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot)
+        .toMatchObject({ digest: reviewedDigest, state: "released" });
+      await expectDigestRemoved(daemon, reviewedDigest);
+      await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+      const history = dashboard.getByRole("region", { name: "Repository queries" });
+      await expect(history.getByText(/Latest submission snapshot/)).toContainText(reviewedDigest.slice(0, 12) + " · released");
+      await expect(history.locator("summary").filter({ hasText: reviewedDigest.slice(0, 12) }).first()).toBeVisible();
+      await captureState(dashboard, "continuation-released-snapshot", history);
+      return;
+    }
     if (marker === "E2E_QUERY_SNAPSHOTS") {
       await expect.poll(async () => (await detail()).run.status).toBe("waiting_for_session");
       await expect.poll(() => withDaemonDb(daemon, db => db.prepare(
@@ -257,8 +292,10 @@ for (const { title, provider, marker } of scenarios) {
       const first = (await detail()).repositoryReview.snapshot.digest as string;
       await post(`/api/workflow-runs/${run.id}/resubmit`, { requestId: "changed-checkout" });
       await expect.poll(async () => (await detail()).run.status).toBe("completed");
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot?.state).toBe("released");
       const latest = (await detail()).repositoryReview.snapshot.digest as string;
       expect(latest).not.toBe(first);
+      await expectDigestRemoved(daemon, latest);
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
       await expect(history.getByText(/Latest submission snapshot/)).toContainText(latest.slice(0, 12));
@@ -280,6 +317,25 @@ for (const { title, provider, marker } of scenarios) {
         await expect(selected.getByRole("mark")).toBeFocused();
       }
       await captureState(dashboard, "citation-query", history.getByRole("mark"));
+      return;
+    }
+    if (marker === "E2E_INSPECTOR_REJECT_LOGIN") {
+      await expect.poll(async () => (await detail()).run.currentPhase).toBe("infrastructure_error");
+      const blocked = await detail();
+      expect(blocked.run.status).toBe("blocked");
+      const calls = blocked.llmCalls.filter((call: { purpose: string }) => call.purpose === "persona_review");
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ runner: provider, state: "failed", errorCode: "provider_authentication_required" });
+      const attempt = blocked.attempts.find((a: { id: string }) => a.id === calls[0].nodeAttemptId);
+      expect(attempt).toMatchObject({ nodeId: "review", state: "error", verdict: null });
+      expect(attempt.error).toContain(provider === "claude" ? "Not logged in" : "401 Unauthorized");
+      expect(attempt.error).toContain(provider === "claude" ? "Sign in to Claude" : "Sign in to Codex");
+      expect(blocked.summary.recovery.operations).toContain("retry");
+      expect(blocked.summary.recovery).toMatchObject({ primary: null, triage: null });
+      const started = withDaemonDb(daemon, db => db.prepare(
+        "SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind='persona_started'",
+      ).get(calls[0].id));
+      expect(started).toBeTruthy();
       return;
     }
     if (marker === "E2E_REPOSITORY_QUOTA") {
@@ -327,14 +383,16 @@ for (const { title, provider, marker } of scenarios) {
     }
     expect(Object.keys(finished.repositoryReview.citations)).toHaveLength(3);
     if (marker === "E2E_HISTORY_LIMIT") {
-      expect(finished.repositoryReview.snapshot.retainedCommits).toBe(2048);
-      expect(finished.repositoryReview.snapshot.bounded).toBe(true);
+      await expect.poll(async () => (await detail()).repositoryReview.snapshot).toMatchObject({
+        state: "released", retainedCommits: 1, bounded: true,
+      });
       await dashboard.goto(`${daemon.baseURL}/#/runs/${run.id}`);
       const history = dashboard.getByRole("region", { name: "Repository queries" });
-      await expect(history.getByText(/2048 retained commits · retained history boundary/)).toBeVisible();
+      await expect(history.getByText(/1 retained commit · retained history boundary/)).toBeVisible();
       await expect(history.getByText(/git_show · history_boundary/)).toBeVisible();
       await expect(history.getByText(/git_show · revision_out_of_range/)).toBeVisible();
       await expect(history).not.toContainText(guidance.split("OMITTED=")[1]!);
+      await captureState(dashboard, "history-boundary", history);
       return;
     }
     if (marker === "E2E_REVIEW_CORRECTION") {

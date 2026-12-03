@@ -36,7 +36,8 @@ export class LocalRepositoryWorkloadOwnership {
         this.store.transact(db => {
           if (!this.authorized(id) || Date.now() >= launch.request.deadline) throw new Error("Repository provider launch authorization expired");
           const changed = db.prepare(`UPDATE workflow_repository_local_owners SET group_pid=?, group_identity=?
-            WHERE workload_id=? AND group_pid IS NULL AND lease_id IS NOT NULL`).run(pid, identity, id);
+            WHERE workload_id=? AND group_pid IS NULL AND lease_id IS NOT NULL
+              AND lease_cleanup_claimed=0 AND lease_deleted=0`).run(pid, identity, id);
           if (!changed.changes) throw new Error("Repository workload lost ownership before provider launch");
         });
       },
@@ -51,9 +52,9 @@ export class LocalRepositoryWorkloadOwnership {
     const accounting = { usage: result.usage ?? {}, providerRunId: result.providerRunId };
     if (result.status === "completed") return { verdict: result.result.verdict, ...accounting };
     if (result.code === "invalid_verdict") return { verdict: null, ...accounting };
-    if (result.providerFailure) throw new ProviderFailure(result.code, null, result.providerFailure);
+    if (result.providerFailure) throw new ProviderFailure(result.diagnostic ?? result.code, null, result.providerFailure);
     if (result.capabilityReason) throw new RepositoryCapabilityError(result.capabilityReason);
-    throw new Error(result.code);
+    throw new Error(result.diagnostic ?? result.code);
   }
 
   private clearEmptyGroup(id: string, pid: number, identity: string) {

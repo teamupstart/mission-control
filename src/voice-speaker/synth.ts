@@ -52,7 +52,9 @@ process.on("message", (msg: SpeechRequest & { id: number }) => {
     if (msg.type === "warm") return reply({ id: msg.id, ready: true });
     const voice = VOICE_SPEECH_NEURAL_VOICES.find(v => v.id === msg.voice);
     if (msg.type !== "synthesize" || !voice) throw new Error("Unknown speech request");
-    const { samples, sampleRate } = tts.generate({ text: msg.text,
+    // The daemon forks this helper with Electron's runtime, whose V8 memory cage rejects
+    // external ArrayBuffers. The default external sample buffer fails every request there.
+    const { samples, sampleRate } = tts.generate({ text: msg.text, enableExternalBuffer: false,
       generationConfig: { sid: voice.index, speed: 1, numSteps: 8, extra: { lang: "en" } } });
     if (!samples.length || !(sampleRate > 0)) throw new Error("No speech generated");
     reply({ id: msg.id, wav: monoWav(samples, sampleRate), durationMs: samples.length * 1000 / sampleRate });

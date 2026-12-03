@@ -1,5 +1,5 @@
 import { ConsoleSwitch } from "./settings-console.tsx";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChordCapture } from "../lib/useChordCapture.ts";
 import { formatChord } from "../lib/keybindings.ts";
 import { VoiceCardPlacement } from "./VoiceCardPlacement.tsx";
@@ -7,6 +7,7 @@ import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import {
   VOICE_CANCEL_WINDOW_SECONDS,
+  VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
@@ -42,9 +43,11 @@ import type { Session } from "@shared/types.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import {
   rosterAgentName,
+  rosterShownInSettings,
   rosterWithout,
   sessionsWithoutSpokenName,
   SPOKEN_NAME_STATE_LABEL,
+  VOICE_ROSTER_VISIBLE_ROWS,
 } from "../lib/voice-roster.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { useVoiceDecisionKey, useVoiceDevices, type VoiceConfigState, type VoiceDecisionKeyState } from "../useVoiceConfig.ts";
@@ -158,9 +161,43 @@ function sessionsHave(count: number): string {
 }
 
 /**
- * Who can be addressed (the adopted roster-first design): every resident and every session with
- * a call sign, what to say, whether it is running, and any name warning. Names are reviewed here
- * and set elsewhere, so the table is read-only and says where.
+ * The roster table's scrollport height while it holds more than `VOICE_ROSTER_VISIBLE_ROWS`
+ * rows: the bottom of the last row that fits, so exactly that many rows show under the header.
+ * Rows wrap with the pane's width, so the height is measured again whenever the table resizes.
+ * Null while every row fits, which leaves the table at its own height with no scroll bar.
+ */
+function useRosterCap(rows: number): { scrollRef: React.RefObject<HTMLDivElement | null>; maxHeight: number | null } {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [maxHeight, setMaxHeight] = useState<number | null>(null);
+  const capped = rows > VOICE_ROSTER_VISIBLE_ROWS;
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!capped || !scroller) {
+      setMaxHeight(null);
+      return;
+    }
+    // A capped scroller always holds the table with more than VOICE_ROSTER_VISIBLE_ROWS body rows.
+    const table = scroller.querySelector("table")!;
+    const measure = (): void => {
+      const last = table.tBodies[0]!.rows[VOICE_ROSTER_VISIBLE_ROWS - 1]!;
+      const bottom = last.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      setMaxHeight(Math.ceil(bottom));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(table);
+    return () => observer.disconnect();
+  }, [capped, rows]);
+  return { scrollRef, maxHeight: capped ? maxHeight : null };
+}
+
+/**
+ * Who can be addressed (the adopted roster-first design): every resident and every running
+ * session with a call sign, what to say, whether it is running, and any name warning. A stopped
+ * session stays on the roster voice routes by, but not in this table. Names are reviewed here and
+ * set elsewhere, so the table is read-only and says where. Past `VOICE_ROSTER_VISIBLE_ROWS` rows
+ * the table scrolls under a header that stays in view.
  */
 function RosterSection({
   roster,
@@ -172,41 +209,53 @@ function RosterSection({
   residentProfiles: readonly ResidentProfile[];
 }): React.JSX.Element {
   const unaddressed = sessionsWithoutSpokenName(sessions, roster);
+  const shown = rosterShownInSettings(roster);
+  const { scrollRef, maxHeight } = useRosterCap(shown.length);
+  const capped = shown.length > VOICE_ROSTER_VISIBLE_ROWS;
   return (
     <div className="settings-group voice-roster" data-anchor="voice/roster">
       <p className="settings-group-label">Who you can address</p>
-      {roster.length === 0 ? (
-        <p className="settings-hint">No agent answers to a name yet.</p>
+      {shown.length === 0 ? (
+        <p className="settings-hint">No resident or running session answers to a name yet.</p>
       ) : (
-        <table className="voice-roster-table" aria-label="Agents that answer to a spoken name">
-          <thead>
-            <tr>
-              <th scope="col">Agent</th>
-              <th scope="col">Kind</th>
-              <th scope="col">Say</th>
-              <th scope="col">State</th>
-              <th scope="col">Check</th>
-            </tr>
-          </thead>
-          <tbody>
-            {roster.map((entry) => (
-              <tr key={entry.key}>
-                <td>
-                  <span
-                    className={`voice-roster-agent${entry.colorId ? " agent-name-resident" : ""}`}
-                    style={entry.colorId ? residentAccentStyle(entry.colorId) : undefined}
-                  >
-                    {rosterAgentName(entry, residentProfiles)}
-                  </span>
-                </td>
-                <td className="voice-roster-kind">{entry.kind === "resident" ? "Resident" : "Session"}</td>
-                <td className="voice-roster-say">{spokenNameLabel(entry)}</td>
-                <td className={`voice-roster-state voice-roster-state-${entry.state}`}>{SPOKEN_NAME_STATE_LABEL[entry.state]}</td>
-                <td><RosterCheck entry={entry} roster={roster} /></td>
+        <div
+          ref={scrollRef}
+          className={`voice-roster-scroll${capped ? " is-capped" : ""}`}
+          style={maxHeight === null ? undefined : { maxHeight }}
+          role={capped ? "region" : undefined}
+          aria-label={capped ? "Who you can address" : undefined}
+          tabIndex={capped ? 0 : undefined}
+        >
+          <table className="voice-roster-table" aria-label="Agents that answer to a spoken name">
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Say</th>
+                <th scope="col">State</th>
+                <th scope="col">Check</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {shown.map((entry) => (
+                <tr key={entry.key}>
+                  <td>
+                    <span
+                      className={`voice-roster-agent${entry.colorId ? " agent-name-resident" : ""}`}
+                      style={entry.colorId ? residentAccentStyle(entry.colorId) : undefined}
+                    >
+                      {rosterAgentName(entry, residentProfiles)}
+                    </span>
+                  </td>
+                  <td className="voice-roster-kind">{entry.kind === "resident" ? "Resident" : "Session"}</td>
+                  <td className="voice-roster-say">{spokenNameLabel(entry)}</td>
+                  <td className={`voice-roster-state voice-roster-state-${entry.state}`}>{SPOKEN_NAME_STATE_LABEL[entry.state]}</td>
+                  <td><RosterCheck entry={entry} roster={roster} /></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
       <p className="settings-hint">
         {unaddressed === 0
@@ -598,6 +647,24 @@ export function VoiceSettingsPanel({
         </div>
       </div>
       <SeparatorWordRow state={state} dedicated={dedicated} roster={voice?.roster} />
+      <div className="kb-row" data-anchor="voice/capture-duration">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="voice-capture-duration">Maximum message duration</label>
+          <span className="kb-row-desc">Applies to Always-on and Push-to-talk with an updated macOS FluidAudio listener. Changing this limit restarts capture.</span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="If your speech exceeds this limit, the listener discards the whole message.">
+            <select className="settings-select" id="voice-capture-duration" disabled={!config}
+              value={config?.captureSeconds ?? VOICE_CONFIG_DEFAULTS.captureSeconds}
+              onChange={event => {
+                const seconds = VOICE_CAPTURE_SECONDS.find(value => value === Number(event.target.value));
+                if (seconds !== undefined) void update({ captureSeconds: seconds });
+              }}>
+              {VOICE_CAPTURE_SECONDS.map(seconds => <option key={seconds} value={seconds}>{seconds / 60} min</option>)}
+            </select>
+          </Tooltip>
+        </div>
+      </div>
       <div className="kb-row" data-anchor="voice/cancel-window">
         <div className="kb-row-text">
           <span className="kb-row-label">Cancel window</span>
@@ -628,7 +695,6 @@ export function VoiceSettingsPanel({
   </>;
 
   const routing = <>
-    <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} />
     <FasterRoutingGroup state={state} keys={keys}>
       <div className="kb-row" data-anchor="voice/when-unsure">
         <div className="kb-row-text">
@@ -642,7 +708,6 @@ export function VoiceSettingsPanel({
                 <label className={`display-choice-option${unsure === choice.id ? " is-on" : ""}`}>
                   <input type="radio" name="voice-when-unsure" value={choice.id}
                     aria-label={choice.id === "ask" ? "Ask aloud" : "Show on screen"}
-                    aria-description={choice.id === "ask" ? askReason ?? undefined : undefined}
                     checked={unsure === choice.id} disabled={!config || (choice.id === "ask" && !!askReason)}
                     onChange={() => void update({ whenUnsure: choice.id })} />
                   {choice.label}
@@ -653,6 +718,7 @@ export function VoiceSettingsPanel({
         </div>
       </div>
     </FasterRoutingGroup>
+    <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} />
   </>;
 
   const replies = <>
@@ -687,31 +753,31 @@ export function VoiceSettingsPanel({
   const screen = <>
     <div className="settings-group" role="group" aria-labelledby="voice-transcript-heading" data-anchor="voice/transcript">
       <p className="settings-group-label" id="voice-transcript-heading">Live transcript</p>
-      <label className="kb-row">
+      <label className="kb-row" htmlFor="voice-show-transcript">
         <span className="kb-row-text kb-row-label">Show live transcript</span>
         <span className="kb-row-controls skill-switch">
           <Tooltip label="Show recognized words while the microphone is listening">
-            <input type="checkbox" disabled={!config} checked={config?.showTranscript ?? true}
+            <input type="checkbox" id="voice-show-transcript" disabled={!config} checked={config?.showTranscript ?? true}
               onChange={e => void update({ showTranscript: e.target.checked })} />
           </Tooltip>
         </span>
       </label>
-      <label className="kb-row">
+      <label className="kb-row" htmlFor="voice-transcript-style">
         <span className="kb-row-text kb-row-label">Transcript style</span>
         <span className="kb-row-controls">
           <Tooltip label="Choose a wrapping corner card or a bottom-center capsule">
-            <select className="settings-select" disabled={!config} value={config?.transcriptStyle ?? "card"}
+            <select className="settings-select" id="voice-transcript-style" disabled={!config} value={config?.transcriptStyle ?? "card"}
               onChange={e => void update({ transcriptStyle: e.target.value === "capsule" ? "capsule" : "card" })}>
               <option value="card">Corner card</option><option value="capsule">Floating capsule</option>
             </select>
           </Tooltip>
         </span>
       </label>
-      <label className="kb-row">
+      <label className="kb-row" htmlFor="voice-transcript-words">
         <span className="kb-row-text kb-row-label">Maximum transcript words</span>
         <span className="kb-row-controls sc-number">
           <Tooltip label={`Show the latest 1 to ${TRANSCRIPT_WORD_LIMIT} words`}>
-            <input type="number" disabled={!config} min={1} max={TRANSCRIPT_WORD_LIMIT} step={1} required key={config?.transcriptWords}
+            <input type="number" id="voice-transcript-words" disabled={!config} min={1} max={TRANSCRIPT_WORD_LIMIT} step={1} required key={config?.transcriptWords}
               defaultValue={config?.transcriptWords ?? 20} onBlur={e => {
                 if (e.target.validity.valid) void update({ transcriptWords: e.target.valueAsNumber });
                 else e.target.value = String(config?.transcriptWords ?? 20);
@@ -719,11 +785,11 @@ export function VoiceSettingsPanel({
           </Tooltip>
         </span>
       </label>
-      {config?.transcriptStyle !== "capsule" && <label className="kb-row">
+      {config?.transcriptStyle !== "capsule" && <label className="kb-row" htmlFor="voice-transcript-corner">
         <span className="kb-row-text kb-row-label">Corner card placement</span>
         <span className="kb-row-controls">
           <Tooltip label="Choose which bottom corner shows the transcript">
-            <select className="settings-select" disabled={!config} value={config?.transcriptCorner ?? "bottom-right"}
+            <select className="settings-select" id="voice-transcript-corner" disabled={!config} value={config?.transcriptCorner ?? "bottom-right"}
               onChange={e => void update({ transcriptCorner: e.target.value === "bottom-left" ? "bottom-left" : "bottom-right" })}>
               <option value="bottom-right">Bottom right</option><option value="bottom-left">Bottom left</option>
             </select>
@@ -747,7 +813,7 @@ export function VoiceSettingsPanel({
     <section className="settings-section voice-settings">
       <ModeLine voice={voice} onOpenSetup={() => onNavigate("setup", "setup/family-voice")} />
       {error && <p className="settings-error">{error}</p>}
-      <div className="settings-tabs voice-tabs" role="tablist" aria-label="Voice settings" onKeyDown={onTabKey}>
+      <div className="settings-tabs voice-tabs" role="tablist" aria-label="Voice settings">
         {VOICE_SETTINGS_TABS.map((entry) => (
           <Tooltip key={entry.id} label={entry.hint}>
             <button
@@ -763,6 +829,7 @@ export function VoiceSettingsPanel({
               tabIndex={tab === entry.id ? 0 : -1}
               className={`settings-tab${tab === entry.id ? " is-active" : ""}`}
               onClick={() => choose(entry.id)}
+              onKeyDown={onTabKey}
             >
               {entry.label}
             </button>

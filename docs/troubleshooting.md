@@ -23,6 +23,139 @@ it, or set `MISSION_HOME` to a genuinely independent state directory if both dae
 intentional. Do not delete `daemon.lock`: the file is durable metadata, while the kernel-held
 lock is the ownership authority and is released automatically after a crash.
 
+## The dashboard freezes for seconds or minutes at a time
+
+A dialog stuck on its progress label, or a list that stops updating and then catches up all at
+once, can mean the daemon's event loop stopped, not that the action failed. Every request that
+arrives during the stall waits for it to end. `Voice shell report failed status=unavailable` lines
+in `daemon.log` can be another symptom: in the incident behind issue #1843 one appeared while the
+loop was stopped. Whether they always mean a stall has not been established, so the watchdog's own
+lines below are what confirm one.
+
+The daemon runs an event-loop watchdog. A worker thread watches a heartbeat from the main thread,
+and when the main thread goes `MISSION_LOOP_STALL_MS` (default 5 seconds) without yielding, the
+worker counts it as a stall. If no capture was attempted within the cooldown (five minutes by
+default, `MISSION_LOOP_STALL_COOLDOWN_MS`), it then tries to start an inspector CPU profile of the
+main thread and take one snapshot of its JavaScript stack; within that cooldown it only logs and
+counts the stall. With the worker not running, no capture is attempted at all, and the main thread
+notices the stall afterwards from timer drift. The snapshot pauses the main thread, typically for a
+millisecond or two. If the inspector does not confirm the resume within 10 seconds, the watchdog
+disconnects its session, which releases the thread. The watchdog resumes only pauses it requested:
+a breakpoint or exception pause is never taken as its own. While the daemon has an inspector server
+open, as when started with `--inspect`, another debugger's explicit pause would look the same as
+the watchdog's, so the snapshot is skipped and the capture rests on the profile. Every line the
+daemon writes to `daemon.log` starts with an ISO-8601 UTC timestamp, the same format as the
+Electron main process's own lines, so a gap in the log is a gap in time you can measure. Look in
+`daemon.log` for:
+
+```text
+2026-11-29T13:50:14.700Z [watchdog] event_loop_blocking ms=5003 since=2026-11-29T13:50:09.697Z capture=started report=/Users/me/.mission-control/diagnostics/loop-stalls/loop-stall-2026-11-29T13-50-09-697Z-4242.json
+2026-11-29T13:52:41.100Z [watchdog] event_loop_blocked ms=151400 started=2026-11-29T13:50:09.697Z p99_ms=151392 max_ms=151392 capture=captured report=/Users/me/.mission-control/diagnostics/loop-stalls/loop-stall-2026-11-29T13-50-09-697Z-4242.json top="blockingFunction (file:///Applications/Mission%20Control.app/Contents/Resources/app/dist/server/index.mjs:48211:9)"
+```
+
+The worker tries to write the first line while the stall is still happening, so it can appear even
+if the daemon is killed before it recovers. A full or closed output pipe drops it. The stall may
+still be recorded elsewhere, but none of it is certain: the second line is written only when the
+loop comes back, and the same pipe can drop it too; a report exists only when a capture was
+attempted (not `rate_limited`) and its report could be written and kept within the size budget;
+telemetry records the stall on recovery, only when collection is on, and only once the worker's
+result reaches the main thread: a shutdown that stops the watchdog first discards a capture still
+in progress. On the second line, `top` is the snapshot's innermost frame, or, when the snapshot has
+no usable frame (it is missing, failed, or landed after the stall and kept none), the innermost
+frame of the profile's hottest stack.
+
+A capture is a `.json` report and, when the profile could be saved, a `.cpuprofile` beside it under
+the same name. The report holds up to 40 of the snapshot's innermost frames and the profile's five
+hottest call paths, each with its share of the samples, which shows whether one call or a series of
+calls held the loop. Any of it can be missing. When the report exists, its `error` says why: the
+snapshot or the profile failed, or the profile was too large for the size budget, in which case its
+hottest call paths are still in the report. A profile that cannot be shown to have started inside
+the stall, for example because a long native call delayed its start until the stall was over, is
+marked `stale: true` in the report: its samples are not taken as the stall's, so it neither counts
+as a capture nor supplies `top`. The snapshot's heartbeat check is made while the main thread is
+still paused, so `stale` on the snapshot means the pause itself came after the stall. The
+watchdog's stall ends at the first heartbeat after it, which fires at the first timers phase the
+main thread reaches, with no idle time before it. Work that ran in between, after the call that
+caused the stall, including other timers that fell due first, cannot be told apart from the stall
+and counts as part of it. When `boundedToStall` is true, the profile's hottest call paths cover the
+stall only: samples taken after that heartbeat are counted in `samplesAfterStall` instead. When it
+is false, the end of the stall could not be placed on the profile's clock, so nothing was separated
+out: its hottest call paths may include work from after the stall, and the profile then neither
+counts as a capture nor supplies `top`. Either way, the `.cpuprofile` keeps every sample. When the
+report itself could not be written or kept, there is no report to say so: the recovery line shows
+`report=none` and carries the `error`, when that line can be written. The `.cpuprofile` is the
+whole profile. Open it in Chrome DevTools: **Performance**, then **Load profile**. It is meant to
+stop 10 seconds after the profiler starts, which can be a little after detection, but it stops only
+when the main thread next takes the inspector's interrupt, and a stall can delay that to its own
+end.
+
+Two limits of the profile, with what supports each. The measurements are recorded with the pull
+request that added the watchdog (issue #1843); the causes given are inferred and were not confirmed
+in V8's source.
+
+- **A loop already running when the profile starts can be missing from it.** Measured on
+  2026-11-30 with the watchdog itself: a function that spins in one loop for 3 seconds, called from
+  a timer, in Node 26.7.0 (3 runs) and in an Electron 43.8.4 utility process with Node 24.22.1 (2
+  runs). Every run put all of the profile's JavaScript samples on the function's anonymous caller
+  (`(anonymous) <- listOnTimeout`, share 1), and the snapshot named the function itself. A profile
+  started before the same loop began did not name it either: it put the samples on the calling
+  function. The likely cause is that V8 had already optimized the loop, compiling it on-stack or
+  inlining it into its caller, so the profiler attributes its time to the caller. In these runs
+  the snapshot named the loop, so check the snapshot first when the report has one. It can be
+  absent, if it failed or was not taken, or have no frames, if it landed after the stall ended
+  (`stale: true`); then only the profile remains, and its hottest stack may name only the loop's
+  caller.
+- **The profile can run past its cap.** `Profiler.stop`, like every inspector message, reaches
+  the main thread only when it next runs JavaScript. This is measured for a stall that is one long
+  native call: the watchdog's inspector session could not even open until the call returned. A
+  stop that falls due during such a call lands only after it. For JavaScript loops this is not
+  measured: one test run on 2026-11-29 saw a stop answered 2.5 seconds after the cap while the
+  main thread polled the file system, but 28 runs on 2026-11-30 (20 standalone, 8 under the test
+  runner, with that loop and with a plain spin) all stopped within about 50 milliseconds of the cap.
+
+Reading the recovery line and the report:
+
+- `capture=rate_limited` means a capture was attempted for another stall within the cooldown (five
+  minutes by default), whether or not that attempt succeeded. The stall is still logged and
+  counted, without a new report.
+- `capture=failed` means neither the profile nor the snapshot recorded JavaScript inside the stall,
+  or the report could not be written or kept within the size budget. The line's `error` says why. A
+  report that could not be written or kept shows `report=none`. A stall that is one long native
+  call, such as a single large `node:sqlite` statement or an `execSync`, ends this way: neither the
+  profile nor the snapshot can reach the main thread until the call returns, so both land after the
+  stall and are marked `stale`, or, if the call outlasts the inspector's 10-second request timeout,
+  are missing from the report with a timeout in its `error`. The stall's duration, log line and
+  telemetry are still recorded.
+- `capture=unavailable` means the watchdog's worker was not running: it could not start, or it
+  failed or exited later. The stall was noticed afterwards from timer drift, with no stack. An
+  earlier `[watchdog] capture worker did not start`, `capture worker failed` or `capture worker
+  exited with code` line says why.
+- A large `pauseLatencyMs` on the snapshot, or `startLatencyMs` on the profile, means the main
+  thread took the inspector's interrupt late, possibly only after the stall ended. Check `stale`
+  before using either: a stale snapshot keeps no frames, and a stale profile is not taken as the
+  stall's. One cause is a long native call, such as one `node:sqlite` statement. When that call is
+  the whole stall, both land after it and are stale, as described under `capture=failed`, so the
+  report has no frames for it. Only when more of the stall follows the call can the snapshot still
+  land inside it, and then its frames show JavaScript that ran after the call returned. A
+  JavaScript loop that goes seconds without taking the interrupt would have the same effect; that
+  was seen once and has not reproduced (see above).
+
+While the watchdog's worker is running, a host sleep is not reported as a stall; with the worker
+down, the timer-drift fallback can record a long sleep as a `capture=unavailable` stall. Retention
+keeps up to the newest ten captures by default (`MISSION_LOOP_STALL_REPORTS_KEPT`), fewer when the
+byte cap, 8 MiB by default (`MISSION_LOOP_STALL_REPORTS_MAX_BYTES`), is reached first. It runs
+after each write of a capture's report, during a stall as well as after it, and, when its deletions
+succeed, brings the watchdog's capture files back within the cap. Other files in the directory are
+outside that budget: retention neither counts nor removes them. While a file is being written, and
+between a profile write and the report write that follows it, the capture files can briefly exceed
+the cap. A capture's `.tmp` file, left by a write the daemon did not finish because it was killed,
+never counts toward the cap, and every retention pass, including the one when the watchdog starts,
+tries to delete it. A deletion that fails is skipped silently and tried again on the next pass. A
+profile too large to fit is summarised in its report and not saved, and the report's `error` says
+so. Every 15 minutes the daemon also logs `[watchdog] loop p50_ms=… p99_ms=… max_ms=… stalls=…` for
+that window. With [telemetry](observability.md#daemon-diagnostics) on, each stall is also a
+`mission.daemon.loop_stall` fact with its duration and delay percentiles but no stack.
+
 ## Chrome is blank when forwarding a Linux daemon to a Mac
 
 Use the **built daemon** for a one-port forward. It serves the dashboard, `/api/*`, and

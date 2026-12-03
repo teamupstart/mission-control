@@ -616,6 +616,13 @@ async function probeRepoRoot(p: string): Promise<RepoRootProbe> {
   }
 }
 
+type ResolvedRepoPath = { repoRoot: string; path: string };
+
+type RepoPathProbe =
+  | { kind: "repo"; resolved: ResolvedRepoPath }
+  | { kind: "not-a-repo" }
+  | { kind: "unanswered" };
+
 /**
  * The repository a path belongs to, AND the canonical form of the path itself.
  *
@@ -627,11 +634,15 @@ async function probeRepoRoot(p: string): Promise<RepoRootProbe> {
  * `path` is canonical (symlinks followed) so it can be compared against `repoRoot` by
  * prefix, which is what makes "is this inside that repository" answerable at all.
  */
-export async function resolveRepoPath(
-  p: string,
-): Promise<{ repoRoot: string; path: string } | null> {
-  const repoRoot = await resolveRepoRoot(p);
-  if (!repoRoot) return null;
+export async function resolveRepoPath(p: string): Promise<ResolvedRepoPath | null> {
+  const probe = await probeRepoPath(p);
+  return probe.kind === "repo" ? probe.resolved : null;
+}
+
+export async function probeRepoPath(p: string): Promise<RepoPathProbe> {
+  const root = await probeRepoRoot(p);
+  if (root.kind !== "repo") return root;
+  const { repoRoot } = root;
   // `path` is expressed against `repoRoot`, NOT against whichever tree the caller happened
   // to be standing in. That distinction is the whole difficulty here: `resolveRepoRoot`
   // walks a linked worktree back to the repository that owns it, so for a path inside
@@ -645,7 +656,7 @@ export async function resolveRepoPath(
   // an exotic one.
   const top = await run("git", ["-C", p, "rev-parse", "--show-toplevel"], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
   // Unanswered says nothing about where `p` sits, so it must not fall back to the root.
-  if (unanswered(top)) return null;
+  if (unanswered(top)) return { kind: "unanswered" };
   const toplevel = top.code === 0 ? top.stdout.trim() : "";
   const canonical = (dir: string): string => {
     try {
@@ -659,7 +670,7 @@ export async function resolveRepoPath(
   const sub = tree && here !== tree && here.startsWith(`${tree}/`)
     ? here.slice(tree.length + 1)
     : "";
-  return { repoRoot, path: sub ? join(repoRoot, sub) : repoRoot };
+  return { kind: "repo", resolved: { repoRoot, path: sub ? join(repoRoot, sub) : repoRoot } };
 }
 
 /** A resolved repo root a task may be filed against, or the sentence refusing it. */

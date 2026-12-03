@@ -68,7 +68,7 @@ function emit<S extends z.ZodTypeAny>(scope: WorkflowObservationScope, event: Te
     trace: { traceId: digest(["workflow-submission", ctx.refs.submission_id ?? ctx.refs.run_id ?? id]), parentSpanId: null }, now });
   if (result.kind === "refused") throw new Error("workflow telemetry capture refused");
 }
-function context(scope: WorkflowObservationScope, store: WorkflowMutationView, run: WorkflowRun, submission: WorkflowSubmission | null, now: number): Context {
+function context(scope: WorkflowObservationScope, store: WorkflowMutationView, run: Pick<WorkflowRun, "id" | "bindingId" | "workflowVersionId">, submission: WorkflowSubmission | null, now: number): Context {
   const binding = store.getBinding(run.bindingId);
   const version = store.getWorkflowVersionById(run.workflowVersionId);
   const author = submission ? readSourceState<Author>(scope.namespace, `author:${submission.id}`, now) : null;
@@ -100,7 +100,7 @@ export function observeWorkflowAsset(scope: WorkflowObservationScope, store: Wor
     } }, { entity, revision, state }, now);
   writeSourceState(scope.namespace, key, { signature, revision: observation, generation }, now);
 }
-export function workflowWait(run: WorkflowRun): "none" | "agent" | "external" | "human" | "unknown" {
+export function workflowWait(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): "none" | "agent" | "external" | "human" | "unknown" {
   if (WORKFLOW_RUN_TERMINAL_STATUSES.includes(run.status as typeof WORKFLOW_RUN_TERMINAL_STATUSES[number])) return "none";
   const decoded = decodeWorkflowRunLifecycle({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
   if (!decoded.phaseRecognized) return "unknown";
@@ -112,7 +112,7 @@ export function workflowWait(run: WorkflowRun): "none" | "agent" | "external" | 
 interface RunState { signature: string; revision: number; generation: string; wait: ReturnType<typeof workflowWait>; since: number; start: number | null;
   automationEligibility?: "eligible" | "human_gate" | "unknown" }
 export function observeWorkflowRun(scope: WorkflowObservationScope, store: WorkflowMutationView, id: string, now: number, atCreation = false): void {
-  const run = store.getRun(id);
+  const run = store.getRunMetadata(id);
   if (!run) return;
   const key = `run:${id}`;
   const previous = readSourceState<RunState>(scope.namespace, key, now);

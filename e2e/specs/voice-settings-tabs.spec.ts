@@ -47,9 +47,9 @@ test("each Voice tab holds one job's controls, below a status line every tab sha
   const listening = panel(page, "Listening");
   await expect(listening.getByRole("group", { name: "Microphone" })).toBeVisible();
   const ending = listening.getByRole("group", { name: "Ending a message" });
-  await expect(ending.locator(".kb-row-label")).toHaveText(["End-of-speech delay", "Separator word", "Cancel window"]);
+  await expect(ending.locator(".kb-row-label")).toHaveText(["End-of-speech delay", "Separator word", "Maximum message duration", "Cancel window"]);
   await expect(ending.getByRole("textbox", { name: "Separator word" })).toHaveValue("bagel");
-  for (const name of ["Listening mode", "Input device", "End-of-speech delay", "Cancel window"]) {
+  for (const name of ["Listening mode", "Input device", "End-of-speech delay", "Maximum message duration", "Cancel window"]) {
     await expect(listening.getByRole("combobox", { name })).toBeVisible();
   }
   await expect(listening.getByRole("button", { name: "Mute hotkey" }).or(listening.getByText("Needs the desktop app"))).toBeVisible();
@@ -131,6 +131,17 @@ test("a settings search result opens the Voice tab that holds its control and fl
   await expect(planForms).toBeVisible();
   await expect(planForms).toHaveClass(/settings-flash/);
 
+  await page.keyboard.press("Meta+k");
+  await page.getByRole("combobox", { name: "Search everything" }).fill("answer aloud");
+  const spokenReplies = page.getByRole("option", { name: /^Spoken replies, setting/ });
+  await expect(spokenReplies).toContainText("Choose when sessions and residents answer aloud and which inbox items they announce.");
+  if (EVIDENCE) {
+    mkdirSync(EVIDENCE, { recursive: true });
+    await spokenReplies.screenshot({ path: join(EVIDENCE, "spoken-replies-search.png") });
+  }
+  await spokenReplies.click();
+  await expect(page.locator('[data-anchor="voice/spoken-replies"]')).toHaveClass(/settings-flash/);
+
   // From another category, and to a control on a different tab.
   await page.goto(daemon.baseURL + "/#/fleet");
   await search("Recently heard", /^Recently heard, setting/);
@@ -175,7 +186,7 @@ test("the separator word sits beside End-of-speech delay with its default, valid
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/voice");
   const ending = panel(page, "Listening").getByRole("group", { name: "Ending a message" });
-  await expect(ending.locator(".kb-row-label")).toHaveText(["End-of-speech delay", "Separator word", "Cancel window"]);
+  await expect(ending.locator(".kb-row-label")).toHaveText(["End-of-speech delay", "Separator word", "Maximum message duration", "Cancel window"]);
   const row = ending.locator('[data-anchor="voice/separator"]');
   const word = ending.getByRole("textbox", { name: "Separator word" });
   await expect(word).toHaveValue("bagel");

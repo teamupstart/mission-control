@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { afterEach, test, type TestContext } from "node:test";
 import { WorktreeClaimSchema, type WorktreeClaim } from "../src/shared/protocol.ts";
 import type {
   PersonaExecutionView,
@@ -45,8 +46,14 @@ import {
   type ClaimStepResult,
 } from "../src/server/worktrees/claim.ts";
 import { WorktreeManager, type WorktreeManagerDeps } from "../src/server/worktrees/manager.ts";
+import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
+import { isolatedGit } from "../src/server/worktrees/orphaned-task-checkout.ts";
+import { inspectPooledCheckInputs } from "../src/server/worktrees/check-inputs.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { deferred } from "./helpers/deferred.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
+import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
+import { stallCheckWalk, stalledCheckWalkUrl } from "./helpers/stalled-check-walk.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 
 // Check attempts and the pool's dependency claim: a check lease runs the claim, the cold
@@ -120,6 +127,7 @@ function worktrees(
   claim: WorktreeClaim | null,
   runClaimStep: WorktreeManagerDeps["runClaimStep"],
   enabled = true,
+  extra: Partial<WorktreeManagerDeps> = {},
 ): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
@@ -127,6 +135,7 @@ function worktrees(
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "daemon-token", loginShell: {} }),
     runClaimStep,
+    ...extra,
   });
 }
 
@@ -1142,6 +1151,84 @@ test("a failed contamination scan blocks the check lease and preserves the slot"
   }
 });
 
+test("reused check slots keep Go that installed Node packages ship, and quarantine Go edited or added beside it", async () => {
+  ensureNativeStateLockAddon();
+  const { clone, origin } = repository("mission-check-node-go-");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(origin, "main.go"), "package main\nfunc main() {}\n");
+  gitIn(origin, "add", "-A");
+  gitIn(origin, "commit", "-qm", "Node package Go fixture");
+  gitIn(clone, "fetch", "-q", "origin");
+  gitIn(clone, "reset", "-q", "--hard", "origin/main");
+  const sha = gitIn(clone, "rev-parse", "HEAD");
+  // The installed files a clean slot held when two reviews quarantined it (issue #1837), with
+  // stand-in tarball bytes pinned the way the built-in list pins the real ones.
+  const packages = [
+    { name: "aws-cdk", version: "2.1149.0", files: [
+      "lib/init-templates/app/go/%name%.template.go", "lib/init-templates/sample-app/go/%name%_test.template.go"] },
+    { name: "flatted", version: "3.4.4", files: ["golang/pkg/flatted/flatted.go"] },
+  ];
+  const bytesOf = (inner: string) => `package shipped // ${inner}\n`;
+  const shippedDependencyGo = packages.map(({ name, version, files }) => ({ name, version,
+    files: Object.fromEntries(files.map((inner) => [inner, createHash("sha256").update(bytesOf(inner)).digest("hex")])) }));
+  const shipped = packages.flatMap(({ name, files }) => files.map((inner) => ({ relative: `node_modules/${name}/${inner}`, inner })));
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, { shippedDependencyGo });
+  const first = await manager.acquire({ repositoryPath: clone, baseSha: sha,
+    owner: { kind: "task", key: "prior-task" } });
+  assert.equal(first.outcome, "acquired");
+  if (first.outcome !== "acquired") return;
+  const path = first.lease.path;
+  for (const { name, version } of packages) {
+    mkdirSync(join(path, "node_modules", name), { recursive: true });
+    writeFileSync(join(path, "node_modules", name, "package.json"), JSON.stringify({ name, version }));
+  }
+  for (const { relative, inner } of shipped) {
+    mkdirSync(join(path, relative, ".."), { recursive: true });
+    writeFileSync(join(path, relative), bytesOf(inner));
+  }
+  assert.equal((await manager.release(first.lease)).outcome, "released");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+
+  const leases = checkLeases(manager);
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows, timeoutMs: 30_000 });
+  const command = [process.execPath, "-e", "console.log(process.cwd())"];
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "", command };
+  // Repeated attempts reuse the same healthy slot instead of quarantining one each time.
+  for (let round = 0; round < 2; round++) {
+    const result = await runtime.executorFor(attempt())(request);
+    assert.equal(result.kind, "exited", JSON.stringify(result));
+    if (result.kind !== "exited") return;
+    assert.equal(result.exitCode, 0);
+    assert.equal(realpathSync(result.output.trim()), realpathSync(path), "the check ran in the reused slot");
+    assert.notEqual(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  }
+  assert.equal(manager.store.slots().filter((slot) => slot.state === "quarantined").length, 0);
+  for (const { relative, inner } of shipped) assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
+
+  // A task overwrites a dependency's own shipped source and leaves a diagnostic beside it.
+  // node_modules is ignored, so Git stays clean; neither file is what the package ships.
+  const edited = "node_modules/flatted/golang/pkg/flatted/flatted.go";
+  const stray = "node_modules/flatted/golang/pkg/flatted/diagnostic.go";
+  writeFileSync(join(path, edited), "package flatted\n// leftover edit\n");
+  writeFileSync(join(path, stray), "package broken\n");
+  assert.equal(gitIn(path, "status", "--porcelain"), "");
+  const contaminated = await runtime.executorFor(attempt())(request);
+  assert.equal(contaminated.kind, "infrastructure", JSON.stringify(contaminated));
+  if (contaminated.kind !== "infrastructure") return;
+  assert.equal(contaminated.started, false);
+  assert.match(contaminated.reason, /2 ignored Go source file\(s\)/);
+  assert.ok(contaminated.reason.includes(JSON.stringify(edited)), contaminated.reason);
+  assert.ok(contaminated.reason.includes(JSON.stringify(stray)), contaminated.reason);
+  assert.match(contaminated.reason, /2 more shipped by installed Node packages were not counted/);
+  assert.equal(db.prepare("SELECT state FROM worktree_slots WHERE path = ?").get(path)?.state, "quarantined");
+  assert.equal(readFileSync(join(path, edited), "utf8"), "package flatted\n// leftover edit\n");
+  assert.equal(readFileSync(join(path, stray), "utf8"), "package broken\n");
+  for (const { relative, inner } of shipped.filter((file) => file.relative !== edited)) {
+    assert.equal(readFileSync(join(path, relative), "utf8"), bytesOf(inner));
+  }
+});
+
 test("reused check slots reject ignored Go source before claims or commands and preserve it", async () => {
   const { clone, origin } = repository("mission-check-contamination-");
   writeFileSync(join(origin, ".gitignore"), "deps/\n.local/\n.pipeline/\n");
@@ -1200,4 +1287,1161 @@ test("reused check slots reject ignored Go source before claims or commands and 
     assert.equal(fresh.output.trim(), '["main.go"]');
   }
   for (const relative of residue) assert.equal(readFileSync(join(path, relative), "utf8"), bytes);
+});
+
+test("duplicate check contamination quarantines only the first slot within the breaker window", async () => {
+  const { clone, sha } = repository("mission-check-contamination-duplicate-");
+  const fake = steps(() => ok);
+  let now = Date.now();
+  const windowStart = now;
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    now: () => now,
+  });
+  const held = [];
+  for (const key of ["prior-one", "prior-two"]) {
+    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+    assert.equal(result.outcome, "acquired");
+    held.push(result.lease);
+    const deps = join(result.lease.path, "deps");
+    mkdirSync(deps);
+    writeFileSync(join(deps, "scratch.go"), `package ${key}\n`);
+  }
+  for (const lease of held) assert.equal((await manager.release(lease)).outcome, "released");
+
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  const first = await runtime.executorFor(attempt())(request);
+  assert.equal(first.kind, "infrastructure");
+  const quarantined = manager.store.slots().find((slot) => slot.state === "quarantined");
+  assert.ok(quarantined);
+  assert.equal(quarantined.quarantinedAt, windowStart);
+
+  now += 1_000;
+  const retry = await runtime.executorFor(attempt())(request);
+  assert.equal(retry.kind, "infrastructure");
+  assert.equal(retry.started, false);
+  assert.ok(retry.reason.includes(`slot ${quarantined.ordinal}`));
+  assert.ok(retry.reason.includes(quarantined.path));
+  assert.match(retry.reason, /Inspect and preserve/);
+  assert.match(retry.reason, /use Recover/);
+  assert.match(retry.reason, /1 ignored Go source file\(s\): "deps\/scratch\.go"/);
+  const slots = manager.store.slots();
+  assert.equal(slots.filter((slot) => slot.state === "quarantined").length, 1);
+  assert.equal(slots.filter((slot) => slot.state === "available").length, 1);
+  assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+  for (const [index, lease] of held.entries()) {
+    assert.equal(readFileSync(join(lease.path, "deps/scratch.go"), "utf8"),
+      `package prior-${index === 0 ? "one" : "two"}\n`);
+  }
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
+
+  // Occupy the second slot briefly so a task can take the first immediately after recovery.
+  const reserve = (key: string) => manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+  const secondHeld = await reserve("hold-second");
+  assert.equal(secondHeld.outcome, "acquired");
+  unlinkSync(join(quarantined.path, "deps/scratch.go"));
+  await manager.recoverQuarantineForOperator(quarantined.id, quarantined.version);
+  const firstHeld = await reserve("hold-recovered-first");
+  assert.equal(firstHeld.outcome, "acquired");
+  assert.equal(firstHeld.lease.slotId, quarantined.id);
+  assert.equal((await manager.release(secondHeld.lease)).outcome, "released");
+
+  now = windowStart + 5 * 60_000 - 1;
+  const afterRecovery = await runtime.executorFor(attempt())(request);
+  assert.equal(afterRecovery.kind, "infrastructure");
+  assert.equal(afterRecovery.started, false);
+  assert.ok(afterRecovery.reason.includes(`slot ${quarantined.ordinal}`));
+  assert.ok(afterRecovery.reason.includes(secondHeld.lease.path));
+  assert.match(afterRecovery.reason, /earlier quarantine has cleared/);
+  assert.match(afterRecovery.reason, /clear the residue.*"deps\/scratch\.go"/);
+  assert.doesNotMatch(afterRecovery.reason, /use Recover/);
+  assert.equal(manager.store.slot(secondHeld.lease.slotId)?.state, "available");
+
+  now = windowStart + 5 * 60_000;
+  const expired = await runtime.executorFor(attempt())(request);
+  assert.equal(expired.kind, "infrastructure");
+  assert.match(expired.reason, /Slot quarantined/);
+  assert.equal(manager.store.slot(secondHeld.lease.slotId)?.state, "quarantined");
+  assert.equal((await manager.release(firstHeld.lease)).outcome, "released");
+});
+
+async function releaseGoFixtures(
+  manager: WorktreeManager,
+  repo: Pick<ReturnType<typeof repository>, "clone" | "sha">,
+  pathSets: readonly (readonly string[])[],
+) {
+  const leases = [];
+  for (const [index, paths] of pathSets.entries()) {
+    const result = await manager.acquire({
+      repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "task", key: `prior-${index}` },
+    });
+    assert.equal(result.outcome, "acquired");
+    leases.push(result.lease);
+    for (const path of paths) {
+      const file = join(result.lease.path, path);
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, `package residue\n// slot ${index}\n`);
+    }
+  }
+  for (const lease of leases) assert.equal((await manager.release(lease)).outcome, "released");
+  return leases;
+}
+
+test("simultaneous matching findings quarantine only one slot in a pool", { timeout: 10_000 }, async () => {
+  const repo = repository("mission-check-contamination-concurrent-");
+  const fake = steps(() => ok);
+  const bothInspected = deferred();
+  const finish = deferred();
+  const inspected = new Set<string>();
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    inspectCheckInputs: async (path, shipped) => {
+      const finding = await inspectPooledCheckInputs(path, shipped);
+      inspected.add(path);
+      if (inspected.size === 2) bothInspected.resolve();
+      await finish.promise;
+      return finding;
+    },
+  });
+  const file = "deps/residue.go";
+  const previous = await releaseGoFixtures(manager, repo, [[file], [file]]);
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: repo.clone, headSha: repo.sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  const checks = previous.map(() => runtime.executorFor(attempt())(request));
+  try {
+    await Promise.race([bothInspected.promise, ...checks.map(async (check) => {
+      await check;
+      assert.fail("a check finished before both inspections returned a finding");
+    })]);
+    assert.deepEqual(inspected, new Set(previous.map((lease) => lease.path)));
+    assert.ok(manager.store.slots().every((slot) => slot.state === "provisioning" && slot.activeLeaseId));
+  } finally {
+    finish.resolve();
+  }
+  const results = await Promise.all(checks);
+  const slots = manager.store.slots();
+  const quarantined = slots.filter((slot) => slot.state === "quarantined");
+  assert.equal(quarantined.length, 1);
+  assert.equal(quarantined[0]?.quarantineCategory, "state");
+  assert.equal(slots.filter((slot) => slot.state === "available").length, 1);
+  assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+  const reasons = results.map((result) => {
+    assert.equal(result.kind, "infrastructure");
+    assert.equal(result.started, false);
+    return result.reason;
+  });
+  const duplicates = reasons.filter((reason) => reason.includes("matches the finding"));
+  assert.equal(duplicates.length, 1);
+  assert.ok(duplicates[0]?.includes(`slot ${quarantined[0]!.ordinal} (${quarantined[0]!.path})`));
+  for (const [index, lease] of previous.entries()) {
+    assert.equal(readFileSync(join(lease.path, file), "utf8"), `package residue\n// slot ${index}\n`);
+  }
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
+});
+
+test("the contamination breaker matches the full path set within one pool", async () => {
+  const firstRepo = repository("mission-check-path-set-first-");
+  const secondRepo = repository("mission-check-path-set-second-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 3, setupArgv: null, claim: LOCK_CLAIM }),
+  });
+  const sample = Array.from({ length: 8 }, (_, index) => `deps/0${index}.go`);
+  const firstSet = [...sample, "deps/hidden-a.go"];
+  const differentSet = [...sample, "deps/hidden-b.go"];
+  const [first, different, duplicate] = await releaseGoFixtures(manager, firstRepo,
+    [firstSet, differentSet, firstSet.toReversed()]);
+  const [otherPool] = await releaseGoFixtures(manager, secondRepo, [firstSet]);
+  assert.ok(first && different && duplicate && otherPool);
+
+  const check = (repo: typeof firstRepo, key: string) => manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key }, runClaim: true,
+  });
+  for (const [repo, lease, key] of [
+    [firstRepo, first, "first-match"],
+    [secondRepo, otherPool, "other-pool"],
+    [firstRepo, different, "same-sample-different-set"],
+  ] as const) {
+    const rejected = await check(repo, key);
+    assert.equal(rejected.outcome, "outcomeUnknown");
+    assert.match(rejected.reason, /9 ignored Go source file\(s\)/);
+    assert.doesNotMatch(rejected.reason, /hidden-[ab]\.go/);
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+  }
+
+  const matched = await check(firstRepo, "same-set");
+  assert.equal(matched.outcome, "outcomeUnknown");
+  assert.ok(matched.reason.includes(first.path));
+  assert.match(matched.reason, /matches the finding/);
+  const retained = manager.store.slot(duplicate.slotId);
+  assert.equal(retained?.state, "available");
+  assert.equal(retained?.activeLeaseId, null);
+  assert.match(readFileSync(join(duplicate.path, "deps/hidden-a.go"), "utf8"), /slot 2/);
+  assert.equal(fake.ran.length, 0);
+});
+
+test("a failed duplicate cancellation reports the unconfirmed reservation without quarantining it", async (t) => {
+  const repo = repository("mission-check-contamination-cancel-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+  });
+  const file = "deps/residue.go";
+  const [first, second] = await releaseGoFixtures(manager, repo, [[file], [file]]);
+  assert.ok(first && second);
+  const check = (key: string) => manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key }, runClaim: true,
+  });
+  const quarantined = await check("first");
+  assert.equal(quarantined.outcome, "outcomeUnknown");
+  assert.equal(manager.store.slot(first.slotId)?.state, "quarantined");
+
+  const cancel = t.mock.method(manager.store, "cancelReservation", () => null);
+  const failed = await check("cancel-refused");
+  assert.equal(failed.outcome, "outcomeUnknown");
+  assert.match(failed.reason, /matches the finding.*reservation could not be confirmed cancelled/);
+  const pending = manager.store.slot(second.slotId);
+  assert.equal(pending?.state, "provisioning");
+  assert.equal(pending.quarantineCategory, null);
+  assert.ok(pending.activeLeaseId);
+  assert.equal(leaseRows.listLive().length, 0);
+  assert.equal(fake.ran.length, 0);
+  assert.match(readFileSync(join(second.path, file), "utf8"), /slot 1/);
+
+  cancel.mock.restore();
+  assert.ok(manager.store.cancelReservation(pending.id, pending.version, pending.activeLeaseId, Date.now()));
+});
+
+test("a check waiting behind a stalled nested walk returns its untouched slot to available", { timeout: 15_000 }, async () => {
+  ensureNativeStateLockAddon();
+  const { clone, sha } = repository("mission-check-contamination-capacity-");
+  const fake = steps(() => ok);
+  const stalls: ReturnType<typeof stallCheckWalk>[] = [];
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 2, setupArgv: null, claim: LOCK_CLAIM }),
+    inspectCheckInputs: (path, shipped, options) => inspectPooledCheckInputs(path, shipped, {
+      ...options,
+      timeoutMs: 500,
+      workerUrl: stalledCheckWalkUrl,
+    }),
+  });
+  const held = [];
+  for (const key of ["prior-one", "prior-two"]) {
+    const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key } });
+    assert.equal(result.outcome, "acquired");
+    held.push(result.lease);
+    const nested = join(result.lease.path, "deps/Checkout");
+    mkdirSync(nested, { recursive: true });
+    gitIn(nested, "init", "-q");
+    writeFileSync(join(nested, "cache.txt"), key);
+    stalls.push(stallCheckWalk(nested));
+  }
+  for (const lease of held) assert.equal((await manager.release(lease)).outcome, "released");
+
+  const runtime = new CheckRuntime(checkLeases(manager), {
+    leaseStore: leaseRows, timeoutMs: 30_000, platform: () => ({ supported: true, note: "" }),
+  });
+  const request = { slot: "lint" as const, repoRoot: clone, headSha: sha, workingSubpath: "",
+    command: [process.execPath, "-e", "process.exit(0)"] };
+  try {
+    const first = await runtime.executorFor(attempt())(request);
+    assert.equal(stalls.filter((stall) => stall.started()).length, 1);
+    assert.equal(first.kind, "infrastructure");
+    assert.match(first.reason, /walk exceeded its time limit/);
+
+    const waiting = await runtime.executorFor(attempt())(request);
+    assert.equal(waiting.kind, "infrastructure");
+    assert.equal(waiting.started, false);
+    assert.match(waiting.reason, /timed out waiting for nested repository scan capacity/);
+    assert.equal(stalls.filter((stall) => stall.started()).length, 1, "the waiting reservation did not start walking");
+    const slots = manager.store.slots();
+    const quarantined = slots.filter((slot) => slot.state === "quarantined");
+    const available = slots.filter((slot) => slot.state === "available");
+    assert.equal(quarantined.length, 1);
+    assert.equal(quarantined[0]?.quarantineCategory, "observation");
+    assert.equal(available.length, 1);
+    assert.ok(slots.every((slot) => slot.activeLeaseId === null));
+    assert.equal(fake.ran.length, 0);
+    assert.equal(leaseRows.listLive().length, 0);
+    assert.ok(readFileSync(join(available[0]!.path, "deps/Checkout/cache.txt"), "utf8").startsWith("prior-"));
+  } finally {
+    await Promise.all(stalls.map((stall) => stall.release()));
+  }
+});
+
+test("an unconfirmed contamination quarantine reports the failed transition and returns the reservation", async (t) => {
+  const { clone, sha } = repository("mission-check-contamination-quarantine-write-");
+  const fake = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep);
+  const acquire = (kind: "task" | "check", key: string) =>
+    manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind, key } });
+  const prior = await acquire("task", "prior");
+  assert.equal(prior.outcome, "acquired");
+  const residue = join(prior.lease.path, "deps/residue.go");
+  mkdirSync(join(prior.lease.path, "deps"));
+  writeFileSync(residue, "package residue\n");
+  assert.equal((await manager.release(prior.lease)).outcome, "released");
+
+  const quarantine = t.mock.method(manager.store, "quarantine", () => null);
+  const failed = await acquire("check", "failed-write");
+  assert.equal(failed.outcome, "outcomeUnknown");
+  assert.match(failed.reason, /"deps\/residue\.go".*quarantine could not be confirmed/);
+  assert.doesNotMatch(failed.reason, /Slot quarantined/);
+  const available = manager.store.slot(prior.lease.slotId);
+  assert.equal(available?.state, "available");
+  assert.equal(available?.activeLeaseId, null);
+  assert.equal(readFileSync(residue, "utf8"), "package residue\n");
+
+  quarantine.mock.restore();
+  const retry = await acquire("check", "confirmed-write");
+  assert.equal(retry.outcome, "outcomeUnknown");
+  assert.match(retry.reason, /Slot quarantined/);
+  assert.equal(manager.store.slot(prior.lease.slotId)?.state, "quarantined");
+});
+
+test("a refused observation quarantine returns the unused reservation and preserves checkout files", async (t) => {
+  const repo = repository("mission-check-observation-quarantine-write-");
+  const fake = steps(() => ok);
+  const reason = "Pool contamination inspection could not complete: nested repository walk exceeded its entry limit";
+  const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, true, {
+    inspectCheckInputs: async () => ({ ok: false, category: "observation", reason }),
+  });
+  const file = "deps/residue.go";
+  const [prior] = await releaseGoFixtures(manager, repo, [[file]]);
+  assert.ok(prior);
+  const quarantine = t.mock.method(manager.store, "quarantine", () => null);
+  const result = await manager.acquire({
+    repositoryPath: repo.clone, baseSha: repo.sha, owner: { kind: "check", key: "observation-write" }, runClaim: true,
+  });
+  assert.equal(result.outcome, "outcomeUnknown");
+  assert.ok(result.reason.includes(reason));
+  assert.match(result.reason, /quarantine could not be confirmed/);
+  assert.equal(quarantine.mock.callCount(), 1);
+  assert.equal(quarantine.mock.calls[0]?.arguments[1], "observation");
+  const available = manager.store.slot(prior.slotId);
+  assert.equal(available?.state, "available");
+  assert.equal(available?.activeLeaseId, null);
+  assert.equal(readFileSync(join(prior.path, file), "utf8"), "package residue\n// slot 0\n");
+  assert.equal(fake.ran.length, 0);
+  assert.equal(leaseRows.listLive().length, 0);
+});
+
+async function targetCommitCheck(t: TestContext, scenario: "enforce" | "report-only" | "report-only-before-reset" | "incomplete" | "selective-clean") {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-check-sweep-");
+  const ignore = "deps/\nnode_modules/\n.build/\n.pipeline/\n.local/\n";
+  writeFileSync(join(origin, ".gitignore"), ignore);
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, "Package.swift"), "// swift-tools-version: 6.0\n");
+  gitIn(origin, "add", ".gitignore", "package.json", "Package.swift");
+  gitIn(origin, "commit", "-qm", "track Node and Swift workspace markers");
+  gitIn(clone, "fetch", "-q", "origin");
+  const sha = gitIn(clone, "rev-parse", "origin/main");
+  let checkProbes = 0;
+  let checking = false;
+  let target: string;
+  const ordinaryBeforeReset: string[] = [];
+  const claim = steps(({ cwd }) => {
+    if (scenario === "selective-clean") assert.equal(existsSync(join(cwd, "dist/stale")), false);
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    sweepObservation: { git: async (args, cwd) => {
+      const listed = await isolatedGit(args, cwd);
+      if (scenario === "incomplete" && checking && args[0] === "ls-files" && gitIn(cwd, "rev-parse", "HEAD") === target) {
+        return { ...listed, stderr: "target inventory interrupted" };
+      }
+      return listed;
+    } },
+    occupancy: async (paths) => {
+      // A nonignored file already present when idle slots are screened is held
+      // as dirty work. Exercise residue appearing after that clean screen.
+      if (checking && scenario !== "report-only-before-reset" && ++checkProbes === 2) {
+        mkdirSync(join(paths[0]!, "dist"));
+        writeFileSync(join(paths[0]!, "dist/stale"), "preserve this bundle");
+        if (scenario === "selective-clean") {
+          assert.equal(manager.store.slots().find(slot => slot.path === paths[0])?.state, "provisioning");
+          assert.equal(gitIn(paths[0]!, "rev-parse", "HEAD"), sha);
+          ordinaryBeforeReset.push(gitIn(paths[0]!, "ls-files", "--others", "--exclude-standard", "--", "dist/stale"));
+        }
+      }
+      return emptyOccupancy(paths);
+    },
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps/installed"] }),
+  });
+  const prior = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key: "prior" } });
+  assert.equal(prior.outcome, "acquired");
+  const path = prior.lease.path;
+  mkdirSync(join(path, "deps"));
+  writeFileSync(join(path, "deps/installed"), "ready");
+  assert.equal((await manager.release(prior.lease)).outcome, "released");
+  if (scenario === "enforce") writeFileSync(join(path, "deps/diagnostic.go"), "bad input");
+  if (scenario === "report-only" || scenario === "report-only-before-reset") {
+    const previous = process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+    process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";
+    t.after(() => {
+      if (previous === undefined) delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW;
+      else process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = previous;
+    });
+  }
+  checking = true;
+  // The selective clean must distinguish two ordinary untracked paths under the
+  // incoming rules. The other scenarios exercise dist/ becoming ignored at reset.
+  writeFileSync(join(origin, ".gitignore"), scenario === "selective-clean" ? ignore.replace("deps/\n", "") : ignore + "dist/\n");
+  gitIn(origin, "commit", "-qam", "change workspace ignore rules");
+  gitIn(clone, "fetch", "-q", "origin");
+  target = gitIn(clone, "rev-parse", "origin/main");
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows, timeoutMs: 30_000 });
+  return { manager, slotId: prior.lease.slotId, path, clone, target, runtime, claim, ordinaryBeforeReset };
+}
+
+test("check acquisition selectively cleans late ordinary output before running the claim and command in the reused slot", async (t) => {
+  const { manager, slotId, path, clone, target, runtime, claim, ordinaryBeforeReset } = await targetCommitCheck(t, "selective-clean");
+  const inode = statSync(join(path, "deps/installed")).ino;
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `
+      const fs = require('node:fs');
+      console.log(JSON.stringify({
+        cwd: process.cwd(), stale: fs.existsSync('dist/stale'),
+        installed: fs.readFileSync('deps/installed', 'utf8'), inode: fs.statSync('deps/installed').ino
+      }));
+    `],
+  });
+  assert.deepEqual(ordinaryBeforeReset, ["dist/stale"]);
+  assert.equal(checked.kind, "exited", JSON.stringify(checked));
+  assert.equal(checked.exitCode, 0);
+  assert.deepEqual(claim.ran.map(step => step.cwd), [path]);
+  assert.deepEqual(JSON.parse(checked.output), { cwd: path, stale: false, installed: "ready", inode });
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+});
+
+test("the sweep preview runs a check with unpinned Node and nested Swift dependencies and without ignored diagnostics", async (t) => {
+  const { manager, slotId, path, clone, target, runtime, claim } = await targetCommitCheck(t, "enforce");
+  const goFile = "node_modules/flatted/golang/pkg/flatted/flatted.go";
+  mkdirSync(dirname(join(path, goFile)), { recursive: true });
+  writeFileSync(join(path, goFile), "package flatted\n");
+  writeFileSync(join(path, "node_modules/flatted/package.json"), '{"version":"3.4.5"}');
+  const swift = join(path, ".build/checkouts/Library");
+  mkdirSync(swift, { recursive: true });
+  gitIn(swift, "init", "-q");
+  writeFileSync(join(swift, "Library.swift"), "public struct Library {}\n");
+  gitIn(swift, "add", "Library.swift");
+  gitIn(swift, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "Swift dependency");
+  for (const dir of [".pipeline", ".local"]) {
+    mkdirSync(join(path, dir));
+    writeFileSync(join(path, dir, "diagnostic.go"), "package diagnostic\n");
+  }
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      assert.equal(require('./node_modules/flatted/package.json').version, '3.4.5');
+      assert.equal(fs.readFileSync(${JSON.stringify(goFile)}, 'utf8').trim(), 'package flatted');
+      assert.equal(fs.readFileSync('.build/checkouts/Library/Library.swift', 'utf8').trim(), 'public struct Library {}');
+      for (const debris of ['dist/stale', '.pipeline', '.local']) assert.equal(fs.existsSync(debris), false, debris);
+      console.log(process.cwd(), fs.readdirSync('deps').join(','));
+    `],
+  });
+  assert.equal(checked.kind, "exited", JSON.stringify(checked));
+  assert.equal(checked.exitCode, 0);
+  assert.equal(claim.ran.length, 1);
+  assert.equal(checked.output.trim(), path + " installed");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const preserved = readdirSync(evidence).map(batch => join(evidence, batch, "dist/stale")).filter(existsSync);
+  assert.equal(preserved.length, 1);
+  assert.equal(readFileSync(preserved[0]!, "utf8"), "preserve this bundle");
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+});
+
+test("report-only check acquisition reports outgoing debris and releases the reservation before reset", async (t) => {
+  const { manager, slotId, path, clone, target, runtime, claim } = await targetCommitCheck(t, "report-only-before-reset");
+  const outgoing = gitIn(path, "rev-parse", "HEAD");
+  assert.notEqual(outgoing, target);
+  const candidate = "deps/diagnostic.go";
+  const file = join(path, candidate);
+  const contents = "package diagnostic\n";
+  writeFileSync(file, contents);
+  const original = statSync(file);
+  assert.equal(gitIn(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--", candidate), candidate);
+
+  const log = t.mock.method(console, "info");
+  const marker = join(clone, "check-command-ran");
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+  });
+  assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+  assert.equal(checked.started, false);
+  assert.match(checked.reason, /Report-only sweep found ignored residue\. Check deferred/);
+  const prefix = "[worktrees] ";
+  const manifests = log.mock.calls.map(call => call.arguments[0])
+    .filter(line => typeof line === "string" && line.startsWith(prefix))
+    .map(line => JSON.parse(line.slice(prefix.length)))
+    .filter(event => event.event === "ignored_sweep")
+    .map(event => JSON.parse(event.detail));
+  assert.deepEqual(manifests, [{ reportOnly: true, evidence: null, count: 1, entries: [{ path: candidate, bytes: original.size }] }]);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), outgoing);
+  assert.equal(statSync(file).ino, original.ino);
+  assert.equal(readFileSync(file, "utf8"), contents);
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  assert.equal(claim.ran.length, 0);
+  assert.equal(existsSync(marker), false);
+  const slot = manager.store.slot(slotId);
+  assert.equal(slot?.state, "available");
+  assert.equal(slot.quarantineCategory, null);
+  assert.equal(slot.activeLeaseId, null);
+  assert.deepEqual(leaseRows.listLive(), []);
+});
+
+for (const scenario of ["report-only", "incomplete"] as const) {
+  test("the target-commit sweep stops the claim and check when the scan is " + scenario, async (t) => {
+    const { manager, slotId, path, clone, target, runtime, claim } = await targetCommitCheck(t, scenario);
+    const marker = join(clone, "check-command-ran");
+    const checked = await runtime.executorFor(attempt())({
+      slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+      command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+    });
+    assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+    assert.equal(checked.started, false);
+    assert.match(checked.reason, scenario === "report-only" ? /Report-only sweep found ignored residue/ : /target inventory interrupted/);
+    assert.equal(claim.ran.length, 0);
+    assert.equal(existsSync(marker), false);
+    assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+    assert.equal(readFileSync(join(path, "dist/stale"), "utf8"), "preserve this bundle");
+    assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+    const slot = manager.store.slot(slotId);
+    assert.equal(slot?.state, scenario === "report-only" ? "available" : "quarantined");
+    assert.equal(slot.quarantineCategory, scenario === "report-only" ? null : "observation");
+    assert.equal(slot.activeLeaseId, null);
+    assert.equal(slot.currentHeadSha, target);
+    if (scenario === "report-only") {
+      await manager.reconcile();
+      assert.equal(manager.store.slot(slotId)?.state, "available");
+    }
+    assert.deepEqual(leaseRows.listLive(), []);
+  });
+}
+
+test("idle dependency inventory failure quarantines the reused slot before the check claim or command starts", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone, sha } = repository("mission-check-idle-dependency-");
+  const claim = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+  });
+  const prior = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key: "prior" } });
+  assert.equal(prior.outcome, "acquired");
+  const { path, slotId } = prior.lease;
+  assert.deepEqual(await manager.release(prior.lease), { outcome: "released" });
+  writeFileSync(join(origin, "lock.txt"), "v2\n");
+  gitIn(origin, "commit", "-qam", "request a fresh dependency claim");
+  gitIn(clone, "fetch", "-q", "origin");
+  const target = gitIn(clone, "rev-parse", "origin/main");
+  assert.notEqual(target, sha);
+  mkdirSync(join(path, "deps"));
+  const link = join(path, "deps/workspace");
+  symlinkSync("missing-install", link);
+  writeFileSync(join(path, "notes.txt"), "ordinary local work");
+  assert.equal(gitIn(path, "status", "--porcelain"), "?? notes.txt");
+
+  const marker = join(clone, "check-command-ran");
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows });
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+  });
+  assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+  assert.equal(checked.started, false);
+  assert.match(checked.reason, /Could not verify untracked dependencies: .*ENOENT/);
+  assert.equal(claim.ran.length, 0);
+  assert.equal(existsSync(marker), false);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), sha);
+  assert.equal(readFileSync(join(path, "notes.txt"), "utf8"), "ordinary local work");
+  assert.equal(readlinkSync(link), "missing-install");
+  assert.equal(existsSync(join(dirname(dirname(path)), ".ignored-evidence")), false);
+  const slot = manager.store.slot(slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "observation");
+  assert.match(slot.quarantineReason ?? "", /Could not verify untracked dependencies/);
+  assert.equal(slot.activeLeaseId, null);
+  assert.deepEqual(leaseRows.listLive(), []);
+});
+
+test("a transient idle dependency inventory failure reuses the same check slot after a successful retry", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { clone, sha } = repository("mission-check-idle-retry-");
+  const retry = t.mock.fn(async (): Promise<void> => {
+    assert.equal(manager.store.slot(slotId)?.state, "available");
+    assert.equal(existsSync(link), false);
+    renameSync(parked, installed);
+  });
+  const claim = steps(() => ok);
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    git: new NativeWorktreeGit(undefined, retry),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["packages"] }),
+  });
+  const prior = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "task", key: "prior" } });
+  assert.equal(prior.outcome, "acquired");
+  const { path, slotId } = prior.lease;
+  const installed = join(path, "deps/installed");
+  const parked = join(path, "deps/parked");
+  const link = join(path, "packages/workspace");
+  mkdirSync(dirname(installed));
+  mkdirSync(dirname(link));
+  writeFileSync(installed, "warm dependency");
+  symlinkSync("../deps/installed", link);
+  const inode = statSync(link).ino;
+  assert.deepEqual(await manager.release(prior.lease), { outcome: "released" });
+  // The ordinary untracked link triggers dependency inspection. Its backing
+  // file returns at the Git observer's retry boundary, keeping the same inode.
+  renameSync(installed, parked);
+  assert.equal(gitIn(path, "status", "--porcelain", "--untracked-files=all"), "?? packages/workspace");
+  assert.equal(retry.mock.callCount(), 0);
+
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows });
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: sha, workingSubpath: "",
+    command: [process.execPath, "-e", `
+      const fs = require('node:fs');
+      console.log(JSON.stringify([process.cwd(), fs.readFileSync('packages/workspace', 'utf8'), fs.statSync('packages/workspace').ino]));
+    `],
+  });
+  assert.equal(checked.kind, "exited", JSON.stringify(checked));
+  assert.equal(checked.exitCode, 0);
+  assert.deepEqual(JSON.parse(checked.output), [path, "warm dependency", inode]);
+  assert.equal(retry.mock.callCount(), 1);
+  assert.deepEqual(claim.ran.map(step => step.cwd), [path]);
+  const slot = manager.store.slot(slotId);
+  assert.equal(slot?.state, "available");
+  assert.equal(slot.quarantineCategory, null);
+});
+
+test("a preview check refuses to start when its claim edits a tracked file inside a kept root", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-check-tracked-dependency-");
+  const tracked = "node_modules/tracked.js";
+  writeFileSync(join(origin, "package.json"), "{}");
+  mkdirSync(join(origin, "node_modules"));
+  writeFileSync(join(origin, tracked), "committed\n");
+  gitIn(origin, "add", "-f", "package.json", tracked);
+  gitIn(origin, "commit", "-qm", "track a file in the dependency root");
+  gitIn(clone, "fetch", "-q", "origin");
+  const target = gitIn(clone, "rev-parse", "origin/main");
+  const claim = steps(({ cwd }) => {
+    writeFileSync(join(cwd, tracked), "edited by the claim\n");
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const prior = await manager.acquire({ repositoryPath: clone, baseSha: target, owner: { kind: "task", key: "prior" } });
+  assert.equal(prior.outcome, "acquired");
+  const { path, slotId } = prior.lease;
+  writeFileSync(join(path, "node_modules/installed.js"), "warm install\n");
+  assert.deepEqual(await manager.release(prior.lease), { outcome: "released" });
+  assert.equal(claim.ran.length, 0);
+
+  const marker = join(clone, "check-command-ran");
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows });
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`],
+  });
+  assert.deepEqual(claim.ran.map(step => step.cwd), [path]);
+  assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
+  assert.equal(checked.started, false);
+  assert.match(checked.reason, /materialized slot failed .*cleanliness/);
+  assert.equal(existsSync(marker), false);
+  assert.equal(gitIn(path, "diff", "--name-only"), tracked);
+  assert.equal(readFileSync(join(path, tracked), "utf8"), "edited by the claim\n");
+  assert.equal(readFileSync(join(path, "node_modules/installed.js"), "utf8"), "warm install\n");
+  const slot = manager.store.slot(slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.quarantineCategory, "transition");
+  assert.match(slot.quarantineReason ?? "", /materialized slot verification failed/);
+});
+
+test("a stale dependency claim installs the incoming workspace after the sweep clears ignored debris", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone, sha } = repository("mission-check-uninstalled-workspace-");
+  const claim = steps(({ cwd }) => {
+    if (readFileSync(join(cwd, "lock.txt"), "utf8") === "v2\n") {
+      assert.equal(existsSync(join(cwd, "deps/stale")), false);
+      assert.equal(existsSync(join(cwd, "deps/store/workspace")), false);
+      mkdirSync(join(cwd, "deps/store/workspace"), { recursive: true });
+      writeFileSync(join(cwd, "deps/store/workspace/index.js"), "module.exports = 'installed v2'");
+    }
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps/cache"] }),
+  });
+  const first = await manager.acquire({ repositoryPath: clone, baseSha: sha, owner: { kind: "check", key: "prime-claim" }, runClaim: true });
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const path = first.lease.path;
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, "lock.txt"), "v2\n");
+  mkdirSync(join(origin, "node_modules"));
+  symlinkSync("../deps/store/workspace", join(origin, "node_modules/workspace"));
+  mkdirSync(join(origin, "frontend"));
+  writeFileSync(join(origin, "frontend/package.json"), "{}");
+  symlinkSync("../deps/store", join(origin, "frontend/node_modules"));
+  gitIn(origin, "add", "-f", "node_modules/workspace", "frontend", "package.json", "lock.txt");
+  gitIn(origin, "commit", "-qm", "link the workspace installed by the new claim");
+  gitIn(clone, "fetch", "-q", "origin");
+  const target = gitIn(clone, "rev-parse", "origin/main");
+  mkdirSync(join(path, "deps/cache"), { recursive: true });
+  writeFileSync(join(path, "deps/cache/warm"), "cache");
+  writeFileSync(join(path, "deps/stale"), "old output");
+
+  const runtime = new CheckRuntime(checkLeases(manager), { leaseStore: leaseRows, timeoutMs: 30_000 });
+  const checked = await runtime.executorFor(attempt())({
+    slot: "lint", repoRoot: clone, headSha: target, workingSubpath: "",
+    command: [process.execPath, "-e", `
+      const pkg = require('./node_modules/workspace');
+      require('node:assert/strict').equal(require('./frontend/node_modules/workspace'), pkg);
+      console.log(process.cwd(), pkg);
+    `],
+  });
+  assert.equal(checked.kind, "exited", JSON.stringify(checked));
+  assert.equal(checked.exitCode, 0);
+  assert.equal(checked.output.trim(), path + " installed v2");
+  assert.equal(claim.ran.length, 2);
+  assert.equal(manager.store.slot(first.lease.slotId)?.state, "available");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readFileSync(join(evidence, batch!, "deps/stale"), "utf8"), "old output");
+});
+
+
+for (const ignored of [true, false]) {
+  const name = ignored ? "a cached claim reinstalls when cleanup retires its dependency root"
+    : "selective clean invalidates the cached claim before cleaning an ordinary dependency root";
+  test(name, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-check-retired-install-");
+    if (!ignored) {
+      writeFileSync(join(origin, ".gitignore"), "");
+      gitIn(origin, "commit", "-qam", "leave the installed files ordinary");
+      gitIn(clone, "fetch", "origin");
+    }
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    let preservePaths = ["deps"];
+    let installs = 0;
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/installed"), String(++installs));
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
+    });
+    async function check(expectedInstall: number) {
+      const result = await manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "check" } });
+      assert.equal(result.outcome, "acquired", JSON.stringify(result));
+      assert.equal(readFileSync(join(result.lease.path, "deps/installed"), "utf8"), String(expectedInstall));
+      return result.lease;
+    }
+    const first = await check(1);
+    assert.deepEqual(await manager.release(first), { outcome: "released" });
+    const warm = await check(1);
+    preservePaths = [];
+    assert.deepEqual(await manager.release(warm), { outcome: "released" });
+    assert.equal(existsSync(join(warm.path, "deps/installed")), false);
+    assert.equal(manager.store.slot(first.slotId)?.depsFingerprint, null);
+    if (!ignored) preservePaths = ["deps"];
+    const cold = await check(2);
+    assert.equal(cold.slotId, first.slotId);
+    assert.deepEqual(await manager.release(cold), { outcome: "released" });
+    assert.deepEqual(await manager.release(await check(ignored ? 3 : 2)), { outcome: "released" });
+  });
+}
+
+for (const idleChange of ["none", "added", "edited"] as const) {
+  for (const transition of ["change preservePaths", "disable preview"] as const) {
+    test(`retiring an ordinary install after release protects idle work: ${idleChange}, ${transition}`, async t => {
+      const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+      const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+      applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+      t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+      const { origin, clone } = repository("mission-idle-install-policy-");
+      writeFileSync(join(origin, ".gitignore"), transition === "disable preview" ? "new-install/\n" : "");
+      gitIn(origin, "commit", "-qam", "leave install paths unignored");
+      gitIn(clone, "fetch", "origin");
+      const sha = gitIn(origin, "rev-parse", "HEAD");
+      let installRoot = "deps";
+      let preservePaths = [installRoot];
+      const claim = steps(({ cwd }) => {
+        mkdirSync(join(cwd, installRoot), { recursive: true });
+        writeFileSync(join(cwd, installRoot, "installed"), installRoot);
+        return ok;
+      });
+      const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+        resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths }),
+      });
+      const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+      const first = await acquire();
+      assert.equal(first.outcome, "acquired", JSON.stringify(first));
+      const { path, slotId } = first.lease;
+      assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+      const installed = join(path, "deps/installed");
+      const extra = join(path, "deps/local-work");
+      assert.ok(manager.store.slot(slotId)?.returnedInstallProof);
+      installRoot = "new-install";
+      if (transition === "disable preview") applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+      else preservePaths = [installRoot];
+      if (idleChange === "added") writeFileSync(extra, "local edits");
+      if (idleChange === "edited") writeFileSync(installed, "local edits");
+      await manager.reconcile();
+      const next = await acquire();
+      if (idleChange === "none") {
+        assert.equal(next.outcome, "acquired", JSON.stringify(next));
+        assert.equal(next.lease.slotId, slotId);
+        assert.equal(existsSync(installed), false);
+        assert.equal(readFileSync(join(path, "new-install/installed"), "utf8"), "new-install");
+        assert.equal(claim.ran.length, 2);
+        assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+      } else {
+        assert.notEqual(next.outcome, "acquired");
+        assert.equal(manager.store.slot(slotId)?.state, "quarantined");
+        assert.equal(readFileSync(installed, "utf8"), idleChange === "edited" ? "local edits" : "deps");
+        if (idleChange === "added") assert.equal(readFileSync(extra, "utf8"), "local edits");
+        assert.equal(claim.ran.length, 1);
+      }
+    });
+  }
+}
+
+for (const extraOutput of [false, true]) {
+  test(`disabling the sweep reuses the legacy fingerprint with preview-only output: ${extraOutput}`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-preview-off-cache-");
+    writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "ignore the optional build log");
+    gitIn(clone, "fetch", "origin");
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/installed"), "warm");
+      if (extraOutput) writeFileSync(join(cwd, "build.log"), "log");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire();
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    assert.equal(Boolean(manager.store.slot(first.lease.slotId)?.depsInstalledRoots), !extraOutput);
+    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.equal(existsSync(join(first.lease.path, "build.log")), extraOutput);
+    const next = await acquire();
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, first.lease.slotId);
+    assert.equal(claim.ran.length, 1);
+    assert.equal(readFileSync(join(next.lease.path, "deps/installed"), "utf8"), "warm");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
+for (const { keepIgnored, extraOutput } of [
+  { keepIgnored: false, extraOutput: false }, { keepIgnored: true, extraOutput: false },
+  { keepIgnored: false, extraOutput: true }, { keepIgnored: true, extraOutput: true },
+]) {
+  test(`legacy reset after disabling preview checks the warm install (ignored: ${keepIgnored}, extra output: ${extraOutput})`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-preview-off-rules-");
+    writeFileSync(join(origin, ".gitignore"), "deps/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "ignore optional install log");
+    gitIn(clone, "fetch", "origin");
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      const root = gitIn(cwd, "rev-parse", "HEAD") === sha ? "deps" : "replacement";
+      mkdirSync(join(cwd, root), { recursive: true });
+      writeFileSync(join(cwd, root, "installed"), "installed by claim");
+      if (extraOutput) writeFileSync(join(cwd, "build.log"), "installer output");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = (baseSha: string) => manager.acquire({ repositoryPath: clone, baseSha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire(sha);
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    if (extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    const { path, slotId } = first.lease;
+    const returned = manager.store.slot(slotId)!;
+    assert.equal(Boolean(returned.depsInstalledRoots), !extraOutput);
+    assert.equal(returned.depsRequireSelectiveReset, false);
+    assert.equal(returned.returnedInstallProof, null);
+    if (!extraOutput) applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+    writeFileSync(join(origin, ".gitignore"), (keepIgnored ? "deps/\n" : "") + "replacement/\nbuild.log\n");
+    gitIn(origin, "commit", "-qam", "update install ignore rules without changing the lockfile");
+    gitIn(clone, "fetch", "origin");
+    gitIn(path, "fetch", "origin");
+    const next = await acquire(gitIn(origin, "rev-parse", "HEAD"));
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, slotId);
+    assert.equal(claim.ran.length, keepIgnored ? 1 : 2);
+    assert.equal(existsSync(join(path, "deps/installed")), keepIgnored);
+    assert.equal(readFileSync(join(path, keepIgnored ? "deps" : "replacement", "installed"), "utf8"), "installed by claim");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
+test("disabling the sweep invalidates a claim before legacy return cleans its ordinary install", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone, sha: ignoredSha } = repository("mission-preview-off-ordinary-");
+  writeFileSync(join(origin, ".gitignore"), "");
+  gitIn(origin, "commit", "-qam", "keep the install as ordinary untracked output");
+  gitIn(clone, "fetch", "origin");
+  const ordinarySha = gitIn(origin, "rev-parse", "HEAD");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "deps"), { recursive: true });
+    writeFileSync(join(cwd, "deps/installed"), "ready");
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+  });
+  const acquire = (baseSha: string) => manager.acquire({ repositoryPath: clone, baseSha, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire(ordinarySha);
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(gitIn(path, "ls-files", "--others", "--exclude-standard"), "deps/installed");
+  assert.ok(manager.store.slot(slotId)?.depsFingerprint);
+
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: false });
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(existsSync(join(path, "deps/installed")), false);
+  assert.equal(manager.store.slot(slotId)?.depsFingerprint, null);
+  // Same lockfile, with an ignored destination so the legacy install can pass its cleanliness check.
+  const next = await acquire(ignoredSha);
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "deps/installed"), "utf8"), "ready");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
+for (const ignored of [true, false]) {
+  test(`a reset collision inside a warm install invalidates the cached claim (ignored=${ignored})`, async t => {
+    const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+    const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+    applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+    t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+    const { origin, clone } = repository("mission-displaced-install-");
+    if (!ignored) {
+      writeFileSync(join(origin, ".gitignore"), "");
+      gitIn(origin, "commit", "-qam", "make the dependency ordinary untracked");
+      gitIn(clone, "fetch", "origin");
+    }
+    const sha = gitIn(origin, "rev-parse", "HEAD");
+    const claim = steps(({ cwd }) => {
+      mkdirSync(join(cwd, "deps"), { recursive: true });
+      writeFileSync(join(cwd, "deps/tool"), "installed");
+      writeFileSync(join(cwd, "deps/sibling"), "sibling");
+      return ok;
+    });
+    const manager = worktrees(LOCK_CLAIM, claim.runClaimStep, true, {
+      resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim: LOCK_CLAIM, preservePaths: ["deps"] }),
+    });
+    const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "build" } });
+    const first = await acquire();
+    assert.equal(first.outcome, "acquired", JSON.stringify(first));
+    const path = first.lease.path;
+    const inode = statSync(join(path, "deps")).ino;
+    const sibling = statSync(join(path, "deps/sibling")).ino;
+    assert.equal(gitIn(path, "ls-files", "--others", "--exclude-standard").includes("deps/tool"), !ignored);
+    assert.ok(manager.store.slot(first.lease.slotId)?.depsInstalledRoots);
+    mkdirSync(join(origin, "deps"));
+    writeFileSync(join(origin, "deps/tool"), "tracked");
+    gitIn(origin, "add", "-f", "deps/tool");
+    gitIn(origin, "commit", "-qm", "replace one installed file");
+    assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+    assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "tracked");
+    const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, "deps/tool"), "utf8"), "installed");
+    assert.equal(statSync(join(path, "deps/sibling")).ino, sibling);
+    assert.equal(manager.store.slot(first.lease.slotId)?.depsFingerprint, null);
+    const next = await acquire();
+    assert.equal(next.outcome, "acquired", JSON.stringify(next));
+    assert.equal(next.lease.slotId, first.lease.slotId);
+    assert.equal(claim.ran.length, 2);
+    assert.equal(statSync(join(path, "deps")).ino, inode);
+    assert.equal(readFileSync(join(path, "deps/tool"), "utf8"), "installed");
+    assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+  });
+}
+
+test("a .bin alias to a renamed tracked executable is archived and reinstalled", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-renamed-executable-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  writeFileSync(join(origin, "old-cli"), "#!/bin/sh\necho ready\n", { mode: 0o755 });
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "track workspace executable");
+  const old = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "mv", "old-cli", "new-cli");
+  gitIn(origin, "commit", "-qm", "rename workspace executable");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(clone, "fetch", "origin");
+  const alias = "node_modules/.bin/tool";
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules/.bin"), { recursive: true });
+    symlinkSync(existsSync(join(cwd, "old-cli")) ? "../../old-cli" : "../../new-cli", join(cwd, alias));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = (sha: string) => manager.acquire({ repositoryPath: clone, baseSha: sha, runClaim: true, owner: { kind: "check", key: "cli" } });
+  const first = await acquire(old);
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(readlinkSync(join(path, alias)), "../../old-cli");
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readlinkSync(join(evidence, batch!, alias)), "../../old-cli");
+  const next = await acquire(target);
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readlinkSync(join(path, alias)), "../../new-cli");
+  assert.equal(readFileSync(join(path, alias), "utf8"), "#!/bin/sh\necho ready\n");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
+test("return archives an install-created link when only its tracked intermediate hop disappears", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-retired-hop-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
+  mkdirSync(join(origin, "packages/ui"), { recursive: true });
+  writeFileSync(join(origin, "packages/ui/index.js"), "workspace");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "keep the workspace on main");
+  gitIn(origin, "checkout", "-qb", "with-hop");
+  symlinkSync("packages/ui", join(origin, "workspace-link"));
+  gitIn(origin, "add", "workspace-link");
+  gitIn(origin, "commit", "-qm", "route the install through a tracked link");
+  const previous = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "checkout", "-q", "main");
+  gitIn(clone, "fetch", "origin");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules"), { recursive: true });
+    symlinkSync("../workspace-link", join(cwd, "node_modules/ui"));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: previous, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire();
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+  assert.equal(readFileSync(join(path, "packages/ui/index.js"), "utf8"), "workspace");
+  const root = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(root);
+  assert.equal(readlinkSync(join(root, batch!, "node_modules/ui")), "../workspace-link");
+  const next = await acquire();
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "node_modules/ui/index.js"), "utf8"), "workspace");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
+});
+
+test("return archives the installed link to a retired workspace and the next check rebuilds it", async (t) => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { POOLED_SWEEP_FLAG_ID: id } = await import("../src/shared/feature-flag-registry.ts");
+  applyFeatureFlagIntent({ kind: "flag", id, enabled: true });
+  t.after(() => { applyFeatureFlagIntent({ kind: "flag", id, enabled: false }); });
+  const { origin, clone } = repository("mission-check-retired-workspace-");
+  writeFileSync(join(origin, "package.json"), "{}");
+  writeFileSync(join(origin, ".gitignore"), "node_modules/\ncache/\n");
+  gitIn(origin, "add", ".gitignore", "package.json");
+  gitIn(origin, "commit", "-qm", "track root package");
+  gitIn(origin, "checkout", "-qb", "with-workspace");
+  mkdirSync(join(origin, "packages/ui"), { recursive: true });
+  writeFileSync(join(origin, "packages/ui/package.json"), "workspace bytes");
+  gitIn(origin, "add", ".");
+  gitIn(origin, "commit", "-qm", "add workspace");
+  const workspaceSha = gitIn(origin, "rev-parse", "HEAD");
+  gitIn(origin, "checkout", "-q", "main");
+  gitIn(clone, "fetch", "origin");
+  const claim = steps(({ cwd }) => {
+    mkdirSync(join(cwd, "node_modules"), { recursive: true });
+    mkdirSync(join(cwd, "cache"), { recursive: true });
+    symlinkSync("../packages/ui", join(cwd, "cache/shortcut"));
+    symlinkSync("../cache/shortcut", join(cwd, "node_modules/ui"));
+    return ok;
+  });
+  const manager = worktrees(LOCK_CLAIM, claim.runClaimStep);
+  const acquire = () => manager.acquire({ repositoryPath: clone, baseSha: workspaceSha, runClaim: true, owner: { kind: "check", key: "build" } });
+  const first = await acquire();
+  assert.equal(first.outcome, "acquired", JSON.stringify(first));
+  const { path, slotId } = first.lease;
+  assert.equal(readFileSync(join(path, "node_modules/ui/package.json"), "utf8"), "workspace bytes");
+  assert.deepEqual(await manager.release(first.lease), { outcome: "released" });
+  assert.equal(manager.store.slot(slotId)?.state, "available");
+  const evidence = join(dirname(dirname(path)), ".ignored-evidence");
+  const [batch] = readdirSync(evidence);
+  assert.equal(readlinkSync(join(evidence, batch!, "node_modules/ui")), "../cache/shortcut");
+  assert.equal(readlinkSync(join(evidence, batch!, "cache/shortcut")), "../packages/ui");
+  const next = await acquire();
+  assert.equal(next.outcome, "acquired", JSON.stringify(next));
+  assert.equal(next.lease.slotId, slotId);
+  assert.equal(claim.ran.length, 2);
+  assert.equal(readFileSync(join(path, "node_modules/ui/package.json"), "utf8"), "workspace bytes");
+  assert.deepEqual(await manager.release(next.lease), { outcome: "released" });
 });

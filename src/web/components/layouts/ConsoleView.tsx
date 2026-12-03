@@ -147,7 +147,6 @@ export function ConsoleView(props: SessionViewProps & {
     return <RailRow
       key={s.id}
       session={s}
-      callSign={props.cardCallSignBySession?.get(s.id)}
       callSignElement={props.cardCallSignElementBySession?.get(s.id)}
       // The rail's own ⌘-number slot, from App's one assignment over the fleet's ordered
       // columns - the same map the Board card reads. Undefined until App hands one down and

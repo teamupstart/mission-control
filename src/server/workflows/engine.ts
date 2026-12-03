@@ -1546,7 +1546,8 @@ export class WorkflowEngine {
       // A call refused at the live deadline is deferred, never a missing correction: a resumed
       // correction refused at its start reports no call, which would otherwise read as one.
       if (deferred && result.kind !== "ok") {
-        this.store.deferAttempt(claimed.id, initial);
+        const keepDirective = consumed > 0 || callIds.size > 1;
+        this.store.deferAttempt(claimed.id, keepDirective ? { ...initial, operatorDirective: claimed.operatorDirective } : initial);
         this.onRunChanged(run.id);
         return;
       }
@@ -1780,7 +1781,8 @@ export class WorkflowEngine {
       );
     } catch (error) {
       if (!(error instanceof LiveRunDraining)) throw error;
-      this.store.releaseCheckRun(claimed.id, node.slot);
+      // Local Inspector returns its reservation in the runner's finally block.
+      if (node.slot !== "inspector") this.store.releaseCheckRun(claimed.id, node.slot);
       this.store.deferAttempt(claimed.id, initial);
       this.onRunChanged(run.id);
     } finally {
@@ -2104,7 +2106,11 @@ export class WorkflowEngine {
       this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
       return raw;
     } catch (error) {
-      this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+      if (error instanceof LiveRunDraining) {
+        this.store.finishLlmCall(callId, "interrupted", 0, "live_run_draining", this.now());
+      } else {
+        this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+      }
       throw error;
     }
   }

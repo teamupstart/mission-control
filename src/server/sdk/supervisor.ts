@@ -1918,7 +1918,7 @@ export class SdkSupervisor {
           advisorModel: row.advisorModel,
           agentSessionId: row.agentSessionId,
           turnInProgress: row.turnInProgress,
-          acceptedTurns: 0,
+          acceptedTurns: handle.hasActiveTurn ? 1 : 0,
         },
       });
       adopted = true;

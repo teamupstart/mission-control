@@ -269,7 +269,14 @@ export class ResidentLoop {
     return blocked;
   }
   private async deliver(id: string, trigger: "loop" | "run_now"): Promise<void> {
-    if (!instanceRun.allowsStart()) return;
+    if (!instanceRun.allowsStart()) {
+      const run = getResidentRun(id)?.run;
+      if (trigger === "run_now" && run?.endedAt === null && run.runRequestedAt === null) {
+        requestResidentRun(id, this.now());
+        this.publish(id);
+      }
+      return;
+    }
     using _operation = instanceRun.track();
     let run = liveRun(id);
     if (run.loopState === "paused" || claimedIteration(id)) return;

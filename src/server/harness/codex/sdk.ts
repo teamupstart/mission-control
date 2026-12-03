@@ -449,6 +449,10 @@ class CodexSdkSession implements SdkSessionHandle {
 
   get runtimeClosed(): Promise<void> | undefined { return this.client.runtimeClosed; }
 
+  get hasActiveTurn(): boolean {
+    return this.activeTurnId !== null;
+  }
+
   get recoveryProcessId(): number | null {
     return this.client.pid;
   }

@@ -2272,6 +2272,34 @@ test("live expiry before a restore launches does not spend its last allowed defe
     MAX_RESUME_DEFERRALS - 1);
 });
 
+test("a driver that resumes an active turn keeps drain open before its first working event", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "sdk:resume-active-at-drain";
+  upsertSdkSession({
+    id, agent: "claude", agentSessionId: "native-active-at-drain", cwd: "/repo/active-at-drain", taskId: null,
+    model: null, effort: null, permissionMode: null, status: "suspended", turnInProgress: true,
+  });
+  const handle = Object.assign(fakeHandle(), { hasActiveTurn: true });
+  const fake = withFakeDriver(async () => {
+    admitting = false;
+    return handle;
+  });
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  await supervisor.restore();
+  assert.equal(supervisor.handleFor(id), handle);
+  assert.equal(supervisor.hasInFlightWork(), true);
+  assert.deepEqual(handle.sent, []);
+  handle.push({ kind: "state", state: "working", activity: null });
+  handle.push({ kind: "turn_done", usage: null });
+  await drain();
+  assert.equal(getSdkSession(id)?.turnInProgress, false);
+  assert.equal(supervisor.hasInFlightWork(), false, "one completion settles the adopted turn");
+});
+
 test("a resume that goes through starts the count of deferrals over", async () => {
   const id = "sdk:resume-decisions-reset";
   upsertSdkSession({

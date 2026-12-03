@@ -1,4 +1,4 @@
-import { liveRun } from "./live-run.ts";
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -10021,6 +10021,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         task: alongside ? createWithin(create, alongside) : create(),
       };
     } catch (error) {
+      if (error instanceof LiveRunDraining) {
+        return { ok: false, status: 409, body: { error: `${error.message} Use Add to backlog to save this task.` } };
+      }
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
         return { ok: false, status: 409, body: { error: error.message } };
       }

@@ -383,15 +383,24 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
 });
 
 test("terminal turn-one delivery rechecks the deadline after readiness and before retrying a paste", async (t) => {
+  const { configureLiveRun } = await import("../src/server/live-run.ts");
+  configureLiveRun(60_000);
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
   let admitting = false;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const session = mkSession({ state: "idle", cwd: CWD });
   let sends = 0;
+  let acknowledge!: () => void;
+  const acknowledgement = new Promise<boolean>(resolve => { acknowledge = () => resolve(true); });
+  let waiting = false;
   const registry = {
     getSession: () => session,
-    waitForPromptAcceptedAtCwd: () => Promise.resolve(false),
+    waitForPromptAcceptedAtCwd: (_cwd: string, timeout: number | null) => {
+      if (timeout === null) return acknowledgement;
+      waiting = true;
+      return Promise.resolve(false);
+    },
     setTaskProvisioningSource: () => {},
   } as unknown as InstanceType<typeof Registry>;
   const dispatcher = new Dispatcher(registry, undefined, {
@@ -407,6 +416,13 @@ test("terminal turn-one delivery rechecks the deadline after readiness and befor
   await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
   assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
   admitting = true;
-  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  let finished = false;
+  const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(() => { finished = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(waiting, true, "the ordinary acknowledgement window elapsed");
+  assert.equal(finished, false, "dispatch ownership stays live while awaiting the submitted prompt");
   assert.equal(sends, 1, "an unacknowledged paste is not retried after expiry");
+  acknowledge();
+  await delivery;
+  assert.equal(sends, 1);
 });

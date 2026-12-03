@@ -1036,6 +1036,8 @@ export interface SdkLaunchReceipt {
  * a stream-json subprocess, a JSON-RPC server or a JSONL pipe.
  */
 export interface SdkSessionHandle {
+  /** A resumed driver may have adopted an active provider turn before the event pump starts. */
+  readonly hasActiveTurn?: boolean;
   /** Native resident backstop actually configured at launch; persisted for the next resume. */
   readonly residentCompactionTokenLimit?: number;
   /**

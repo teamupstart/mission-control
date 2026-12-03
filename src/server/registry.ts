@@ -8956,9 +8956,10 @@ export class Registry extends EventEmitter {
    */
   waitForPromptAcceptedAtCwd(
     cwd: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     signal?: AbortSignal,
     sessionId?: string,
+    taskId?: string,
   ): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
@@ -8975,8 +8976,14 @@ export class Registry extends EventEmitter {
       };
       const onAbort = (): void => finish(false);
 
-      timer = unref(setTimeout(() => finish(false), timeoutMs));
+      if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
+        if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "session_upsert" && e.session.id === sessionId && e.session.state === "exited")
+          || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
         if (e.type === "session_upsert" && e.session.cwd === cwd && e.session.state === "working" &&
           (sessionId === undefined || e.session.id === sessionId)) {
           finish(true);

@@ -1,6 +1,7 @@
 import { reserveWorktreeCleanup } from "../src/server/worktrees/use-reservation.ts";
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
@@ -802,17 +803,28 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
   const supervisor = fakeSupervisor(registry);
   let admitting = true;
   t.mock.method(liveRun, "allowsStart", () => admitting);
-  let cleaned = false;
-  const dispatcher = new Dispatcher(registry, async () => { cleaned = true; }, {
+  let branch: string | null = null;
+  const worktrees = new WorktreeManager(undefined, {
+    resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+  });
+  const dispatcher = new Dispatcher(registry, undefined, {
     supervisor,
+    worktrees,
     missionMcpDescriptor: async () => {
-      admitting = false;
+      if (branch === null) {
+        const provisioned = registry.getTask(task.id);
+        assert.equal(provisioned?.provider, "git");
+        branch = provisioned?.branch ?? null;
+        admitting = false;
+      }
       return MISSION_DESCRIPTOR;
     },
     verifyMissionMcpTools: async () => ({ ok: true }),
   });
   await dispatcher.dispatch(task.id);
-  assert.equal(cleaned, true, "provisioning is returned through the normal resource owner");
+  assert.ok(branch, "a real fallback branch was created before expiry");
+  assert.equal(registry.getTask(task.id)?.worktreePath, null);
+  assert.equal(execFileSync("git", ["-C", repo, "branch", "--list", branch], { encoding: "utf8" }), "");
   assert.equal(registry.getTask(task.id)?.status, "backlog");
   assert.equal(registry.getTask(task.id)?.error, task.error);
   assert.deepEqual(supervisor.starts, [], "no SDK driver starts after preparation exceeds the deadline");
@@ -820,4 +832,8 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
   await dispatcher.dispatch(task.id);
   assert.deepEqual(registry.getTask(task.id), before, "queued work is preserved throughout drain");
   assert.equal(liveRun.inFlight, 0);
+  admitting = true;
+  await dispatcher.dispatch(task.id);
+  assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the fallback branch");
+  assert.equal(supervisor.starts.length, 1);
 });

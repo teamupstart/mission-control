@@ -4381,6 +4381,7 @@ export class TaskManager {
   /** Reserve and launch the one Mission Control-owned successor to a retryable failure. */
   async retryPipelineAttempt(id: string, input: PipelineRetry): Promise<PipelineRecoveryOutcome> {
     if (!liveRun.allowsStart()) return { ok: false, code: "task_conflict", error: new LiveRunDraining().message };
+    using _operation = liveRun.track();
     const task = this.registry.getTask(id);
     if (!task) return { ok: false, code: "task_conflict", error: "no such task" };
     if (!conductorIntegrationEnabled()) {
@@ -4402,6 +4403,9 @@ export class TaskManager {
       return { ok: false, code: "unsupported_provider", error: "the provider has no Engineer lifecycle", task };
     }
     const capability = await lifecycle.capability();
+    const drainRefusal = (): string | null => liveRun.allowsStart() ? null : new LiveRunDraining().message;
+    const afterCapability = drainRefusal();
+    if (afterCapability) return { ok: false, code: "task_conflict", error: afterCapability, task };
     if (!authorized()) {
       return pipelineRecoveryConsentFailure(task);
     }
@@ -4421,6 +4425,7 @@ export class TaskManager {
       lifecycle,
       capabilities: capability.value,
       authorized,
+      beforeReserve: drainRefusal,
     });
     if (!prepared.ok) return { ...prepared, task };
     const recoveryAttempt = prepared.commission.recovery?.attempt;
@@ -4464,6 +4469,7 @@ export class TaskManager {
         });
         if (completed) this.registry.upsertPipelineCommission(completed);
       } else {
+        liveRun.assertCanStart();
         const replacing = updatePipelineCommissionRecovery({
           commissionId: prepared.commission.id,
           attempt: recoveryAttempt,
@@ -4472,6 +4478,7 @@ export class TaskManager {
         });
         if (replacing) this.registry.upsertPipelineCommission(replacing);
         try {
+          liveRun.assertCanStart();
           if (task.sessionId) {
             const replaced = await this.stopPipelineEngineerHost(id, task.sessionId);
             const current = this.registry.getTask(id);
@@ -4489,6 +4496,7 @@ export class TaskManager {
           if (!authorized()) {
             return pipelineRecoveryConsentFailure(this.registry.getTask(id) ?? task);
           }
+          liveRun.assertCanStart();
           if (task.homeName) {
             const stopped = await killHome(
               task.homeName,
@@ -4533,8 +4541,10 @@ export class TaskManager {
               task: launchTask ?? task,
             };
           }
+          liveRun.assertCanStart();
           await this.dispatcher.dispatch(id);
         } catch (error) {
+          if (error instanceof LiveRunDraining) throw error;
           const message = error instanceof Error ? error.message : String(error);
           persistHostFailure(message);
           return { ok: false, code: "host_launch_failure", error: message, task: this.registry.getTask(id) ?? task };
@@ -4552,6 +4562,9 @@ export class TaskManager {
       }
       const outcome = pipelineRecoveryOutcomeFor(latest.recovery);
       return outcome.ok ? { ok: true, task: current } : { ...outcome, task: current };
+    } catch (error) {
+      if (!(error instanceof LiveRunDraining)) throw error;
+      return { ok: false, code: "task_conflict", error: error.message, task: this.registry.getTask(id) ?? task };
     } finally {
       this.pipelineRecoveries.delete(recoveryKey);
     }
@@ -6088,8 +6101,8 @@ export class TaskManager {
       // wrong the other way is an archive anchored into a conversation that never started.
       if (!r.ok || !r.submitVerified) discardScoutPromptBoundary(boundary);
       if (!r.ok) {
-        // Nothing was typed, and the task stays droppable. A boundary left behind would claim
-        // an episode saw a task that is still sitting in the backlog.
+        // A drain refusal occurs before paste. Other guards can still refuse submission.
+        // Discard the boundary in both cases because the pane did not confirm the turn.
         return { ok: false, error: r.error ?? "could not type into the agent's pane", scope: "session" };
       }
 

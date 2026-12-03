@@ -165,6 +165,15 @@ test("Local Inspector uses the pinned diff and carries findings, while an oversi
   } });
   assert.equal(failure.kind === "action_required" && failure.localInspector?.status, "blocked");
 
+  await t.test("propagates drain and releases the unspent reservation once", async () => {
+    const { LiveRunDraining } = await import("../src/server/live-run.ts");
+    const releasesBefore = releases;
+    await assert.rejects(runCheck({ ...enabled, localInspector: { ...enabled.localInspector!,
+      review: async () => { throw new LiveRunDraining(); },
+    } }), LiveRunDraining);
+    assert.equal(releases, releasesBefore + 1);
+  });
+
   await t.test("blocks when the resolved head differs from the submitted head and releases the reservation", async () => {
     const callsBefore = calls;
     const releasesBefore = releases;

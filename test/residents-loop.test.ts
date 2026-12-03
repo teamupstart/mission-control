@@ -1089,6 +1089,17 @@ test("an idle resident refuses a new Run now request during live drain", async (
   assert.equal(f.run().runRequestedAt, null);
 });
 
+test("drain between Run now and wake keeps the idle resident request queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  assert.equal(await loop.runNow("run"), "queued");
+  assert.deepEqual(f.calls, []);
+  assert.notEqual(f.run().runRequestedAt, null);
+});
+
 test("a resident compaction refused at the live deadline remains owed without a failure or pause", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

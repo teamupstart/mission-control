@@ -829,6 +829,33 @@ test("retry preflight writes nothing when blocked and the durable guard reserves
   assert.equal(blocked.ok, false);
   assert.equal(getPipelineCommission(held.id)?.attempts.length, 1, "blocked preflight reserves nothing");
 
+  let admitting = true;
+  const drained = await preparePipelineRetry({
+    sink: registry,
+    commission: failed,
+    guard,
+    capabilities: failed.capabilities!,
+    authorized: () => true,
+    beforeReserve: () => admitting ? null : "draining",
+    lifecycle: {
+      capability: async () => ({ ok: true, value: failed.capabilities! }),
+      readinessProbe: async () => {
+        admitting = false;
+        return { ok: true, value: {
+          status: "ready", code: "ready", summary: "Ready", checkedCapabilities: ["git"],
+          retryable: false, remedy: null, diagnostic: null, fingerprint: "ready",
+        } };
+      },
+      create: async () => assert.fail("readiness must not create a replacement"),
+      inspectCorrelation: async () => assert.fail("readiness must not inspect a replacement"),
+      replay: async () => assert.fail("readiness must not replay a replacement"),
+      cancel: async () => assert.fail("readiness must not cancel the predecessor"),
+    },
+  });
+  assert.equal(drained.ok, false);
+  assert.equal(getPipelineCommission(held.id)?.attempts.length, 1, "drain after readiness reserves nothing");
+  assert.equal(getPipelineCommission(held.id)?.recovery, null);
+
   const persisted = getPipelineCommission(held.id)!;
   const currentAttempt = persisted.attempts[0]!;
   const currentGuard = { ...guard, providerRevision: currentAttempt.providerRevision };

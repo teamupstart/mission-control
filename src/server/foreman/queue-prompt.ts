@@ -1,4 +1,4 @@
-import type { TranscriptMessage, TrackedGap } from "@shared/types.ts";
+import type { ToolCall, TranscriptMessage, TrackedGap } from "@shared/types.ts";
 import type { StandardsDoc } from "../standards.ts";
 import { PREFS_END, fromChild, instructionsSection } from "./prefs.ts";
 // The SHARED transcript renderer. This module used to keep a private copy, and it had rotted
@@ -7,7 +7,7 @@ import { PREFS_END, fromChild, instructionsSection } from "./prefs.ts";
 // a question entirely about what the agent DID - against a transcript with every tool name
 // and command erased. A second renderer of the same data is how that drift happened, so the
 // copy is gone; the empty-window wording each surface needs is a parameter instead.
-import { formatTranscript } from "./prompt.ts";
+import { formatTranscriptMessage } from "./prompt.ts";
 import { workflowEvidenceRequirement, type TaskCompletionContract } from "@shared/task-completion.ts";
 
 // The verify prompt: "did the agent actually finish THIS item, to this repo's
@@ -350,20 +350,12 @@ export function buildVerifyPrompt(input: VerifyInput): string {
   }
   lines.push("", input.diff.trim() ? capped(input.diff, DIFF_CAP) : "(no changes were made)", "");
 
-  // Capped like the diff and the standards beside it, and it needs to be for a reason this
-  // change created: the deleted private renderer printed every tool call as `[object Object]`,
-  // about fifteen characters, so the transcript block could not grow no matter what ran.
-  // Rendering them properly restores up to TOOL_INPUT_CAP (1800) per call. Even the default
-  // 60-turn head+tail window can therefore exceed the prompt budget when those turns carry
-  // several tools. The header says so when it bites, exactly as the diff's does, because a
-  // verifier silently judging a truncated record is the failure this whole file guards
-  // against.
-  const transcript = formatTranscript(input.transcript, "(no transcript turns for this item)");
+  const transcript = verifierTranscript(input.transcript);
   lines.push(
-    input.transcriptTruncated || transcript.length > TRANSCRIPT_CAP
+    input.transcriptTruncated || transcript.truncated
       ? "## What the agent did (transcript since this item was delivered; truncated for length)"
       : "## What the agent did (transcript since this item was delivered)",
-    capped(transcript, TRANSCRIPT_CAP),
+    transcript.text,
     "",
   );
 
@@ -412,6 +404,330 @@ export function buildVerifyPrompt(input: VerifyInput): string {
     "no markdown fences, no commentary. Begin your reply with { and end it with }.",
   );
   return lines.join("\n");
+}
+
+/** Grow the closing excerpt backwards from the final pair. Consider a run
+ * of identical rendered updates together when deciding where to cut. */
+function closingReservation(messages: TranscriptMessage[], turns: string[], openingCount: number, pairLength: number, minimum: number, limit: number): number {
+  let retained = minimum;
+  let length = pairLength;
+  for (let end = turns.length - 2; end > openingCount;) {
+    let start = end - 1;
+    while (start > openingCount && turns[start - 1] === turns[start]) start--;
+    const next = length + (end - start) * (turns[start]!.length + 2);
+    if (next > limit) {
+      const saved = shortenClosingSequence(messages, turns, end, next - limit, true);
+      return saved ? next - saved : retained;
+    }
+    length = next;
+    retained = Math.max(minimum, length);
+    end = start;
+  }
+  return retained;
+}
+
+/** Keep one complete copy of each distinct closing argument, in the evidence
+ * fence. A repeated argument can refer back to that copy without guessing which
+ * strings contain verification results. */
+function compactClosingInputs(message: TranscriptMessage): TranscriptMessage {
+  const first = new Map<string, number>();
+  const tools = message.tools.map((tool, index) => {
+    if (!tool.input || isReportArgument(tool)) return tool;
+    const previous = first.get(tool.input);
+    if (previous === undefined) {
+      first.set(tool.input, index + 1);
+      return tool;
+    }
+    const reference = `(same input as tool ${previous})`;
+    return reference.length < tool.input.length ? { ...tool, input: reference } : tool;
+  });
+  return { ...message, tools };
+}
+
+const INPUT_SHORTENED = "… (input shortened)";
+
+const REPORT_TEXT = /CI\b|inspector|\b(?:verdict|conclusion|outcome|results?|passed|failed|failure|success|succeeded|pending|green|clean|ok)\b/i;
+
+/** A rendering hint, independent of the claimed head and outcome. Preserve the
+ * source argument of a check or review, including failed and pending reports.
+ * A bare revision in a polling argument can still yield space. */
+function isReportArgument(tool: ToolCall): boolean {
+  if (!tool.input) return false;
+  return REPORT_TEXT.test(tool.input) || REPORT_TEXT.test(tool.name)
+    || /["'](?:status|state|head_sha|commit_oid)["']\s*:/i.test(tool.input);
+}
+
+/** Only gaps between revision references are available for a marked cut. */
+function shortenTrafficInput(input: string, excess: number, marker: string): string {
+  if (input.length <= marker.length) return input;
+  const parts = input.split(/(\b[0-9a-f]{4,64}\b)/i);
+  for (let i = parts.length - 1; i >= 0 && excess > 0; i -= 2) {
+    const part = parts[i]!;
+    const saving = Math.min(excess, part.length - marker.length);
+    if (saving <= 0) continue;
+    parts[i] = part.slice(0, part.length - marker.length - saving) + marker;
+    excess -= saving;
+  }
+  return parts.join("");
+}
+
+function shortenClosingSequence(messages: TranscriptMessage[], turns: string[], first: number, excess: number, requireFit: boolean): number {
+  if (excess <= 0) return 0;
+  const edits = new Map<number, { message: TranscriptMessage; text: string }>();
+  let saved = 0;
+  // Report arguments never enter the shortening pool. Spend supplementary
+  // arguments before the first argument, oldest turn first within each pass.
+  for (const primary of [false, true]) {
+    for (let i = first; i < turns.length && saved < excess; i++) {
+      const previous = edits.get(i);
+      const turn = previous?.message ?? messages[i]!;
+      if (!turn.tools.length) continue;
+      const tools = [...turn.tools];
+      let needed = excess - saved;
+      const firstTool = primary ? 0 : 1;
+      const end = primary ? 1 : tools.length;
+      for (let j = end - 1; j >= firstTool && needed > 0; j--) {
+        const tool = tools[j]!;
+        if (!tool.input || isReportArgument(tool)) continue;
+        const input = shortenTrafficInput(tool.input, needed, INPUT_SHORTENED);
+        if (input.length === tool.input.length) continue;
+        tools[j] = { ...tool, input };
+        needed -= tool.input.length - input.length;
+      }
+      if (needed === excess - saved) continue;
+      const message = { ...turn, tools };
+      const text = formatTranscriptMessage(message);
+      const saving = (previous?.text ?? turns[i]!).length - text.length;
+      if (saving <= 0) continue;
+      saved += saving;
+      edits.set(i, { message, text });
+    }
+  }
+  // Speculative expansion is atomic: an older turn only joins the excerpt
+  // if the other traffic pays its entire cost.
+  if (requireFit && saved < excess) return 0;
+  for (const [i, { message, text }] of edits) {
+    messages[i] = message;
+    turns[i] = text;
+  }
+  return saved;
+}
+
+/** Keep reported results in prose, even when more space must come from another turn. */
+function compactProgressTurn(message: TranscriptMessage, targetLength: number): string {
+  const marker = "… (input omitted)";
+  const tools = message.tools.map(tool => tool.input && tool.input.length > marker.length && !isReportArgument(tool)
+    ? { ...tool, input: shortenTrafficInput(tool.input, tool.input.length, marker) } : tool);
+  const withProse = formatTranscriptMessage({ ...message, tools });
+  if (withProse.length <= targetLength || REPORT_TEXT.test(message.text)) return withProse;
+  const withoutProse = formatTranscriptMessage({ ...message, tools, text: "… (progress text omitted)" });
+  return withoutProse.length < withProse.length ? withoutProse : withProse;
+}
+
+/** Reclaim space from the middle of progress between operator turns first.
+ * Reports beside either the request or a clarification can carry evidence. */
+function compactOpeningProgress(messages: TranscriptMessage[], turns: string[], openingCount: number, excess: number): number {
+  if (excess <= 0) return 0;
+  const candidates = [];
+  let start = 0;
+  for (let end = 0; end < openingCount; end++) {
+    if (messages[end]!.role !== "user") continue;
+    for (let i = start; i < end; i++) {
+      candidates.push({ index: i, distance: Math.min(i - start + 1, end - i) });
+    }
+    start = end + 1;
+  }
+  candidates.sort((a, b) => b.distance - a.distance);
+  let saved = 0;
+  for (const { index } of candidates) {
+    const original = turns[index]!;
+    const compact = compactProgressTurn(messages[index]!, original.length - (excess - saved));
+    if (compact.length >= original.length) continue;
+    turns[index] = compact;
+    saved += original.length - compact.length;
+    if (saved >= excess) break;
+  }
+  return saved;
+}
+
+/** Fit complete source calls, in transcript order. A prefix keeps the first
+ * calls and any prose that still fits. A closing excerpt reserves the prose
+ * and takes the newest complete calls. No character cut falls inside a call. */
+function fitReportTurn(message: TranscriptMessage, budget: number, side: "opening" | "closing"): string {
+  const reports = message.tools.filter(isReportArgument);
+  const render = (count: number, text: string) => formatTranscriptMessage({ ...message, text,
+    tools: side === "opening" ? reports.slice(0, count) : reports.slice(reports.length - count),
+  });
+  const whole = render(reports.length, message.text);
+  if (whole.length <= budget) return whole;
+  const reservedProse = side === "closing" ? message.text : "";
+  let low = 0;
+  let high = reports.length;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    if (render(count, reservedProse).length <= budget) low = count;
+    else high = count - 1;
+  }
+  return render(low, message.text).slice(0, budget);
+}
+
+function containsReport(message: TranscriptMessage): boolean {
+  return REPORT_TEXT.test(message.text) || message.tools.some(isReportArgument);
+}
+
+function reportExcerpts(messages: TranscriptMessage[], first: number, preferredBudget: number, maxBudget: number): string {
+  const note = "… (closing excerpts; other turns and tool calls omitted) …\n\n";
+  const last = messages.length - 1;
+  const newestSourceLength = (message: TranscriptMessage) => {
+    const newest = message.tools.findLast(isReportArgument);
+    return formatTranscriptMessage({ ...message, tools: newest ? [newest] : [] }).length;
+  };
+  // Older calls use only the space left by the operator context. If that
+  // space is too small even for the cut report and the final reply, allow
+  // their prose and newest source calls to displace part of the opening.
+  const finalSource = newestSourceLength(messages[last]!);
+  const cutSource = first === last ? 0 : newestSourceLength(messages[first]!) + 2;
+  const reservedForCut = Math.min(cutSource, Math.max(0, maxBudget - note.length - finalSource));
+  let remaining = Math.min(maxBudget - note.length, Math.max(preferredBudget - note.length, reservedForCut + finalSource));
+  const kept: string[] = [];
+  for (let i = last; i >= first && remaining > 0; i--) {
+    const message = messages[i]!;
+    if (i !== last && !containsReport(message)) continue;
+    const room = i === first ? remaining : remaining - reservedForCut;
+    if (room <= 0) continue;
+    const text = fitReportTurn(message, room, "closing");
+    kept.push(text);
+    remaining -= text.length + 2;
+  }
+  return note + kept.reverse().join("\n\n");
+}
+
+function clipVerifierTranscript(messages: TranscriptMessage[], turns: string[], head: number, openingLength: number, available: number, omission: string): string {
+  const transcript = turns.join("\n\n");
+  if (transcript.length <= TRANSCRIPT_CAP) return transcript;
+  const tailBudget = available - head;
+  const tailStart = transcript.length - tailBudget;
+  const minOpening = Math.min(head, formatTranscriptMessage({ ...messages[0]!, tools: [] }).length);
+  let tail = transcript.slice(tailStart);
+  let offset = 0;
+  let omittedReport: { index: number; offset: number } | undefined;
+  for (let i = 0; i < turns.length && offset < tailStart; i++) {
+    const message = messages[i]!;
+    const end = offset + turns[i]!.length;
+    const crossesCut = end > tailStart;
+    let report;
+    if ((crossesCut || i >= turns.length - 2) && message.tools.some(isReportArgument)) {
+      report = { index: i, offset };
+    } else if (crossesCut && message.tools.length && turns[i]!.length > tailBudget) {
+      // This tool turn cannot fit even by itself. Excerpt from the preceding
+      // report so its source survives alongside the final verdict.
+      report = omittedReport;
+    }
+    if (report) {
+      const opening = Math.min(report.offset, Math.max(minOpening, openingLength));
+      tail = transcript.length - report.offset <= available - opening
+        ? transcript.slice(report.offset)
+        : reportExcerpts(messages, report.index, available - opening, available - minOpening);
+      head = Math.min(report.offset, available - tail.length);
+      break;
+    }
+    if (end > head && message.role === "assistant" && containsReport(message)) omittedReport = { index: i, offset };
+    offset = end + 2;
+  }
+  offset = 0;
+  for (let i = 0; offset < head && i < turns.length; i++) {
+    const end = offset + turns[i]!.length;
+    if (head < end && messages[i]!.tools.some(isReportArgument)) {
+      const budget = head - offset;
+      const calls = formatTranscriptMessage({ ...messages[i]!, text: "" });
+      if (calls.length > budget) {
+        return transcript.slice(0, offset) + fitReportTurn(messages[i]!, budget, "opening") + omission + tail;
+      }
+    }
+    offset = end + 2;
+  }
+  return transcript.slice(0, head) + omission + tail;
+}
+
+function verifierTranscript(messages: TranscriptMessage[]): { text: string; truncated: boolean } {
+  const turns = messages.map((message) => formatTranscriptMessage(message));
+  if (turns.length === 0) return { text: "(no transcript turns for this item)", truncated: false };
+  const separators = 2 * (turns.length - 1);
+  const length = turns.reduce((total, turn) => total + turn.length, separators);
+  if (length <= TRANSCRIPT_CAP) return { text: turns.join("\n\n"), truncated: false };
+
+  messages = messages.slice(); // Closing compaction edits only this local rendering.
+  const omission = "\n\n… (middle of transcript omitted) …\n\n";
+  const available = TRANSCRIPT_CAP - omission.length;
+  const half = Math.floor(available / 2);
+  // Compact oversized closing pairs before allocating space to intervening activity.
+  const maximumTail = available - half;
+  const originalPairLength = turns.slice(-2).join("\n\n").length;
+  // Find user instructions the ordinary prefix already includes, counting all
+  // intervening turns so expanding an earlier request cannot displace them.
+  let prefixLength = 0;
+  let openingLength = 0;
+  let openingCount = 0;
+  let operatorLength = 0;
+  const originalPrefix = Math.min(TRANSCRIPT_CAP, length - originalPairLength);
+  for (let i = 0; i < turns.length && prefixLength < originalPrefix; i++) {
+    prefixLength += turns[i]!.length + (i ? 2 : 0);
+    if (messages[i]!.role === "user") {
+      operatorLength += turns[i]!.length + (operatorLength ? 2 : 0);
+      openingLength = prefixLength;
+      openingCount = i + 1;
+    }
+  }
+
+  let pairLength = originalPairLength;
+  if (pairLength > maximumTail || (operatorLength > half && openingLength + pairLength > available)) {
+    const first = Math.max(0, turns.length - 2);
+    // Deduplicate both turns before shortening any distinct input.
+    for (let i = first; i < turns.length; i++) {
+      messages[i] = compactClosingInputs(messages[i]!);
+      const compact = formatTranscriptMessage(messages[i]!);
+      pairLength -= turns[i]!.length - compact.length;
+      turns[i] = compact;
+    }
+  }
+  // First use intervening progress to make room for the intact closing pair.
+  // Only the opening space still needed after this pass can displace closing inputs.
+  const headLimit = Math.max(operatorLength, available - Math.max(Math.ceil(available / 4), pairLength));
+  const openingSavings = compactOpeningProgress(messages, turns, openingCount, openingLength - headLimit);
+  openingLength -= openingSavings;
+  // Protect the ordinary operator excerpts before assigning space to polling inputs.
+  const protectedOpening = operatorLength > half ? openingLength : Math.max(Math.min(half, turns[0]!.length), operatorLength);
+  const pairBudget = Math.max(0, available - protectedOpening);
+  const firstClosing = Math.max(0, turns.length - 2);
+  pairLength -= shortenClosingSequence(messages, turns, firstClosing, pairLength - pairBudget, false);
+  // A whole transcript needs no space for a middle omission. Keep it intact
+  // if compaction already made room for every turn and the full opening.
+  if (length - openingSavings - (originalPairLength - pairLength) <= TRANSCRIPT_CAP) {
+    const whole = turns.map((turn, i) => i < openingCount && messages[i]!.role === "user"
+      ? formatTranscriptMessage(messages[i]!, TRANSCRIPT_CAP) : turn).join("\n\n");
+    if (whole.length <= TRANSCRIPT_CAP) return { text: whole, truncated: true };
+  }
+  const closingFloor = Math.min(pairLength, Math.max(maximumTail, pairBudget));
+  const oversized = pairLength > maximumTail;
+  const usualLimit = oversized
+    ? available - Math.min(half, formatTranscriptMessage(messages[0]!, half).length)
+    : maximumTail;
+  // Fit preceding reports into the space the compacted opening can spare.
+  // The final head slice must honor the entire selected closing sequence.
+  const closingLimit = Math.max(closingFloor, Math.min(usualLimit, available - openingLength));
+  const minimumTail = Math.min(closingLimit, Math.max(Math.ceil(available / 4), closingFloor));
+  const maxHead = available - closingReservation(messages, turns, openingCount, pairLength, minimumTail, closingLimit);
+  for (let i = openingCount - 1; i >= 0 && openingLength < maxHead; i--) {
+    if (messages[i]!.role !== "user") continue;
+    const ordinary = turns[i]!;
+    const budget = ordinary.length + maxHead - openingLength;
+    const expanded = formatTranscriptMessage(messages[i]!, budget);
+    if (expanded.length <= ordinary.length) continue;
+    turns[i] = expanded.length <= budget ? expanded : expanded.slice(0, budget - 1) + "…";
+    openingLength += turns[i]!.length - ordinary.length;
+  }
+  const head = Math.min(maxHead, Math.max(half, openingLength));
+  return { text: clipVerifierTranscript(messages, turns, head, openingLength, available, omission), truncated: true };
 }
 
 function capped(s: string, max: number): string {

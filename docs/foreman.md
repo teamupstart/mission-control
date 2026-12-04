@@ -184,6 +184,8 @@ For a draft or escalation that has no canonical review form, the session detail 
 the applicable **Approve & send / Dismiss** controls. An answered session carries a
 `✓ Foreman answered: …` audit line.
 
+When a completion transcript exceeds 60,000 rendered characters, Foreman keeps opening task context and closing evidence and marks omissions. To make room for operator clarifications, it shortens routine progress furthest from the surrounding operator turns while preserving reported results in prose. The closing scan treats tool arguments that mention CI or Inspector or carry check results as complete source records. It can shorten other tool inputs between revision references to fit an earlier turn. If those savings fall short, the scan keeps the excerpt it already selected. A repeated traffic argument in an oversized closing turn can refer back to its first occurrence. If the final cut would split a report, Foreman keeps its whole turn when space permits. A polling turn that exceeds the closing budget can give way to a marked excerpt containing the preceding report and final verdict. When it needs closing excerpts, it reserves space for the opening request, operator clarifications and newest report sources before including older calls. The verifier judges those records inside the untrusted evidence block.
+
 Foreman's completion checks use the session detail's [durable Goal](sessions.md#goal), while its latest tactical
 focus remains separate.
 

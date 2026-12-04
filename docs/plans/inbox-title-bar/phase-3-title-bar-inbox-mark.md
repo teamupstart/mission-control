@@ -143,6 +143,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
      pipeline, which your Inbox categories leave out"), only a snoozed item ("1 has only a
      snoozed item") or only a dismissed item ("1 has only a dismissed item"). A report is never
      named, because it is never an action.
+   - While dismissals cannot be read, the tooltip names the hold in place of those causes,
+     for example "Your Inbox is held until your dismissals can be read, so its asks are not
+     counted yet", because the held fold counts only session control requests.
 4. **Needs you ask dots.**
    - In `BoardView.tsx`'s Needs you header, beside the pill, draw one 6 px dot per ask held by
      the column's sessions, from the per-session split `inboxFigures` returns: amber for
@@ -229,7 +232,12 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
      holding at least one counted amber action, with fixtures for a category off, a snoozed
      item, a dismissed item and an unread report;
    - with every category on and nothing snoozed or dismissed on a Needs you session,
-     `asks >= need you`, with a pipeline-commission case added.
+     `asks >= need you`, with a pipeline-commission case added;
+   - both over a fold that read the dismissals. While held, neither is promised: `asks` is
+     the held fold's total, the session control requests. A held fixture, with a Needs you
+     session holding a pending question and one control request on another session,
+     asserts `asks` 1, the control request alone, while the question's session still counts
+     in `need you`, and a `need you` tooltip that names the hold.
 10. **Docs.**
     - `docs/attention-and-alerts.md`: the Inbox mark, figures and routing.
     - `docs/ui.md`: the `i` key and the title bar under the flag.
@@ -254,9 +262,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - The dots limited to 8 plus `+n`.
   - The keybinding round-trip.
   - Tooltip coverage.
-  - The invariant, in both forms above.
+  - The invariant, in both forms above, and its held case.
   - The `need you` tooltip names each cause (category off, snoozed, dismissed) and never a
-    report.
+    report, and while held names only the hold.
   - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
   - `initialSplitKey` in `test/inbox-split.test.ts`, session-targeted: for a session holding a
     question and a plan form, a `focusReviewId` naming the form selects `review:<formId>`, not
@@ -277,7 +285,13 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     draws an all-track ring with no amber badge and a neutral `1`, and its accessible name
     still reports the unread report.
   - The mark's badge equals the Inbox's **To answer** tab count. Phase 4's spec ties that tab
-    count to the daemon's `inbox.asks`.
+    count to the daemon's `inbox.asks`. Both hold over known dismissals.
+  - **Held dashboard, live daemon.** Make the browser's `GET /api/attention/dismissals` fail,
+    as `attention-inbox-dismiss.spec.ts` routes it, with a question pending. The mark shows
+    the dashed track, no amber badge for the question, and a held accessible name, and the
+    `need you` tooltip names the hold. `/api/report/counts` still counts the question with
+    `held: false`, which is the desktop figure. Let the request succeed again: the mark
+    returns to the full rule and its badge counts the question.
   - The Needs you dots match.
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
   - **`i` stands down while typing.** Focus the conversation composer and type `i`: the

@@ -117,7 +117,10 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   asserts the mark's badge equals the same tab count, and re-runs this spec when it exists.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
-  Electron main consumes them. The dashboard never reads them.
+  Electron main consumes them. The dashboard never reads them. `inbox.held` is true only when
+  the daemon's own dismissals read fails. The badge-to-daemon parity and the count
+  invariants apply only while neither the dashboard nor the daemon is held; a held surface
+  promises only its held fold's total and says it is held.
 
 ## Requirement ownership
 
@@ -136,8 +139,10 @@ After Phase 4 and Phase 3 have both merged, on `main`:
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`, `npm run build`,
   `npm run smoke` and `npm run test:e2e`.
 - With the flag on:
-  - the mark's badge equals the **To answer** tab count, which equals `/api/report/counts`
-    `inbox.asks`;
+  - with neither surface held, the mark's badge equals the **To answer** tab count, which
+    equals `/api/report/counts` `inbox.asks`;
+  - with the dashboard held and the daemon not, the mark shows its held state and the tray
+    keeps the daemon's full figure;
   - with an Inbox open and a stall persisting, a Stuck snooze expires on its own, and the row
     and the badge come back with no click or other event;
   - with no dashboard window, the `/events` stream carries a `REPORT_COUNTS_EVENT` whose

@@ -77,13 +77,18 @@ dismissal keys, the flag and the snooze launch settings.
      sessions);
    - computes `stalledDrawn` with `stalledInOrder(orderSessions(placedFleet, orderInputs))`,
      without a search filter;
-   - passes `categories`, `snoozes` and the dismissals map;
+   - passes `categories`, `snoozes` and the dismissals map. If reading the dismissals throws,
+     it folds with `foldWhileDismissalsUnknown` instead, as the browser does while held,
+     and marks the result held;
    - returns `inboxFigures(...)` and `boardColumnCounts(...)` (`needYou`, `working`).
 
    It is pure over its injected dependencies, so tests can feed fixtures.
 2. **Counts field.** Extend `MissionReport.counts` with `inbox?: { asks, blocking,
-   stillWorking, unreadReports }`. `reportCountsNow()` includes it when
-   `featureEnabled(INBOX_TITLE_BAR_FLAG_ID)` holds, and omits it otherwise.
+   stillWorking, unreadReports, held }`. `reportCountsNow()` includes it when
+   `featureEnabled(INBOX_TITLE_BAR_FLAG_ID)` holds, and omits it otherwise. `held` is `true`
+   only when the daemon's own dismissals read failed. A browser that cannot fetch its
+   dismissals does not make the daemon held, so the dashboard and the desktop can differ
+   while the browser is held. Parity between them is promised only while neither is held.
 3. **Invalidation.** Extend `onReportCountsInvalidated` to also fire on:
    - review events (`review_upsert`, `review_remove`);
    - ensemble events (`ensemble_upsert`, `ensemble_remove`), for ensemble decisions and stuck
@@ -110,8 +115,9 @@ dismissal keys, the flag and the snooze launch settings.
    - Add `src/main/desktop-counts.ts`, with no `electron` import:
      - `desktopCountsView(counts)` returns `{ title, tooltip, dockBadge }`. When `inbox` is
        present, the title shows `inbox.asks` (empty at 0) and the tooltip reads "6 to answer ·
-       3 need you · 5 working". Otherwise the title and tooltip keep today's `needsYou`
-       behaviour;
+       3 need you · 5 working". When `inbox.held` is true, the tooltip begins "Inbox held"
+       and the title and dock badge still show `inbox.asks`. Otherwise the title and tooltip
+       keep today's `needsYou` behaviour;
      - `applyDesktopCounts(counts, surfaces)` writes that view through injected surfaces,
        `{ setTitle, setToolTip, setDockBadge }`;
      - `countsChanged(prev, next)` compares `needsYou`, `working`, `idle` and `inbox?.asks`;
@@ -143,6 +149,9 @@ dismissal keys, the flag and the snooze launch settings.
     `computeInboxFigures` equals `inboxFigures(foldAttention(...))` built the way `App.tsx`
     builds its input.
   - `reportCountsNow()` omits `inbox` with the flag off.
+  - With a dismissals reader that throws, `computeInboxFigures` returns the held fold's
+    figures (session control requests and unread reports) with `held: true`. With a working
+    reader, `held` is `false`.
   - Invalidation fires on a review event.
   - Ensemble rows reach the stream. With the flag on, a counts subscriber wired as `sse.ts`
     wires it, and a fixture with no pending ensemble item, call `registry.upsertEnsemble` with
@@ -167,7 +176,8 @@ dismissal keys, the flag and the snooze launch settings.
       the badge to `"2"`;
     - stopping the stream and calling `clearDesktopCounts`, as `destroyTray` does on quit, sets
       the badge to `""`.
-  - `desktopCountsView` on its own, for the tooltip text and the `needsYou` fallback.
+  - `desktopCountsView` on its own, for the tooltip text, the held tooltip and the `needsYou`
+    fallback.
 - **E2E, new `e2e/specs/inbox-daemon-figures.spec.ts`, owned by this phase whatever the
   merge order.** Launch the daemon with Phase 2's settings, `MISSION_SNOOZE_SWEEP_MS: "250"`
   and `MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000"`, and enable the flag.
@@ -180,8 +190,10 @@ dismissal keys, the flag and the snooze launch settings.
     lower. Then, with no other request or event from the spec, an event arrives after the
     automatic expiry whose `inbox.asks` is one higher again. No page is open during this step.
   - **Dashboard agreement.** Open the dashboard and the Inbox. The **To answer** tab count
-    equals `inbox.asks` from `/api/report/counts`. Both Phases 3 and 4 keep that tab, so the
-    spec holds in either merge order. Phase 3 ties the mark's badge to the same tab count.
+    equals `inbox.asks` from `/api/report/counts`, with the dashboard's dismissals readable
+    and `held` false. Both Phases 3 and 4 keep that tab, so the spec holds in either merge
+    order. Phase 3 ties the mark's badge to the same tab count, and checks the held dashboard
+    against the live daemon.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
   `npm run build`, `npm run smoke` and `npm run test:e2e`. If tray behaviour is reachable in
   Electron tests, also run `npm run test:electron`.

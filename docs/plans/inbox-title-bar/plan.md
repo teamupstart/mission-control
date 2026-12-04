@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 16. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 16 correct gaps that
+Status: revision 17. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 17 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -49,6 +49,10 @@ reviews found, without changing any decision:
   on its track; the neutral badge still shows while reports are unread (sections 2 and Tests).
 - While dismissals cannot be read, only the ring changes, to a dashed track. Both badges keep
   following their counts from the held fold, as today's segments do (sections 2 and Tests).
+- While a surface is held, it promises only what the held fold counts. The count invariants,
+  the `need you` causes and the badge-to-daemon parity apply to a fold over known
+  dismissals. The daemon publishes its own held flag, and each surface says when it is held
+  (sections 2, 4, 9 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -245,6 +249,14 @@ same split as the ring, restricted to that column.
   them while the inbox is held. So the amber badge shows the held control requests when
   there are any, the neutral badge shows unread reports when there are any, and a held
   Inbox with neither shows no badge.
+- **What a held mark promises.** The held fold counts only session control requests, so a
+  held `asks` can be lower than the questions and other asks that are really pending. While
+  held, the mark promises only that its amber badge equals the held fold's total. Section 4's
+  invariants and named causes, and section 9's parity with the daemon, apply only to a fold
+  over known dismissals. The `need you` tooltip names the hold instead of per-session causes,
+  for example "Your Inbox is held until your dismissals can be read, so its asks are not
+  counted yet". The browser keeps retrying the read, as today, and the mark returns to the
+  full rule on the first success.
 - **Topbar items.** The mark is not hideable, the same as `to answer` today. It is not a page
   segment, so `PAGE_SEGMENTS` and the `library.spec.ts` segment count do not change.
   `topbar-one-row.spec.ts` must still pass at the pinned width with the mark in place. The
@@ -410,6 +422,13 @@ category that is off.
   tooltip counts each cause in its own words, for example "1 is waiting on a pipeline, which
   your Inbox categories leave out" or "1 has only a snoozed item". A report is never named as a
   cause, because it is never an action and never places a session in Needs you.
+- **While the Inbox is held.** Both rules above are stated over a fold that read the
+  dismissals. While they cannot be read (section 2), `asks` is the held fold's total, the
+  session control requests, and neither inequality is promised. A Needs you session with a
+  pending question can then add 1 to `need you` and 0 to `asks`. The `need you` tooltip names
+  the hold as the one cause, in place of the per-session causes above. The test asserts the
+  held case separately: `asks` equals the listed control requests and the tooltip names the
+  hold.
 
 ### 5. Every ask routes into Inbox
 
@@ -595,8 +614,13 @@ no dashboard window open.
   `attention_dismissals_changed` when it clears an expired Stuck snooze (section 6). Both are
   in the invalidation list, so a row that returns from a snooze raises the tray and dock
   figure even when nothing else changes and no dashboard window is open.
-- `MissionReport.counts` gains `inbox: { asks, blocking, stillWorking, unreadReports }`. That
-  extends the existing `/api/report/counts` route and the `REPORT_COUNTS_EVENT` stream.
+- `MissionReport.counts` gains `inbox: { asks, blocking, stillWorking, unreadReports, held }`.
+  That extends the existing `/api/report/counts` route and the `REPORT_COUNTS_EVENT` stream.
+- **The daemon's own held state.** The daemon reads `attention_dismissals` from its own
+  SQLite, so a browser that cannot fetch them does not make the daemon held. If the daemon's
+  own read throws, it computes from the held fold (`foldWhileDismissalsUnknown`) as the
+  browser does, sets `held: true`, and the tray tooltip says the Inbox is held. Otherwise
+  `held` is `false`.
 - `DAEMON_PROTOCOL_CAPABILITIES` gains a capability, so the tray can tell an older daemon from
   a figure of zero.
 
@@ -621,6 +645,12 @@ mark, so neither depends on which phase merges first:
 - The daemon-figures spec asserts that `/api/report/counts` `inbox.asks` equals the Inbox's
   **To answer** tab count. Both phases keep that tab.
 - The title-bar spec asserts that the mark's badge equals the same tab count.
+
+Parity is promised only while neither surface is held. When the dashboard is held and the
+daemon is not, the two figures can differ: the mark shows the dashed held state and its
+held badge, while the tray and dock keep the daemon's full figure, which counts every
+pending ask from the daemon's own state. Each surface names its own state in its tooltip, so
+the operator sees which figure is held. They agree again once the browser's read succeeds.
 
 The daemon-figures spec also subscribes to the daemon's `/events` stream, as the tray does,
 with no dashboard window open. It observes the `REPORT_COUNTS_EVENT` that carries the new
@@ -680,7 +710,12 @@ flowchart LR
     sessions, drawer residents and filters.
   - The invariant: `asks >=` the Needs you sessions holding a counted action, in every
     configuration, and `asks >= need you` with every category on and nothing snoozed or
-    dismissed.
+    dismissed, both over known dismissals. A held fixture, with a Needs you session holding a
+    pending question and one control request on another session, gives `asks` 1, the control
+    request alone, while the question's session still counts in `need you`, and the
+    `need you` tooltip names the hold.
+  - The daemon's held state: when its dismissals read throws, `inbox` carries the held fold's
+    figures and `held: true`, and the desktop tooltip says the Inbox is held.
   - Attribution: an amber Needs you session whose only action is a Stuck row gives `asks` 1.
     Snoozing the row gives `asks` 0 with no `session_blocked` row, and `need you` is unchanged.
     Dismissing it for its rule does the same. Expiry with the stall persisting gives `asks` 1
@@ -752,6 +787,10 @@ flowchart LR
     report row and lowers the unread count, while that Waiting on you row and the **To
     answer** tab count stay.
   - The mark's badge equals the **To answer** tab count.
+  - Held dashboard, live daemon: with the browser's dismissals request failing, as
+    `attention-inbox-dismiss.spec.ts` routes it, and a question pending, the mark shows the
+    dashed held state without counting the question, and the `need you` tooltip names the
+    hold. `/api/report/counts` still counts the question with `held: false`.
   - `inbox-daemon-figures.spec.ts`: `/api/report/counts` `inbox.asks` equals the **To
     answer** tab count. With no dashboard window, the `/events` stream delivers a
     `REPORT_COUNTS_EVENT` whose `inbox.asks` drops by one on a snooze and rises by one on its

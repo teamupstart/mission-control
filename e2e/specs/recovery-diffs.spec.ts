@@ -7,7 +7,9 @@ import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { ManagedEpisodeView } from "../../src/shared/types.ts";
 
 // The mixed-episode bundle admits the primary checkout and installs the isolated test reader.
-test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1", MISSION_RECOVERY_POLL_MS: "500" } });
+// The wall-clock preload lets a spec move the daemon to a recovery link's deadline.
+test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1", MISSION_RECOVERY_POLL_MS: "500",
+  NODE_OPTIONS: "--import=" + new URL("../fixtures/recovery-wall-clock.mjs", import.meta.url).href } });
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -95,6 +97,17 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   expect(existsSync(cwd)).toBe(true);
   expect(git("status", "--porcelain=v1", "--untracked-files=all")).toBe(before.status);
   expect(git("rev-parse", "HEAD")).toBe(before.head);
+
+  // The deadline arrives on the daemon's clock. History shows the link expired at its exact
+  // promised time and offers no Restore; the completed restore is independent and stays listed.
+  writeFileSync(join(daemon.home, "advance-recovery-clock"), String(recovery.expiresAt! - Date.now() + 1000));
+  await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 30000 }).toBe("expired");
+  await page.reload();
+  await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff expired ${exact}`);
+  await expect(checkout).toContainText(`Restored to ${join(realpathSync(daemon.home), "restored-checkout")}`);
+  await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
+  await expect(checkout.getByRole("textbox", { name: "Restore destination" })).toHaveCount(0);
+  await entry.screenshot({ path: test.info().outputPath("history-expired.png") });
 });
 
 test("a recoverable session keeps its held checkout visible before any end request", async ({ dashboard: page, daemon }) => {

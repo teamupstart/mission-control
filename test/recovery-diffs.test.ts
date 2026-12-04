@@ -1039,6 +1039,24 @@ test("unpublished commits are preserved and restored exactly, even when they net
     return { destination, history };
   };
 
+  await t.test("a tracked origin branch ahead of the default branch is the base", async () => {
+    isolate();
+    const repo = recoveryRepo("tracked-ahead");
+    // The task branch publishes a shared commit that origin's default branch does not have.
+    writeFileSync(join(repo.checkout, "published.txt"), "on the tracked branch only\n");
+    git(repo.checkout, "add", "published.txt");
+    git(repo.checkout, "commit", "-qm", "published to the task branch");
+    git(repo.checkout, "push", "-q");
+    const published = git(repo.checkout, "rev-parse", "HEAD");
+    assert.equal(git(repo.origin, "rev-parse", "main"), repo.base);
+    assert.notEqual(published, repo.base);
+    dirtyEverything(repo.checkout);
+    const { destination } = await roundTrip(repo, published);
+    // The unpublished commit sits directly on the tracked branch's commit, which is the base.
+    assert.equal(git(destination, "rev-parse", "HEAD^"), published);
+    assert.equal(git(destination, "log", "-1", "--format=%s", "HEAD"), "local only");
+  });
+
   await t.test("a commit and its revert alone", async () => {
     isolate();
     const repo = recoveryRepo("unpublished-revert");

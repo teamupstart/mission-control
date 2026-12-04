@@ -1163,13 +1163,15 @@ test("a full walk charges root hard links once, including a link shared with a n
   }
 });
 
-for (const traversal of ["plain du", "root-files-first du"]) {
+for (const traversal of ["plain du", "plain du with a transient alias", "root-files-first du"]) {
+  const transient = traversal === "plain du with a transient alias";
+  const rootFirst = traversal === "root-files-first du";
   test(`a root hard link appearing during ${traversal} preserves the saved ledger on reopen`, async t => {
     const root = tempDir("ledger-new-alias-");
     const file = join(root, "root-file");
     mkdirSync(join(root, "archives"));
     writeFileSync(file, Buffer.alloc(64 * 1024, 1));
-    if (traversal === "root-files-first du") linkSync(file, join(root, "archives", "existing"));
+    if (rootFirst) linkSync(file, join(root, "archives", "existing"));
     const db = openDb();
     db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
     const store = new StorageLedgerStore(db);
@@ -1190,10 +1192,11 @@ for (const traversal of ["plain du", "root-files-first du"]) {
     // Measure Archives separately to force the legal alias-first attribution.
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -e", "for root do :; done",
-      ...(traversal === "plain du" ? [
+      ...(!rootFirst ? [
         'ln "$root/root-file" "$root/archives/alias"',
         'dd if=/dev/zero of="$root/archives/growth" bs=1024 count=8 2>/dev/null',
         '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
+        ...(transient ? ['unlink "$root/archives/alias"'] : []),
       ] : [
         // The last operand is Archives. Its new inode has no root operand in "$@".
         'test "${root##*/}" = archives',
@@ -1204,7 +1207,7 @@ for (const traversal of ["plain du", "root-files-first du"]) {
     ].join("\n"), {mode: 0o755});
     now = 2000;
     await monitor.measure();
-    assert.equal(lstatSync(traversal === "plain du" ? file : join(root, "new-root-file")).nlink, 2);
+    assert.equal(lstatSync(rootFirst ? join(root, "new-root-file") : file).nlink, transient ? 1 : 2);
     assert.equal(monitor.usage().error, null);
     const row = store.latestReconcile()!;
     assert.equal(row.outcome, "complete");
@@ -1230,6 +1233,62 @@ for (const traversal of ["plain du", "root-files-first du"]) {
     } finally { reopened.close(); }
   });
 }
+
+test("a root file operand that becomes a directory is adopted and restored as a directory", async t => {
+  const root = tempDir("ledger-replaced-operand-");
+  const archives = join(root, "archives");
+  const links = join(root, "links");
+  mkdirSync(links);
+  writeFileSync(archives, Buffer.alloc(4096, 1));
+  writeFileSync(join(root, "shared"), Buffer.alloc(8192, 1));
+  linkSync(join(root, "shared"), join(links, "alias"));
+
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+  const monitor = new StorageUsageMonitor({...deps, store});
+  await monitor.measure();
+  const before = monitor.usage();
+  const original = store.readUnits().find(unit => unit.key === "archives");
+  assert.ok(original && !original.topLevelDirectory);
+  assert.ok(before.totalBytes);
+
+  const bin = tempDir("ledger-replaced-operand-bin-");
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for last do :; done",
+    'test "${last##*/}" = links', 'root="${last%/*}"',
+    'mv "$root/archives" "${0%/*}/original"',
+    'mkdir "$root/archives"',
+    'dd if=/dev/zero of="$root/archives/payload" bs=1024 count=64 2>/dev/null',
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  now = 2000;
+  await monitor.measure();
+  const archivedBytes = (lstatSync(archives).blocks + lstatSync(join(archives, "payload")).blocks) * 512;
+  const total = (lstatSync(root).blocks + lstatSync(links).blocks + lstatSync(join(root, "shared")).blocks) * 512 + archivedBytes;
+  const row = store.latestReconcile()!;
+  assert.equal(row.outcome, "complete");
+  assert.equal(row.detail.adopted, true);
+  assert.equal(row.walkedBytes, total);
+  assert.equal(row.driftBytes, total - before.totalBytes);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    const replacement = saved.readUnits().find(unit => unit.key === "archives");
+    assert.equal(replacement?.topLevelDirectory, true);
+    assert.equal(replacement.bytes, archivedBytes);
+    const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
+    assert.equal(restored.totalBytes, total);
+    assert.equal(restored.categories.find(category => category.id === "archives")?.bytes, archivedBytes);
+    assert.equal(restored.updatedAt, now);
+  } finally { reopened.close(); }
+});
 
 test("walk-only history excludes drift from moving a shared inode's charge to its nested alias", async () => {
   const root = tempDir("ledger-alias-drift-");
@@ -2711,7 +2770,7 @@ test("disabling the preview during activation inventory leaves the completed wal
   await entered.promise;
   assert.equal(monitor.usage().tracking?.mode, "ledger");
   await monitor.setLedgerEnabled(false);
-  const writes = t.mock.method(store, "writeUnits");
+  const writes = t.mock.method(store, "importRetainedWalk");
   release.resolve();
   await activation;
 
@@ -2756,7 +2815,7 @@ test("activation inventory completing during a newer full walk leaves adoption t
   now = 3000;
   bytes = 96;
   const walking = monitor.measure();
-  const writes = t.mock.method(store, "writeUnits");
+  const writes = t.mock.method(store, "importRetainedWalk");
   releaseInventory.resolve();
   await activation;
   assert.equal(monitor.usage().tracking?.mode, "ledger");
@@ -2788,9 +2847,9 @@ test("rejected activation inventory retains the completed walk across restart an
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
   const adoption = {startedAt: 900, finishedAt: 1000};
-  store.writeUnits([{
+  store.importRetainedWalk({changed: [{
     key: "archives", bytes: 20, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null, topLevelDirectory: true,
-  }], [], {updatedAt: 1000, adoption});
+  }], removedKeys: []}, adoption, 1000);
   const units = store.readUnits();
   const rootFiles = t.mock.fn(async () => new Map([["", 0]]));
   let now = 2000;

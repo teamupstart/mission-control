@@ -989,14 +989,23 @@ test("Measure again works with the preview off after SQLite rejects deactivation
   }
 });
 
-for (const traversal of ["plain", "root-files-first"]) {
+for (const traversal of ["plain", "root-files-first", "transient-alias"] as const) {
   test(`Storage keeps its saved figures across restart when a root file gains an alias during a ${traversal} ledger walk`, async ({dashboard, daemon}) => {
     const bin = tempDir("storage-new-alias-");
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -e",
       'if [ -f "${0%/*}/link" ]; then',
-      traversal === "plain" ? '  ln "$STORAGE_TEST_ROOT/shared-file" "$STORAGE_TEST_ROOT/archives/alias"' :
+      traversal !== "root-files-first" ? '  ln "$STORAGE_TEST_ROOT/shared-file" "$STORAGE_TEST_ROOT/archives/alias"' :
         '  ln "$STORAGE_TEST_ROOT/archives/alias" "$STORAGE_TEST_ROOT/new-root-file"',
+      ...(traversal === "transient-alias" ? [
+        // Force the legal ordering in which du charges the shared blocks to Archives.
+        '  archives="$STORAGE_TEST_ROOT/archives"',
+        '  kib=$(/usr/bin/du -sk "$archives" | cut -f1)',
+        '  /usr/bin/du "$@" > "${0%/*}/listing"',
+        '  unlink "$archives/alias"',
+        `  awk -F '\t' -v dir="$archives" -v kib="$kib" '$2 == dir {print kib "\t" dir; next} {print}' "\${0%/*}/listing"`,
+        '  exit 0',
+      ] : []),
       "fi",
       'exec /usr/bin/du "$@"',
     ].join("\n"), {mode: 0o755});
@@ -1017,13 +1026,19 @@ for (const traversal of ["plain", "root-files-first"]) {
     writeFileSync(join(bin, "link"), "");
     await dashboard.getByRole("button", {name: "Measure again"}).click();
     await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(before.measuredAt!);
-    expect(existsSync(join(daemon.home, traversal === "plain" ? "archives/alias" : "new-root-file"))).toBe(true);
+    expect(existsSync(join(daemon.home, traversal === "root-files-first" ? "new-root-file" : "archives/alias")))
+      .toBe(traversal !== "transient-alias");
+    if (traversal === "transient-alias") expect(existsSync(join(bin, "listing"))).toBe(true);
     await daemon.shutdown();
     await daemon.restart();
     await dashboard.reload();
-    await expect(dashboard.getByText(/^As of .*from before the daemon restarted/)).toBeVisible();
+    const restoredAge = dashboard.getByText(/^As of .*from before the daemon restarted/);
+    await expect(restoredAge).toBeVisible();
     expect(await usage()).toMatchObject({totalBytes: before.totalBytes, updatedAt: before.updatedAt, categories: before.categories});
-    await shoot(dashboard, traversal === "plain" ? "ledger-new-alias-restored" : "ledger-new-root-operand-restored");
+    await restoredAge.scrollIntoViewIfNeeded();
+    const screenshot = {"plain": "ledger-new-alias-restored", "root-files-first": "ledger-new-root-operand-restored",
+      "transient-alias": "ledger-transient-alias-restored"} as const;
+    await shoot(dashboard, screenshot[traversal]);
   });
 }
 

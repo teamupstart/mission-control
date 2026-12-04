@@ -15,7 +15,6 @@ export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 
 type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
 export type ReconcileAdoption = UnitChanges & Pick<Adoption, "partial">;
-type UnitWrite = { updatedAt: number | null; adoption?: Adoption };
 
 type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger"> & { nextIntervalMs: number };
 type WalkCompletion = Omit<StorageReconcile, "startedAt" | "trigger">;
@@ -34,7 +33,8 @@ export interface LedgerStore {
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number): void;
   readUnits(): StorageUnit[];
   lastUnitUpdate(): number | null;
-  writeUnits(changed: StorageUnit[], removedKeys: string[], write?: UnitWrite): void;
+  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null): void;
+  importRetainedWalk(changes: UnitChanges, adoption: Adoption, updatedAt: number | null): void;
   scheduleBaseline(owner?: "current" | "previous"): number | null;
   setScheduleBaseline(start: number | null, state?: "active" | "handoff"): void;
   appendReconcile(start: WalkStart, ledgerEnabled?: boolean): number;
@@ -70,15 +70,26 @@ export class StorageLedgerStore implements LedgerStore {
     return row ? Number(row.updated_at) : null;
   }
 
-  writeUnits(changed: StorageUnit[], removedKeys: string[], write?: UnitWrite) {
-    if (!changed.length && !removedKeys.length && !write?.adoption) return;
+  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null) {
+    if (!changed.length && !removedKeys.length) return;
     this.transaction(() => {
       this.applyChanges(changed, removedKeys);
-      if (write?.adoption) this.saveAdoption(write.adoption);
-      if (write?.updatedAt != null) {
-        this.db.prepare("INSERT OR REPLACE INTO storage_ledger_update (singleton, updated_at) VALUES (1, ?)").run(write.updatedAt);
-      }
+      this.saveUpdateTime(updatedAt);
     });
+  }
+
+  importRetainedWalk(changes: UnitChanges, adoption: Adoption, updatedAt: number | null) {
+    this.transaction(() => {
+      this.applyChanges(changes.changed, changes.removedKeys);
+      this.saveAdoption(adoption);
+      this.saveUpdateTime(updatedAt);
+    });
+  }
+
+  private saveUpdateTime(updatedAt?: number | null) {
+    if (updatedAt != null) {
+      this.db.prepare("INSERT OR REPLACE INTO storage_ledger_update (singleton, updated_at) VALUES (1, ?)").run(updatedAt);
+    }
   }
 
   private applyChanges(changed: StorageUnit[], removedKeys: string[]) {

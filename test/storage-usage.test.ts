@@ -2100,8 +2100,11 @@ test("native owner recovery rejects a grandparent's scheduling baseline after an
   } finally { successor.release(); }
 });
 
-for (const failure of ["baseline deletion at startup", "baseline handoff at shutdown"]) {
-  test(`walk-only mode survives rejected ${failure} and restart waits six hours`, async t => {
+for (const readOnlyAtStartup of [true, false]) {
+  const scenario = readOnlyAtStartup
+    ? "startup reads a predecessor baseline without writing to read-only SQLite"
+    : "shutdown survives a rejected baseline handoff";
+  test(`walk-only ${scenario} and restart waits six hours`, async t => {
     t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 100_000});
     const db = openDb();
     db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
@@ -2132,14 +2135,15 @@ for (const failure of ["baseline deletion at startup", "baseline handoff at shut
     const off = acquire();
     const store = new SqliteStorageLedgerStore(db, off.generations);
     assert.equal(store.scheduleBaseline("previous"), olderStart);
-    const startup = failure === "baseline deletion at startup";
     // For the shutdown case isolate an empty schedule with an older walk still in history.
-    if (startup) db.exec("PRAGMA query_only = ON");
+    if (readOnlyAtStartup) db.exec("PRAGMA query_only = ON");
     else store.setScheduleBaseline(null);
     try {
       mkdirSync(join(root, ".storage-walk-start"));
+      const baselineWrites = t.mock.method(store, "setScheduleBaseline");
       const monitor = new StorageUsageMonitor({...deps, store});
       const stop = monitor.start(schedule);
+      assert.equal(baselineWrites.mock.callCount(), 0, "walk-only construction and start must not write the schedule");
       await monitor.measure();
       assert.equal(monitor.usage().tracking?.mode, "walk-only");
       assert.equal(monitor.usage().totalBytes, 48);
@@ -2147,9 +2151,10 @@ for (const failure of ["baseline deletion at startup", "baseline handoff at shut
       db.exec("PRAGMA query_only = ON");
       const warning = t.mock.method(console, "warn", () => {});
       assert.doesNotThrow(stop);
+      assert.deepEqual(baselineWrites.mock.calls.map(call => call.arguments), [[Date.now(), "handoff"]]);
       assert.ok(warning.mock.calls.some(c => String(c.arguments[0]).includes("could not hand off storage schedule")));
       assert.equal(store.scheduleBaseline(), null);
-      assert.equal(store.scheduleBaseline("previous"), startup ? olderStart : null);
+      assert.equal(store.scheduleBaseline("previous"), readOnlyAtStartup ? olderStart : null);
     } finally {
       db.exec("PRAGMA query_only = OFF");
       off.release();

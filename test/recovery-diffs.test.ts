@@ -1602,3 +1602,35 @@ test("a reachable origin that advertises no default branch holds capture when th
   assert.deepEqual(snapshot(repo.checkout), before);
   assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
 });
+
+test("capture holds with the refresh failure when origin answers but every candidate branch fetch fails", async () => {
+  isolate();
+  const repo = recoveryRepo("refresh-fails");
+  const branch = "task/refresh-fails";
+  dirtyEverything(repo.checkout);
+  // Discovery succeeds and the tracked upstream is the one candidate, but origin no longer has
+  // that branch, and origin's HEAD names a missing branch so no default-branch fallback exists.
+  git(repo.repo, "push", "-q", "origin", "--delete", branch);
+  git(repo.origin, "symbolic-ref", "HEAD", "refs/heads/missing");
+  assert.equal(git(repo.checkout, "config", "--get", `branch.${branch}.merge`), `refs/heads/${branch}`);
+  assert.equal(git(repo.checkout, "ls-remote", "--symref", "origin", "HEAD"), "");
+  assert.equal(git(repo.origin, "for-each-ref", `refs/heads/${branch}`), "");
+  const before = snapshot(repo.checkout);
+  const head = git(repo.checkout, "rev-parse", "HEAD");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.match(view!.reason!, /^Could not refresh the published branch from origin: .*refs\/heads\/task\/refresh-fails/s);
+  assert.ok(steps.includes("fetch"));
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.baseOid, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  assert.deepEqual(snapshot(repo.checkout), before);
+  assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
+});

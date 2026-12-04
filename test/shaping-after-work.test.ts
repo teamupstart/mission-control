@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { EventEmitter } from "node:events";
 import type { PendingTurn, ServerEvent, Session, Task } from "../src/shared/types.ts";
 import type { TaskShaping } from "../src/shared/shaping.ts";
+import type { AfterWorkSkillsDeps } from "../src/server/shaping/after-work.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -85,6 +86,7 @@ function setup(options: {
   scheduled?: Array<{ fn: () => void; ms: number; cancelled: boolean }>;
   /** Sessions a durable signal says are owed a prompt, as the workflow manager reports them. */
   owed?: () => Array<{ sessionId: string; submittedAt: number }>;
+  unboundWrapup?: AfterWorkSkillsDeps["unboundWrapup"];
   start?: boolean;
 } = {}) {
   const registry = new FakeRegistry();
@@ -108,6 +110,7 @@ function setup(options: {
       : {}),
     now: () => ++now,
     ...(options.owed ? { owedSessions: options.owed } : {}),
+    ...(options.unboundWrapup ? { unboundWrapup: options.unboundWrapup } : {}),
     ...(options.scheduled
       ? { schedule: (fn: () => void, ms: number) => {
           const entry = { fn, ms, cancelled: false };
@@ -866,6 +869,46 @@ test("an owed first prompt is forgotten when its session ends or the prompter st
   scheduled[0]!.fn();
   scheduled[1]!.fn();
   assert.equal(queued.length, 0);
+});
+
+test("a failed wrap-up lookup retries without a session event and cancels with its session or daemon", (t) => {
+  const scheduled: Array<{ fn: () => void; ms: number; cancelled: boolean }> = [];
+  let failing = true;
+  const { registry, queued, prompts } = setup({
+    start: false,
+    scheduled,
+    unboundWrapup: () => {
+      if (failing) throw new Error("transient wrap-up read failure");
+      return { hold: false, notAfter: 100 };
+    },
+  });
+  t.after(() => prompts.stop());
+  const taskId = nextTask();
+  registry.launch(taskId, "s-wrapup-retry");
+  registry.launch(nextTask(), "s-wrapup-ends");
+  registry.launch(nextTask(), "s-wrapup-stops");
+  prompts.start();
+  assert.equal(db.getTaskSkillPrompt(taskId, "s-wrapup-retry"), null);
+  assert.deepEqual(scheduled.map((timer) => timer.ms), [1_000, 1_000, 1_000]);
+
+  scheduled[0]!.fn();
+  assert.equal(scheduled[3]?.ms, 2_000);
+  assert.equal(queued.length, 0);
+  failing = false;
+  scheduled[3]!.fn();
+  scheduled[0]!.fn();
+  scheduled[3]!.fn();
+  assert.equal(scheduled[3]!.cancelled, true);
+  assert.equal(db.getTaskSkillPrompt(taskId, "s-wrapup-retry")?.state, "queued");
+
+  registry.emit("event", { type: "session_remove", id: "s-wrapup-ends" });
+  assert.equal(scheduled[1]!.cancelled, true);
+  assert.equal(scheduled[2]!.cancelled, false);
+  prompts.stop();
+  assert.equal(scheduled[2]!.cancelled, true);
+  scheduled[1]!.fn();
+  scheduled[2]!.fn();
+  assert.deepEqual(queued.map((entry) => entry.sessionId), ["s-wrapup-retry"]);
 });
 
 test("the upgrade from schema 110 preserves old wrap-up answers without inventing a timestamp", () => {

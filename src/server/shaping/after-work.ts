@@ -62,8 +62,8 @@ export interface AfterWorkSkillsDeps {
   onFlagsChanged?: (listener: () => void) => () => void;
   now?: () => number;
   /**
-   * Run `fn` after `ms`, returning a cancel. A held prompt whose release failed is tried again
-   * this way, so a daemon that keeps running never leaves it held. Defaults to an unref'd timer.
+   * Run `fn` after `ms`, returning a cancel. Failed prompt writes, releases and wrap-up lookups
+   * can try again even if the session stays quiet. Defaults to an unref'd timer.
    */
   schedule?: (fn: () => void, ms: number) => () => void;
   /**
@@ -334,11 +334,20 @@ export class AfterWorkSkills {
 
   private recoverWrapup(sessionId: string): void {
     const taskId = this.wrapupAtStart.get(sessionId);
-    if (!taskId || !this.deps.enabled()) return;
+    if (!taskId) return;
+    const retryKey = `wrapup:${sessionId}`;
+    if (!this.deps.enabled()) {
+      this.clearRetry(retryKey);
+      return;
+    }
     try {
       const session = this.deps.registry.getSession(sessionId);
-      if (!session || session.state === "exited" || session.task?.id !== taskId) return;
+      if (!session || session.state === "exited" || session.task?.id !== taskId) {
+        this.clearRetry(retryKey);
+        return;
+      }
       const wrapup = this.deps.unboundWrapup(session);
+      this.clearRetry(retryKey);
       // The native conversation key may not be known on the first discovery update.
       if (!wrapup && !session.agentSessionId) return;
       // Clear before prompting: queuing a turn can synchronously publish a session update.
@@ -346,6 +355,7 @@ export class AfterWorkSkills {
       if (wrapup) this.prompt(sessionId, wrapup);
     } catch (error) {
       console.warn(`[shaping] could not check session ${sessionId}'s durable wrap-up:`, error);
+      this.retryLater(retryKey, () => this.recoverWrapup(sessionId));
     }
   }
 
@@ -616,6 +626,7 @@ export class AfterWorkSkills {
   private sessionEnded(sessionId: string): void {
     this.clearRetry(`held:${sessionId}`);
     this.clearRetry(`prompt:${sessionId}`);
+    this.clearRetry(`wrapup:${sessionId}`);
     this.owedPrompts.delete(sessionId);
     this.owedAtStart.delete(sessionId);
     this.wrapupAtStart.delete(sessionId);

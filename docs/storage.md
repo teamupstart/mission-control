@@ -130,6 +130,11 @@ import the units. If the units cannot be imported either, Settings shows the
 live measurement and a save error. A restart restores the last saved figures.
 
 Every full walk logs its start and finish to daemon.log. GET
+A partial walk keeps its low-size warning with the saved measurement across restart.
+A restored total shows the next scheduled check even when its walk history could
+not be written. A rejected start transaction in ledger mode leaves the schedule
+anchored to the last walk that actually began.
+
 `/api/storage/reconciles` returns the newest 200 attempts, including failed
 and partial walks. The daemon records each start before launching the walk. Until
 completion, its finish time is null and its provisional outcome is failed. An

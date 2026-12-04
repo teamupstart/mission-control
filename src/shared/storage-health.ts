@@ -216,6 +216,7 @@ export const StorageReconcilesSchema = z.object({ reconciles: z.array(StorageRec
 
 export const StorageUsageSchema = z.object({
   updatedAt: epochMs.nullable().optional(),
+  nextDueAt: epochMs.nullable().optional(),
   tracking: z.object({
     mode: z.enum(["ledger", "walk-only"]), watcher: z.enum(["off", "live", "unavailable"]),
     pendingUnits: byteCount, unconfirmedUnits: byteCount, restored: z.boolean(),

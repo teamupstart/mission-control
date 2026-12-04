@@ -285,13 +285,17 @@ function slotDirectoryPresent(path: string): boolean {
 }
 
 /** Allocated bytes beneath `path`, counted as `du` counts them: every file once, no link followed. */
-function allocatedTreeBytes(path: string): number | null {
+function allocatedTreeBytes(path: string, requireUnambiguous = false): number | null {
   try {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) return 0;
-    if (!stat.isDirectory()) return stat.blocks * 512;
+    if (!stat.isDirectory()) return requireUnambiguous && stat.nlink > 1 ? null : stat.blocks * 512;
     let total = stat.blocks * 512;
-    for (const entry of readdirSync(path)) total += allocatedTreeBytes(join(path, entry)) ?? 0;
+    for (const entry of readdirSync(path)) {
+      const bytes = allocatedTreeBytes(join(path, entry), requireUnambiguous);
+      if (bytes === null && requireUnambiguous) return null;
+      total += bytes ?? 0;
+    }
     return total;
   } catch {
     return null;
@@ -443,13 +447,14 @@ export class StorageUsageMonitor {
   private readonly pendingSlotRemovals = new Map<string, number>();
   private pendingListing: DiskUsageListing | null = null;
   private walkMeasurement: StorageMeasurement | null = null;
-  private readonly roots: string[];
-  private reschedule?: (reset: boolean) => void;
+  private measurementRoot: string;
+  private inactiveSlotKeys: string[] = [];
+  private reschedule?: (reset: boolean, rejectedStart?: boolean) => void;
   private nextDueAt: number | null = null;
   private interval = 6 * 3600_000;
 
   constructor(private readonly deps: StorageUsageDeps) {
-    this.roots = [deps.root, walkRoot(deps.root)];
+    this.measurementRoot = walkRoot(deps.root);
     this.listDirectories = deps.listDirectories ?? (root => duListing(walkRoot(root), this.ledger !== null));
     this.directoryBytes = deps.directoryBytes ?? allocatedTreeBytes;
     this.fileBytes = deps.fileBytes ?? allocatedBytes;
@@ -520,7 +525,7 @@ export class StorageUsageMonitor {
     } else if (this.restored) {
       this.updatedAt = entries.reduce((at, e) => Math.max(at, e.measuredAt), Math.max(unitUpdate ?? 0, adopted?.finishedAt ?? 0));
       this.last = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
-        adopted ? adopted.finishedAt - adopted.startedAt : 0);
+        adopted ? adopted.finishedAt - adopted.startedAt : 0, adopted?.partial);
     }
   }
 
@@ -586,13 +591,17 @@ export class StorageUsageMonitor {
         catch (error) { console.warn("[mission-control] could not save storage schedule", error); }
       }
       const ledger = this.ledger!;
+      this.inactiveSlotKeys = [];
       // Walk-only mode never writes units. Apply its observed deletions before
       // publishing the restored fold or importing a retained walk.
       for (const [key, at] of this.pendingSlotRemovals) ledger.remove(key, at);
       if (this.walkMeasurement) {
         this.restored = false;
         this.updatedAt = Math.max(this.updatedAt ?? 0, liveUpdatedAt ?? 0);
-        for (const at of this.pendingSlotRemovals.values()) this.updatedAt = Math.max(this.updatedAt, at);
+      }
+      if (this.pendingSlotRemovals.size) {
+        this.restored = false;
+        for (const at of this.pendingSlotRemovals.values()) this.updatedAt = Math.max(this.updatedAt ?? 0, at);
       }
       if (this.last && this.pendingSlotRemovals.size) {
         if (this.showingRetainedWalk) {
@@ -600,7 +609,8 @@ export class StorageUsageMonitor {
         } else {
           this.last = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
         }
-        this.flush();
+        try { this.flush(); }
+        catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }
       }
       if (this.pendingListing && this.walkMeasurement) {
         // Use the last walk immediately. Its root files have to be sized separately.
@@ -620,7 +630,7 @@ export class StorageUsageMonitor {
           if (folded.totalBytes !== displayed.totalBytes ||
               folded.categories.some((category, i) => category.bytes !== displayed.categories[i]?.bytes)) return;
           const { changed, removedKeys } = imported.changedSince();
-          this.deps.store?.writeUnits(changed, removedKeys, { updatedAt: this.updatedAt, adoption: { startedAt, finishedAt: measurement.measuredAt } });
+          this.deps.store?.writeUnits(changed, removedKeys, { updatedAt: this.updatedAt, adoption: { startedAt, finishedAt: measurement.measuredAt, partial: measurement.partial } });
           if (!retained) this.error = null; // The unit transaction saved the measurement.
           imported.markSaved();
           this.ledger = imported;
@@ -635,6 +645,7 @@ export class StorageUsageMonitor {
         this.pendingSlotRemovals.clear();
       }
     } else {
+      this.inactiveSlotKeys = [...(this.last?.slotBytes.keys() ?? [])];
       this.pendingDeactivation = {ledger: this.ledger!, updatedAt: this.updatedAt};
       this.ledger = null;
       this.showingRetainedWalk = false;
@@ -691,10 +702,10 @@ export class StorageUsageMonitor {
   slotBytes(path: string): number | null {
     const sizes = this.last?.slotBytes;
     if (!sizes) return null;
-    const direct = storageUnitKey(this.ledger ? this.roots : [this.root], path);
+    const direct = storageUnitKey([this.root, this.measurementRoot], path);
     if (direct !== null && sizes.has(direct)) return sizes.get(direct)!;
     try {
-      const roots = this.ledger ? this.roots : [realpathSync(this.root)];
+      const roots = [this.measurementRoot];
       const key = storageUnitKey(roots, realpathSync(path));
       return key === null ? null : sizes.get(key) ?? null;
     } catch {
@@ -707,6 +718,7 @@ export class StorageUsageMonitor {
     return {
       root: this.deps.root,
       updatedAt: this.ledger ? this.updatedAt : undefined,
+      nextDueAt: this.ledger ? this.nextDueAt : undefined,
       tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: "off", pendingUnits: 0, unconfirmedUnits: 0 },
       reconcile: this.record && {
         startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.recordDuration(),
@@ -740,9 +752,9 @@ export class StorageUsageMonitor {
     }
   }
 
-  private finishWalkHistory(id: number | undefined, row: StorageReconcile, adoption?: StorageLedger | null) {
+  private finishWalkHistory(id: number | undefined, row: StorageReconcile, adoption?: StorageLedger | null, partial: string | null = null) {
     if (id !== undefined) {
-      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, adoption?.changedSince()));
+      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, adoption ? {...adoption.changedSince(), partial} : undefined));
     }
   }
 
@@ -752,7 +764,6 @@ export class StorageUsageMonitor {
     if (this.stopped) return Promise.resolve();
     const started = this.now();
     const previouslyRemoved = new Map(this.pendingSlotRemovals);
-    this.lastMeasureStartedAt = started;
     this.running = (async () => {
       const row: StorageReconcile = {
         startedAt: started, finishedAt: null, trigger, outcome: "failed", walkedBytes: null,
@@ -761,6 +772,7 @@ export class StorageUsageMonitor {
           unitWalks: 0, unitWalkMs: 0, failedUnitWalks: 0, partialUnitWalks: 0, watcher: "off", nextIntervalMs: this.interval },
       };
       let attemptId: number | undefined;
+      let launched = false;
       console.info(`[mission-control] storage walk started trigger=${trigger} started_at=${started}`);
       this.ledger?.beginWalk();
       try {
@@ -769,7 +781,9 @@ export class StorageUsageMonitor {
           attemptId = this.writeWalkHistory(() => store.appendReconcile(row, this.ledger !== null));
           if (attemptId === undefined) this.writeWalkHistory(() => this.saveUnrecordedStart(started));
         }
+        this.lastMeasureStartedAt = started;
         this.observedWalk = true;
+        launched = true;
         this.record = { ...row };
         const listing = await this.listDirectories(this.deps.root);
         const walkFinished = this.now();
@@ -802,7 +816,10 @@ export class StorageUsageMonitor {
         row.finishedAt = finished;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
         if (candidate && comparableInventory) {
-          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(listing, comparableInventory.files, started, finished);
+          // Keep history relative to du, but settle backup allocation alongside the live copy list.
+          const backupPath = join(listing.resolvedRoot ?? this.root, "backups/database");
+          const backupBytes = adoption ? (this.deps.directoryBytes ?? allocatedTreeBytes)(backupPath, true) : null;
+          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(listing, comparableInventory.files, started, finished, backupBytes);
           row.detail = { ...row.detail, ...detail, adopted: adoption !== null, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
@@ -818,17 +835,18 @@ export class StorageUsageMonitor {
           row.absDriftBytes = Math.abs(row.driftBytes);
         }
         if (inventoryError !== undefined) throw new Error(inventoryError);
-        const settled = this.ledger || listing.rootFilesFirst ? listing : settleListing(listing, this.deps.root, this.directoryBytes);
+        const settled = this.ledger || listing.rootFilesFirst ? listing : settleListing(listing, listing.resolvedRoot ?? this.root, this.directoryBytes);
         const measurement = listing.rootFilesFirst && !this.ledger ? null : measurementFrom({
-          root: this.root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
+          root: listing.resolvedRoot ?? this.root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
         row.outcome = listing.partial ? "partial" : "complete";
-        this.finishWalkHistory(attemptId, row, adoption);
+        this.finishWalkHistory(attemptId, row, adoption, listing.partial);
         this.record = row;
         this.error = null;
         // History describes the walk that ran. A root-files-first result cannot
         // replace the last plain-du figures, even if the flag changed mid-walk.
         if (!measurement) return;
+        this.measurementRoot = listing.resolvedRoot ?? walkRoot(this.root);
         this.pendingListing = listing.rootFilesFirst ? null : listing;
         // A newer walk can measure a newly allocated slot at the same path.
         for (const [key, at] of previouslyRemoved) {
@@ -879,7 +897,7 @@ export class StorageUsageMonitor {
       } finally {
         this.ledger?.endWalk();
         console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${(row.finishedAt ?? this.now())-started} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
-        if (this.ledger) this.reschedule?.(false);
+        if (this.ledger) this.reschedule?.(false, !launched);
       }
     })().finally(() => {
       this.running = null;
@@ -914,8 +932,8 @@ export class StorageUsageMonitor {
    */
   forgetRemovedSlots(): void {
     const last = this.last;
-    if (!last) return;
-    const removed = [...last.slotBytes.keys()].filter(key => !this.slotPresent(join(this.root, key)));
+    const keys = new Set([...(last?.slotBytes.keys() ?? []), ...this.inactiveSlotKeys.filter(key => !this.pendingSlotRemovals.has(key))]);
+    const removed = [...keys].filter(key => !this.slotPresent(join(this.root, key)));
     if (!removed.length) return;
     const now = this.now();
     if (this.ledger) {
@@ -927,9 +945,9 @@ export class StorageUsageMonitor {
       if (!this.ledger || this.pendingListing || this.running) this.pendingSlotRemovals.set(key, now);
     }
     if (this.walkMeasurement) this.walkMeasurement = withoutSlots(this.walkMeasurement, removed);
-    if (this.showingRetainedWalk) {
+    if (last && this.showingRetainedWalk) {
       this.retainWalk(withoutSlots(last, removed), now);
-    } else if (this.ledger && !this.pendingListing) {
+    } else if (this.ledger && last && !this.pendingListing) {
       this.last = this.ledger.fold(last.measuredAt, last.durationMs, last.partial);
     } else {
       this.last = this.walkMeasurement;
@@ -956,7 +974,7 @@ export class StorageUsageMonitor {
     legacyFirst.unref?.();
     measureLoop.unref?.();
     let activated = boot;
-    this.reschedule = (reset) => {
+    this.reschedule = (reset, rejectedStart) => {
       clearTimeout(first);
       if (reset) {
         activated = this.now();
@@ -975,6 +993,7 @@ export class StorageUsageMonitor {
         // right up to this boot. Use that bound only for scheduling, never as a measurement.
         const baseline = this.schedulingBaseline(boot);
         this.nextDueAt = baseline === null ? graceEndsAt : Math.max(graceEndsAt, baseline + this.interval);
+        if (rejectedStart && this.nextDueAt <= this.now()) this.nextDueAt = this.now() + schedule.firstMeasureMs;
         first = setTimeout(() => void this.measure(this.hasWalkBaseline ? "scheduled" : "first"), Math.max(0, this.nextDueAt - this.now()));
         first.unref?.();
       }
@@ -991,14 +1010,12 @@ export class StorageUsageMonitor {
       clearInterval(flushLoop);
       clearTimeout(legacyFirst);
       clearInterval(volumeLoop);
-      if (this.pendingDeactivation) {
-        try {
-          this.flush(this.pendingDeactivation.ledger, this.pendingDeactivation.updatedAt);
-        } catch (error) {
-          console.warn("[mission-control] could not save pending storage ledger changes at shutdown", error);
-        }
-      } else {
-        this.flush();
+      try {
+        const pending = this.pendingDeactivation;
+        if (pending) this.flush(pending.ledger, pending.updatedAt);
+        else this.flush();
+      } catch (error) {
+        console.warn("[mission-control] could not save pending storage ledger changes at shutdown", error);
       }
       // Only now is the last start final. A surviving active baseline may predate
       // a walk-only start whose history and timestamp writes both failed.

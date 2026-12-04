@@ -136,6 +136,7 @@
   "GET /api/skills/pull-request-policy": "200 {\"alwaysDraftPr\":false}",
   "GET /api/storage": "503 {\"error\":\"service_unavailable\",\"message\":\"Storage health service is unavailable\"}",
   "GET /api/storage/pool-caches": "503 {\"error\":\"worktrees_unavailable\",\"message\":\"Native worktree pools are unavailable\"}",
+  "GET /api/storage/reconciles": "503 {\"error\":\"service_unavailable\",\"message\":\"Storage health service is unavailable\"}",
   "GET /api/task-sources/config": "200 {\"kinds\":[{\"blurb\":\"Files an open issue as a backlog task, through the gh CLI you are already signed in to.\",\"kind\":\"github-issues\",\"label\":\"GitHub issues\"},{\"blurb\":\"Files the issues a JQL filter matches as backlog tasks, through local Jira credentials, Atlassian CLI (acli), or UpstartClaw.\",\"kind\":\"jira\",\"label\":\"Jira\"}],\"revision\":\"<config revision>\",\"sources\":[],\"status\":[],\"sync\":[],\"writeback\":[]}",
   "GET /api/tasks": "200 []",
   "GET /api/tasks/:id/plan-dependencies": "404 {\"error\":\"no such task\"}",

@@ -727,6 +727,28 @@ test("Settings offers a manual check after a ledger restart with no recoverable 
   await expect(dashboard.getByText(/^Updated/)).toBeVisible();
 });
 
+test("a restored measurement shows its next check when walk history is unavailable", async ({dashboard, daemon}) => {
+  withDaemonDb(daemon, db => db.exec(`
+    CREATE TRIGGER reject_first_history BEFORE INSERT ON storage_reconciles
+      BEGIN SELECT RAISE(ABORT, 'history unavailable'); END`));
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_first_history"));
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/)).toBeVisible();
+  const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+  const {health} = await response.json() as StorageView;
+  expect(health.usage.reconcile).toBeNull();
+  expect(health.usage.nextDueAt).toBe(health.usage.startedAt! + 6 * 3600_000);
+});
+
 test("storage ledger restores the measured total and check schedule across restart", async ({dashboard, daemon}) => {
   await dashboard.goto(daemon.baseURL + "/#/settings/storage");
   await dashboard.getByRole("button", {name: "Measure now"}).click();

@@ -11,9 +11,9 @@ const savedMeasurement = z.object({
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
-type Changes = { changed: StorageUnit[]; removedKeys: string[] };
+type Changes = { changed: StorageUnit[]; removedKeys: string[]; partial?: string | null };
 
-type Adoption = { startedAt: number; finishedAt: number };
+type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
 type UnitWrite = { updatedAt: number | null; adoption?: Adoption };
 
 export interface LedgerStore {
@@ -80,12 +80,12 @@ export class StorageLedgerStore implements LedgerStore {
     for (const key of removedKeys) remove.run(key);
   }
 
-  private saveAdoption({ startedAt, finishedAt }: Adoption) {
+  private saveAdoption({ startedAt, finishedAt, partial }: Adoption) {
     // The committed units supersede the walk-only display in this transaction.
     this.db.exec("DELETE FROM storage_retained_walk");
     this.db.exec("DELETE FROM storage_ledger_update");
     this.db.prepare(`INSERT OR REPLACE INTO storage_ledger_adoption
-      (singleton, started_at, finished_at) VALUES (1, ?, ?)`).run(startedAt, finishedAt);
+      (singleton, started_at, finished_at, partial) VALUES (1, ?, ?, ?)`).run(startedAt, finishedAt, partial ?? null);
   }
 
   private transaction<T>(action: () => T) {
@@ -133,13 +133,13 @@ export class StorageLedgerStore implements LedgerStore {
         r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(r.detail), id);
       if (result.changes !== 1) throw new Error("Storage walk has no unfinished history row");
       if (changes) this.applyChanges(changes.changed, changes.removedKeys);
-      if (r.detail.adopted && r.finishedAt !== null) this.saveAdoption({ startedAt: r.startedAt, finishedAt: r.finishedAt });
+      if (r.detail.adopted && r.finishedAt !== null) this.saveAdoption({ startedAt: r.startedAt, finishedAt: r.finishedAt, partial: changes?.partial });
     });
   }
 
   lastAdoption() {
-    const row = this.db.prepare("SELECT started_at, finished_at FROM storage_ledger_adoption WHERE singleton=1").get();
-    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at) } : null;
+    const row = this.db.prepare("SELECT started_at, finished_at, partial FROM storage_ledger_adoption WHERE singleton=1").get();
+    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at), ...(row.partial ? {partial: String(row.partial)} : {}) } : null;
   }
 
   latestReconcile() { return this.listReconciles(1)[0] ?? null; }

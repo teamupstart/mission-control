@@ -350,7 +350,8 @@ function MeasureLine({
     const check = usage.reconcile;
     if (usage.tracking.restored) {
       text = `As of ${age}, from before the daemon restarted.`;
-      if (check?.nextDueAt != null) text += ` Next full check ${untilTime(check.nextDueAt, now)}.`;
+      const due = usage.nextDueAt ?? check?.nextDueAt;
+      if (due != null) text += ` Next full check ${untilTime(due, now)}.`;
     } else {
       text = `Updated ${age}.`;
       const checkedAt = check?.outcome === "failed" ? usage.measuredAt : check?.finishedAt;

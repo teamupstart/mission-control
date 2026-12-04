@@ -391,6 +391,27 @@ test("a backup captured while the walk runs is in the measurement it publishes, 
   assert.equal(health.recompute().usage.categories.find((category) => category.id === "backups")?.bytes, 2 * GIB);
 });
 
+test("ledger settles backup allocation while history records the walked bytes", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let backups = 10;
+  const monitor = new StorageUsageMonitor({
+    root: ROOT, store, ledgerEnabled: true, onChange() {},
+    listDirectories: async () => ({directories: new Map([["", 40], ["backups", 10], ["backups/database", 10]]), partial: null}),
+    directoryBytes: () => backups, rootFiles: async () => new Map([["", 30]]),
+  });
+  await monitor.measure();
+  backups = 20;
+  await monitor.measure();
+  const row = store.latestReconcile()!;
+  assert.equal(row.walkedBytes, 40);
+  assert.equal(row.absDriftBytes, 0);
+  assert.equal(row.detail.keptDeltaBytes, 10);
+  assert.equal(monitor.usage().totalBytes, 50);
+  assert.equal(store.readUnits().find(unit => unit.key === "backups/database")?.bytes, 20);
+});
+
 test("a backup folder first created during the walk is settled from zero", () => {
   // du passed backups/ before the first capture created backups/database: no entry for it.
   const listing = { directories: new Map([["", 5 * GIB], ["backups", 0]]), partial: null };
@@ -523,6 +544,7 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   await monitor.measure("scheduled");
   const checked = monitor.usage();
   assert.equal(checked.error, null);
+  assert.equal(monitor.slotBytes(join(newTarget, slot)), slotBytes);
   assert.ok(checked.totalBytes! >= usage.totalBytes! + 256 * 1024);
   const attempt = store.latestReconcile()!;
   assert.equal(attempt.walkedBytes, checked.totalBytes);
@@ -1275,6 +1297,29 @@ test("live storage flag toggles preserve slot removal in the display and SQLite 
   }
 });
 
+test("reactivation applies a removal observed before the first walk of a restarted daemon", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const slot = "worktree-pools/p/1";
+  let now = 1000;
+  const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {}, now: () => now, slotPresent: () => false,
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => ({
+      directories: new Map([["", 50], ["worktree-pools", 50], ["worktree-pools/p", 50], [slot, 40]]), partial: null,
+    })};
+  await new StorageUsageMonitor(deps).measure();
+  const restarted = new StorageUsageMonitor(deps);
+  await restarted.setLedgerEnabled(false);
+  assert.equal(restarted.usage().totalBytes, null);
+  now = 2000;
+  restarted.forgetRemovedSlots();
+  assert.equal(restarted.usage().totalBytes, null);
+  await restarted.setLedgerEnabled(true);
+  assert.equal(store.readUnits().some(unit => unit.key === slot), false);
+  assert.equal(restarted.usage().totalBytes, 10);
+  assert.equal(restarted.usage().updatedAt, now);
+});
+
 async function removeMeasuredSlotBeforeFlush(t: TestContext) {
   const db = openDb();
   db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
@@ -1325,13 +1370,17 @@ test("shutdown persists a slot removal before the first periodic flush", async t
   checkReopened();
 });
 
-test("a rejected shutdown flush leaves the last committed slot total and timestamp in SQLite", async t => {
+test("shutdown logs a rejected ledger flush and hands off the schedule with the last committed total", async t => {
   t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
-  const {db, monitor, stop, checkReopened} = await removeMeasuredSlotBeforeFlush(t);
+  const {db, store, monitor, stop, checkReopened} = await removeMeasuredSlotBeforeFlush(t);
   db.exec(`CREATE TEMP TRIGGER reject_shutdown_flush BEFORE INSERT ON storage_ledger_update
     BEGIN SELECT RAISE(ABORT, 'shutdown timestamp rejected'); END`);
   try {
-    assert.throws(stop, /shutdown timestamp rejected/);
+    const warning = t.mock.method(console, "warn");
+    assert.equal(store.scheduleBaseline("previous"), null);
+    assert.doesNotThrow(stop);
+    assert.ok(warning.mock.calls.some(call => call.arguments.join(" ").includes("shutdown timestamp rejected")));
+    assert.equal(store.scheduleBaseline("previous"), 100_000);
     assert.equal(monitor.usage().totalBytes, 10);
     checkReopened(false);
   } finally { db.exec("DROP TRIGGER reject_shutdown_flush"); }
@@ -1620,11 +1669,12 @@ test("production du partial listing keeps only the shrinking unit named by stder
   const resolve = executableLocator.resolveCommand.bind(executableLocator);
   t.mock.method(executableLocator, "resolveCommand", (command: string) =>
     resolve(command, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  const rootKiB = lstatSync(root).blocks / 2;
   const fixture = (partial: boolean) => {
     writeFileSync(du, [
       "#!/bin/sh",
       'for root do :; done',
-      `printf '%s\\t%s\\n' ${partial ? 2 : 8} "$root/archives" ${partial ? 3 : 7} "$root/uploads" ${partial ? 5 : 15} "$root"`,
+      `printf '%s\\t%s\\n' ${partial ? 2 : 8} "$root/archives" ${partial ? 3 : 7} "$root/uploads" ${(partial ? 5 : 15) + rootKiB} "$root"`,
       ...(partial ? ['echo "du: $root/archives/locked: Permission denied" >&2', "exit 1"] : []),
     ].join("\n"), {mode: 0o755});
   };
@@ -1641,6 +1691,13 @@ test("production du partial listing keeps only the shrinking unit named by stder
   assert.equal(units.get("archives"), 8 * 1024);
   assert.equal(units.get("uploads"), 3 * 1024);
   assert.equal(row.driftBytes, -4 * 1024);
+  const warning = monitor.usage().error;
+  assert.match(warning ?? "", /could not be read/);
+  fixture(false);
+  await monitor.setLedgerEnabled(false);
+  await monitor.measure();
+  const restarted = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {}});
+  assert.equal(restarted.usage().error, warning);
 });
 
 for (const outcome of ["complete", "partial"]) {
@@ -1852,6 +1909,7 @@ for (const scenario of ["failed", "failed with older history", "in-flight activa
         assert.equal(usage.measuredAt, activateDuringWalk ? finished : null);
         assert.equal(usage.updatedAt, activateDuringWalk ? finished : null);
         const due = started + schedule.measureEveryMs;
+        if (activateDuringWalk) assert.equal(usage.nextDueAt, due);
         t.mock.timers.tick(due - Date.now() - 1);
         assert.equal(walks, 1);
         t.mock.timers.tick(1);
@@ -2189,6 +2247,7 @@ test("rejected scheduling write rolls back the ledger walk start and preserves t
     assert.equal(usage.totalBytes, 80);
     assert.equal(usage.measuredAt, 1000);
     assert.equal(usage.updatedAt, 1000);
+    assert.equal(usage.startedAt, 1000);
     assert.equal(store.scheduleBaseline(), 1000);
     assert.deepEqual(store.listReconciles(200), history);
   } finally {

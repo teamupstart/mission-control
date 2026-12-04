@@ -625,8 +625,8 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
  * the first table; upgrade steps still belong in `migrate`.
  */
 function createSchemaObjects(d: DatabaseSync): void {
-  createStorageLedgerTables(d);
   createAppConfig(d);
+  createStorageLedgerTables(d);
   d.exec(`
     CREATE TABLE IF NOT EXISTS pr_branch_update_attempts (
       pr_url TEXT NOT NULL,
@@ -4304,6 +4304,11 @@ function createStorageLedgerTables(d: DatabaseSync): void {
         AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
       ORDER BY id DESC LIMIT 1;
   `);
+  if (addColumn(d, "storage_ledger_adoption", "partial", "TEXT")) {
+    d.exec(`UPDATE storage_ledger_adoption AS a SET partial='Some files could not be read, so sizes may be low.'
+      WHERE EXISTS (SELECT 1 FROM storage_reconciles AS r WHERE r.started_at=a.started_at
+        AND r.finished_at=a.finished_at AND r.outcome='partial' AND json_extract(r.detail_json, '$.adopted')=1)`);
+  }
   addColumn(d, "storage_schedule", "owner_generation", "TEXT");
   addColumn(d, "storage_schedule", "handed_off", "INTEGER NOT NULL DEFAULT 0");
 }

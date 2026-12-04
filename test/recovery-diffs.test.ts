@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { appendFileSync, existsSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { closeDb, getTask, openDb, upsertTask } from "../src/server/db.ts";
@@ -825,8 +825,12 @@ async function crashAfterReplay(root: string, itemId: string, destination: strin
 
 /** Put an operator directory, holding one file, where the attempt's workspace was. */
 function replaceWorkspace(path: string): Record<string, string> {
-  rmSync(path, { recursive: true, force: true });
+  // Keep the original directory alive until its replacement exists, so the filesystem cannot
+  // hand the new one the freed inode (ext4 and tmpfs reuse it at once).
+  const aside = `${path}.replaced`;
+  renameSync(path, aside);
   mkdirSync(path);
+  rmSync(aside, { recursive: true, force: true });
   writeFileSync(join(path, "operator.txt"), "operator bytes\n");
   return treeBytes(path);
 }

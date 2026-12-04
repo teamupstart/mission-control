@@ -200,6 +200,8 @@ test("Sidekick is read-only, its duplicate is an ordinary profile, and its name 
   if (edited.ok) {
     assert.equal(edited.profile.settings.persona.personaId, SIDEKICK_PERSONA, "editing the instructions keeps the Persona");
     assert.equal(edited.profile.settings.instructions.markdown, "Mine now.");
+    assert.equal(store.getResidentProfile(copy.profile.id)?.settings.identity.referenceName,
+      sidekick.settings.identity.referenceName, "the edited duplicate persists the built-in reference name");
   }
 
   const taken = residents.createProfile(settings("  SIDEKICK "));

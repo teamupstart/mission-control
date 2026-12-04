@@ -618,12 +618,16 @@ export function formatTranscript(
   return messages.map((message) => formatTranscriptMessage(message)).join("\n\n");
 }
 
-export function formatTranscriptMessage(m: TranscriptMessage, textCap = MSG_CAP): string {
+export function formatTranscriptMessage(m: TranscriptMessage): string {
+  return `[${m.role}]${formatTranscriptBody(m)}`;
+}
+
+export function formatTranscriptBody(m: Pick<TranscriptMessage, "tools" | "text">, textCap = MSG_CAP): string {
   // The tool INPUT is the child's own serialized arguments, so it is as writable as its
   // prose and lands in the same unfenced prompt - `Bash({"command":"echo '## …'"})` puts
   // whatever it likes there. Guarded like everything else the child authors.
   const calls = m.tools.map((t) => (t.input ? `${t.name}(${t.input})` : t.name));
   const tools = calls.length ? ` (tools: ${calls.join(", ")})` : "";
   const capped = m.text.length > textCap ? `${m.text.slice(0, textCap)}…` : m.text;
-  return `[${m.role}]${fromChild(tools)} ${fromChild(capped)}`.trim();
+  return `${fromChild(tools)} ${fromChild(capped)}`.trimEnd();
 }

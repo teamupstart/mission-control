@@ -335,6 +335,45 @@ test("saving preservation paths waits for the active selective clean batch befor
   assert.deepEqual(await manager.release(interrupted.lease, { ownerAuthorized: true }), { outcome: "released" });
 });
 
+test("an exact returning lease finishes selective cleanup after the sweep is turned off", async (t) => {
+  let batches = 0;
+  let detaches = 0;
+  const { origin, path, lease, manager } = await fixture(undefined, {
+    git: new NativeWorktreeGit(async (command, args, options) => {
+      const result = await run(command, args, options);
+      if (args[2] === "checkout" && args.includes("--detach")) detaches++;
+      if (args[2] === "clean" && ++batches === 1) {
+        put(path, "dist/late-output", "leave this ignored file alone");
+        overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+      }
+      return result;
+    }),
+  });
+  const files = Array.from({ length: 33 }, (_, i) => `ordinary-${String(i).padStart(2, "0")}`);
+  for (const file of files) put(path, file);
+  put(path, "node_modules/pkg/index.js", "keep this install");
+  put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace("node_modules/\n", ""));
+  gitIn(origin, "commit", "-qam", "stop ignoring the installed dependency");
+  const target = gitIn(origin, "rev-parse", "HEAD");
+
+  const failed = await manager.release(lease, { ownerAuthorized: true });
+  assert.equal(failed.outcome, "refused");
+  assert.match(failed.reason, /sweep policy changed/);
+  assert.equal(batches, 1);
+  assert.equal(existsSync(join(path, files[32]!)), true);
+  gitIn(origin, "commit", "--allow-empty", "-qm", "advance origin");
+  const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
+  assert.equal(retry.state, "active");
+  assert.deepEqual(await manager.release(retry.lease, { ownerAuthorized: true }), { outcome: "released" });
+  assert.equal(detaches, 1);
+  assert.equal(batches, 2);
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
+  for (const file of files) assert.equal(existsSync(join(path, file)), false, file);
+  assert.equal(readFileSync(join(path, "dist/late-output"), "utf8"), "leave this ignored file alone");
+  assert.equal(readFileSync(join(path, "node_modules/pkg/index.js"), "utf8"), "keep this install");
+  assert.ok(manager.store.slot(lease.slotId)?.returnedInstallProof);
+});
+
 test("report-only return retains its lease and bytes when the target commit stops ignoring a candidate", async (t) => {
   t.after(() => { delete process.env.MISSION_WORKTREE_CLEANUP_PREVIEW; });
   process.env.MISSION_WORKTREE_CLEANUP_PREVIEW = "report-only";

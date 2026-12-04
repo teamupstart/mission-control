@@ -89,6 +89,29 @@ export function setWorktreesConfig(patch: WorktreesConfigPatch): WorktreesConfig
   return resolved;
 }
 
+/** Restoring provisioning settings does not confirm the paths needed by existing slots. */
+export function restoreWorktreeSetupProtection(currentValue: unknown, restoredValue: unknown): WorktreesConfig {
+  const current = WorktreesConfigSchema.parse(currentValue);
+  const restored = WorktreesConfigSchema.parse(restoredValue);
+  const repositories = { ...restored.repositories };
+  const roots = new Set([...Object.keys(current.repositories), ...Object.keys(repositories)]);
+  for (const root of roots) {
+    const prior = current.repositories[root];
+    const next = repositories[root];
+    const keptPaths = new Set(next?.preservePaths);
+    const dropsProtection = prior?.preservePaths?.some(path => !keptPaths.has(path));
+    const setupChanged = JSON.stringify(prior?.setupArgv) !== JSON.stringify(next?.setupArgv);
+    if (!prior?.setupPreservationPending && !dropsProtection && !setupChanged) continue;
+    for (const path of prior?.preservePaths ?? []) keptPaths.add(path);
+    repositories[root] = {
+      ...next,
+      ...(keptPaths.size > 0 && { preservePaths: [...keptPaths] }),
+      setupPreservationPending: true,
+    };
+  }
+  return WorktreesConfigSchema.parse({ ...restored, repositories });
+}
+
 /** Resolve a repository override over the global defaults, keyed only by physical common dir. */
 export function resolveWorktreePolicy(
   commonDirectory: string,

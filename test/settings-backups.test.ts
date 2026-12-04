@@ -37,6 +37,7 @@ const { createSettingsBackupEnvelope, settingsBackupDigest, settingsBackupFileTe
 const { SettingsBackupService } = await import("../src/server/settings-backups/service.ts");
 const { SettingsBackupStore } = await import("../src/server/settings-backups/store.ts");
 const { SETTINGS_BACKUPS_DIR } = await import("../src/server/config.ts");
+const { getWorktreesConfig, setWorktreesConfig } = await import("../src/server/worktrees/config.ts");
 
 const db = openDb();
 const workflowStore = new WorkflowStore(db);
@@ -243,6 +244,31 @@ test("daily capture includes archived operator catalogs and excludes built-ins a
   const preserved = await service.ensureDailySnapshot("2026-08-24");
   assert.equal(preserved.status, "produced_by_newer_build");
   assert.equal(JSON.parse(readFileSync(join(root, `${first.snapshot.id}.json`), "utf8")).formatVersion, 2);
+});
+
+test("restoring older worktree settings keeps setup output protected until review", async () => {
+  const removed = "/removed/.git";
+  const changed = "/changed/.git";
+  const same = "/same/.git";
+  setWorktreesConfig({ repositories: {
+    [changed]: { setupArgv: ["old-setup"], preservePaths: [".old-tools"] },
+    [same]: { setupArgv: ["same-setup"], preservePaths: [".tools"] },
+  } });
+  const snapshot = makeSnapshot();
+  const store = new SettingsBackupStore(join(home, "worktree-restore"));
+  store.write(snapshot);
+  setWorktreesConfig({ repositories: {
+    [removed]: { setupArgv: ["install-tools"], preservePaths: [".tools"] },
+    [changed]: { setupArgv: ["new-setup"], preservePaths: [".new-tools"] },
+  } });
+  const service = new SettingsBackupService(workflowStore, store);
+  const result = await service.restore(snapshot.id, snapshot.digest);
+  assert.equal(result.status, "restored");
+  assert.deepEqual(getWorktreesConfig().repositories, {
+    [removed]: { preservePaths: [".tools"], setupPreservationPending: true },
+    [changed]: { setupArgv: ["old-setup"], preservePaths: [".old-tools", ".new-tools"], setupPreservationPending: true },
+    [same]: { setupArgv: ["same-setup"], preservePaths: [".tools"] },
+  });
 });
 
 test("the store writes owner-only files, diagnoses symlinks and bounds reads", () => {

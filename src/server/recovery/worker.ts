@@ -6,12 +6,13 @@ import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
 import { CHECK_WORKTREES_DIR, STATE_DIR, WORKTREE_POOLS_DIR, WORKTREES_DIR } from "../config.ts";
 import { inTransaction, openDb } from "../db.ts";
 import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RECOVERY_HOLD, type ManagedCleanupMode } from "../managed-cleanup-mode.ts";
-import { ownedCheckoutCurrent } from "../managed-episodes.ts";
+import { endObligationShutdownVerified, ownedCheckoutCurrent } from "../managed-episodes.ts";
 import { getWorktreesConfig } from "../worktrees/config.ts";
 import {
   buildRecoveryItem, cleanAtBase, digestTree, readSourceState, RecoveryHold, recoveryFingerprint, replayRecoveryItem,
   requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation,
 } from "./git.ts";
+import { sameRecoveryEvidence } from "./evidence-identity.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 
 /**
@@ -54,6 +55,7 @@ interface RestoreRow {
 interface CheckoutRow {
   episode_id: string; repo_root: string; path: string; generation: string; end_requested_at: number | null;
   end_session_id: string | null; shutdown_at: number | null; shutdown_session_id: string | null; recovery_hold: string | null;
+  return_state?: string | null; return_hold?: string | null; released_path?: string | null;
 }
 
 const RESULT_STATES = "('capturing','published','empty','expired')";
@@ -205,12 +207,7 @@ export class RecoveryDiffWorker {
   private async capture(checkout: CheckoutRow): Promise<void> {
     const key = `${checkout.episode_id}\0${checkout.repo_root}`;
     if ((this.heldUntil.get(key) ?? 0) > this.now()) return;
-    const episode = this.db().prepare("SELECT state, receipt, end_session_id FROM managed_episodes WHERE id=?").get(checkout.episode_id);
-    if (!episode || episode.state !== "ended" || episode.receipt || !checkout.shutdown_at ||
-        checkout.shutdown_session_id !== checkout.end_session_id || checkout.end_session_id !== episode.end_session_id) {
-      this.hold(checkout, null);
-      return;
-    }
+    if (!endObligationShutdownVerified(checkout)) { this.hold(checkout, null); return; }
     if (!ownedCheckoutCurrent(checkout.episode_id, checkout.repo_root, checkout.path, checkout.generation)) {
       this.hold(checkout, "The checkout generation changed after the end request. Recovery capture is held.");
       return;
@@ -667,21 +664,58 @@ export class RecoveryDiffWorker {
    * (the expiry sweep skips it) until `release`. Expired or missing evidence returns null; the
    * caller still compares the source fingerprint with `recoveryEvidenceMatches` before mutation.
    */
-  holdEvidence(episodeId: string, repoRoot: string, generation: string): { evidence: RecoveryEvidence; release(): void } | null {
-    const evidence = recoveryEvidence(episodeId, repoRoot, generation, this.now());
-    if (!evidence) return null;
-    if (evidence.kind === "published") {
-      // A missing or corrupt item cannot recover the work, so it cannot authorize return.
-      const row = this.capture_(evidence.captureId)!;
-      try { if (digestTree(row.item_path) !== row.digest) return null; } catch { return null; }
-    }
+  holdEvidence(episodeId: string, repoRoot: string, generation: string): { evidence: HeldRecoveryEvidence; release(): void } | null {
+    const held = this.evidenceForReturn(episodeId, repoRoot, generation);
+    return held.ok ? { evidence: held.evidence, release: held.release } : null;
+  }
+
+  /**
+   * The one eligibility decision for return: the held evidence, or why there is none. Guarded
+   * return maps the refusal to its own hold text and decides nothing about eligibility itself.
+   */
+  evidenceForReturn(episodeId: string, repoRoot: string, generation: string):
+    { ok: true; evidence: HeldRecoveryEvidence; release(): void } | { ok: false; refusal: RecoveryEvidenceRefusal } {
+    const found = lookupRecoveryEvidence(episodeId, repoRoot, generation, this.now());
+    if (!found.ok) return found;
+    const evidence = this.verifiedEvidence(found.evidence);
+    if (!evidence) return { ok: false, refusal: "integrity" };
     this.readers.set(evidence.captureId, (this.readers.get(evidence.captureId) ?? 0) + 1);
     let released = false;
-    return { evidence, release: () => {
+    return { ok: true, evidence, release: () => {
       if (released) return;
       released = true;
       this.readers.set(evidence.captureId, (this.readers.get(evidence.captureId) ?? 1) - 1);
     } };
+  }
+
+  /**
+   * Revalidate evidence this worker handed out for a return, synchronously, at each provider
+   * boundary (before reset, before publication, at the Git start gate): it must still be eligible
+   * and the same evidence, and a saved item's bytes on disk must still match the held digest. The
+   * reader count only keeps the expiry sweep away; it proves nothing about the bytes, so they are
+   * hashed again here, immediately before anything destructive. The coordinator owns what happens
+   * when this is false.
+   */
+  revalidateEvidence(evidence: HeldRecoveryEvidence, now = this.now()): boolean {
+    const found = lookupRecoveryEvidence(evidence.episodeId, evidence.repoRoot, evidence.generation, now);
+    if (!found.ok) return false;
+    const current = this.verifiedEvidence(found.evidence);
+    return current !== null && sameRecoveryEvidence(current, evidence);
+  }
+
+  /**
+   * The one saved-item verification, shared by admission and revalidation: a clean proof binds no
+   * digest; a saved item binds its recorded digest only when that digest exists and the item's
+   * bytes on disk hash to it now. Null when the item is missing, unreadable, unrecorded or corrupt,
+   * because such an item cannot recover the work and so cannot authorize return.
+   */
+  private verifiedEvidence(evidence: RecoveryEvidence): HeldRecoveryEvidence | null {
+    if (evidence.kind !== "published") return { ...evidence, digest: null };
+    const row = this.capture_(evidence.captureId);
+    if (!row || row.digest == null) return null;
+    try {
+      return digestTree(row.item_path) === row.digest ? { ...evidence, digest: row.digest } : null;
+    } catch { return null; }
   }
 
   /** Per-checkout recovery state for one episode, for Session history. */
@@ -706,8 +740,10 @@ export function recoveryViews(episodeId: string, now = Date.now()): RecoveryChec
       AND state IN ${RESULT_STATES} ORDER BY created_at DESC LIMIT 1`).get(episodeId, checkout.repo_root, checkout.generation) as unknown as CaptureRow | undefined;
     const restores = capture ? (db.prepare("SELECT * FROM managed_recovery_restores WHERE capture_id=? ORDER BY created_at")
       .all(capture.id) as unknown as RestoreRow[]).map(restoreView) : [];
-    const base: RecoveryCheckoutView = { repoRoot: checkout.repo_root, path: checkout.path, state: "pending", reason: null,
-      itemId: null, baseOid: null, expiresAt: null, restores };
+    const returned = checkout.return_state === "returned";
+    const base: RecoveryCheckoutView = { repoRoot: checkout.repo_root, path: checkout.released_path ?? checkout.path, state: "pending", reason: null,
+      itemId: null, baseOid: null, expiresAt: null, restores,
+      returnState: returned ? "returned" : checkout.return_hold ? "held" : "pending", returnReason: returned ? null : checkout.return_hold ?? null };
     if (!capture) {
       return [checkout.episode_state !== "ended" || !checkout.shutdown_at
         ? { ...base, state: "waiting-shutdown" }
@@ -736,15 +772,44 @@ export interface RecoveryEvidence {
   expiresAt: number | null;
 }
 
-export function recoveryEvidence(episodeId: string, repoRoot: string, generation: string, now = Date.now()): RecoveryEvidence | null {
-  const row = openDb().prepare(`SELECT * FROM managed_recovery_captures WHERE episode_id=? AND repo_root=? AND generation=?
+/**
+ * Evidence this worker verified and holds for a return: the complete binding the return intent
+ * records, including the digest the saved item's bytes were checked against (null for a clean
+ * proof, which has no item). Guarded return persists it as given and never rereads the capture.
+ */
+export interface HeldRecoveryEvidence extends RecoveryEvidence {
+  digest: string | null;
+}
+
+/**
+ * Why no usable evidence exists for a generation: capture has not produced a result yet, the
+ * saved item expired, a clean proof does not cover commits beyond the published base, or the
+ * recorded result or its saved bytes fail their integrity check.
+ */
+export type RecoveryEvidenceRefusal = "pending" | "expired" | "unpublished-commits" | "integrity";
+
+/** The evidence eligibility rules, in one place: usable evidence, or the typed reason there is none. */
+export function lookupRecoveryEvidence(episodeId: string, repoRoot: string, generation: string, now = Date.now()):
+  { ok: true; evidence: RecoveryEvidence } | { ok: false; refusal: RecoveryEvidenceRefusal } {
+  const db = openDb();
+  const row = db.prepare(`SELECT * FROM managed_recovery_captures WHERE episode_id=? AND repo_root=? AND generation=?
     AND state IN ('published','empty')`).get(episodeId, repoRoot, generation) as unknown as CaptureRow | undefined;
-  if (!row || !row.fingerprint || !row.base_oid) return null;
-  if (row.state === "published" && (row.expires_at ?? 0) <= now) return null;
+  if (!row) {
+    const expired = db.prepare(`SELECT 1 FROM managed_recovery_captures WHERE episode_id=? AND repo_root=? AND generation=?
+      AND state='expired'`).get(episodeId, repoRoot, generation);
+    return { ok: false, refusal: expired ? "expired" : "pending" };
+  }
+  if (row.state === "published" && (row.expires_at ?? 0) <= now) return { ok: false, refusal: "expired" };
   // A clean proof covers only a checkout whose HEAD is the verified published base.
-  if (row.state === "empty" && row.head_oid !== row.base_oid) return null;
-  return { captureId: row.id, kind: row.state as RecoveryEvidence["kind"], episodeId, repoRoot, generation,
-    fingerprint: row.fingerprint, baseOid: row.base_oid, expiresAt: row.expires_at };
+  if (row.state === "empty" && row.head_oid !== row.base_oid) return { ok: false, refusal: "unpublished-commits" };
+  if (!row.fingerprint || !row.base_oid) return { ok: false, refusal: "integrity" };
+  return { ok: true, evidence: { captureId: row.id, kind: row.state as RecoveryEvidence["kind"], episodeId, repoRoot, generation,
+    fingerprint: row.fingerprint, baseOid: row.base_oid, expiresAt: row.expires_at } };
+}
+
+export function recoveryEvidence(episodeId: string, repoRoot: string, generation: string, now = Date.now()): RecoveryEvidence | null {
+  const found = lookupRecoveryEvidence(episodeId, repoRoot, generation, now);
+  return found.ok ? found.evidence : null;
 }
 
 /** True only when the source still matches the evidence's fingerprint. */

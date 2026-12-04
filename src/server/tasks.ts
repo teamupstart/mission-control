@@ -669,7 +669,11 @@ export interface TaskManagerStartupDeps {
 }
 
 interface TaskCleanupJob {
-  taskId: string;
+  /**
+   * The job's typed identity: `task:<id>` for a task's cleanup, `episode:<id>:<repo>` for a
+   * managed end obligation's guarded return. One key is queued or running at a time.
+   */
+  key: `task:${string}` | `episode:${string}`;
   repoKeys: readonly string[];
   run: () => Promise<void>;
 }
@@ -696,7 +700,7 @@ interface TaskCleanupJob {
 class TaskCleanupQueue {
   private pending: TaskCleanupJob[] = [];
   private activeRepoKeys = new Set<string>();
-  /** In-flight and queued jobs by task, so the same task cannot be enqueued twice. */
+  /** In-flight and queued jobs by key, so the same task or obligation cannot be enqueued twice. */
   private readonly enqueued = new Set<string>();
   private readonly idleWaiters: (() => void)[] = [];
 
@@ -714,8 +718,8 @@ class TaskCleanupQueue {
    * the queue as an acceptance.
    */
   enqueue(job: TaskCleanupJob): boolean {
-    if (this.enqueued.has(job.taskId)) return false;
-    this.enqueued.add(job.taskId);
+    if (this.enqueued.has(job.key)) return false;
+    this.enqueued.add(job.key);
     this.pending.push(job);
     this.drain();
     return true;
@@ -738,13 +742,13 @@ class TaskCleanupQueue {
       void job.run()
         .catch((error: unknown) => {
           console.error(
-            `[tasks] background cleanup failed for ${job.taskId}:`,
+            `[tasks] background cleanup failed for ${job.key}:`,
             error,
           );
         })
         .finally(() => {
           for (const key of job.repoKeys) this.activeRepoKeys.delete(key);
-          this.enqueued.delete(job.taskId);
+          this.enqueued.delete(job.key);
           this.drain();
           if (this.size === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
         });
@@ -1460,7 +1464,7 @@ export class TaskManager {
         continue;
       }
       this.cleanupQueue.enqueue({
-        taskId: t.id,
+        key: `task:${t.id}`,
         repoKeys: taskCleanupRepoKeys(t),
         run: async () => {
           // A queued job can wait minutes. Re-read instead of resurrecting the startup
@@ -7967,7 +7971,7 @@ export class TaskManager {
       resolve = r;
     });
     const accepted = this.cleanupQueue.enqueue({
-      taskId: request.taskId,
+      key: `task:${request.taskId}`,
       repoKeys: taskCleanupRepoKeys(task),
       run: async () => {
         // Queue position is never authorization. A job can wait minutes behind a busy
@@ -7989,6 +7993,16 @@ export class TaskManager {
     });
     if (!accepted) return { kind: "not-queued" };
     return settled;
+  }
+
+  /**
+   * Run one managed end obligation's guarded return through the same repository-serialized
+   * queue as task cleanup. Its repository keys come from the obligation's persisted repository,
+   * canonicalized the same way, so a return and a task cleanup on one repository never overlap.
+   * Returns false when this obligation is already queued or running.
+   */
+  enqueueManagedReturn(key: `episode:${string}`, repoRoots: readonly string[], run: () => Promise<void>): boolean {
+    return this.cleanupQueue.enqueue({ key, repoKeys: [...new Set(repoRoots.map(canonicalWorktreePath))], run });
   }
 
   /** Queued plus in-flight background cleanups, so retention can bound how many it adds. */

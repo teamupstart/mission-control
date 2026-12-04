@@ -8,6 +8,7 @@ import { bindTaskWorkEpisode, openDb, replaceSessionWorkEpisode, upsertTask } fr
 import { applyFeatureFlagIntent } from "../../src/server/feature-flags/index.ts";
 import { confirmManagedShutdown, endManagedEpisode, managedDeparture, managedEpisode, observeManagedEpisode } from "../../src/server/managed-episodes.ts";
 import type { RecoveryReadAccess, RecoveryReadRequest } from "../../src/server/recovery/read-access.ts";
+import type { Task } from "../../src/shared/types.ts";
 
 export const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete gitEnv[name];
@@ -75,10 +76,12 @@ export function snapshot(checkout: string) {
 
 let counter = 0;
 /** A task-bound episode owning `checkout`, explicitly ended, with verified shutdown unless `shutdown` is false. */
-export function endedEpisode(repoRoot: string, checkout: string, { shutdown = true, receipt = false } = {}) {
-  const name = `recovery-${++counter}`;
+export function endedEpisode(repoRoot: string, checkout: string,
+  { shutdown = true, receipt = false, id, task: fields = {} }: { shutdown?: boolean; receipt?: boolean; id?: string; task?: Partial<Task> } = {}) {
+  const name = id ?? `recovery-${++counter}`;
   const session = mkSession({ id: `${name}-session`, cwd: checkout, agentSessionId: `${name}-conversation` });
-  const task = mkTask({ id: name, sessionId: session.id, status: "running", provider: "git", repoRoot, worktreePath: checkout, branch: git(checkout, "branch", "--show-current") });
+  const task = mkTask({ id: name, sessionId: session.id, status: "running", provider: "git", repoRoot, worktreePath: checkout,
+    branch: git(checkout, "branch", "--show-current") || null, ...fields });
   const now = Date.now();
   const binding = { episodeId: `${name}-episode`, sessionId: session.id, agentSessionId: session.agentSessionId!,
     branch: null, prUrl: null, prHeadSha: null, mergedAt: null, updatedAt: now };

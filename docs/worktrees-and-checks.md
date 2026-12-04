@@ -754,8 +754,9 @@ carry a path or claim data.
 
 When an operator ends an enrolled managed episode that owns a checkout, the checkout stays held.
 Before the end request, history lists each owned checkout as held for guarded recovery. The daemon saves the unfinished local work as a recovery diff that the operator can restore to a
-separate checkout from **Session history**. No checkout is reset, removed or returned here.
-Production checkout providers do not yet offer guarded recovery admission, so only the isolated
+separate checkout from **Session history**. Capture itself never resets, removes or returns a
+checkout; [guarded return](#guarded-return-of-ended-managed-checkouts) does that separately.
+Production checkout providers do not offer guarded recovery admission, so only the isolated
 test adapters reach this path today.
 
 Capture starts only after Phase 1's durable end request has a verified shutdown for the same
@@ -811,8 +812,23 @@ Unpublished commits that net to no change, such as a commit and its revert, leav
 equal to the base, but they are still unfinished work. They get a restorable item that carries
 the commits, never a clean proof, and the guard Phase 3 uses refuses a stored proof whose HEAD
 is not the base. Any later change, including an index-only one,
-makes that proof ineligible. The guard Phase 3 uses to hold evidence through a return rejects
-expired evidence and a published item whose bytes are missing or fail their digest. A restart discards an interrupted attempt's staged or promoted bytes
+makes that proof ineligible. The recovery worker (`src/server/recovery/worker.ts`) is the one
+owner of whether evidence permits a return: it answers with the held evidence or a typed refusal,
+which is pending (no evidence yet), expired, unpublished commits under a clean proof, or failed
+integrity (bytes missing or not matching their digest). Held evidence carries its complete
+binding, including the digest the saved bytes were just verified against, and the return intent
+records exactly that binding without reading the capture again. Evidence identity is one comparison,
+`sameRecoveryEvidence` in `src/server/recovery/evidence-identity.ts`: the same capture, kind,
+fingerprint and digest. Native and Git replay ask it through `intentBindsEvidence` against the
+intent's recorded binding, or the interrupted return stays held. At every later provider boundary
+(before reset, before publication, at the Git start gate) the coordinator asks the worker to
+revalidate the evidence it holds (`revalidateEvidence`): still eligible, the same evidence by that
+comparison, and, for a saved item, bytes on disk that still hash to the held digest. Admission and
+revalidation verify a saved item through the same worker step. A native intent is reused, whether
+or not the pool had already marked its slot returning, only when it binds the evidence held now. The reader
+count only keeps the expiry sweep away, so the bytes are hashed again immediately before anything
+destructive. The return coordinator only maps
+each refusal to the hold it shows. A restart discards an interrupted attempt's staged or promoted bytes
 before retrying.
 
 **Restore** asks for a destination and creates an independent repository there with `origin` set
@@ -853,6 +869,124 @@ still works.
 At expiry, Restore is refused and a sweep removes the item and its pinned base, also after a
 restart. History keeps an "expired" entry. A completed restore is independent and stays. The
 retention period is [Recovery diff retention](configuration.md#recovery-diff-retention).
+
+#### Guarded return of ended managed checkouts
+
+After a recovery diff (or a verified clean proof) exists for an ended episode's checkout, the
+daemon tries to give the checkout back to its provider: a native pool slot is reset and published
+as available, and a disposable Git checkout is removed with `git worktree remove`. The coordinator
+is `src/server/recovery/return.ts`. It runs on the same repository-serialized queue as task
+cleanup, keyed by the episode and repository instead of a task, so a return and a task cleanup in
+one repository never run together.
+
+A return proceeds only while every guard holds, and each is checked again immediately before the
+pool resets the slot, before it publishes availability, and before Git starts:
+
+- A permitting cleanup mode. Report-only holds the return with a visible reason and performs no
+  reset, removal, release or settlement, even when a slot already reached its final state.
+- The same session incarnation's verified shutdown, with no unresolved resume launch.
+- The episode still owns that exact checkout generation.
+- Phase 2's evidence for that generation: a saved item whose bytes are present and unexpired
+  (held present for the whole return), or a clean proof. The checkout's fingerprint must still
+  match it. An expired diff never hands the checkout to the legacy retention sweep; it stays held
+  until fresh verified evidence exists.
+- Provider write exclusion for that generation (`src/server/worktrees/write-exclusion.ts`): nothing
+  but the maintenance worker may write to the checkout, including through files and mappings that
+  were opened before the fence, until the next tenant receives it.
+- For a disposable checkout, also: Git still registers it at its path and it is not locked, no
+  merge, rebase, cherry-pick, revert or bisect is in progress, it holds no ignored files and no
+  submodule or nested repository, and no process is using it. A clean proof additionally requires
+  a clean status and uses ordinary non-forced removal; only a saved item may force, and a Git
+  refusal is never retried with force. The branch is always kept.
+
+Before the first destructive command, the coordinator writes an intent (`managed_return_intents`)
+naming the exact lease or Git registration, the fingerprint, and the evidence that authorized it.
+A native return publishes availability and an immutable release receipt
+(`managed_release_receipts`) in one transaction. The receipt is keyed by pool, slot, lease, owner
+and generation, so a later tenant of the same slot never satisfies or overwrites it, and a replay
+settles from the receipt without touching the slot. The pool's own startup reconciliation leaves a
+slot that a managed intent is returning to that intent. When report-only or a failed guard stops a
+native return after its final verification, the slot stays unavailable; a later permitting pass
+finishes the accounting without another reset. Write exclusion ends with each attempt, so nothing
+establishes what was written to a slot between an interrupted reset and its replay. A replay
+therefore resumes only as accounting: it publishes the slot only when it is already clean at the
+recorded target, with no cleanup left to run and no ignored file to move. Otherwise the slot stays
+unavailable, every file in it is kept, the return is held, and the recovery link keeps restoring
+the pre-reset state until it expires. A slot that released this lease without this obligation's
+receipt is held for inspection and its current tenant is left alone.
+
+A disposable removal records its Git worker's process group before Git can start: the worker
+waits for a signal that is sent only after that record is durable, and exits without starting Git
+if the daemon dies first or the record cannot be written. A worker that exits after its group is
+recorded but before the signal closes its pipe; the failed write fails that return, never the
+daemon, and Git does not start. A failed record or a closed gate leaves the intent authorized and
+the path reserved, and the return is held with the failure until a retry. On restart, nothing is retried, settled or allocated at that path until
+that process group has provably exited. The coordinator then reads what Git and the filesystem
+hold. A path that is gone and unregistered settles once, provided the original administrative
+registration is gone too. Gone is proven with `lstat`, right after Git and on replay: a dangling
+symlink or any other entry left at the path is present, and a lookup that fails for another reason
+holds; a checkout that was moved away, and that Git still registers elsewhere,
+is held and kept as it is. A successful Git exit is not enough on its own: a path whose directory
+is gone while Git still lists its registration is held, whether Git just reported the removal or a
+replay finds it later, and so is a removal whose registrations cannot be read to confirm it. Paths are compared under their
+symlink-resolved spelling, resolving the nearest existing parent when the directory itself is
+gone. A different registration at the path,
+with the original administrative registration provably gone, also settles once and the
+replacement is never touched. Files that remain at an unregistered path are kept, and the path
+stays reserved, until someone identifies them. When Git still registers the original checkout,
+the removal resumes only if its fingerprint still matches the one the intent recorded. Any change
+since authorization, including files a partial removal deleted or contents written before Git
+started, is held: the original evidence covers only what the checkout held then, so every
+remaining file stays in place, nothing is recaptured from it, and a saved item keeps restoring the
+earlier state until it expires. While a removal intent is open, a new disposable checkout cannot be
+created at that path, under either its configured or its symlink-resolved spelling.
+
+Every Git command of a disposable return, the preflight reads (the registration listing, status
+and index) and the removal itself, runs with the repository's fsmonitor, hooks and automatic
+maintenance disabled on the command line, as the recovery reader's are. A non-forced removal runs
+its own cleanliness check, so this covers that check too: nothing the repository configures can
+write after verification. Git filter drivers cannot be switched off that way, and reading the
+checkout's fingerprint already asks Git to hash its files through them. So before the first read on
+every return path, including native replay before the pool inspects the slot, the coordinator
+reads the configuration that applies to the checkout as NUL-delimited records (reading it runs
+nothing; a value that spans lines stays one record), and a checkout with any nonblank
+`filter.<driver>.clean`, `smudge` or `process` value, or output it cannot parse, is held in place
+before any intent or removal, so a filter can never write bytes the recovery item does not cover.
+A checkout of either provider whose index lists a gitlink is refused from the index alone before
+it is inspected, because inspecting it would run `git status` inside an initialized submodule
+under that submodule's own configuration. Both checks form one preflight,
+`gitInspectionHold`, that runs before fingerprinting and before native replay lets the pool
+inspect a returning slot.
+Verified shutdown for an end obligation has one owner,
+`endObligationShutdownVerified` in `src/server/managed-episodes.ts`, which both recovery capture
+and guarded return ask. Ownership is judged per checkout: the task must still be the episode's, the
+generation must still be reserved, and the task must bind that generation at that path.
+
+Settlement marks the checkout returned, retires its intent and receipt, clears the task's record
+of that checkout, and gives up the reserved path so the next tenant can enroll there, in one
+transaction. The task's record is cleared only while it still names the returned generation: a
+replacement the task now binds at the same path keeps its record, and the old obligation still
+settles. Each checkout of a multi-repository episode returns or holds independently.
+
+**On ordinary storage every return is held.** A shared local filesystem cannot block writes
+through a file descriptor that was already open, and neither a path lock, a rename, an occupancy
+scan nor a final rehash can. So the production adapters refuse write exclusion for native pool
+slots and disposable checkouts, Session history shows the checkout as held with that reason, and
+the checkout, including any late write, stays exactly as it was. The adapter returns only the
+storage refusal; the return coordinator (`src/server/recovery/return.ts`) adds the next steps, so
+a provider never carries recovery instructions. Those steps say that anything written after the
+session ended exists only in the checkout: stop whatever still writes to it, then inspect it and
+keep any later changes before removing it by hand. A saved recovery diff is described as a
+snapshot from when the session ended, to restore only when that earlier state is needed; a
+checkout that held no unsaved work has no diff to fall back on. **Retry return** rechecks every guard. It first lets any pass already in progress
+finish, so a hold that pass records cannot suppress the operator's attempt, then attempts that
+episode's checkouts alone and answers when they have been tried. A held return is retried on a
+schedule as well, so open Session history keeps refreshing while any return is pending or held. Because no provider passes this capability,
+admission of checkout-owning managed episodes (`src/server/worktrees/episode-admission.ts`) stays
+closed in production; capacity is not reclaimed for them. A provider qualifies only with a passing
+probe bound to its backend and storage configuration, run on the real deployment, such as a pool
+slot volume attached exclusively to one isolated guest and reattached only to the maintenance
+worker for return.
 
 #### Orphaned task checkouts
 

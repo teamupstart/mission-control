@@ -716,6 +716,13 @@ export interface RecoveryCheckoutView {
   baseOid: string | null;
   expiresAt: number | null;
   restores: RecoveryRestoreView[];
+  /**
+   * The guarded return of this checkout to its provider. `held` carries `returnReason`, the
+   * precise reason it is kept in place; `returned` means the provider reset or removed it and
+   * the episode no longer reserves it.
+   */
+  returnState: "pending" | "held" | "returned";
+  returnReason: string | null;
 }
 
 export interface RecoveryRestoreView {

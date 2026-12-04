@@ -299,13 +299,18 @@ review the updated confirmation and submit it again. End without shipping leaves
 outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
 Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
 session later gains a task, its attached checkouts still pass through the provider admission check.
-Production checkout providers currently lack guarded recovery admission, so tasks with
-owned checkouts retain their existing completion and retention behavior.
+Production checkout providers lack guarded recovery admission because none can prove write
+exclusion on ordinary storage, so tasks with owned checkouts retain their existing completion and
+retention behavior.
 When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
 diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
 changes, or expired. **Restore** recreates the saved commits, staged changes and working files
-in a separate checkout. See
-[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions).
+in a separate checkout. Each checkout also shows its return: returned to its provider, or held
+with the precise reason and a **Retry return** action. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) and
+[guarded return](worktrees-and-checks.md#guarded-return-of-ended-managed-checkouts). Already
+enrolled episodes keep their return obligations, and those obligations keep being processed, after
+the preview is disabled.
 
 When discovery reports a recorded runtime PID as a zombie, the process has exited.
 History can verify its departure while its parent still has to reap it. A verified host reboot also

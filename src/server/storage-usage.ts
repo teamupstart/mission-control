@@ -135,7 +135,7 @@ export interface StorageUsageDeps {
    */
   volumeThresholds?: () => number[];
   now?: () => number;
-  /** Monotonic milliseconds, independent of the wall clock used for timestamps and scheduling. */
+  /** Monotonic milliseconds for walk duration and scheduling within this daemon. */
   monotonicNow?: () => number;
   /** Called whenever the measurement, its state or the volume moved. */
   onChange: () => void;
@@ -587,7 +587,7 @@ export class StorageUsageMonitor {
   private error: string | null = null;
   private volumeReading: StorageVolume | null = null;
   private lastMeasureStartedAt: number | null = null;
-  private observedWalk = false;
+  private lastWalkStartTick: number | null = null;
   private readonly inheritedBaseline: number | null;
   private stopped = false;
   private readonly listDirectories: (root: string) => Promise<WalkListing>;
@@ -778,7 +778,7 @@ export class StorageUsageMonitor {
         if (pending.resolvedRoot) this.rememberRemovedSlots(pending.resolvedRoot, pending.removedKeys, pending.updatedAt!);
         this.pendingUnitWrite = null;
       }
-      if (this.observedWalk && this.lastMeasureStartedAt !== null) {
+      if (this.lastWalkStartTick !== null && this.lastMeasureStartedAt !== null) {
         try { this.deps.store?.setScheduleBaseline(this.lastMeasureStartedAt); }
         catch (error) { console.warn("[mission-control] could not save storage schedule", error); }
       }
@@ -1006,7 +1006,7 @@ export class StorageUsageMonitor {
         // Every launched walk needs a finished live record, including one without a SQLite row.
         completionPending = true;
         this.lastMeasureStartedAt = started;
-        this.observedWalk = true;
+        this.lastWalkStartTick = startTick;
         launched = true;
         this.record = { ...row };
         const listing = await this.listDirectories(this.deps.root);
@@ -1241,7 +1241,7 @@ export class StorageUsageMonitor {
   }
 
   private schedulingBaseline(boot: number) {
-    if (this.observedWalk) return this.lastMeasureStartedAt;
+    if (this.lastWalkStartTick !== null) return this.lastMeasureStartedAt;
     const floor = this.inheritedBaseline ?? (this.deps.newStateDatabase ? null : boot);
     return floor === null ? this.lastMeasureStartedAt : Math.max(floor, this.lastMeasureStartedAt ?? floor);
   }
@@ -1258,11 +1258,12 @@ export class StorageUsageMonitor {
     const measureLoop = setInterval(() => { if (!this.ledger) void this.measure("scheduled"); }, this.interval);
     legacyFirst.unref?.();
     measureLoop.unref?.();
-    let activated = boot;
+    let graceEndsTick = 0;
     this.reschedule = (reset, rejectedStart) => {
       clearTimeout(first);
+      const tick = this.monotonicNow();
       if (reset) {
-        activated = this.now();
+        graceEndsTick = tick + schedule.firstMeasureMs;
         clearInterval(flushLoop);
         if (this.ledger) {
           flushLoop = setInterval(() => {
@@ -1273,13 +1274,18 @@ export class StorageUsageMonitor {
         }
       }
       if (this.ledger) {
-        const graceEndsAt = activated + schedule.firstMeasureMs;
-        // If a previous daemon lost both start writes, its walk could have run
-        // right up to this boot. Use that bound only for scheduling, never as a measurement.
-        const baseline = this.schedulingBaseline(boot);
-        this.nextDueAt = baseline === null ? graceEndsAt : Math.max(graceEndsAt, baseline + this.interval);
-        if (rejectedStart && this.nextDueAt <= this.now()) this.nextDueAt = this.now() + schedule.firstMeasureMs;
-        first = setTimeout(() => void this.measure(this.hasWalkBaseline ? "scheduled" : "first"), Math.max(0, this.nextDueAt - this.now()));
+        const now = this.now();
+        let remaining = graceEndsTick - tick;
+        if (this.lastWalkStartTick !== null) {
+          remaining = Math.max(remaining, this.lastWalkStartTick + this.interval - tick);
+        } else {
+          // Only the restart baseline crosses daemon lifetimes, in wall-clock milliseconds.
+          const baseline = this.schedulingBaseline(boot);
+          if (baseline !== null) remaining = Math.max(remaining, baseline + this.interval - now);
+        }
+        const delay = rejectedStart && remaining <= 0 ? schedule.firstMeasureMs : Math.max(0, Math.ceil(remaining));
+        this.nextDueAt = now + delay;
+        first = setTimeout(() => void this.measure(this.hasWalkBaseline ? "scheduled" : "first"), delay);
         first.unref?.();
       }
     };

@@ -1107,6 +1107,52 @@ test("walk history is bounded, newest first and available with tracking off", as
   assert.equal((await app().request("/api/storage/reconciles", {headers: HEADERS})).status, 503);
 });
 
+test("a forward wall-clock step during a ledger walk leaves six elapsed hours between automatic starts", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 100_000});
+  const hour = 3600_000;
+  const interval = 6 * hour;
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const release = deferred();
+  const starts: number[] = [];
+  let offset = 0;
+  const monitor = new StorageUsageMonitor({
+    root: ROOT, store, ledgerEnabled: true, newStateDatabase: true, onChange() {},
+    now: () => Date.now() + offset, monotonicNow: Date.now,
+    volume: async () => ({totalBytes: 100, freeBytes: 50}),
+    rootFiles: async () => new Map([["", 10]]),
+    listDirectories: async () => {
+      starts.push(Date.now());
+      if (starts.length === 1) await release.promise;
+      return fixtureListing({directories: new Map([["", 10]]), partial: null});
+    },
+  });
+  const stop = monitor.start({firstMeasureMs: 120_000, measureEveryMs: interval, volumeEveryMs: hour});
+  t.after(stop);
+  t.mock.timers.tick(120_000);
+  const firstStart = Date.now();
+  assert.deepEqual(starts, [firstStart]);
+  const firstWalk = monitor.measure(); // Join the automatically started walk.
+  t.mock.timers.tick(125);
+  offset = 7 * hour;
+  release.resolve();
+  await firstWalk;
+  const first = store.latestReconcile()!;
+  assert.equal(first.startedAt, firstStart);
+  assert.equal(first.finishedAt, firstStart + offset + 125);
+  assert.equal(first.durationMs, 125);
+  assert.equal(monitor.usage().nextDueAt, firstStart + interval + offset);
+
+  t.mock.timers.tick(interval - 125 - 1);
+  assert.deepEqual(starts, [firstStart]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(starts, [firstStart, firstStart + interval]);
+  await monitor.measure();
+  assert.equal(store.latestReconcile()?.trigger, "scheduled");
+  assert.equal(store.latestReconcile()?.startedAt, firstStart + interval + offset);
+});
+
 test("importing a walk seeds the six-hour schedule across activation and restart", async t => {
   t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
   const store = new StorageLedgerStore(openDb());
@@ -2595,7 +2641,7 @@ for (const prior of [false, true]) {
     const listing = {directories: new Map([["", 24]]), partial: null};
     // Also prevent a fallback file so this case isolates the live scheduling clock.
     const root = join(tempDir("live-unrecorded-walk-"), "missing");
-    const deps = {root, store, onChange() {}, rootFiles: async () => new Map([["", 24]]),
+    const deps = {root, store, monotonicNow: Date.now, onChange() {}, rootFiles: async () => new Map([["", 24]]),
       volume: async () => ({totalBytes: 100, freeBytes: 50})};
     if (prior) {
       const earlier = new StorageUsageMonitor({...deps, ledgerEnabled: true, listDirectories: async () => fixtureListing(listing)});

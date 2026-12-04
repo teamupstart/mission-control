@@ -290,13 +290,15 @@ async function requireCleanSubmodule(source: string, path: string, guard: Source
 export const UNPUBLISHED_SUBMODULE = "A submodule commit the checkout records is not on any of that submodule's remote branches, so a recovery diff cannot carry it. Push the submodule commit; capture retries.";
 
 /**
- * Hold unless every submodule commit that HEAD, the index or the working files record beyond the
- * published base is on one of that submodule's remote-tracking branches. The item carries only
- * the gitlink, never the submodule's objects, so a commit made only inside the submodule would be
- * lost with the checkout. The trees are read in the scratch fetch repository, which borrows the
- * source's object store, so every command is guarded.
+ * Hold unless every submodule commit that an unpublished commit, the index or the working files
+ * record beyond the published base is on one of that submodule's remote-tracking branches. The
+ * item carries only the gitlinks, never the submodule's objects, so a commit made only inside the
+ * submodule would be lost with the checkout. Remote-tracking branches are the submodule's own
+ * record of its remote as of its last fetch or push; capture does not contact the submodule's
+ * remote. The trees are read in the scratch fetch repository, which borrows the source's object
+ * store, so every command is guarded.
  */
-export async function requirePublishedSubmodules(source: string, scratch: string, state: SourceState, baseTree: string,
+export async function requirePublishedSubmodules(source: string, scratch: string, state: SourceState, baseOid: string, baseTree: string,
   guard: SourceGuard = () => {}): Promise<void> {
   const sgit = guarded(guard);
   const fetchRepo = join(scratch, "fetch.git");
@@ -305,7 +307,9 @@ export async function requirePublishedSubmodules(source: string, scratch: string
     .map(line => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t")).split(" ")[2]!] as const));
   const published = await links(baseTree);
   const recorded = new Set<string>();
-  for (const tree of new Set([state.headTree, state.indexTree, state.workTree])) {
+  // Every unpublished commit is preserved in the item, so each one's gitlinks count, not only HEAD's.
+  const unpublished = (await sgit(["-C", fetchRepo, "rev-list", state.headOid, "--not", baseOid])).split("\n").filter(Boolean);
+  for (const tree of new Set([...unpublished, state.indexTree, state.workTree])) {
     for (const [path, commit] of await links(tree)) if (published.get(path) !== commit) recorded.add(`${path}\0${commit}`);
   }
   for (const entry of recorded) {

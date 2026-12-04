@@ -283,7 +283,7 @@ export class RecoveryDiffWorker {
       stillPermitted();
       const base = await verifyPublishedBase(grant.path, staging, state, () => this.onStep("fetch", id), stillPermitted);
       const baseTree = await treeOf(join(staging, "fetch.git"), base.baseOid, stillPermitted);
-      await requirePublishedSubmodules(grant.path, staging, state, baseTree, stillPermitted);
+      await requirePublishedSubmodules(grant.path, staging, state, base.baseOid, baseTree, stillPermitted);
       const columns = {
         base_oid: base.baseOid, head_oid: state.headOid, head_tree: state.headTree, index_tree: state.indexTree,
         work_tree: state.workTree, work_bytes: state.workBytes, fingerprint: state.fingerprint, origin_url: base.originUrl, branch: state.branch,
@@ -970,8 +970,8 @@ export class RecoveryDiffWorker {
       if (after?.state === "aborted" && !(error instanceof RecoveryExpired))
         this.db().prepare("UPDATE managed_recovery_restores SET state='failed' WHERE id=?").run(row.id);
     } finally {
-      rmSync(scratch, { recursive: true, force: true });
-      this.release(capture.id);
+      // The reader is released even when scratch cannot be removed, so the item can still expire.
+      try { rmSync(scratch, { recursive: true, force: true }); } finally { this.release(capture.id); }
     }
   }
 
@@ -1045,6 +1045,11 @@ export class RecoveryDiffWorker {
   views(episodeId: string): RecoveryCheckoutView[] {
     return recoveryViews(episodeId, this.now());
   }
+
+  /** `recoveryViewsFor` on this worker's clock. */
+  viewsFor(episodeIds: string[]): Map<string, RecoveryCheckoutView[]> {
+    return recoveryViewsFor(episodeIds, this.now());
+  }
 }
 
 class RecoveryInterrupted extends Error {}
@@ -1054,28 +1059,48 @@ function restoreView(row: RestoreRow): RecoveryRestoreView {
 }
 
 export function recoveryViews(episodeId: string, now = Date.now()): RecoveryCheckoutView[] {
+  return recoveryViewsFor([episodeId], now).get(episodeId) ?? [];
+}
+
+/**
+ * Recovery views for many episodes at once, keyed by episode id: one query each for their
+ * checkouts, their latest results and those results' restores, however many episodes are listed.
+ */
+export function recoveryViewsFor(episodeIds: string[], now = Date.now()): Map<string, RecoveryCheckoutView[]> {
+  const views = new Map<string, RecoveryCheckoutView[]>(episodeIds.map(id => [id, []]));
+  if (!episodeIds.length) return views;
   const db = openDb();
+  const ids = JSON.stringify(episodeIds);
   const checkouts = db.prepare(`SELECT c.*, e.state AS episode_state FROM managed_episode_checkouts c
-    JOIN managed_episodes e ON e.id=c.episode_id WHERE c.episode_id=? ORDER BY c.rowid`).all(episodeId) as unknown as (CheckoutRow & { episode_state: string })[];
-  return checkouts.flatMap((checkout): RecoveryCheckoutView[] => {
-    if (!checkout.end_requested_at) return [];
-    const capture = db.prepare(`SELECT * FROM managed_recovery_captures WHERE episode_id=? AND repo_root=? AND generation=?
-      AND state IN ${RESULT_STATES} ORDER BY created_at DESC LIMIT 1`).get(episodeId, checkout.repo_root, checkout.generation) as unknown as CaptureRow | undefined;
-    const restores = capture ? (db.prepare("SELECT * FROM managed_recovery_restores WHERE capture_id=? ORDER BY created_at")
-      .all(capture.id) as unknown as RestoreRow[]).map(restoreView) : [];
+    JOIN managed_episodes e ON e.id=c.episode_id WHERE c.episode_id IN (SELECT value FROM json_each(?)) ORDER BY c.rowid`)
+    .all(ids) as unknown as (CheckoutRow & { episode_state: string })[];
+  // The latest result for each checkout generation: the first row per key in newest-first order.
+  const key = (episodeId: string, repoRoot: string, generation: string) => `${episodeId}\0${repoRoot}\0${generation}`;
+  const latest = new Map<string, CaptureRow>();
+  for (const capture of db.prepare(`SELECT * FROM managed_recovery_captures WHERE episode_id IN (SELECT value FROM json_each(?))
+      AND state IN ${RESULT_STATES} ORDER BY created_at DESC`).all(ids) as unknown as CaptureRow[]) {
+    const k = key(capture.episode_id, capture.repo_root, capture.generation);
+    if (!latest.has(k)) latest.set(k, capture);
+  }
+  const restores = new Map<string, RecoveryRestoreView[]>();
+  for (const row of db.prepare(`SELECT * FROM managed_recovery_restores WHERE capture_id IN (SELECT value FROM json_each(?))
+      ORDER BY created_at`).all(JSON.stringify([...latest.values()].map(capture => capture.id))) as unknown as RestoreRow[]) {
+    restores.set(row.capture_id, [...(restores.get(row.capture_id) ?? []), restoreView(row)]);
+  }
+  for (const checkout of checkouts) {
+    if (!checkout.end_requested_at) continue;
+    const capture = latest.get(key(checkout.episode_id, checkout.repo_root, checkout.generation));
     const base: RecoveryCheckoutView = { repoRoot: checkout.repo_root, path: checkout.path, state: "pending", reason: null,
-      itemId: null, baseOid: null, expiresAt: null, expiresInMs: null, restores };
-    if (!capture) {
-      return [checkout.episode_state !== "ended" || !checkout.shutdown_at
-        ? { ...base, state: "waiting-shutdown" }
-        : { ...base, state: "pending", reason: checkout.recovery_hold }];
-    }
-    if (capture.state === "capturing") return [{ ...base, state: "saving" }];
-    if (capture.state === "empty") return [{ ...base, state: "no-changes", baseOid: capture.base_oid }];
-    const expired = capture.state === "expired" || (capture.expires_at ?? 0) <= now;
-    return [{ ...base, state: expired ? "expired" : "saved", itemId: capture.id, baseOid: capture.base_oid, expiresAt: capture.expires_at,
-      expiresInMs: expired ? null : capture.expires_at! - now }];
-  });
+      itemId: null, baseOid: null, expiresAt: null, expiresInMs: null, restores: capture ? restores.get(capture.id) ?? [] : [] };
+    const expired = capture?.state === "expired" || (capture?.expires_at ?? 0) <= now;
+    views.get(checkout.episode_id)!.push(!capture
+      ? checkout.episode_state !== "ended" || !checkout.shutdown_at ? { ...base, state: "waiting-shutdown" } : { ...base, state: "pending", reason: checkout.recovery_hold }
+      : capture.state === "capturing" ? { ...base, state: "saving" }
+      : capture.state === "empty" ? { ...base, state: "no-changes", baseOid: capture.base_oid }
+      : { ...base, state: expired ? "expired" : "saved", itemId: capture.id, baseOid: capture.base_oid, expiresAt: capture.expires_at,
+        expiresInMs: expired ? null : capture.expires_at! - now });
+  }
+  return views;
 }
 
 /**

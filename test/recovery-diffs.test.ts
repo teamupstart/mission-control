@@ -11,7 +11,7 @@ import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RECOVERY_HOLD, t
 import {
   INTENT_TO_ADD, proveReplay, readSourceState, replayRecoveryItem, UNPUBLISHED_SUBMODULE, verifyReplay, withoutCredentials, type ReplayExpectation,
 } from "../src/server/recovery/git.ts";
-import { recoveryEvidence, recoveryEvidenceMatches, recoveryViews, RecoveryDiffWorker, type RecoveryStep } from "../src/server/recovery/worker.ts";
+import { recoveryEvidence, recoveryEvidenceMatches, recoveryViews, recoveryViewsFor, RecoveryDiffWorker, type RecoveryStep } from "../src/server/recovery/worker.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadRequest } from "../src/server/recovery/read-access.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "../src/server/worktrees/config.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, separateFilesystem, snapshot } from "./helpers/recovery-fixture.ts";
@@ -2648,9 +2648,9 @@ test("credentials in an origin URL are never stored or written to a restored che
   assert.equal(withoutCredentials("/srv/git/repo.git"), "/srv/git/repo.git");
 });
 
-test("a submodule commit made only locally holds capture until it is on the submodule's remote", async () => {
-  isolate();
-  const repo = recoveryRepo("submodule-unpublished");
+/** A checkout whose base records a submodule at `vendor/lib`, cloned from its own bare remote. */
+function submoduleRepo(name: string) {
+  const repo = recoveryRepo(name);
   const source = tempDir("recovery-sub-src-");
   git(source, "init", "-q", "-b", "main");
   writeFileSync(join(source, "lib.txt"), "library\n");
@@ -2662,12 +2662,17 @@ test("a submodule commit made only locally holds capture until it is on the subm
   git(repo.repo, "push", "-q", "origin", "main");
   git(repo.checkout, "merge", "-q", "--ff-only", "main");
   git(repo.checkout, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
-  git(repo.checkout, "push", "-q", "origin", "HEAD:task/submodule-unpublished");
+  git(repo.checkout, "push", "-q", "origin", `HEAD:task/${name}`);
+  return { ...repo, lib: join(repo.checkout, "vendor", "lib") };
+}
+
+test("a submodule commit made only locally holds capture until it is on the submodule's remote", async () => {
+  isolate();
+  const repo = submoduleRepo("submodule-unpublished");
   // A commit inside the submodule, recorded by an unpublished commit in the checkout: the
   // submodule is clean, and the item would carry only the gitlink.
-  const lib = join(repo.checkout, "vendor", "lib");
-  writeFileSync(join(lib, "lib.txt"), "local submodule work\n");
-  git(lib, "commit", "-qam", "local only");
+  writeFileSync(join(repo.lib, "lib.txt"), "local submodule work\n");
+  git(repo.lib, "commit", "-qam", "local only");
   git(repo.checkout, "add", "vendor/lib");
   git(repo.checkout, "commit", "-qm", "bump submodule");
   const episode = endedEpisode(repo.repo, repo.checkout);
@@ -2676,9 +2681,51 @@ test("a submodule commit made only locally holds capture until it is on the subm
   assert.deepEqual(recoveryViews(episode.episodeId).map(v => [v.state, v.reason]), [["pending", UNPUBLISHED_SUBMODULE]]);
   assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
   // Once the submodule commit is on its remote, the gitlink is enough and capture publishes.
-  git(lib, "push", "-q", "origin", "HEAD:main");
+  git(repo.lib, "push", "-q", "origin", "HEAD:main");
   await worker({ readAccess: reader.access }).w.tick();
   assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved", JSON.stringify(recoveryViews(episode.episodeId)));
+});
+
+test("a local-only submodule commit recorded only by an intermediate unpublished commit holds capture", async () => {
+  isolate();
+  const repo = submoduleRepo("submodule-intermediate");
+  const published = git(repo.lib, "rev-parse", "HEAD");
+  // One unpublished commit records a local-only submodule commit; the next puts the published one
+  // back, so HEAD, the index and the working files all match the base's gitlink.
+  writeFileSync(join(repo.lib, "lib.txt"), "local submodule work\n");
+  git(repo.lib, "commit", "-qam", "local only");
+  git(repo.checkout, "add", "vendor/lib");
+  git(repo.checkout, "commit", "-qm", "bump submodule");
+  git(repo.lib, "checkout", "-q", published);
+  git(repo.checkout, "add", "vendor/lib");
+  git(repo.checkout, "commit", "-qm", "restore submodule");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  await worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  assert.deepEqual(recoveryViews(episode.episodeId).map(v => [v.state, v.reason]), [["pending", UNPUBLISHED_SUBMODULE]]);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+});
+
+test("history reads recovery views for many episodes at once, exactly as it reads each alone", async () => {
+  isolate();
+  const saved = recoveryRepo("views-batch-saved");
+  dirtyEverything(saved.checkout);
+  const savedEpisode = endedEpisode(saved.repo, saved.checkout);
+  const clean = recoveryRepo("views-batch-clean");
+  const cleanEpisode = endedEpisode(clean.repo, clean.checkout);
+  const root = tempDir("recovery-root-");
+  for (const [repo, episode] of [[saved, savedEpisode], [clean, cleanEpisode]] as const) {
+    await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  }
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "batched");
+  assert.equal((await worker({ root }).w.restore(recoveryViews(savedEpisode.episodeId)[0]!.itemId!, destination)).ok, true);
+  const now = Date.now();
+  const ids = [savedEpisode.episodeId, cleanEpisode.episodeId, "no-such-episode"];
+  const batched = recoveryViewsFor(ids, now);
+  assert.deepEqual([...batched.keys()], ids);
+  for (const id of ids) assert.deepEqual(batched.get(id), recoveryViews(id, now), id);
+  assert.deepEqual(batched.get(savedEpisode.episodeId)!.map(v => [v.state, v.restores.map(r => r.state)]), [["saved", ["completed"]]]);
+  assert.deepEqual(batched.get(cleanEpisode.episodeId)!.map(v => v.state), ["no-changes"]);
+  assert.deepEqual(batched.get("no-such-episode"), []);
 });
 
 test("restart never removes an empty reservation through a destination parent that was moved and linked back", async () => {

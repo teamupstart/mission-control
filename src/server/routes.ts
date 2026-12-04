@@ -3,7 +3,7 @@ import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answe
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
-import { recoveryViews, type RecoveryDiffWorker } from "./recovery/worker.ts";
+import { recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -7334,8 +7334,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
 
   // Recovery state is read on the worker's clock, the one that expires links and refuses Restore.
-  app.get("/api/managed-episodes", (c) => c.json(episodeHistory().map(episode =>
-    ({ ...episode, recovery: recovery ? recovery.views(episode.id) : recoveryViews(episode.id) }))));
+  // Batched across the listed episodes, so the query count does not grow with the history.
+  app.get("/api/managed-episodes", (c) => {
+    const episodes = episodeHistory();
+    const ids = episodes.map(episode => episode.id);
+    const views = recovery ? recovery.viewsFor(ids) : recoveryViewsFor(ids);
+    return c.json(episodes.map(episode => ({ ...episode, recovery: views.get(episode.id) ?? [] })));
+  });
   // A browser write: refuse a cross-site simple request before the body is read, and cap the body
   // at what the schema can accept (a 4096-character destination, each at most one JSON escape).
   app.post(

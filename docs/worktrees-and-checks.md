@@ -793,9 +793,11 @@ tracks origin, otherwise origin's default branch. When the tracked upstream no l
 origin, capture falls back to origin's default branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
 holds capture with the reason. So do an unmerged index, a nested repository, an unreadable file
 and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. A
-submodule commit that HEAD, the index or the working files record beyond the published base must
-be on one of that submodule's remote-tracking branches, because the item carries only the gitlink;
-otherwise, or when the submodule is not initialized, capture holds. An
+submodule commit recorded beyond the published base, by any unpublished commit, the index or the
+working files, must be on one of that submodule's remote-tracking branches, because the item
+carries only the gitlink; otherwise, or when the submodule is not initialized, capture holds.
+Capture does not contact the submodule's remote: its remote-tracking branches reflect the last
+fetch or push, so a commit later deleted from that remote still counts as published. An
 intent-to-add entry (`git add -N`) holds capture too: a tree cannot carry that flag, so Restore
 would leave the file untracked. Only a
 missing or empty submodule directory counts as uninitialized. An unreadable one holds capture,

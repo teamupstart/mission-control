@@ -373,7 +373,7 @@ async function untrackedPaths(cwd: string) {
 
 /** Read one untracked file, including its full line count when only a prefix fits. */
 async function readUntracked(cwd: string, path: string, limit: number) {
-  const args = ["--no-index", "--no-color", "--output-indicator-new=+", "--", "/dev/null", path];
+  const args = ["--no-index", "--no-ext-diff", "--no-color", "--output-indicator-new=+", "--", "/dev/null", path];
   let atLineStart = true;
   let inHunk = false;
   let added = 0;
@@ -394,10 +394,8 @@ async function readUntracked(cwd: string, path: string, limit: number) {
       offset = end + 1;
     }
   });
-  const hasOutput = result.prefix.length > 0 || result.truncated;
-  // --no-index exits 1 on differences. An empty exit 1 cannot prove a difference.
-  if (result.code !== 0 && !(result.code === 1 && hasOutput)) return null;
-  return { ...result, hasOutput, added };
+  if (result.code === null) return null;
+  return { ...result, hasOutput: result.prefix.length > 0 || result.truncated, added };
 }
 
 /**

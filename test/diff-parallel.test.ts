@@ -84,6 +84,21 @@ setTimeout(() => {
   assert.equal(failed.error, "could not read untracked file new-00.txt", "report the first path in Git order, not the first process to fail");
 });
 
+function fixtureProcessStopped(pid: number): boolean {
+  try {
+    if (process.platform === "linux") {
+      // An orphan can remain in /proc until PID 1 reaps it. It can no longer run.
+      return /^State:\s+Z\b/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+    }
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH" || code === "ENOENT") return true;
+    throw error;
+  }
+}
+
 for (const [name, leaderExits] of [
   ["late patch failure discards evidence and timeout kills the stalled Git helper", false],
   ["timeout discards the patch and kills the helper holding stdout after Git exits successfully", true],
@@ -102,13 +117,17 @@ for (const [name, leaderExits] of [
   });
   process.env.MISSION_GIT_BIN = wrapper;
   const helperPid = join(root, ".git", "helper.pid");
+  const warnings = t.mock.method(console, "warn", () => {});
   const endings = leaderExits
     ? [`sleep 60 & echo $! > "${helperPid}"; exit 0`]
     : ["exit 2", `sleep 60 & echo $! > "${helperPid}"; wait`];
   for (const ending of endings) {
+    warnings.mock.resetCalls();
     writeFileSync(wrapper, `#!/bin/sh
 if [ "$3" = diff ] && [ "$4" != --numstat ]; then
   head -c 1500000 /dev/zero
+  echo "helper diagnostic" >&2
+  head -c 131072 /dev/zero | tr '\\000' x >&2
   ${ending}
 fi
 exec "${realGit}" "$@"
@@ -118,6 +137,10 @@ exec "${realGit}" "$@"
     if (leaderExits) {
       assert.ok(performance.now() - started >= 14_900, "an exit without pipe EOF must wait for the read timeout");
     }
+    assert.equal(warnings.mock.callCount(), 1);
+    const warning = String(warnings.mock.calls[0]!.arguments[0]);
+    assert.match(warning, ending === "exit 2" ? /exited with code 2: helper diagnostic/ : /timed out after 15 s: helper diagnostic/);
+    assert.ok(Buffer.byteLength(warning) <= Buffer.byteLength("[checkout diff] git diff ") + 4096);
     assert.equal(result.ok, false, ending);
     assert.equal(result.error, "could not read the diff", ending);
     assert.equal(result.patch, "", ending);
@@ -125,15 +148,7 @@ exec "${realGit}" "$@"
   }
   const pid = Number(readFileSync(helperPid, "utf8").trim());
   assert.ok(Number.isInteger(pid) && pid > 1);
-  const gone = await waitForWorkerObservation(() => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      return true;
-    }
-  }, 2000);
+  const gone = await waitForWorkerObservation(() => fixtureProcessStopped(pid), 2000);
   if (!gone) process.kill(pid, "SIGKILL"); // Clean up the fixture even on regression.
   assert.ok(gone, "the stalled helper must exit with the timed-out patch producer");
 });
@@ -243,6 +258,7 @@ test("checkout discards statistics promptly when only the patch subprocess fails
   const base = seedGitRepo(root, { branch: "main", files: { "tracked.txt": "old\n" } });
   writeFileSync(join(root, "tracked.txt"), "new\n");
   const spawn = childProcess.spawn;
+  const warnings = t.mock.method(console, "warn", () => {});
   let launchError: string | undefined;
   const fault = t.mock.method(childProcess, "spawn", (bin: string, args: string[], options: SpawnOptions) => {
     if (args[0] !== "-C" || args[1] !== root || args[2] !== "diff" || args[3] !== base) {
@@ -258,6 +274,8 @@ test("checkout discards statistics promptly when only the patch subprocess fails
 
   const result = await computeSessionDiff(root);
   assert.equal(launchError, "ENOENT");
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.match(String(warnings.mock.calls[0]!.arguments[0]), /could not run Git: .*ENOENT/);
   assert.equal(result.ok, false);
   assert.equal(result.error, "could not read the diff");
   assert.equal(result.patch, "");
@@ -394,6 +412,24 @@ exec "$git" "$@"
   return wrapper;
 }
 
+test("untracked insertions use Git's unified patch with a configured external context diff", async () => {
+  const root = realpathSync(tempDir("mission-untracked-external-"));
+  seedGitRepo(root, { branch: "main" });
+  const helper = ".git/context-diff";
+  writeFileSync(join(root, helper), '#!/bin/sh\ndiff -c "$2" "$5"\ntest "$?" -le 1\n', { mode: 0o755 });
+  execFileSync("git", ["-C", root, "config", "diff.external", helper]);
+  writeFileSync(join(root, "new.txt"), "first\nsecond\n");
+  const control = childProcess.spawnSync("git", ["-C", root, "diff", "--no-index", "--", "/dev/null", "new.txt"], { encoding: "utf8" });
+  assert.equal(control.status, 1, control.stderr);
+  assert.match(control.stdout, /\n\+ first\n\+ second\n$/);
+  assert.doesNotMatch(control.stdout, /^@@/m);
+
+  const result = await computeSessionDiff(root);
+  assert.equal(result.ok, true, result.error ?? "");
+  assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [1, 2, 0]);
+  assert.match(result.patch, /^@@ -0,0 \+1,2 @@\n\+first\n\+second\n$/m);
+});
+
 test("untracked insertions stay exact when Git uses a custom addition marker", async (t) => {
   const root = realpathSync(tempDir("mission-untracked-addition-marker-"));
   seedGitRepo(root, { branch: "main" });
@@ -444,15 +480,7 @@ fi`);
   }
   const pid = Number(readFileSync(pidFile, "utf8").trim());
   assert.ok(Number.isInteger(pid) && pid > 1);
-  const gone = await waitForWorkerObservation(() => {
-    try {
-      process.kill(pid, 0);
-      return false;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      return true;
-    }
-  }, 2000);
+  const gone = await waitForWorkerObservation(() => fixtureProcessStopped(pid), 2000);
   if (!gone) process.kill(pid, "SIGKILL");
   assert.ok(gone, "overflow must terminate the producer before the 15-second Git timeout");
 

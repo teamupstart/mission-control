@@ -1,3 +1,4 @@
+import { checkPi } from "./pi.ts";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -356,6 +357,7 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   const listed = listing ? await listing : null;
   checks.push(await checkModCalls(claude, deps, listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD)));
   checks.push(checkForemanLaunchAgent(deps));
+  checks.push(...(await checkPi(deps)));
   return checks;
 }
 
@@ -367,5 +369,5 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
-  return [check, checkDaemon(health, deps), checkFlag(health.body), ...canRun, await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps)];
+  return [check, checkDaemon(health, deps), checkFlag(health.body), ...canRun, await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps), ...(await checkPi(deps))];
 }

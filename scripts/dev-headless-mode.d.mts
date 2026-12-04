@@ -8,6 +8,7 @@ export interface DevPaths {
   tokenFile: string;
   claudeSettings: string;
   pluginDir: string;
+  piExtension: string;
 }
 
 export interface Launcher {
@@ -16,7 +17,7 @@ export interface Launcher {
 }
 
 /** The agents `LAUNCHERS` opens. Adding a launcher adds its name here. */
-export type AgentName = "claude";
+export type AgentName = "claude" | "pi";
 export const LAUNCHERS: Readonly<Record<AgentName, Launcher>>;
 export const DEFAULT_AGENT: AgentName;
 
@@ -28,3 +29,15 @@ export function setupCommand(repoRoot: string): { command: string; args: string[
 export function claudeEnv(base: NodeJS.ProcessEnv, port: number, paths: DevPaths): NodeJS.ProcessEnv;
 export function claudeCommand(env: NodeJS.ProcessEnv, paths: DevPaths, claudeArgs: string[]): { command: string; args: string[] };
 export function assertScratchHome(repoRoot: string, stateHome: string): void;
+
+/** What `piExtensionArgs` reads from Pi's agent directory; tests pass a fake. */
+export interface PiFs {
+  list(dir: string): string[];
+  readJson(file: string): unknown;
+  realpath(path: string): string | null;
+  exists(path: string): boolean;
+}
+export const PI_BUILTIN_EXTENSIONS: readonly string[];
+export const realPiFs: PiFs;
+export function piExtensionArgs(env: NodeJS.ProcessEnv, paths: DevPaths, fs?: PiFs): { args: string[]; skipped: string[] };
+export function piCommand(env: NodeJS.ProcessEnv, paths: DevPaths, piArgs: string[], fs?: PiFs): { command: string; args: string[] };

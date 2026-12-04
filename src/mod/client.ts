@@ -1,3 +1,4 @@
+import { HEADLESS_MODE_FLAG_ID, PI_HEADLESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import {
   HomeDispatchInboxSchema,
@@ -73,7 +74,10 @@ export async function checkHealth(host: Fetcher): Promise<DaemonResult<null>> {
  * read as the flag being off.
  */
 export function isFlagOffAnswer(status: number, body: unknown): boolean {
-  return status === 404 && body !== null && typeof body === "object" && (body as { feature?: unknown }).feature === "headless-mode";
+  if (status !== 404 || body === null || typeof body !== "object") return false;
+  const feature = (body as { feature?: unknown }).feature;
+  // A Pi session's registration is also refused while its own preview flag is off (`homeClientPolicy`).
+  return feature === HEADLESS_MODE_FLAG_ID || feature === PI_HEADLESS_FLAG_ID;
 }
 
 /** The daemon's refusal text (`{ error }`), so a stale plan or a settled question can be told to the person. */

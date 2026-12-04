@@ -10,6 +10,7 @@ import { hookBody, PI_EVENTS, statusBody } from "./event-map.ts";
 import { McpClient } from "./mcp-client.ts";
 import { adaptTool } from "./tool-adapter.ts";
 import { holdPiGeneration } from "./generation-lease.ts";
+import { startHeadless } from "./headless/index.ts";
 import { OwnedRuntimeContextSchema } from "@shared/owned-runtime.ts";
 
 declare const __MISSION_PI_PACKAGED__: boolean;
@@ -46,6 +47,9 @@ export function managedMissionExtension(
 
 export default function missionControl(pi: PiApi): void {
   configure(pi);
+  // Only a session Pi loaded from the operator's extension directory can be the person's own; a
+  // managed SDK session is bound through `managedMissionExtension` and never draws headless mode.
+  startHeadless(pi);
 }
 
 function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv): void {

@@ -43,11 +43,11 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   }
 }
 
-async function token(deps: SetupDeps): Promise<string> {
+export async function token(deps: SetupDeps): Promise<string> {
   return readDaemonToken({ ...deps.env, MISSION_HOME: deps.stateDir }, (path) => readFile(path, "utf8"));
 }
 
-async function readFlags(deps: SetupDeps): Promise<FeatureFlagsConfig> {
+export async function readFlags(deps: SetupDeps): Promise<FeatureFlagsConfig> {
   const response = await deps.fetch(`${daemonBaseUrl(deps.env)}/api/feature-flags`, {
     method: "GET", headers: { "x-harness-token": await token(deps) },
     signal: AbortSignal.timeout(5000), redirect: "error",
@@ -56,7 +56,7 @@ async function readFlags(deps: SetupDeps): Promise<FeatureFlagsConfig> {
   return parseConfig(await response.json());
 }
 
-async function setFlag(deps: SetupDeps, flagId: string, enabled: boolean): Promise<void> {
+export async function setFlag(deps: SetupDeps, flagId: string, enabled: boolean): Promise<void> {
   const response = await deps.fetch(`${daemonBaseUrl(deps.env)}/api/feature-flags`, {
     method: "PUT", headers: { "x-harness-token": await token(deps), "content-type": "application/json" },
     body: JSON.stringify({ kind: "flag", id: flagId, enabled }),

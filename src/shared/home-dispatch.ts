@@ -43,10 +43,19 @@ export const HomeDispatchCallerSchema = z.object({
 /* ---------------------------------------------------------------- registration (7.2) */
 
 export const HOME_SESSION_START_SOURCES = ["startup", "resume", "clear", "compact"] as const;
+export type HomeSessionStartSource = (typeof HOME_SESSION_START_SOURCES)[number];
+
+/**
+ * The agents whose hand-run sessions register as home sessions: Claude Code through its mod, Pi
+ * through the Mission Control Pi extension. Each one's gate is `homeClientPolicy` in
+ * `src/server/harness/home-client.ts`.
+ */
+export const HOME_SESSION_HARNESSES = ["claude", "pi"] as const;
+export type HomeSessionHarness = (typeof HOME_SESSION_HARNESSES)[number];
 
 export const HomeSessionRegistrationSchema = z.object({
   sessionId: Text,
-  harness: z.literal("claude"),
+  harness: z.enum(HOME_SESSION_HARNESSES),
   cwd: Text,
   clientVersion: Text,
   source: z.enum(HOME_SESSION_START_SOURCES),

@@ -28,6 +28,14 @@ export interface SetupDeps {
    */
   devPluginDir?: string;
   /**
+   * Set when Pi loads this checkout's Mission Control extension with `-e` instead of the installed
+   * one (`MISSION_PI_DEV_EXTENSION`, which `npm run dev:headless-mode` sets). The `pi` step and
+   * doctor then check the file and install nothing.
+   */
+  devPiExtension?: string;
+  /** Finds the `pi` binary; a test pins it. Absent means `MISSION_PI_BIN`, then `PATH`. */
+  findPi?: () => string | null;
+  /**
    * The mod `mctl setup` installs (`--mod`, else `DEFAULT_MOD`); it uninstalls the other. Absent for
    * `mctl doctor`, which judges whichever of the two is installed (`selectedMod`).
    */
@@ -63,6 +71,7 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
   const env = partial.env ?? process.env;
   const home = partial.home ?? env.HOME ?? homedir();
   const devPluginDir = partial.devPluginDir ?? (env.MISSION_MOD_PLUGIN_DIR?.trim() || undefined);
+  const devPiExtension = partial.devPiExtension ?? (env.MISSION_PI_DEV_EXTENSION?.trim() || undefined);
   return {
     env,
     exec: partial.exec ?? realExec,
@@ -71,6 +80,8 @@ export function resolveDeps(partial: Partial<SetupDeps> = {}): SetupDeps {
     stateDir: partial.stateDir ?? resolveStateDir(env, home),
     modSource: partial.modSource ?? defaultModSource(env),
     ...(devPluginDir ? { devPluginDir } : {}),
+    ...(devPiExtension ? { devPiExtension } : {}),
+    ...(partial.findPi ? { findPi: partial.findPi } : {}),
     ...(partial.mod ? { mod: partial.mod } : {}),
     ...(partial.runCache ? { runCache: partial.runCache } : {}),
     ...(partial.modsProbe ? { modsProbe: partial.modsProbe } : {}),

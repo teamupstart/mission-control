@@ -28,9 +28,12 @@ export async function runSetupStepLine(step: SetupStep, options: SetupStepOption
   };
 }
 
+/** The steps `mctl setup --off` runs: the daemon check and the two that turn the previews off. */
+const OFF_STEPS: ReadonlySet<string> = new Set(["daemon", "flag", "pi"]);
+
 /**
  * The whole of `mctl setup`: every step in list order, a failed step not stopping the rest, and
- * `--off` running only the daemon and flag steps. `onLine` sees each line as it finishes so the
+ * `--off` running only the daemon, flag and pi steps, the ones that turn previews off. `onLine` sees each line as it finishes so the
  * command can print progressively. The mod step's retry-once-then-recovery-commands behavior lives
  * in the step itself, so every caller gets it.
  */
@@ -41,7 +44,7 @@ export async function runSetup(
 ): Promise<{ lines: SetupStepLine[]; failed: number }> {
   const lines: SetupStepLine[] = [];
   for (const step of steps) {
-    if (options.off && step.id !== "daemon" && step.id !== "flag") continue;
+    if (options.off && !OFF_STEPS.has(step.id)) continue;
     const line = await runSetupStepLine(step, options);
     lines.push(line);
     onLine?.(line);

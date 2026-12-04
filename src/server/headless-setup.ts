@@ -101,6 +101,9 @@ const CHECK_LABELS: Record<string, string> = {
   "mod-calls": "Mods can load: the staged mod is valid",
   "mod-enabled": "Mod installed and enabled",
   "mod-current": "Mod is the current build",
+  "pi-flag": "Pi headless mode is on",
+  "pi-extension": "Pi integration installed",
+  "pi-dev": "Pi loads the dev extension",
 };
 
 function checkRow(check: DoctorCheck): HeadlessReadinessRow {
@@ -109,9 +112,10 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.
   const blocked = check.message.startsWith("cannot be checked");
-  const stepFixed = check.name.startsWith("mod-");
-  const fix: HeadlessReadinessRow["fix"] = stepFixed && !blocked
-    ? { kind: "step", step: "mod" }
+  // The setup step that fixes a check, when running it would: `mod` for the mod's checks, `pi` for Pi's.
+  const step = check.name.startsWith("mod-") ? "mod" : check.name.startsWith("pi-") ? "pi" : null;
+  const fix: HeadlessReadinessRow["fix"] = step && !blocked
+    ? { kind: "step", step }
     : check.fix ? { kind: "manual", text: check.fix } : { kind: "none" };
   return { id: check.name, label, state, detail: oneLine(check.message), fix };
 }

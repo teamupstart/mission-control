@@ -495,3 +495,31 @@ test("a session outside a repository trusts nothing and its answer carries no tr
   assert.equal(answer.trust, undefined);
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });
+
+test("a Pi session registers only while pi-headless is on; off, it is the flag-off 404 naming pi-headless and writes nothing", async () => {
+  const setPi = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "pi-headless", enabled }).ok, true);
+  const pi = registration({ sessionId: "pi-session-1", harness: "pi", launcherMenu: true });
+  try {
+    setPi(false);
+    const refused = await register(pi);
+    assert.equal(refused.status, 404);
+    assert.deepEqual(await refused.json(), { error: "This feature is disabled.", feature: "pi-headless" });
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM home_dispatch_sessions").get()!.n, 0);
+    // The Claude mod is not gated by the Pi flag.
+    assert.equal((await register(registration())).status, 200);
+
+    setPi(true);
+    const answer = await (await register(pi)).json() as { offerLauncher: boolean; launcherMenu: boolean };
+    // Pi's one flag offers its menu; the Claude launcher flag plays no part.
+    assert.equal(answer.launcherMenu, true);
+    assert.equal(answer.offerLauncher, true);
+    const row = openDb().prepare("SELECT harness FROM home_dispatch_sessions WHERE session_id = ?").get("pi-session-1") as { harness: string };
+    assert.equal(row.harness, "pi");
+  } finally {
+    setPi(false);
+  }
+});
+
+test("an unknown harness is a 400", async () => {
+  assert.equal((await register(registration({ harness: "codex" }))).status, 400);
+});

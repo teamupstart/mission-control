@@ -16,6 +16,13 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
  * plugin it may register the tool, only while it is on. See `docs/headless-mode.md`.
  */
 export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
+/**
+ * The one owner of Pi headless mode's id: every Mission Control surface a hand-run Pi session draws
+ * (banner, launcher, `start_dispatch`, inbox), in the Mission Control Pi extension. It needs Headless
+ * mode. The daemon refuses a Pi session's registration while it is off, so the extension draws
+ * nothing. See `docs/headless-mode.md#pi-sessions`.
+ */
+export const PI_HEADLESS_FLAG_ID = "pi-headless" as const;
 
 /** The one owner of the session-awaiting flag id: the daemon gates and the dashboard import it. */
 export const SESSION_AWAITING_FLAG_ID = "session-awaiting" as const;
@@ -190,6 +197,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Changes how terminal sessions dispatch work.",
     keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
+  },
+  {
+    id: PI_HEADLESS_FLAG_ID,
+    label: "Pi headless mode",
+    description:
+      "Shows the Mission Control banner, task launcher and inbox in Pi sessions you start yourself, and lets Pi start a task you ask for after you confirm it. Needs Headless mode and the Pi integration.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions dispatch work.",
+    keywords: ["pi", "launcher", "inbox", "terminal", "dispatch", "extension"],
   },
   {
     id: "task-hibernation",

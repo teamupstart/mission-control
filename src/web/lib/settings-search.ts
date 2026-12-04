@@ -1,6 +1,7 @@
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition } from "@shared/feature-flags.ts";
 import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "@shared/inbox/categories.ts";
 export * from "@shared/settings-controls.ts";
 
 /** A runtime get/set pair for one boolean control, supplied by the page. */
@@ -40,6 +41,15 @@ export function buildSettingsBindings(sources: {
   skillsEnabled: ToggleSource;
   costTrack: ToggleSource;
   featureFlags?: FeatureFlagsSettings;
+  /**
+   * The Settings → Inbox categories, browser-local `UiConfig` booleans with shipped defaults.
+   * Passed only while the `inbox-title-bar` preview is on, because the controls are listed
+   * only then.
+   */
+  inboxCategories?: {
+    value: Readonly<Record<InboxCategory, boolean>>;
+    set: (category: InboxCategory, on: boolean) => void;
+  };
 }): SettingsBindings {
   const map: SettingsBindings = new Map();
   map.set("format-messages", {
@@ -59,6 +69,12 @@ export function buildSettingsBindings(sources: {
   put("auto-mode", sources.autoMode);
   put("skills-enabled", sources.skillsEnabled);
   put("cost-track", sources.costTrack);
+  const inbox = sources.inboxCategories;
+  if (inbox) {
+    for (const category of INBOX_CATEGORIES) {
+      map.set(`inbox-${category}`, { get: () => inbox.value[category], set: on => inbox.set(category, on) });
+    }
+  }
   if (sources.featureFlags?.ready && !sources.featureFlags.pending) {
     const state = sources.featureFlags;
     for (const flag of FEATURE_FLAGS as readonly FeatureFlagDefinition[]) {

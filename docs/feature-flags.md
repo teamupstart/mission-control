@@ -28,6 +28,9 @@ by hand. See [Local Inspector Command](workflows.md#local-inspector-command-prev
 operator-protected and opt-in: Enable all leaves it off. Turning the preview on or off
 cannot alter a deadline already installed in the running daemon.
 
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one

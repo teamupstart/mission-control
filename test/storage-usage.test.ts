@@ -2247,11 +2247,15 @@ test("a full walk after clock rollback replaces the saved unit size and measurem
   await monitor.measure();
   assert.equal(monitor.usage().totalBytes, 80);
   assert.equal(monitor.usage().measuredAt, 5020);
+  const firstSequence = monitor.usage().reconcile?.sequence;
+  assert.ok(firstSequence !== undefined);
 
   bytes = 36;
   now = 4000;
   await monitor.measure();
   assert.equal(monitor.usage().totalBytes, 36);
+  const secondSequence = monitor.usage().reconcile?.sequence;
+  assert.ok(secondSequence !== undefined && secondSequence > firstSequence);
   const reopened = new DatabaseSync(join(stateHome, "harness.db"));
   try {
     const saved = new StorageLedgerStore(reopened);
@@ -2263,6 +2267,7 @@ test("a full walk after clock rollback replaces the saved unit size and measurem
     assert.equal(restored.totalBytes, 36);
     assert.equal(restored.measuredAt, 4020);
     assert.equal(restored.updatedAt, 4020);
+    assert.equal(restored.reconcile?.sequence, secondSequence);
     assert.equal(restored.reconcile?.driftBytes, -44);
     assert.equal(restored.reconcile?.absDriftBytes, 44);
   } finally {

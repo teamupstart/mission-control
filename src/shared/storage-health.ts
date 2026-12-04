@@ -196,6 +196,8 @@ export const StoragePoolUsageSchema = z.object({
  * shows when it last finished. `measuredAt` is null until the first one does.
  */
 const reconcileTiming = z.object({
+  /** SQLite's increasing walk id, available as soon as the start is recorded. */
+  sequence: z.number().int().positive().optional(),
   startedAt: epochMs, finishedAt: epochMs.nullable(),
   trigger: z.enum(["manual", "scheduled", "first"]),
   outcome: z.enum(["complete", "partial", "failed"]),
@@ -229,11 +231,7 @@ export const StorageUsageSchema = z.object({
   durationMs: z.number().int().nonnegative().nullable(),
   /** A measurement is running now. */
   measuring: z.boolean(),
-  /**
-   * When the most recent walk started, or null/absent before the first. What orders two answers
-   * about the measurement: `measuredAt` does not move when a walk starts, or when one fails, so
-   * it cannot tell a stale idle answer from the newer "measuring" one (`mergeStorageHealth`).
-   */
+  /** Wall-clock start of the most recent walk, or null/absent before the first. */
   startedAt: epochMs.nullable().optional(),
   /** Why the last measurement failed or came back partial, or null. */
   error: z.string().nullable(),

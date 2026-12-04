@@ -19,7 +19,7 @@ export type ReconcileResult =
   | {kind: "retain"; measurement: StorageMeasurement};
 
 type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger"> & { nextIntervalMs: number };
-type WalkCompletion = Omit<StorageReconcile, "startedAt" | "trigger">;
+type WalkCompletion = Omit<StorageReconcile, "sequence" | "startedAt" | "trigger">;
 
 export function completedReconcile<T extends WalkCompletion>(row: T, result?: ReconcileResult) {
   const adopted = result?.kind === "adopt";
@@ -168,7 +168,7 @@ export class StorageLedgerStore implements LedgerStore {
         WHERE id=? AND finished_at IS NULL RETURNING started_at, trigger`).get(finishedAt, durationMs, r.outcome, r.walkedBytes,
         r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(completion.detail), id);
       if (!attempt) throw new Error("Storage walk has no unfinished history row");
-      const record = StorageReconcileSchema.parse({...completion, startedAt: attempt.started_at, trigger: attempt.trigger});
+      const record = StorageReconcileSchema.parse({...completion, sequence: id, startedAt: attempt.started_at, trigger: attempt.trigger});
       if (result?.kind === "adopt") {
         this.applyChanges(result.changed, result.removedKeys);
         this.saveAdoption({startedAt: record.startedAt, finishedAt, durationMs, partial: result.partial, resolvedRoot: result.resolvedRoot});
@@ -187,7 +187,7 @@ export class StorageLedgerStore implements LedgerStore {
   latestReconcile() { return this.listReconciles(1)[0] ?? null; }
 
   listReconciles(limit: number) {
-    return this.db.prepare(`SELECT started_at AS startedAt, finished_at AS finishedAt, ${readDuration}, trigger, outcome,
+    return this.db.prepare(`SELECT id AS sequence, started_at AS startedAt, finished_at AS finishedAt, ${readDuration}, trigger, outcome,
       walked_bytes AS walkedBytes, ledger_bytes AS ledgerBytes, drift_bytes AS driftBytes,
       abs_drift_bytes AS absDriftBytes, detail_json FROM storage_reconciles ORDER BY id DESC LIMIT ?`).all(limit)
       .map(row => StorageReconcileSchema.parse({ ...row, detail: JSON.parse(String(row.detail_json)) }));

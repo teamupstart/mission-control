@@ -153,6 +153,8 @@ a missing slot from the walk-only display.
 Every full walk logs its start and finish to `daemon.log`. The log and history
 record elapsed milliseconds from a monotonic clock, so adjusting the system
 clock during a walk preserves its duration. Start and finish times use the system clock.
+Settings orders recorded walks by their SQLite sequence, so a clock correction
+between checks cannot cause a delayed response to put the old total back on screen.
 `GET /api/storage/reconciles` returns the newest 200 attempts, including failed
 and partial walks. The daemon records each start before launching the walk. Until
 completion, its finish time is null and its provisional outcome is failed. An

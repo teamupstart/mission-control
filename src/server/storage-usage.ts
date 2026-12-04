@@ -939,6 +939,7 @@ export class StorageUsageMonitor {
       nextDueAt: this.ledger ? this.nextDueAt : undefined,
       tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: "off", pendingUnits: 0, unconfirmedUnits: 0 },
       reconcile: this.record && {
+        sequence: this.record.sequence,
         startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.record.durationMs,
         outcome: this.record.outcome, trigger: this.record.trigger,
         driftBytes: this.ledger ? this.record.driftBytes : null,
@@ -999,6 +1000,7 @@ export class StorageUsageMonitor {
         const store = this.deps.store;
         if (store) {
           attemptId = this.writeWalkHistory(() => store.appendReconcile(start, this.ledger !== null));
+          row.sequence = attemptId;
           if (attemptId === undefined) this.writeWalkHistory(() => this.saveUnrecordedStart(started));
         }
         // Every launched walk needs a finished live record, including one without a SQLite row.

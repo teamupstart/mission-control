@@ -14,7 +14,9 @@ const savedMeasurement = z.object({
 export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 
 type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
-export type ReconcileAdoption = UnitChanges & Pick<Adoption, "partial">;
+export type ReconcileResult =
+  | ({kind: "adopt"} & UnitChanges & Pick<Adoption, "partial">)
+  | {kind: "retain"; measurement: StorageMeasurement};
 
 type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger"> & { nextIntervalMs: number };
 type WalkCompletion = Omit<StorageReconcile, "startedAt" | "trigger">;
@@ -38,7 +40,7 @@ export interface LedgerStore {
   scheduleBaseline(owner?: "current" | "previous"): number | null;
   setScheduleBaseline(start: number | null, state?: "active" | "handoff"): void;
   appendReconcile(start: WalkStart, ledgerEnabled?: boolean): number;
-  finishReconcile(id: number, record: WalkCompletion, adoption?: ReconcileAdoption): void;
+  finishReconcile(id: number, record: WalkCompletion, result?: ReconcileResult): void;
   latestReconcile(): StorageReconcile | null;
   lastAdoption(): Adoption | null;
   listReconciles(limit: number): StorageReconcile[];
@@ -147,19 +149,22 @@ export class StorageLedgerStore implements LedgerStore {
     });
   }
 
-  finishReconcile(id: number, r: WalkCompletion, adoption?: ReconcileAdoption) {
+  finishReconcile(id: number, r: WalkCompletion, result?: ReconcileResult) {
     const finishedAt = r.finishedAt;
     if (finishedAt === null) throw new Error("Cannot finish a storage walk without its finish time");
-    const detail = {...r.detail, adopted: Boolean(adoption), adoptedUnits: adoption ? r.detail.adoptedUnits : 0};
+    const adopted = result?.kind === "adopt";
+    const detail = {...r.detail, adopted, adoptedUnits: adopted ? r.detail.adoptedUnits : 0};
     this.transaction(() => {
-      const result = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, outcome=?,
+      const attempt = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, outcome=?,
         walked_bytes=?, ledger_bytes=?, drift_bytes=?, abs_drift_bytes=?, detail_json=?
         WHERE id=? AND finished_at IS NULL RETURNING started_at`).get(r.finishedAt, r.outcome, r.walkedBytes,
         r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(detail), id);
-      if (!result) throw new Error("Storage walk has no unfinished history row");
-      if (adoption) {
-        this.applyChanges(adoption.changed, adoption.removedKeys);
-        this.saveAdoption({startedAt: Number(result.started_at), finishedAt, partial: adoption.partial});
+      if (!attempt) throw new Error("Storage walk has no unfinished history row");
+      if (result?.kind === "adopt") {
+        this.applyChanges(result.changed, result.removedKeys);
+        this.saveAdoption({startedAt: Number(attempt.started_at), finishedAt, partial: result.partial});
+      } else if (result?.kind === "retain") {
+        this.saveRetainedWalk(result.measurement, result.measurement.measuredAt);
       }
     });
   }

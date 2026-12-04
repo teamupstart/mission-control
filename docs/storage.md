@@ -170,10 +170,15 @@ also checks the root bytes left after subtracting the walked directories against
 the closing inventory. This catches a nested alias that disappears before the
 inventory. If a root file operand became a directory, a descendant in the listing proves
 that `du` visited the directory. Without that evidence, history compares totals
-and Settings keeps its previous figures and age. When an ambiguous plain walk
-is the first usable measurement, Settings saves its walked total, directory
-sizes and measurement time. Unattributed root bytes appear under Everything
-else until a later walk can adopt individual units.
+and Settings keeps its previous figures and age. A plain walk also compares each opening root file's identity and allocation
+with its closing value. This detects a shrinking file that offsets a hard link's
+change of attribution. When the first usable walk has ambiguous attribution,
+the daemon commits its retained total and measurement time together with walk
+completion. A plain walk retains its measured directories. If explicit file
+operands make even the directory lines ambiguous, only the grand total is
+retained. Unattributed bytes appear under Everything else until a later walk
+can adopt individual units. A rejected retained write rolls back completion
+and the daemon records the failed attempt with its walked bytes and timing.
 A failed root-file inventory also uses this total-level comparison. With the
 preview on, Settings reports the inventory error and keeps the previous size and
 age. With the preview off, Settings publishes the walk-only measurement.

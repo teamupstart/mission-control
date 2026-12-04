@@ -111,9 +111,9 @@ export class StorageLedger {
       const parent = key.split("/").slice(0, -1).join("/");
       walked.set(parent, (walked.get(parent) ?? 0) - bytes);
     }
-    const {rootFiles, walkedRootBytes, closingRootBytes} = listing;
+    const {rootFiles, walkedRootBytes} = listing;
     walked.set("", walkedRootBytes);
-    const compareRootTogether = rootFiles.has("") && walkedRootBytes !== closingRootBytes;
+    const compareRootTogether = listing.comparison === "root-group";
     let savedRootBytes = 0;
     let rootGroupComparable = true;
     let driftBytes = 0;

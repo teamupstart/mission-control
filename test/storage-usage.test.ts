@@ -573,7 +573,7 @@ test("reopened SQLite keeps vanished directory loss separate from root growth in
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
   const deps = {root: ROOT, now: () => 20, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 30]]), partial: null}),
+    listDirectories: async () => ({directories: new Map([["", 30]]), measuredRootFiles: new Map([["harness.db", 30]]), partial: null}),
     rootFiles: async () => new Map([["", 0], ["harness.db", 35]]),
   };
   const seed = new StorageUsageMonitor({...deps, store, ledgerEnabled: true, now: () => 10,
@@ -1163,8 +1163,9 @@ test("a full walk charges root hard links once, including a link shared with a n
   }
 });
 
-for (const traversal of ["plain du", "plain du with a transient alias", "root-files-first du"]) {
-  const transient = traversal === "plain du with a transient alias";
+for (const traversal of ["plain du", "plain du with a transient alias", "plain du with an offsetting shrink", "root-files-first du"]) {
+  const shrink = traversal === "plain du with an offsetting shrink";
+  const transient = shrink || traversal === "plain du with a transient alias";
   const rootFirst = traversal === "root-files-first du";
   test(`a root hard link appearing during ${traversal} preserves the saved ledger on reopen`, async t => {
     const root = tempDir("ledger-new-alias-");
@@ -1172,6 +1173,7 @@ for (const traversal of ["plain du", "plain du with a transient alias", "root-fi
     mkdirSync(join(root, "archives"));
     writeFileSync(file, Buffer.alloc(64 * 1024, 1));
     if (rootFirst) linkSync(file, join(root, "archives", "existing"));
+    if (shrink) writeFileSync(join(root, "shrinking"), Buffer.alloc(64 * 1024, 1));
     const db = openDb();
     db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
     const store = new StorageLedgerStore(db);
@@ -1197,6 +1199,7 @@ for (const traversal of ["plain du", "plain du with a transient alias", "root-fi
         'dd if=/dev/zero of="$root/archives/growth" bs=1024 count=8 2>/dev/null',
         '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
         ...(transient ? ['unlink "$root/archives/alias"'] : []),
+        ...(shrink ? [': > "$root/shrinking"'] : []),
       ] : [
         // The last operand is Archives. Its new inode has no root operand in "$@".
         'test "${root##*/}" = archives',
@@ -1234,7 +1237,41 @@ for (const traversal of ["plain du", "plain du with a transient alias", "root-fi
   });
 }
 
-for (const timing of ["before", "after"]) {
+test("explicit root operands distinguish post-walk shrinkage from walked drift", async t => {
+  const root = tempDir("ledger-explicit-drift-");
+  const archives = join(root, "archives");
+  mkdirSync(archives);
+  const file = join(root, "shared");
+  writeFileSync(file, Buffer.alloc(64 * 1024, 1));
+  linkSync(file, join(archives, "alias"));
+  const bytes = lstatSync(file).blocks * 512;
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, store, onChange() {}});
+  await monitor.measure();
+  const original = monitor.usage();
+  assert.ok(original.totalBytes && bytes > 0);
+  const bin = tempDir("ledger-explicit-drift-bin-");
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for last do :; done", 'test "${last##*/}" = archives',
+    '/usr/bin/du "$@"', ': > "${last%/*}/shared"',
+  ].join("\n"), {mode: 0o755});
+  await monitor.measure();
+  const row = store.latestReconcile()!;
+  assert.equal(row.detail.adopted, true);
+  assert.equal(row.walkedBytes, original.totalBytes);
+  assert.equal(row.absDriftBytes, 0);
+  assert.equal(row.detail.keptDeltaBytes, -bytes);
+  assert.equal(monitor.usage().totalBytes, original.totalBytes - bytes);
+});
+
+for (const timing of ["before", "after", "after the first"]) {
+  const first = timing === "after the first";
   test(`a root file operand replaced ${timing} du is restored with the last proven measurement`, async t => {
     const root = tempDir("ledger-replaced-operand-");
     const archives = join(root, "archives");
@@ -1245,17 +1282,16 @@ for (const timing of ["before", "after"]) {
     linkSync(join(root, "shared"), join(links, "alias"));
 
     const db = openDb();
-    db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_update");
     const store = new StorageLedgerStore(db);
     let now = 1000;
     const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
     const monitor = new StorageUsageMonitor({...deps, store});
-    await monitor.measure();
+    const initialBytes = [root, links, archives, join(root, "shared")].reduce((sum, path) => sum + lstatSync(path).blocks * 512, 0);
+    if (!first) await monitor.measure();
     const before = monitor.usage();
     const units = store.readUnits();
-    const original = units.find(unit => unit.key === "archives");
-    assert.ok(original && !original.topLevelDirectory);
-    assert.ok(before.totalBytes);
+    assert.equal(before.totalBytes, first ? null : initialBytes);
 
     const bin = tempDir("ledger-replaced-operand-bin-");
     const {executableLocator} = await import("../src/server/executables/locator.ts");
@@ -1265,7 +1301,7 @@ for (const timing of ["before", "after"]) {
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", "for last do :; done",
       'test "${last##*/}" = links', 'root="${last%/*}"',
-      ...(timing === "after" ? ['/usr/bin/du "$@"'] : []),
+      ...(timing !== "before" ? ['/usr/bin/du "$@"'] : []),
       'mv "$root/archives" "${0%/*}/original"',
       'mkdir -p "$root/archives/child"',
       'dd if=/dev/zero of="$root/archives/child/payload" bs=1024 count=64 2>/dev/null',
@@ -1278,12 +1314,26 @@ for (const timing of ["before", "after"]) {
     const row = store.latestReconcile()!;
     assert.equal(row.outcome, "complete");
     assert.equal(row.detail.adopted, timing === "before");
-    assert.equal(row.walkedBytes, timing === "before" ? total : before.totalBytes);
-    assert.equal(row.driftBytes, row.walkedBytes! - before.totalBytes);
+    assert.equal(row.walkedBytes, timing === "before" ? total : initialBytes);
+    assert.equal(row.driftBytes, first ? null : row.walkedBytes! - initialBytes);
     const reopened = new DatabaseSync(join(stateHome, "harness.db"));
     try {
       const saved = new StorageLedgerStore(reopened);
       const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
+      if (first) {
+        assert.equal(saved.lastAdoption(), null);
+        assert.deepEqual(saved.readUnits(), []);
+        assert.equal(saved.readRetainedWalk()?.measurement.totalBytes, initialBytes);
+        for (const usage of [monitor.usage(), restored]) {
+          assert.equal(usage.totalBytes, initialBytes);
+          assert.equal(usage.measuredAt, now);
+          assert.equal(usage.updatedAt, now);
+          assert.equal(usage.categories.find(category => category.id === "other")?.bytes, initialBytes);
+        }
+        await monitor.setLedgerEnabled(false);
+        assert.equal(monitor.usage().totalBytes, null);
+        return;
+      }
       if (timing === "after") {
         assert.equal(row.absDriftBytes, 0);
         assert.deepEqual(row.detail.topUnits, []);
@@ -1304,49 +1354,74 @@ for (const timing of ["before", "after"]) {
   });
 }
 
-test("ambiguous first plain walk retains its walked total and age after root-file growth", async t => {
-  const root = tempDir("ledger-first-growth-");
-  const file = join(root, "harness.db");
-  writeFileSync(file, Buffer.alloc(8192, 1));
-  const expected = (lstatSync(root).blocks + lstatSync(file).blocks) * 512;
-  const bin = tempDir("ledger-first-growth-bin-");
-  const {executableLocator} = await import("../src/server/executables/locator.ts");
-  const resolve = executableLocator.resolveCommand.bind(executableLocator);
-  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
-    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
-  writeFileSync(join(bin, "du"), [
-    "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
-    'dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null',
-  ].join("\n"), {mode: 0o755});
-  const db = openDb();
-  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_update");
-  const store = new StorageLedgerStore(db);
-  let now = 1000;
-  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
-  const monitor = new StorageUsageMonitor({...deps, store});
-  assert.equal(monitor.usage().totalBytes, null);
-  await monitor.measure();
-  assert.ok(lstatSync(file).blocks * 512 > expected);
-  const row = store.latestReconcile()!;
-  assert.equal(row.outcome, "complete");
-  assert.equal(row.walkedBytes, expected);
-  assert.equal(row.detail.adopted, false);
-  assert.equal(row.driftBytes, null);
-  now = 5000;
-  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
-  try {
-    const saved = new StorageLedgerStore(reopened);
-    assert.deepEqual(saved.readUnits(), []);
-    assert.equal(saved.lastAdoption(), null);
-    for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
-      assert.equal(usage.totalBytes, expected);
-      assert.equal(usage.measuredAt, 1000);
-      assert.equal(usage.updatedAt, 1000);
-      assert.equal(usage.categories.reduce((sum, c) => sum + c.bytes, 0), expected);
+for (const reject of [false, true]) {
+  test(`ambiguous first plain walk ${reject ? "rolls back a rejected retained write" : "retains its walked total and age"} after root-file growth`, async t => {
+    const root = tempDir("ledger-first-growth-");
+    const file = join(root, "harness.db");
+    writeFileSync(file, Buffer.alloc(8192, 1));
+    const expected = (lstatSync(root).blocks + lstatSync(file).blocks) * 512;
+    const bin = tempDir("ledger-first-growth-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
+      'dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null',
+    ].join("\n"), {mode: 0o755});
+    const db = openDb();
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_update");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+    const monitor = new StorageUsageMonitor({...deps, store});
+    assert.equal(monitor.usage().totalBytes, null);
+    const reader = new DatabaseSync(join(stateHome, "harness.db"), {readOnly: true});
+    const readerStore = new StorageLedgerStore(reader);
+    const visibleFinishes: Array<number | null | undefined> = [];
+    const save = store.saveRetainedWalk.bind(store);
+    t.mock.method(store, "saveRetainedWalk", (...args: Parameters<typeof save>) => {
+      visibleFinishes.push(readerStore.latestReconcile()?.finishedAt);
+      return save(...args);
+    });
+    if (reject) db.exec(`CREATE TEMP TRIGGER reject_retained BEFORE INSERT ON storage_retained_walk
+      BEGIN SELECT RAISE(ABORT, 'retained completion rejected'); END`);
+    try { await monitor.measure(); }
+    finally {
+      reader.close();
+      if (reject) db.exec("DROP TRIGGER reject_retained");
     }
-    assert.equal(saved.readRetainedWalk()?.measurement.totalBytes, expected);
-  } finally { reopened.close(); }
-});
+    assert.deepEqual(visibleFinishes, [null]);
+    assert.ok(lstatSync(file).blocks * 512 > expected);
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, reject ? "failed" : "complete");
+    assert.equal(row.walkedBytes, expected);
+    assert.equal(row.detail.adopted, false);
+    assert.equal(row.driftBytes, null);
+    now = 5000;
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const saved = new StorageLedgerStore(reopened);
+      assert.deepEqual(saved.readUnits(), []);
+      assert.equal(saved.lastAdoption(), null);
+      if (reject) {
+        assert.match(monitor.usage().error ?? "", /retained completion rejected/);
+        assert.equal(saved.readRetainedWalk(), null);
+        assert.equal(saved.latestReconcile()?.outcome, "failed");
+        assert.equal(saved.latestReconcile()?.walkedBytes, expected);
+        assert.equal(new StorageUsageMonitor({...deps, store: saved}).usage().totalBytes, null);
+        return;
+      }
+      for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
+        assert.equal(usage.totalBytes, expected);
+        assert.equal(usage.measuredAt, 1000);
+        assert.equal(usage.updatedAt, 1000);
+        assert.equal(usage.categories.reduce((sum, c) => sum + c.bytes, 0), expected);
+      }
+      assert.equal(saved.readRetainedWalk()?.measurement.totalBytes, expected);
+    } finally { reopened.close(); }
+  });
+}
 
 test("walk-only history excludes drift from moving a shared inode's charge to its nested alias", async () => {
   const root = tempDir("ledger-alias-drift-");
@@ -1704,7 +1779,7 @@ test("the history adoption marker follows the unit write committed with the atte
   assert.equal(store.scheduleBaseline(), 2000);
   const completion = {...row, startedAt: 1990, detail: {...row.detail, adopted: false}};
   store.finishReconcile(id, completion, {
-    changed: [{...archives, bytes: 20, measuredAt: 2010}], removedKeys: [],
+    kind: "adopt", changed: [{...archives, bytes: 20, measuredAt: 2010}], removedKeys: [],
     partial: null,
   });
   assert.equal(store.latestReconcile()?.detail.adopted, true);
@@ -2614,7 +2689,7 @@ test("SQLite adoption replaces a walked directory and its child with the closing
   let replacement = false;
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, onChange() {},
     now: () => replacement ? 2000 : 1000,
-    listDirectories: async () => ({partial: null, directories: new Map([
+    listDirectories: async () => ({partial: null, measuredRootFiles: new Map([["harness.db", replacement ? 18 : 20]]), directories: new Map([
       ["", 30], ["backups", replacement ? 12 : 10], ["backups/database", replacement ? 8 : 7],
     ])}),
     rootFiles: async () => replacement ? new Map([["", 0], ["harness.db", 20], ["backups", 5]])
@@ -2748,7 +2823,7 @@ test("disabling the preview during a walk publishes walk-only figures and finish
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, now: () => now, onChange() {},
     listDirectories: async () => {
       if (seeded) await release.promise;
-      return {directories: new Map([["", seeded ? 34 : 30], ["archives", seeded ? 12 : 10]]), partial: null};
+      return {measuredRootFiles: new Map([["harness.db", seeded ? 22 : 20]]), directories: new Map([["", seeded ? 34 : 30], ["archives", seeded ? 12 : 10]]), partial: null};
     },
     // du saw a directory each time. Only the second closing inventory sees its replacement file.
     rootFiles: async () => seeded ? new Map([["", 0], ["harness.db", 20], ["archives", 5]])

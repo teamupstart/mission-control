@@ -395,7 +395,7 @@ clearing. Existing runs upgrade with no streak.
 
 ### Storage usage ledger
 
-Schema version 108 adds `storage_units`, keyed by relative accounting path with
+Schema version 109 adds `storage_units`, keyed by relative accounting path with
 allocated bytes, measurement time, source and unit-walk timing, and
 `storage_reconciles`, the newest 200 full walk results and their drift detail.
 `storage_top_level_directories` marks measured directories by unit key so a

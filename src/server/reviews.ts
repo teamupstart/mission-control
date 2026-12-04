@@ -39,6 +39,7 @@ import {
   inTransaction,
   insertReview,
   loadReview,
+  loadPendingReviews,
   reviewRevisedBy,
   transferPendingReviews,
   loadReviewContinuationCandidates,
@@ -380,6 +381,7 @@ export class ReviewManager {
     body: string,
     incomingDecisions: PlanDecision[] | null = null,
     options: {
+      persistWith?: (review: ReviewItem) => void;
       snoozable?: boolean;
       workflowDecisionEligible?: boolean;
       now?: number;
@@ -478,6 +480,7 @@ export class ReviewManager {
         }
       }
       insertReview(review);
+      options.persistWith?.(review);
       for (const older of replaced) updateReviewStatus(older.id, "superseded", null, resolvedAt, null, null);
       // An open form this one revises is withdrawn by the one agent-withdrawal writer, inside
       // this transaction, so the operator never sees both cards and a failure leaves neither. It
@@ -488,13 +491,14 @@ export class ReviewManager {
     // The replaced form's withdrawal is published before the revision, so no subscriber ever
     // holds both open cards between the two events.
     revision?.withdrawal?.publish();
-    this.registry.upsertReview(review);
+    const filed = options.persistWith ? loadReview(review.id)! : review;
+    this.registry.upsertReview(filed);
     for (const older of replaced) {
       this.publishSettled({ ...older, status: "superseded", response: null, resolvedAt, resolvedBy: null, selections: null });
     }
     // After the commit and its publication: a filing is announced once, and never fails for it.
-    this.announcements.questionFiled(review, replaced);
-    return review;
+    this.announcements.questionFiled(filed, replaced);
+    return filed;
   }
 
   /**
@@ -1034,6 +1038,7 @@ export class ReviewManager {
      */
     persistWith?: () => void,
     workflowDecisionVerified = false,
+    afterCommit?: () => void,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
     if (!cur) return null;
@@ -1054,7 +1059,7 @@ export class ReviewManager {
     // The schema already clears them on a dismiss; this covers the approve/reject actions
     // it does not, and holds whether or not the request came through that schema.
     const storedSelections = action === "answer" ? selections : null;
-    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified);
+    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified, afterCommit);
   }
 
   /**
@@ -1101,7 +1106,8 @@ export class ReviewManager {
     return {
       persist: () => {
         noteKeys.clear();
-        closing = this.registry.outstandingReviews(sessionId).filter((review) => questionHoldsCompletion(review));
+        // A committed answer can publish a session event before the review cache sees it.
+        closing = loadPendingReviews(sessionId).filter(questionHoldsCompletion);
         if (closing.length === 0) return;
         // Mid runtime transfer the questions are moving to the successor session, so they cannot
         // be closed here. A skipped close is not a success: throw, and the merge settle keeps the
@@ -1182,11 +1188,13 @@ export class ReviewManager {
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
     workflowDecisionVerified = false,
+    afterCommit?: () => void,
   ): ReviewItem {
     const resolvedAt = Date.now();
     const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
+    afterCommit?.();
     return this.publishSettled({ ...cur, status, response, resolvedAt, resolvedBy, selections });
   }
 

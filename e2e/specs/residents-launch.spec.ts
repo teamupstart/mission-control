@@ -32,8 +32,8 @@ async function api<T>(daemon: DaemonHandle, path: string): Promise<T> {
 }
 
 /**
- * The operator's own profiles. A fresh install already holds the built-in Agent Shepherd, and
- * these tests are about profiles an operator authored.
+ * The operator's own profiles. A fresh install already holds the built-ins Agent Shepherd and
+ * Sidekick, and these tests are about profiles an operator authored.
  */
 async function operatorProfiles<T>(daemon: DaemonHandle): Promise<T[]> {
   return (await api<Array<T & { builtin?: true }>>(daemon, "/api/residents/profiles"))
@@ -209,7 +209,7 @@ test("a profile saves a nondefault harness, model and effort, edits to a new rev
   const dialog = dashboard.getByRole("dialog", { name: "Dispatch an agent" });
   await dialog.getByRole("radio", { name: "Resident" }).click();
   await expect(dialog.getByRole("radio", { name: /Docs Gardener/ })).toHaveCount(0);
-  await expect(dialog.getByRole("radiogroup", { name: "Profile" }).getByRole("radio")).toHaveText([/^Agent Shepherd/]);
+  await expect(dialog.getByRole("radiogroup", { name: "Profile" }).getByRole("radio")).toHaveText([/^Agent Shepherd/, /^Sidekick/]);
 });
 
 test("a revision saved in another window never discards unsaved edits: it is held as a conflict with an explicit choice", async ({

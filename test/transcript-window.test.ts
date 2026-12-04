@@ -1,6 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeTranscript } from "../src/server/harness/claude/transcript.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -42,16 +42,20 @@ test("a small transcript is returned whole, not truncated", () => {
   assert.equal(w.messages.at(-1)?.text, "thanks");
 });
 
-test("a large transcript returns the opening goal + recent tail, marked truncated", () => {
+test("a split transcript window keeps its opening and tail at the frozen offset", () => {
   const path = join(dir, "big.jsonl");
   const lines: string[] = [turn("user", "THE ORIGINAL GOAL", 0)];
   // Pad past the head+tail byte windows (~512KB) so the middle is elided.
   const filler = "x".repeat(1000);
   for (let i = 1; i <= 900; i++) lines.push(turn("assistant", `${filler} step ${i}`, i));
   lines.push(turn("assistant", "THE FINAL TURN", 901));
-  writeFileSync(path, lines.join("\n"));
+  const prefix = lines.join("\n") + "\n";
+  writeFileSync(path, prefix);
+  appendFileSync(path, turn("assistant", "POST-CAPTURE TURN", 902) + "\n");
+  assert.equal(messages.window(path, 12, 48).messages.at(-1)?.text, "POST-CAPTURE TURN");
 
-  const w = messages.window(path, 12, 48);
+  const w = messages.window(path, 12, 48, Buffer.byteLength(prefix));
+  assert.ok(w.messages.every(message => message.text !== "POST-CAPTURE TURN"));
   assert.equal(w.truncated, true);
   // The opening goal is always present (head window)...
   assert.equal(w.messages[0]?.text, "THE ORIGINAL GOAL");

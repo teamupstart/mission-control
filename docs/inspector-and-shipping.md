@@ -1076,6 +1076,94 @@ departed-agent one, and not the polled-by-url upgrade. A repository whose branch
 off the commit it was cut at is not one it changed and holds nothing up. The outcome then
 names every pull request that landed, and the outcome link stays the primary repository's.
 
+**A session that splits its change into several pull requests in one repository.** A task's
+session may open more than one pull request in the same repository, for example a stack of
+pull request B and C on branches based on its first pull request A. Mission Control records every
+pull request the session's own agent was observed creating with `gh pr create`, from its hook
+or its driver. The first one the branch poller adopts stays the task's `prUrl`. Every other one in
+the same repository is listed under `stackedPrs` in `get_task` and `list_tasks`, with its state and
+whether it still holds the task. A pull request the agent only printed, viewed or named in a
+message is never recorded, and neither is one in another repository or one another task tracks
+as its own (a stack built as separate tasks keeps each child with its own task). Pull requests
+are compared by host, repository and number, ignoring case, so a URL spelled differently cannot give
+another task's pull request a second owner, and a pull request on another host is never this one.
+`github.com` and `www.github.com` are the same host. Every other host is compared exactly as written,
+lowercased, with any explicit port kept. The scheme, a trailing slash or path, owner and repository
+case, and a query or fragment are ignored. No other URL normalization applies. A merge, close or reopen the poller reports applies
+to the pull request under every spelling recorded for it. When one poll reads two spellings of
+one pull request differently, a close counts only if no spelling was read open or merged.
+
+While any of those pull requests is still open, A's merge settles nothing: the task stays
+running, its session is not closed, and tasks that depend on it stay blocked. The by-URL poller
+keeps watching them after the session moves on or goes away. Each one resolves when it merges into
+the default branch or is closed without merging. A merge into its parent's branch is not a
+landing, by the same rule as other stacked pull requests. That applies to every pull request in
+the stack, including the task's `prUrl`. If the session left A's branch before the poller adopted
+A, B becomes the `prUrl` while it is still based on A's branch. B's merge then counts only once
+GitHub shows it reached the default branch. This already applies on the poll that first adopts
+B, when no pull request is yet the task's `prUrl`: two pull requests the session created in one
+repository are a stack from the start. Before the task has a `prUrl`, only pull requests in a
+repository the checkout has as a GitHub remote belong to that stack. The checkout's remote URLs
+are read through Git, so a quoted or commented value names the same remote. Once it has one, only pull
+requests in that pull request's repository do.
+
+If the task's `prUrl` is also another task's own pull request, which task owns the stack's base
+is ambiguous, and Mission Control does not guess. That pull request keeps each task's own merge
+handling: this task's stack rules are never applied to it for the other task. This task does not
+complete on any merge, its session is not closed and its dependents stay blocked until the operator
+decides. `get_task` lists the conflict under `stackOwnershipConflicts` with the other task, and if
+the session ends, the task's error names the pull request and the other task. **Mark done** is that
+decision: it resolves the stack hold for this task. Work that depends on the task is released
+only once its selected episode's delivery is verified (that episode's pull request, and every
+repository the task's merge quorum requires, merged), so a disputed pull request that has not
+merged, or a follow-up episode's own pull request that is still open, keeps it blocked. A closed one is read again on every
+poll, skipping the usual backoff, and its close counts only while that poll confirms it. If it
+is read open again, read merged into a branch other than the default branch, or the poll gets no
+answer for it, it holds the task again until a later poll reads it closed. This is applied before
+any merge seen in the same poll, so another pull request landing at that moment cannot complete
+the task.
+
+Moving between the branches of its own stack does not end the session's claim on the task.
+Normally a session that leaves its branch stops owning its task, and that rule still applies to
+a session that opened a single pull request and moves to unrelated work. The claim is kept while
+the task is held by stacked pull requests, by a primary whose ownership is disputed with another
+task, or by an open pull request still awaiting your ownership decision (so the decision you owe is
+not lost with the claim), or while the session's agent has two or more pull
+requests from this work episode still open in the same repository. One open pull request in each
+of two repositories is not a stack. With exactly one open, it is kept when the new
+branch is one a recorded pull request was opened from, or is built on the task's branch (its
+commit history contains that branch's tip), as a branch cut for B from A's branch is. Otherwise
+it is kept only while the agent's turn is still in progress, because the agent may be splitting
+B out on a branch cut from the default branch. If the turn ends without a second pull request,
+the switch alone was unrelated work and the normal rule ends the claim. If the agent opened one,
+it is recorded like any other stacked pull request, and `get_task` marks it `awaitingDecision`:
+it came from a branch not built on the task's own, so whether it belongs to the task is your
+call. It holds the task until it merges or closes, and **Mark done** resolves it. If the poller
+saw that pull request first and made it the task's `prUrl`, the decision stays visible: `get_task`
+lists every such pull request under `stackDecisionPrs`. A sibling stays listed while it is open,
+and the `prUrl` stays listed while it is still open itself, even after its siblings have closed or
+merged. Each leaves the list when it merges or closes, or when **Mark done** resolves it. If the
+session ends, the task's error names it. The open pull requests have to be in a GitHub
+repository that the checkout has as a remote, in the same repository as the task's primary pull
+request once there is one, and not tracked by another task. A pull request in another
+repository, or one that another task owns, does not count. The session can check out a new
+branch for B, come back to A's branch to rebase, or check out B again after a follow-up prompt,
+and it keeps the task throughout. A session
+whose pull request nobody watched its agent create keeps the normal rule. Once all of them have resolved, the
+task completes exactly as below, with A as its outcome. If the session ends first, the task reads
+`failed` with an error naming A and the pull requests still open, and it upgrades to **done** when
+they resolve. **Mark done** is the explicit decision to stop waiting: it records the open pull
+requests as resolved by the operator, in the same transaction as the task's done status, so the
+task is never done with that decision unrecorded. Once the stack's primary pull request has merged, that
+releases the task's dependents, even after a follow-up prompt moved the task to a new episode
+with no pull request of its own. If that follow-up episode opened a pull request of the task's own,
+in the checkout's repository and not tracked by another task, a dependent waiting on it stays
+blocked until that pull request merges. A pull request it opened only in an unrelated repository
+does not hold the dependent. For a task that changes several repositories, the usual merge
+quorum still applies: every changed repository's pull request from that episode must have
+merged first. If the primary never merged, nothing was delivered, and
+dependents waiting on a merge stay blocked.
+
 It matters because `failed` means "ended with no outcome recorded", and a failed task
 reports as a *stopped* blocker - so every task declared to wait on it deadlocks behind
 work that actually shipped. A task left unsettled costs more than a stale row, too: a live

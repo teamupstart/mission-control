@@ -805,7 +805,7 @@ Residents page with Agent Shepherd's read-only profile open:
 
 1. **Agents that stay on the job** is a centered card over that page: what a resident is.
 2. **Agent Shepherd ships ready to launch** spotlights its row under **Built-in** in the rail,
-   with what it does as a definition list.
+   with what it does as a definition list, and names Sidekick, the built-in listed beside it.
 3. **A profile is the resident's role** spotlights the editor's head and lists what a profile
    decides.
 4. **Make Agent Shepherd your own** spotlights **Duplicate to edit**.

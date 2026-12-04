@@ -18,7 +18,7 @@ process.env.HARNESS_HOME = home;
 
 // A database the previous release wrote: schema 110, no `attention_snoozes` table.
 const raw = new DatabaseSync(join(home, "harness.db"));
-raw.exec("PRAGMA user_version = 110;");
+raw.exec("PRAGMA user_version = 111;");
 raw.close();
 
 const { openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
@@ -73,7 +73,7 @@ test("a database from before snoozes gains the empty table on open", () => {
     .get() as { name: string } | undefined;
   assert.equal(table?.name, "attention_snoozes");
   assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
-  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 111);
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 112);
   assert.deepEqual(snoozes.listAttentionSnoozes(), []);
 });
 

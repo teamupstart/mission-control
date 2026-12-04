@@ -195,7 +195,32 @@ export const StoragePoolUsageSchema = z.object({
  * on a large pool, so it runs in the background on a schedule and on request, and the page
  * shows when it last finished. `measuredAt` is null until the first one does.
  */
+const reconcileTiming = z.object({
+  startedAt: epochMs, finishedAt: epochMs.nullable(),
+  trigger: z.enum(["manual", "scheduled", "first"]),
+  outcome: z.enum(["complete", "partial", "failed"]),
+  driftBytes: z.number().int().nullable(), absDriftBytes: byteCount.nullable(),
+});
+
+export const StorageReconcileSchema = reconcileTiming.extend({
+  walkedBytes: byteCount.nullable(), ledgerBytes: byteCount.nullable(),
+  detail: z.object({
+    adopted: z.boolean(), adoptionError: z.string().optional(), adoptedUnits: byteCount, keptUnits: byteCount, keptDeltaBytes: z.number().int(),
+    byCategory: z.record(z.string(), z.number()), topUnits: z.array(z.object({key: z.string(), bytes: z.number()})),
+    unitWalks: byteCount, unitWalkMs: byteCount, partialUnitWalks: byteCount, failedUnitWalks: byteCount,
+    watcher: z.enum(["off", "live", "unavailable"]), nextIntervalMs: byteCount,
+  }),
+});
+export type StorageReconcile = z.output<typeof StorageReconcileSchema>;
+export const StorageReconcilesSchema = z.object({ reconciles: z.array(StorageReconcileSchema) });
+
 export const StorageUsageSchema = z.object({
+  updatedAt: epochMs.nullable().optional(),
+  tracking: z.object({
+    mode: z.enum(["ledger", "walk-only"]), watcher: z.enum(["off", "live", "unavailable"]),
+    pendingUnits: byteCount, unconfirmedUnits: byteCount, restored: z.boolean(),
+  }).optional(),
+  reconcile: reconcileTiming.extend({durationMs: byteCount.nullable(), nextDueAt: epochMs.nullable()}).nullable().optional(),
   /** The state directory measured, as an absolute path. */
   root: z.string(),
   measuredAt: epochMs.nullable(),

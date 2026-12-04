@@ -76,6 +76,95 @@ gained or lost on disk, counted in the same allocated blocks the walk counts, so
 it by the space it held rather than by its file size; anything else the walk measured in the backup
 folder, such as a capture's temporary file, stays counted.
 
+### Saved usage and walk history
+
+With the Storage usage ledger preview enabled, Settings shows the saved allocated
+size immediately after restart, its age, and the next full check. The daemon waits
+until six hours after the most recent walk started, with at least two minutes of
+startup grace. The ledger remembers its last adoption even after 200 newer attempts
+have replaced that walk in history. A newly created database gets its first check after
+two minutes. SQLite saves the scheduling baseline together with each ledger walk's
+start. The state-directory lock identifies each daemon launch. Only a baseline
+saved by the immediately preceding owner can set the inherited deadline. Starting
+in walk-only mode requires no SQLite write. Disabling the preview switches
+measurement to walk-only immediately. The daemon flushes pending ledger updates
+and attempts to clear its scheduling baseline. If SQLite rejects either write,
+the daemon logs the error and Measure again still runs. At orderly shutdown, the daemon stops accepting walks and
+saves the baseline for its successor. After an abrupt exit from walk-only mode,
+a newer unrecorded attempt is possible even when older timestamps agree. An
+existing database without a scheduling baseline therefore waits six hours from
+startup. Settings still shows the last saved size with its original age.
+If SQLite rejects a walk-only history insert, the daemon also attempts to save
+the observed start in `.storage-walk-start` in the state directory. This timestamp
+can restore the last observed start independently of the scheduling baseline.
+Measure again can start a check sooner. The saved size takes its age
+from the latest saved ledger update, including a measured slot removal. A removal
+observed after restart changes the status from “As of” to “Updated” and dates the
+reduced total to that removal. The last full check keeps its own time. Switching the preview
+off and on preserves known slot removals. A walk completed in walk-only mode
+can initialize the ledger once, with subsequent removals applied. The import saves
+the original walk times, so the six-hour schedule survives a restart. Only adoption
+or a saved unit change refreshes the age. If a check fails, Settings
+shows its error and keeps the time of the last walk that produced a measurement.
+
+Root files sharing a device and inode share one allocation. The live database
+name owns the blocks when it has an alias. When a root file has links beyond
+the root listing, the ledger walk visits root files before child directories
+in one `du` process, so a nested alias cannot charge those blocks again.
+A walk made with the preview off can count a shared file under either name.
+If the preview turns off during a root-files-first walk, history records the
+completed walk. Settings keeps the last walk-only figures and their measurement
+time until a regular walk finishes. If none exist yet, Settings shows the
+unmeasured state. Toggling the preview does not launch another walk.
+In both preview modes, each full walk resolves the configured state directory
+when it starts. If that directory is a symlink, retargeting it takes effect on the next
+walk. The history comparison and any later import use root files from the
+directory that walk measured.
+On activation, SQLite retains the displayed measurement and its age. If a nested
+alias prevents unit import or the later root inventory changes the total or a
+category size, Settings restores that measurement across restarts
+until the next ledger walk, scheduled from the original walk start. If SQLite
+rejects the retained measurement, the preview stays active and still tries to
+import the units. If the units cannot be imported either, Settings shows the
+live measurement and a save error. A restart restores the last saved figures.
+
+Every full walk logs its start and finish to daemon.log. GET
+`/api/storage/reconciles` returns the newest 200 attempts, including failed
+and partial walks. The daemon records each start before launching the walk. Until
+completion, its finish time is null and its provisional outcome is failed. An
+interrupted attempt keeps that record and its place in the six-hour schedule.
+If SQLite rejects adoption after the walk finishes, the daemon records the walk's
+finish time, outcome and drift in a separate history update. The detail includes
+the adoption error, and the previous ledger keeps its size and age.
+Signed drift sums corrections to units. Absolute drift adds their magnitudes,
+so growth and shrinkage in separately measured units cannot cancel. In both
+preview modes, history counts changes to allocated root-file bytes. If the
+closing inventory differs from the root bytes counted by `du`, history compares
+the root group as a whole when comparable. A previously measured top-level
+directory that disappears contributes its own loss to absolute drift, even when
+the closing inventory finds a new file at the same path. If a file
+replaces a directory after the walk, drift uses the directory sizes the walk
+observed. The difference between the adopted and walked totals, including the
+replacement, appears in `keptDeltaBytes`. When the baseline is a
+retained measurement, history compares the walked total with the retained total.
+It records their signed difference and its magnitude, leaving the category and
+unit breakdowns empty. Kept units and the
+difference they explain are reported separately. A walk in walk-only mode compares
+against any saved units for its history record, leaving those units and their age
+intact. If a walk-only scan can charge a root file's blocks to a nested hard
+link, history compares the walked and saved totals and leaves the category and
+unit breakdowns empty. In this case absolute drift is the magnitude of the net
+change. The walk checks for shared root files before running `du` and again
+at completion, so unlinking a nested alias after it was counted contributes
+zero drift.
+A failed root-file inventory also uses this total-level comparison. With the
+preview on, Settings reports the inventory error and keeps the previous size and
+age. With the preview off, Settings publishes the walk-only measurement.
+If the baseline is unavailable, drift is null. If SQLite rejects a history
+write in walk-only mode, the daemon logs the error and Settings still receives
+the measurement. With the preview on, the daemon requires a saved start before
+launching the walk.
+
 ## Backups
 
 The [full-database backups](sqlite-database.html#backup) and their limits: how many copies of

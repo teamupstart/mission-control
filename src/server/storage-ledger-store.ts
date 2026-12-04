@@ -1,0 +1,151 @@
+import type { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+import { StorageCategoryUsageSchema, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile } from "@shared/storage-health.ts";
+import type { StorageUnit } from "./storage-ledger.ts";
+import type { StorageMeasurement } from "./storage-usage.ts";
+
+const count = z.number().int().nonnegative();
+const savedMeasurement = z.object({
+  measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
+  categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
+  slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
+});
+
+type Changes = { changed: StorageUnit[]; removedKeys: string[] };
+
+type Adoption = { startedAt: number; finishedAt: number };
+type UnitWrite = { updatedAt: number | null; adoption?: Adoption };
+
+export interface LedgerStore {
+  readRetainedWalk(): { measurement: StorageMeasurement; updatedAt: number } | null;
+  saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number): void;
+  readUnits(): StorageUnit[];
+  lastUnitUpdate(): number | null;
+  writeUnits(changed: StorageUnit[], removedKeys: string[], write?: UnitWrite): void;
+  scheduleBaseline(owner?: "current" | "previous"): number | null;
+  setScheduleBaseline(start: number | null): void;
+  appendReconcile(record: StorageReconcile, ledgerEnabled?: boolean): number;
+  finishReconcile(id: number, record: StorageReconcile, changes?: Changes): void;
+  latestReconcile(): StorageReconcile | null;
+  lastAdoption(): Adoption | null;
+  listReconciles(limit: number): StorageReconcile[];
+}
+
+export class StorageLedgerStore implements LedgerStore {
+  constructor(private db: DatabaseSync, private generations: {current: string; previous: string | null}) {}
+
+  readRetainedWalk() {
+    const row = this.db.prepare("SELECT updated_at, measurement_json FROM storage_retained_walk WHERE singleton=1").get();
+    if (!row) return null;
+    return {measurement: savedMeasurement.parse(JSON.parse(String(row.measurement_json))), updatedAt: Number(row.updated_at)};
+  }
+
+  saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
+    const json = JSON.stringify({...measurement, slotBytes: [...measurement.slotBytes]});
+    this.db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(updatedAt, json);
+  }
+
+  readUnits(): StorageUnit[] {
+    const rows = this.db.prepare(`SELECT key, bytes, measured_at AS measuredAt, source,
+      walk_ms AS walkMs, interval_ms AS intervalMs, d.key IS NOT NULL AS is_directory
+      FROM storage_units LEFT JOIN storage_top_level_directories d USING (key)`).all();
+    return rows.map(({is_directory, ...unit}) => ({...unit, topLevelDirectory: Boolean(is_directory)})) as unknown as StorageUnit[];
+  }
+
+  lastUnitUpdate() {
+    const row = this.db.prepare("SELECT updated_at FROM storage_ledger_update WHERE singleton=1").get();
+    return row ? Number(row.updated_at) : null;
+  }
+
+  writeUnits(changed: StorageUnit[], removedKeys: string[], write?: UnitWrite) {
+    if (!changed.length && !removedKeys.length && !write?.adoption) return;
+    this.transaction(() => {
+      this.applyChanges(changed, removedKeys);
+      if (write?.adoption) this.saveAdoption(write.adoption);
+      if (write?.updatedAt != null) {
+        this.db.prepare("INSERT OR REPLACE INTO storage_ledger_update (singleton, updated_at) VALUES (1, ?)").run(write.updatedAt);
+      }
+    });
+  }
+
+  private applyChanges(changed: StorageUnit[], removedKeys: string[]) {
+    const write = this.db.prepare("INSERT OR REPLACE INTO storage_units (key, bytes, measured_at, source, walk_ms, interval_ms) VALUES (?, ?, ?, ?, ?, ?)");
+    const remove = this.db.prepare("DELETE FROM storage_units WHERE key = ?");
+    const markDirectory = this.db.prepare("INSERT INTO storage_top_level_directories (key) VALUES (?)");
+    for (const e of changed) {
+      // REPLACE also clears any previous directory marker through its foreign key.
+      write.run(e.key, e.bytes, e.measuredAt, e.source, e.walkMs, e.intervalMs);
+      if (e.topLevelDirectory) markDirectory.run(e.key);
+    }
+    for (const key of removedKeys) remove.run(key);
+  }
+
+  private saveAdoption({ startedAt, finishedAt }: Adoption) {
+    // The committed units supersede the walk-only display in this transaction.
+    this.db.exec("DELETE FROM storage_retained_walk");
+    this.db.exec("DELETE FROM storage_ledger_update");
+    this.db.prepare(`INSERT OR REPLACE INTO storage_ledger_adoption
+      (singleton, started_at, finished_at) VALUES (1, ?, ?)`).run(startedAt, finishedAt);
+  }
+
+  private transaction<T>(action: () => T) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = action();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  scheduleBaseline(owner: "current" | "previous" = "current") {
+    const generation = this.generations[owner];
+    const row = this.db.prepare("SELECT baseline FROM storage_schedule WHERE singleton=1 AND owner_generation=?").get(generation);
+    return row ? Number(row.baseline) : null;
+  }
+
+  setScheduleBaseline(start: number | null) {
+    if (start === null) this.db.exec("DELETE FROM storage_schedule");
+    else this.db.prepare("INSERT OR REPLACE INTO storage_schedule (singleton, baseline, owner_generation) VALUES (1, ?, ?)").run(start, this.generations.current);
+  }
+
+  appendReconcile(r: StorageReconcile, ledgerEnabled = false) {
+    return this.transaction(() => {
+      const inserted = this.db.prepare(`INSERT INTO storage_reconciles
+        (started_at, finished_at, trigger, outcome, walked_bytes, ledger_bytes, drift_bytes, abs_drift_bytes, detail_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(r.startedAt, r.finishedAt, r.trigger, r.outcome, r.walkedBytes,
+          r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(r.detail));
+      this.db.exec("DELETE FROM storage_reconciles WHERE id <= (SELECT id FROM storage_reconciles ORDER BY id DESC LIMIT 1 OFFSET 200)");
+      if (ledgerEnabled) this.setScheduleBaseline(r.startedAt);
+      return Number(inserted.lastInsertRowid);
+    });
+  }
+
+  finishReconcile(id: number, r: StorageReconcile, changes?: Changes) {
+    this.transaction(() => {
+      const result = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, outcome=?,
+        walked_bytes=?, ledger_bytes=?, drift_bytes=?, abs_drift_bytes=?, detail_json=?
+        WHERE id=? AND finished_at IS NULL`).run(r.finishedAt, r.outcome, r.walkedBytes,
+        r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(r.detail), id);
+      if (result.changes !== 1) throw new Error("Storage walk has no unfinished history row");
+      if (changes) this.applyChanges(changes.changed, changes.removedKeys);
+      if (r.detail.adopted && r.finishedAt !== null) this.saveAdoption({ startedAt: r.startedAt, finishedAt: r.finishedAt });
+    });
+  }
+
+  lastAdoption() {
+    const row = this.db.prepare("SELECT started_at, finished_at FROM storage_ledger_adoption WHERE singleton=1").get();
+    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at) } : null;
+  }
+
+  latestReconcile() { return this.listReconciles(1)[0] ?? null; }
+
+  listReconciles(limit: number) {
+    return this.db.prepare(`SELECT started_at AS startedAt, finished_at AS finishedAt, trigger, outcome,
+      walked_bytes AS walkedBytes, ledger_bytes AS ledgerBytes, drift_bytes AS driftBytes,
+      abs_drift_bytes AS absDriftBytes, detail_json FROM storage_reconciles ORDER BY id DESC LIMIT ?`).all(limit)
+      .map(row => StorageReconcileSchema.parse({ ...row, detail: JSON.parse(String(row.detail_json)) }));
+  }
+}

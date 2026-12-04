@@ -71,7 +71,9 @@ function measurementOrder(a: StorageHealth["usage"], b: StorageHealth["usage"]):
   if (started !== 0) return started;
   const ended = (a.measuring ? 0 : 1) - (b.measuring ? 0 : 1);
   if (ended !== 0) return ended;
-  return (a.measuredAt ?? -1) - (b.measuredAt ?? -1);
+  // A live flag toggle can switch back to walk-only without starting a new walk.
+  if (a.tracking?.mode !== b.tracking?.mode) return 0;
+  return (a.measuredAt ?? -1) - (b.measuredAt ?? -1) || (a.updatedAt ?? -1) - (b.updatedAt ?? -1);
 }
 
 /**

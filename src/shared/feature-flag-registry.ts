@@ -31,6 +31,14 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
   {
+    id: "storage-ledger",
+    label: "Storage usage ledger",
+    description: "Restore the last known storage usage and full-check schedule after restarting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how storage measurements are persisted.",
+    keywords: ["storage", "ledger", "disk", "measurement"],
+  },
+  {
     id: "managed-session-completion",
     label: "Managed session completion",
     description: "Keep managed conversations recoverable until you explicitly complete them.",

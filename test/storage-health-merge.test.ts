@@ -48,3 +48,20 @@ test("everything but the measurement is taken from the newer delivery", () => {
   const midWalk = { ...walk(10, true, 5), problems: [] };
   assert.equal(mergeStorageHealth(finished, midWalk).problems, midWalk.problems);
 });
+
+test("two updates from the same walk use ledger update time", () => {
+  const older = walk(10, false, 20);
+  const newer = { ...older, usage: { ...older.usage, updatedAt: 30 } };
+  assert.equal(mergeStorageHealth(newer, older).usage.updatedAt, 30);
+});
+
+test("a mode switch wins when both deliveries have the same walk start and measuring state", () => {
+  const ledger = walk(10, false, 20);
+  ledger.usage.tracking = {mode: "ledger", watcher: "off", restored: true, pendingUnits: 0, unconfirmedUnits: 0};
+  const walkOnly = walk(10, false, null);
+  walkOnly.usage.tracking = {...ledger.usage.tracking, mode: "walk-only", restored: false};
+  walkOnly.usage.totalBytes = null;
+  walkOnly.usage.categories = [];
+  walkOnly.usage.pools = [];
+  assert.deepEqual(mergeStorageHealth(ledger, walkOnly).usage, walkOnly.usage);
+});

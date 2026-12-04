@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 export interface NativeStateLockBinding {
   acquire(path: string, owner: string): unknown;
-  release(handle: unknown): void;
+  release(handle: unknown, handoff?: string): void;
 }
 
 type RequireFn = (id: string) => unknown;

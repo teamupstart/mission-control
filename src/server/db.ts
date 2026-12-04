@@ -389,7 +389,7 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 100;
+export const CURRENT_DATABASE_SCHEMA_VERSION = 101;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -457,9 +457,17 @@ export function openDb(): DatabaseSync {
       { cause: error },
     );
   }
+  createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
   db = opened;
   return opened;
+}
+
+let createdOnOpen = false;
+
+/** Whether this daemon opened a new state database. An empty walk history alone cannot prove first use. */
+export function databaseCreatedOnOpen(): boolean {
+  return createdOnOpen;
 }
 
 let ranMigrationOnOpen = false;
@@ -617,6 +625,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
  * the first table; upgrade steps still belong in `migrate`.
  */
 function createSchemaObjects(d: DatabaseSync): void {
+  createStorageLedgerTables(d);
   createAppConfig(d);
   d.exec(`
     CREATE TABLE IF NOT EXISTS pr_branch_update_attempts (
@@ -4261,7 +4270,45 @@ function migrateTextArtifactCitations(d: DatabaseSync): void {
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
  */
+function createStorageLedgerTables(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS storage_units (
+      key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, measured_at INTEGER NOT NULL,
+      source TEXT NOT NULL, walk_ms INTEGER, interval_ms INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS storage_top_level_directories (
+      key TEXT PRIMARY KEY REFERENCES storage_units(key) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS storage_reconciles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, finished_at INTEGER,
+      trigger TEXT NOT NULL, outcome TEXT NOT NULL, walked_bytes INTEGER, ledger_bytes INTEGER,
+      drift_bytes INTEGER, abs_drift_bytes INTEGER, detail_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_schedule (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), baseline INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_retained_walk (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      updated_at INTEGER NOT NULL, measurement_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_update (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_adoption (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
+    );
+    INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at)
+      SELECT 1, started_at, finished_at FROM storage_reconciles
+      WHERE NOT EXISTS (SELECT 1 FROM storage_ledger_adoption)
+        AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
+      ORDER BY id DESC LIMIT 1;
+  `);
+  addColumn(d, "storage_schedule", "owner_generation", "TEXT");
+}
+
 function migrate(d: DatabaseSync): void {
+  if (databaseSchemaVersion(d) < 101) createStorageLedgerTables(d);
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {

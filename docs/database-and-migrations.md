@@ -373,3 +373,32 @@ owns before either branch, so their streak is left as it is until they reach one
 states. A run that moves from `waiting_for_session` into an evidence-readiness state is in the
 readiness branch from then on, so a readiness failure records a new streak there rather than
 clearing. Existing runs upgrade with no streak.
+
+### Storage usage ledger
+
+Schema version 101 adds `storage_units`, keyed by relative accounting path with
+allocated bytes, measurement time, source and unit-walk timing, and
+`storage_reconciles`, the newest 200 full walk results and their drift detail.
+`storage_top_level_directories` marks measured directories by unit key so a
+subsequent walk can distinguish a vanished directory from a vanished root file.
+A singleton in `storage_ledger_adoption` saves the start and finish of the most
+recent adopted walk in the same transaction as its units. This preserves seeded
+state and measurement timing beyond the 200-attempt history limit. An existing
+ledger with retained adoption history seeds this row from its latest adoption.
+`storage_ledger_update` stores the displayed update time in the same transaction
+as a unit flush. This preserves the time of a deletion after its unit row is
+gone. A full adoption clears that timestamp and supplies the new finish time.
+A singleton in `storage_retained_walk` holds the last walk-only measurement
+and its update time when the preview turns on. This preserves the displayed
+figures when hard-link ownership is unresolved or a later inventory would
+change the displayed sizes. Adoption clears that singleton
+in the same transaction that saves the unit sizes.
+The singleton in `storage_schedule` stores the baseline for automatic checks.
+A ledger walk updates it and its owner generation in the transaction that
+records the start. The state-directory lock supplies the immediate predecessor's
+generation across clean exits and crashes. A walk-only launch can leave an
+older row untouched, even with read-only SQLite. It can save a baseline under
+its own generation at orderly shutdown. An absent or mismatched generation
+tells recovery to allow for an unrecorded attempt.
+A walk first commits a history row with its start time.
+Completion updates that same row and commits adopted units in one transaction. Other dirty units are flushed every 30 seconds and on shutdown.

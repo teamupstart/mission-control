@@ -299,3 +299,41 @@ test("v98 slots have no evidence for ordinary files from earlier returns", () =>
     assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });
   } finally { d.close(); }
 });
+
+test("schema 100 gains empty storage tables and preserves units when reopened", () => {
+  const { d, path } = freshDatabase();
+  upgradeDatabaseToCurrentSchema(d);
+  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; PRAGMA user_version = 100");
+  upgradeDatabaseToCurrentSchema(d);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_adoption").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_update").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_retained_walk").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_units").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_top_level_directories").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_reconciles").all(), []);
+  d.exec("INSERT INTO storage_units VALUES ('archives', 12, 10, 'reconcile', NULL, NULL)");
+  d.close();
+  const reopened = new DatabaseSync(path);
+  try {
+    upgradeDatabaseToCurrentSchema(reopened);
+    assert.equal(reopened.prepare("SELECT bytes FROM storage_units").get()?.bytes, 12);
+  } finally { reopened.close(); }
+});
+
+test("an existing ledger recovers its latest adopted walk when the adoption table is introduced", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP TABLE storage_ledger_adoption;
+      INSERT INTO storage_reconciles (started_at, finished_at, trigger, outcome, detail_json) VALUES
+        (100, 110, 'manual', 'complete', '{"adopted":true}'),
+        (200, 225, 'scheduled', 'partial', '{"adopted":true}'),
+        (300, 340, 'manual', 'complete', '{"adopted":false}')`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT started_at, finished_at FROM storage_ledger_adoption").get();
+    assert.equal(row?.started_at, 200);
+    assert.equal(row?.finished_at, 225);
+  } finally {
+    d.close();
+  }
+});

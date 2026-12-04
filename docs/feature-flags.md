@@ -351,3 +351,9 @@ which the daemon can compare with the PID the retired lock holder recorded for i
 Retry **Resume** or **Retry shutdown** in history. The daemon
 rechecks the live birth and every other possible child. When no independent evidence
 identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On, it restores saved unit sizes and schedules checks from the latest walk
+start once a walk has been adopted. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

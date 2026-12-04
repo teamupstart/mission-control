@@ -13,6 +13,7 @@ const PR_NUMBER = 1545;
 const PR_URL = `https://github.com/acme/mission-e2e/pull/${PR_NUMBER}`;
 interface SessionRow {
   id: string;
+  name: string;
   state: string;
   agent: string;
   cwd: string;
@@ -100,6 +101,54 @@ async function expectConflictPromptReceived(daemon: DaemonHandle, session: Sessi
   }, { message: "the PR's owning session must receive its conflict resolution prompt" })
     .toContain(JSON.stringify({ role: "user", content: conflictPrompt }));
 }
+
+test("a Working Board rail keeps the task title readable while its PR waits for checks", async ({ dashboard: page, daemon }) => {
+  const session = await dispatch(page, daemon);
+  const worktree = await featureWorktree(daemon);
+  await announcePullRequest(daemon, session);
+  const pr: FakePullRequest = {
+    cwd: worktree, url: PR_URL, number: PR_NUMBER, state: "OPEN", createdAt: new Date().toISOString(),
+    mergedAt: null, headRefOid: "a".repeat(40),
+    checkContexts: [{ __typename: "StatusContext", context: "ci", state: "SUCCESS" }],
+    branchUpdate: { mergeStateStatus: "BEHIND", baseRefOid: "b".repeat(40), reviewDecision: "APPROVED" },
+  };
+  writeGhPullRequests(daemon.home, [pr]);
+  const consoleRow = page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: session.name });
+  await expect(consoleRow.getByRole("status")).toHaveText("Updating branch");
+  writeGhPullRequests(daemon.home, [{
+    ...pr, headRefOid: "c".repeat(40),
+    checkContexts: [{ __typename: "StatusContext", context: "ci", state: "PENDING" }],
+    branchUpdate: { ...pr.branchUpdate!, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED" },
+  }]);
+  await expect(consoleRow.getByRole("status")).toHaveText("Waiting for checks");
+
+  const hook = await page.request.post(`${daemon.baseURL}/hooks/UserPromptSubmit`, {
+    headers: { "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+    data: { agent: session.agent, cwd: session.cwd, sessionId: session.agentSessionId, prompt: "Continue release work" },
+  });
+  expect(hook.status()).toBe(204);
+  await page.goto(`${daemon.baseURL}/#/settings/display`);
+  await page.getByRole("radiogroup", { name: "Dashboard layout" }).getByRole("radio", { name: /^Board/ }).check();
+  await page.setViewportSize({ width: 730, height: 850 });
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.locator(".board-col.tone-working").getByText(session.name, { exact: true }).click();
+  const row = page.locator(".board-col.tone-working.is-rail").getByRole("button", { name: session.name });
+  await expect(row).toHaveAttribute("aria-current", "true");
+  await expect(row.getByText(`#${PR_NUMBER}`, { exact: true })).toBeVisible();
+  await expect(row.getByRole("status")).toBeVisible();
+  await expect(row.getByRole("status")).toHaveText("Waiting for checks");
+  const title = row.getByText(session.name, { exact: true });
+  await expect(title).toBeVisible();
+  if (process.env.MC_E2E_EVIDENCE === "1") {
+    const dir = artifactsDir("pr-branch-update");
+    mkdirSync(dir, { recursive: true });
+    await page.mouse.move(0, 0);
+    await row.screenshot({ path: join(dir, "working-rail-title.png"), animations: "disabled" });
+  }
+  await expect.poll(() => title.evaluate(el => el.scrollWidth - el.clientWidth), {
+    message: "the rendered title should fit beside the status even with PR metadata below it",
+  }).toBeLessThanOrEqual(1);
+});
 
 // Real dispatch, PR poller, SQLite claims, GitHub adapter and SSE; only external agents and GitHub are faked.
 test("manual-merge PR updates once, follows the new checks/review, and offers conflict recovery", async ({ dashboard: page, daemon }) => {

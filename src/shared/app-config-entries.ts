@@ -301,6 +301,8 @@ const uiFields = {
   residentCardNameStyles: "setting",
   keybindings: "setting",
   alerts: "setting",
+  inbox: "setting",
+  inboxCategoriesSeeded: "setting",
   richText: "setting",
   keybindingHints: "setting",
   guidedDispatch: "setting",

@@ -1,0 +1,210 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import type { ServerEvent } from "../src/shared/types.ts";
+import type { ReviewManager as ReviewManagerType } from "../src/server/reviews.ts";
+import type { QueueManager } from "../src/server/queue.ts";
+import type { TaskManager } from "../src/server/tasks.ts";
+import { tempDir } from "./temp-root.mjs";
+
+// Stuck rows set aside with Remind me later, under the `inbox-title-bar` preview: where the
+// decision is kept (`attention_snoozes`), the routes that write it, the sweep that brings a row
+// back, and what an evicted session takes with it.
+
+const home = tempDir("mission-attention-snoozes-");
+process.env.HARNESS_HOME = home;
+
+// A database the previous release wrote: schema 108, no `attention_snoozes` table.
+const raw = new DatabaseSync(join(home, "harness.db"));
+raw.exec("PRAGMA user_version = 108;");
+raw.close();
+
+const { openDb, CURRENT_DATABASE_SCHEMA_VERSION } = await import("../src/server/db.ts");
+const { Registry } = await import("../src/server/registry.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { buildApp } = await import("../src/server/routes.ts");
+const snoozes = await import("../src/server/attention-snoozes.ts");
+const dismissals = await import("../src/server/attention-dismissals.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { reviewSnoozeDelay } = await import("../src/shared/review-snooze.ts");
+const { stallRuleDismissalKey } = await import("../src/shared/inbox/index.ts");
+
+after(() => rmSync(home, { recursive: true, force: true }));
+
+const HOUR = 60 * 60_000;
+const clear = () => {
+  openDb().exec("DELETE FROM attention_snoozes");
+  openDb().exec("DELETE FROM attention_dismissals");
+};
+const flag = (enabled: boolean) => {
+  const result = applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled });
+  assert.ok(result.ok);
+};
+
+function setup() {
+  const registry = new Registry();
+  const events: ServerEvent[] = [];
+  registry.subscribe((event) => events.push(event));
+  const app = buildApp({
+    registry,
+    reviews: {} as unknown as ReviewManagerType,
+    tasks: {} as unknown as TaskManager,
+    queues: {} as unknown as QueueManager,
+  });
+  const call = async (method: "GET" | "POST" | "DELETE", path = "/api/attention/snoozes", body?: unknown) => {
+    const res = await app.request(path, {
+      method,
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  };
+  const changes = () => events.filter((event) => event.type === "attention_dismissals_changed").length;
+  return { registry, events, call, changes };
+}
+
+test("a database from before snoozes gains the empty table on open", () => {
+  const d = openDb();
+  const table = d
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'attention_snoozes'")
+    .get() as { name: string } | undefined;
+  assert.equal(table?.name, "attention_snoozes");
+  assert.equal((d.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+  assert.ok(CURRENT_DATABASE_SCHEMA_VERSION >= 109);
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+});
+
+test("with the flag off, every snooze route is refused and nothing is stored", async () => {
+  clear();
+  flag(false);
+  const { call, changes } = setup();
+  for (const [method, path, body] of [
+    ["GET", "/api/attention/snoozes", undefined],
+    ["POST", "/api/attention/snoozes", { itemId: "stuck:s-1", rule: "silent-working", delay: "1h" }],
+    ["DELETE", "/api/attention/snoozes/stuck%3As-1", undefined],
+  ] as const) {
+    const res = await call(method, path, body);
+    assert.equal(res.status, 404, `${method} ${path}`);
+    assert.equal(res.body.feature, INBOX_TITLE_BAR_FLAG_ID);
+  }
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+  assert.equal(changes(), 0);
+});
+
+test("with the flag on, a snooze is stored with the daemon's return time, replaced, read and shown now", async () => {
+  clear();
+  flag(true);
+  const { call, changes } = setup();
+  const before = Date.now();
+  const posted = await call("POST", "/api/attention/snoozes", { itemId: "stuck:s-1", rule: "silent-working", delay: "1h" });
+  assert.equal(posted.status, 200);
+  const snooze = posted.body.snooze as { itemId: string; rule: string; until: number; snoozedAt: number };
+  assert.equal(snooze.itemId, "stuck:s-1");
+  assert.equal(snooze.rule, "silent-working");
+  assert.ok(snooze.until >= before + reviewSnoozeDelay("1h").ms && snooze.until <= Date.now() + reviewSnoozeDelay("1h").ms);
+  assert.equal(changes(), 1, "every write tells every window");
+
+  // A session holds one snooze: a newer one replaces the older, rule and all.
+  await call("POST", "/api/attention/snoozes", { itemId: "stuck:s-1", rule: "unfinished-work", delay: "15m" });
+  const listed = await call("GET");
+  assert.equal(listed.status, 200);
+  const rows = listed.body.snoozes as Array<{ itemId: string; rule: string }>;
+  assert.deepEqual(rows.map((row) => [row.itemId, row.rule]), [["stuck:s-1", "unfinished-work"]]);
+  assert.equal(changes(), 2);
+
+  // Show now clears it through the sweep's own clear-and-broadcast path.
+  const shown = await call("DELETE", "/api/attention/snoozes/stuck%3As-1");
+  assert.equal(shown.status, 200);
+  assert.equal(shown.body.cleared, 1);
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+  assert.equal(changes(), 3);
+  // Nothing to clear announces nothing.
+  await call("DELETE", "/api/attention/snoozes/stuck%3As-1");
+  assert.equal(changes(), 3);
+  flag(false);
+});
+
+test("the snooze body is strict: only a Stuck row, a known rule and a preset", async () => {
+  clear();
+  flag(true);
+  const { call } = setup();
+  for (const body of [
+    { itemId: "report:r-1", rule: "silent-working", delay: "1h" },
+    { itemId: "stuck:s-1", rule: "no-such-rule", delay: "1h" },
+    { itemId: "stuck:s-1", rule: "silent-working", delay: "3d" },
+    { itemId: "stuck:s-1", rule: "silent-working", delay: "1h", until: 1 },
+  ]) {
+    const res = await call("POST", "/api/attention/snoozes", body);
+    assert.equal(res.status, 400, JSON.stringify(body));
+  }
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+  flag(false);
+});
+
+test("the sweep deletes only expired snoozes, announces once when it deleted any, and runs at startup", () => {
+  clear();
+  const { registry, changes } = setup();
+  const reviews = new ReviewManager(registry);
+  const T = 1_800_000_000_000;
+  snoozes.snoozeAttentionItem({ itemId: "stuck:a", rule: "silent-working", until: T + HOUR, snoozedAt: T });
+  snoozes.snoozeAttentionItem({ itemId: "stuck:b", rule: "escalated", until: T + 2 * HOUR, snoozedAt: T });
+  snoozes.snoozeAttentionItem({ itemId: "stuck:c", rule: "unfinished-work", until: T + 2 * HOUR, snoozedAt: T });
+
+  reviews.sweepSnoozed(T + HOUR - 1);
+  assert.equal(snoozes.listAttentionSnoozes().length, 3);
+  assert.equal(changes(), 0, "nothing expired, nothing announced");
+
+  reviews.sweepSnoozed(T + HOUR);
+  assert.deepEqual(snoozes.listAttentionSnoozes().map((s) => s.itemId), ["stuck:b", "stuck:c"]);
+  assert.equal(changes(), 1);
+
+  reviews.sweepSnoozed(T + 2 * HOUR);
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+  assert.equal(changes(), 2, "two rows expiring together are one announcement");
+
+  // The clock sweeps once as it starts: a snooze that expired while the daemon was down comes
+  // back at launch rather than one interval later.
+  snoozes.snoozeAttentionItem({ itemId: "stuck:d", rule: "silent-working", until: 1, snoozedAt: 0 });
+  const stop = reviews.startSnoozeClock(60 * 60_000);
+  stop();
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+  assert.equal(changes(), 3);
+});
+
+test("evicting a session deletes its snooze and its rule rows, and nothing of another session", () => {
+  clear();
+  const { registry, changes } = setup();
+  new ReviewManager(registry);
+  snoozes.snoozeAttentionItem({ itemId: "stuck:gone", rule: "silent-working", until: Date.now() + HOUR, snoozedAt: Date.now() });
+  snoozes.snoozeAttentionItem({ itemId: "stuck:kept", rule: "silent-working", until: Date.now() + HOUR, snoozedAt: Date.now() });
+  const write = (key: { itemId: string; occurrence: string }) =>
+    dismissals.dismissAttentionItems([{ ...key, basis: 0 }], Date.now());
+  write(stallRuleDismissalKey("gone", "silent-working"));
+  write(stallRuleDismissalKey("gone", "escalated"));
+  write(stallRuleDismissalKey("kept", "escalated"));
+  // A session id that only starts with the evicted one is another session.
+  write(stallRuleDismissalKey("gone-too", "escalated"));
+  registry.emit("event", { type: "session_remove", id: "gone" });
+  assert.deepEqual(snoozes.listAttentionSnoozes().map((s) => s.itemId), ["stuck:kept"]);
+  assert.deepEqual(
+    dismissals.listAttentionDismissals().map((d) => d.itemId).sort(),
+    ["stuck:gone-too:rule:escalated", "stuck:kept:rule:escalated"],
+  );
+  assert.equal(changes(), 1);
+});
+
+test("the launch settings: unset gives the shipped interval and presets, and set values replace them", () => {
+  assert.equal(snoozes.snoozeSweepIntervalMs(15_000, {}), 15_000);
+  assert.equal(snoozes.snoozeSweepIntervalMs(15_000, { MISSION_SNOOZE_SWEEP_MS: "250" }), 250);
+  for (const bad of ["", "0", "-5", "1.5", "soon"]) {
+    assert.equal(snoozes.snoozeSweepIntervalMs(15_000, { MISSION_SNOOZE_SWEEP_MS: bad }), 15_000, bad);
+  }
+  assert.equal(snoozes.attentionSnoozeDelayOverride({}), null);
+  assert.equal(snoozes.attentionSnoozeDelayOverride({ MISSION_ATTENTION_SNOOZE_DELAY_MS: "3000" }), 3000);
+  assert.equal(snoozes.attentionSnoozeDelayOverride({ MISSION_ATTENTION_SNOOZE_DELAY_MS: "nope" }), null);
+  assert.equal(snoozes.attentionSnoozeLengthMs("2h", null), reviewSnoozeDelay("2h").ms);
+  assert.equal(snoozes.attentionSnoozeLengthMs("2h", 3000), 3000);
+});

@@ -398,7 +398,8 @@ let db: DatabaseSync | undefined;
 // 106: record the start of the current attachment for review-answer eligibility.
 // 107: retain desktop verification of operator review answers.
 // 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 108;
+// 109: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 109;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6030,6 +6031,21 @@ function migrate(d: DatabaseSync): void {
       item_id      TEXT NOT NULL UNIQUE,
       occurrence   TEXT NOT NULL,
       dismissed_at INTEGER NOT NULL
+    );
+  `);
+
+  // Stuck rows held back by "Remind me later" (schema 109, `src/server/attention-snoozes.ts`).
+  // One row per Stuck row, keyed by its item id `stuck:<sessionId>`, so a newer snooze of the same
+  // session replaces the older one. `rule` is the stall kind it hides: a stall under any other
+  // rule shows the row at once. `until` is the daemon's own clock, never a browser's; the review
+  // snooze sweep deletes the row once it has passed. A new table, so it is created here beside
+  // its upgrade path, and an upgraded database opens with no snoozes.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS attention_snoozes (
+      item_id    TEXT PRIMARY KEY,
+      rule       TEXT NOT NULL,
+      until      INTEGER NOT NULL,
+      snoozed_at INTEGER NOT NULL
     );
   `);
 

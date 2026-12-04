@@ -261,6 +261,19 @@ export const INBOX_CATEGORY_OF_KIND = {
   session_reviews: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
+/**
+ * A Stuck row a "Remind me later" is holding back (`AttentionInput.snoozes`): listed on the
+ * Snoozed tab with its return time, never in `items` or `total`.
+ */
+export interface SnoozedStuckRow {
+  /** The Stuck row's id, `stuck:<sessionId>`: the item id its snooze is stored under. */
+  id: string;
+  session: Session;
+  stall: Stall;
+  /** When the snooze ends, by the daemon's clock. */
+  until: number;
+}
+
 export interface AttentionFold {
   items: AttentionItem[];
   /**
@@ -291,6 +304,12 @@ export interface AttentionFold {
    * answer it - so a report never adds to `total` and never claims a session.
    */
   toRead: number;
+  /**
+   * The Stuck rows a snooze is holding back, soonest back first. Present only on a fold built
+   * with `inboxRules`, so every other fold is exactly the one it always was. Empty while the
+   * Stuck category is off: those snoozes are kept, but nothing lists or counts them.
+   */
+  snoozedStuck?: SnoozedStuckRow[];
 }
 
 /**
@@ -375,6 +394,25 @@ export interface AttentionInput {
    * Reports are the exception, because a report never claims a session, listed or not.
    */
   categories?: InboxCategories;
+  /**
+   * The `inbox-title-bar` preview's rules. On, a Stuck row set aside by a snooze or a dismissal
+   * still claims its session, whatever its tone, so the Waiting on you backstop never redraws it,
+   * and `snoozes` apply. Off (absent), a dismissed Stuck row on an amber session lapses to the
+   * backstop as it always did, and no snooze hides anything.
+   */
+  inboxRules?: boolean;
+  /**
+   * Active Stuck snoozes by item id (`stuck:<sessionId>`), read under `inboxRules` only. A Stuck
+   * row is held back while its stall's rule equals the snoozed `rule` and `now < until`; a stall
+   * under any other rule shows the row at once.
+   */
+  snoozes?: ReadonlyMap<string, { rule: string; until: number }>;
+  /**
+   * The clock `until` is compared with. Absent, every snooze passed in counts as active: the
+   * daemon's sweep deletes a snooze once it is due, and its broadcast is what brings the row
+   * back, so this is only a guard.
+   */
+  now?: number;
 }
 
 /**
@@ -451,10 +489,57 @@ export function stallDismissalKey(
   return { itemId: `stuck:${sessionId}`, occurrence: occurrenceOf(stall.kind, stall.fingerprint ?? legacyStallFingerprint(stall)) };
 }
 
-/** Read pre-upgrade reason hashes only for stalls that arrived without a daemon fingerprint.
- * New writes always use the stable occurrence from stallDismissalKey. */
-export function isStallDismissed(stall: ObservedStall, dismissed: ReadonlyMap<string, string> | null): boolean {
+/**
+ * The occurrence a dismissal that never lapses is stored at: a Stuck rule dismissed for its
+ * session, or a report dismissed by its root. Nothing the row says can bring it back.
+ */
+export const FOREVER_OCCURRENCE = "forever";
+
+/**
+ * The key a Stuck row's Dismiss writes under the `inbox-title-bar` preview: this session and
+ * this rule, for good. One row per session and rule, so dismissing a second rule never
+ * overwrites the first (`attention_dismissals.item_id` is unique).
+ */
+export function stallRuleDismissalKey(sessionId: string, kind: Stall["kind"]): AttentionDismissalKey {
+  return { itemId: `stuck:${sessionId}:rule:${kind}`, occurrence: FOREVER_OCCURRENCE };
+}
+
+/** The prefix every rule-scoped Stuck dismissal of one session is stored under. */
+export function stallRuleDismissalPrefix(sessionId: string): string {
+  return `stuck:${sessionId}:rule:`;
+}
+
+/**
+ * The key a report's Dismiss writes: its replacement chain's root, for good, so a later
+ * `replaces` version stays hidden too. A new report without `replaces` is a new root.
+ */
+export function reportDismissalKey(rootId: string): AttentionDismissalKey {
+  return { itemId: `report:${rootId}`, occurrence: FOREVER_OCCURRENCE };
+}
+
+/** Whether a report's chain was dismissed (`reportDismissalKey`). */
+export function isReportDismissed(report: Pick<ReportItem, "rootId">, dismissed: ReadonlyMap<string, string> | null): boolean {
+  return dismissed?.get(reportDismissalKey(report.rootId).itemId) === FOREVER_OCCURRENCE;
+}
+
+/**
+ * Whether a stall is dismissed: under the `inbox-title-bar` preview (`rules`), for its rule on its
+ * session (`stallRuleDismissalKey`); and always by the legacy `stuck:<sessionId>` row at its kind
+ * and fingerprint, so a dismissal stored before the preview keeps working. Without the preview a
+ * rule row is not read, so turning the flag off restores today's kind-plus-fingerprint rule. Pre-upgrade reason hashes are read only for stalls that arrived without
+ * a daemon fingerprint; new legacy writes always use the stable occurrence from
+ * `stallDismissalKey`.
+ */
+export function isStallDismissed(
+  stall: ObservedStall,
+  dismissed: ReadonlyMap<string, string> | null,
+  rules = false,
+): boolean {
   if (!dismissed?.size) return false;
+  if (rules) {
+    const rule = stallRuleDismissalKey(stall.sessionId, stall.kind);
+    if (dismissed.get(rule.itemId) === rule.occurrence) return true;
+  }
   const key = stallDismissalKey(stall.sessionId, stall);
   const stored = dismissed.get(key.itemId);
   return stored === key.occurrence || (
@@ -506,8 +591,8 @@ function occurrenceOf(...parts: (string | null | undefined)[]): string {
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
 
-function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>): boolean {
-  if (item.kind === "session_stuck") return isStallDismissed(item.stall, dismissed);
+function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>, rules = false): boolean {
+  if (item.kind === "session_stuck") return isStallDismissed(item.stall, dismissed, rules);
   const keys = attentionDismissalKeys(item);
   return keys.length > 0 && keys.every((key) => dismissed.get(key.itemId) === key.occurrence);
 }
@@ -700,6 +785,7 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
+  const snoozedStuck: SnoozedStuckRow[] = [];
   // (7) Sessions the daemon's stall rules flagged, when the caller passes them in. Derived
   // BEFORE the backstop for the reason the pipeline sections are: the backstop claims what
   // nothing else did, and a stuck session it had already drawn as "Waiting on you" would be one
@@ -718,12 +804,30 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       stall,
       context: contextFor(session),
     };
-    // A dismissed Stuck row keeps claiming its session only while the session is not amber. The
-    // stall's fingerprint does not follow the session's state, so an escalation dismissed here and
-    // then a permission prompt on the same session would otherwise leave an amber session with
-    // no row at all: the backstop draws it under Waiting on you instead, as it would without
-    // the stall.
-    if (isDismissed(item, dismissed) && stateDisplay(session).tone === "attention") continue;
+    if (isDismissed(item, dismissed, input.inboxRules)) {
+      // Without the preview's rules, a dismissed Stuck row keeps claiming its session only while
+      // the session is not amber. The stall's fingerprint does not follow the session's state, so
+      // an escalation dismissed here and then a permission prompt on the same session would
+      // otherwise leave an amber session with no row at all: the backstop draws it under Waiting
+      // on you instead, as it would without the stall. Under the preview a dismissal is the
+      // operator setting the row aside for good, so it claims its session like every other row
+      // set aside, and an amber state with a row of its own is claimed by that row.
+      if (!input.inboxRules && stateDisplay(session).tone === "attention") continue;
+      represented.add(session.id);
+      items.push(item);
+      continue;
+    }
+    // A Stuck row held back by "Remind me later" claims its session too, so the backstop never
+    // redraws it as Waiting on you. It is listed on the Snoozed tab instead, while the Stuck
+    // category is on; turning Stuck off keeps the snooze stored and lists nothing.
+    const snooze = input.inboxRules ? input.snoozes?.get(item.id) : undefined;
+    if (snooze && snooze.rule === stall.kind && (input.now === undefined || input.now < snooze.until)) {
+      represented.add(session.id);
+      if (inboxCategoryOn(input.categories, "stuck")) {
+        snoozedStuck.push({ id: item.id, session, stall, until: snooze.until });
+      }
+      continue;
+    }
     represented.add(session.id);
     items.push(item);
   }
@@ -772,6 +876,9 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const reportsByAuthor = new Map<string, ReportItem[]>();
   for (const report of input.reports ?? []) {
     if (!reportToRead(report) || input.mutedAuthors?.has(report.author.key)) continue;
+    // A report dismissed by its chain's root stays out, and so does every later version of it.
+    // It is not marked read: its conversation entry is unchanged.
+    if (isReportDismissed(report, input.dismissed ?? null)) continue;
     const group = reportsByAuthor.get(report.author.key);
     if (group) group.push(report);
     else reportsByAuthor.set(report.author.key, [report]);
@@ -806,14 +913,16 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || !isDismissed(item, dismissed));
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;
   for (const item of visible) {
     if (item.kind === "agent_reports") toRead += item.reports.length;
     else total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
-  return { items: visible, total, toRead };
+  if (!input.inboxRules) return { items: visible, total, toRead };
+  snoozedStuck.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));
+  return { items: visible, total, toRead, snoozedStuck };
 }
 
 function controlRequestItems(sessions: readonly Session[]) {
@@ -831,19 +940,26 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
  * as the read keeps failing. Every row that can be dismissed is held back, because drawing one
  * over "nothing dismissed" would bring back rows the operator hid. Session control requests and reports have their
  * own resolution actions and stay available while dismissals load.
+ *
+ * `rules` is the `inbox-title-bar` preview's: its `categories` leave out a category that is off,
+ * as the full fold does, and with `inboxRules` a report can be dismissed by its root, so reports
+ * are held back with every other dismissible row. Without `rules` the result is unchanged.
  */
 export function foldWhileDismissalsUnknown(
   reports?: readonly ReportItem[],
   controlRequestSessions: readonly Session[] = [],
   mutedAuthors?: ReadonlySet<string>,
+  rules?: { categories?: InboxCategories; inboxRules?: boolean },
 ): AttentionFold {
+  const heldReports = rules?.inboxRules || !inboxCategoryOn(rules?.categories, "reports") ? undefined : reports;
   const reportFold = foldAttention({
     sessions: [],
     reviews: [],
     ensembles: [],
-    ...(reports ? { reports } : {}),
+    ...(heldReports ? { reports: heldReports } : {}),
     ...(mutedAuthors ? { mutedAuthors } : {}),
   });
-  const requests = controlRequestItems(controlRequestSessions);
-  return { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };
+  const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
+  const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };
+  return rules?.inboxRules ? { ...held, snoozedStuck: [] } : held;
 }

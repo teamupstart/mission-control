@@ -53,6 +53,8 @@ import { LLM_JOB_IDS } from "./llm-jobs.ts";
 import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
+import type { StallKind } from "./stall.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
@@ -1861,6 +1863,49 @@ export const DismissAttentionItemsSchema = z
     items: z.array(AttentionDismissalWriteSchema).min(1).max(ATTENTION_DISMISSAL_LIMITS.keysPerRequest),
   })
   .strict();
+
+/**
+ * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
+ * it names, so a session that stalls under another rule shows its Stuck row at once.
+ */
+export const ATTENTION_SNOOZE_RULES = [
+  "escalated",
+  "silent-working",
+  "unfinished-work",
+  "workflow-parked",
+] as const satisfies readonly StallKind[];
+/** A stall rule a Stuck snooze can name. */
+export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
+// Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
+const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
+void _everyStallKindSnoozable;
+
+/**
+ * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
+ * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
+ * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
+ * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ */
+export interface AttentionSnooze {
+  itemId: string;
+  rule: AttentionSnoozeRule;
+  until: number;
+  snoozedAt: number;
+}
+
+/**
+ * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
+ * same row replaces the older one.
+ */
+export const SnoozeAttentionItemSchema = z
+  .object({
+    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    rule: z.enum(ATTENTION_SNOOZE_RULES),
+    delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
+  })
+  .strict();
+export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
 
 /**
  * Start a report session for one launch failure (`POST /api/launch-failures/report`).
@@ -4704,6 +4749,20 @@ export const UI_CONFIG_DEFAULTS = {
     notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
     reportsInInbox: true,
   },
+  /**
+   * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
+   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * choice, never the shipped state.
+   */
+  inbox: {
+    categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+  },
+  /**
+   * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
+   * daemon, the first time it sees the `inbox-title-bar` flag on, so an operator who had turned
+   * reports out of the inbox keeps them out.
+   */
+  inboxCategoriesSeeded: false,
   richText: true,
   keybindingHints: true,
   guidedDispatch: true,
@@ -4913,6 +4972,23 @@ export const UiConfigSchema = z.object({
       reportsInInbox: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.reportsInInbox),
     })
     .prefault(UI_CONFIG_DEFAULTS.alerts),
+  /**
+   * The Inbox categories (`UI_CONFIG_DEFAULTS.inbox`). Each key defaults on, so a record stored
+   * before a category existed, or before this object existed at all, reads every category on.
+   * Published as `inbox.categories.<category>`, which is never renamed.
+   */
+  inbox: z
+    .object({
+      categories: z
+        .object(Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().default(true)])) as Record<
+          InboxCategory,
+          z.ZodDefault<z.ZodBoolean>
+        >)
+        .prefault({}),
+    })
+    .prefault({}),
+  /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
+  inboxCategoriesSeeded: z.boolean().default(UI_CONFIG_DEFAULTS.inboxCategoriesSeeded),
   /** Render agent/human turns as markdown. On by default: agents write markdown. */
   richText: z.boolean().default(UI_CONFIG_DEFAULTS.richText),
   /* `usageBarCollapsed` lived here and is gone: the topbar's second row it folded was

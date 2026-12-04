@@ -267,7 +267,7 @@ const TAB_TIPS: Record<InboxSplitTab, string> = {
   all: "List everything in the inbox",
   answer: "List what is waiting on an answer, including rows settled on another page",
   read: "List the reports to read",
-  snoozed: "List the questions you chose Remind me later on",
+  snoozed: "List what you chose Remind me later on",
 };
 
 /** J steps down the list and K up, unless the key is typed into a field or carries a modifier. */

@@ -1,5 +1,5 @@
 import type { ReportItem } from "@shared/reports.ts";
-import type { AttentionFold, AttentionItem } from "./attention.ts";
+import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -40,7 +40,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
   session_control_request: "Permission",
@@ -52,6 +52,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   parked_finalization: "Stuck finalization",
   agent_reports: "Report",
   snoozed: "Snoozed",
+  snoozedStuck: "Snoozed",
   pinned: "Report",
 };
 
@@ -80,6 +81,9 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
+  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
+  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
+  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 function itemTitle(item: AttentionItem): string {
@@ -175,6 +179,16 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
+  for (const stuck of fold.snoozedStuck ?? []) {
+    later.push({
+      type: "snoozedStuck",
+      key: `snoozed:${stuck.id}`,
+      group: "snoozed",
+      stuck,
+      title: STUCK_RULE_LABELS[stuck.stall.kind],
+      at: stuck.stall.since ?? null,
+    });
+  }
   // One row per report: a notification's report the Reports rows already hold (its chain is
   // listed) is that row, never a second one above it. The row answers to the notification's
   // report id too, so opening an earlier version selects the row holding the latest.

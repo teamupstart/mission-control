@@ -114,6 +114,8 @@ import {
   recordLaunchFailureReport,
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
+import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
+import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { ForemanHealthDismissSchema, ForemanHealthReportSchema } from "@shared/foreman-health.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -152,6 +154,7 @@ import {
   DispatchSchema,
   DismissLaunchFailuresSchema,
   DismissAttentionItemsSchema,
+  SnoozeAttentionItemSchema,
   ATTENTION_DISMISSAL_LIMITS,
   ReportLaunchFailureSchema,
   RetryLaunchFailureSchema,
@@ -10154,6 +10157,32 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ok: true, accepted: written.accepted });
     },
   );
+
+  // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
+
+  // Behind the `inbox-title-bar` preview. The daemon computes `until` from its own clock, and the
+  // review snooze sweep deletes a snooze once it is due. Every write announces
+  // `attention_dismissals_changed`, which every window already refetches on.
+  app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>
+    c.json({ snoozes: listAttentionSnoozes() }));
+  app.post("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), async (c) => {
+    const parsed = await parseBody(c, SnoozeAttentionItemSchema);
+    if (!parsed.ok) return parsed.res;
+    const now = Date.now();
+    const snooze = snoozeAttentionItem({
+      itemId: parsed.data.itemId,
+      rule: parsed.data.rule,
+      until: now + attentionSnoozeLengthMs(parsed.data.delay),
+      snoozedAt: now,
+    });
+    registry.emitAttentionDismissalsChanged();
+    return c.json({ ok: true, snooze });
+  });
+  // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
+  app.delete("/api/attention/snoozes/:itemId", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) => {
+    const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
+    return c.json({ ok: true, cleared });
+  });
 
   // Start the session that catalogs one failure and drafts its public bug report. The brief
   // is built here from the task, never sent by the browser; publication stays behind the

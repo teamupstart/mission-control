@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useRef,
   useState,
   type ReactElement,
   type ReactNode,
@@ -340,20 +341,34 @@ export function Tooltip({
   // `onBlur` unmounts without ever firing. The browser does not help either: it drops focus
   // from a disabled element without a blur event of its own.
   //
+  // The reverse transition strands it too: a control that becomes ENABLED under a resting
+  // pointer swaps the anchor span, which received the `mouseenter`, for the bare child, which
+  // never did, so moving the pointer away fires no `mouseleave` at all. A shaper's Sign in
+  // button does this when the sign-out it replaced settles. Only a bubble the removed span
+  // opened is hidden then: the newly enabled child may have taken focus and opened its own.
+  //
   // Hiding on the transition rather than on every render, so a tip that is legitimately
   // open on a control that was already disabled - hovering the anchor span to read WHY it
   // is unavailable - is left alone.
+  const wasDisabled = useRef(disabled);
+  const openedBy = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (disabled) hide();
+    if (wasDisabled.current === disabled) return;
+    wasDisabled.current = disabled;
+    if (disabled || !openedBy.current?.isConnected) hide();
   }, [disabled, hide]);
 
   // Merge our listeners onto the child (chaining any it already has) rather than wrapping
   // it, so the trigger's own layout - e.g. flex sizing in the card header - is untouched.
   // A disabled child cannot receive them, so it gets the anchor span instead.
+  const open = (el: HTMLElement) => {
+    openedBy.current = el;
+    showOnly(el);
+  };
   const handlers = {
-    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => showOnly(e.currentTarget),
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => open(e.currentTarget),
     onMouseLeave: () => hide(),
-    onFocus: (e: React.FocusEvent<HTMLElement>) => showOnly(e.currentTarget),
+    onFocus: (e: React.FocusEvent<HTMLElement>) => open(e.currentTarget),
     onBlur: () => hide(),
   };
   const trigger = disabled ? (

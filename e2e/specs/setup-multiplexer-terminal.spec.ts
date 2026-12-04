@@ -335,7 +335,9 @@ test("a terminal-target read that fails says so, and Re-check retries it", async
 
   const tmux = setupRow(page, "dependency-tmux");
   const trigger = tmux.getByRole("button", { name: /^Terminal app for tmux sessions/ });
-  await expect(page.getByText("Mission Control could not check terminal availability", {
+  // The family's own sentence. An installer picker on a row that has finished its machine check
+  // repeats the short form, so the bare phrase can match more than once.
+  await expect(page.getByText("Mission Control could not check terminal availability, so the per-multiplexer", {
     exact: false,
   })).toBeVisible();
   await expect(trigger).toHaveCount(0);

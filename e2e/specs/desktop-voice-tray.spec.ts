@@ -194,22 +194,42 @@ test("the voice tray reports a daemon restart and restores the standard click wh
 
 // Select the actual MenuItem on the tray's next refresh so the production click
 // callback opens history through the shell and dashboard.
-async function selectRecentlyHeard(app: ElectronApplication) {
-  await app.evaluate(({ Tray }) => new Promise<void>((done, reject) => {
+type FixtureTrayGlobal = { fixtureTray?: Electron.Tray };
+
+// The tray menu is rebuilt only when its counts or its voice status change, so waiting for the
+// next rebuild can outlast the listener's hello. Keep the instance from the first rebuild that
+// follows, and open its menu directly from then on.
+async function captureTray(app: ElectronApplication) {
+  await app.evaluate(({ Tray }) => {
+    const fixture = globalThis as FixtureTrayGlobal;
+    if (fixture.fixtureTray) return;
     const setMenu = Tray.prototype.setContextMenu;
     Tray.prototype.setContextMenu = function(menu) {
-      setMenu.call(this, menu);
-      if (menu !== null) return;
+      fixture.fixtureTray = this;
       Tray.prototype.setContextMenu = setMenu;
-      const popUp = this.popUpContextMenu;
-      this.popUpContextMenu = nativeMenu => {
-        const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
-        if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
-        item.click();
-        done();
-      };
-      try { this.emit("right-click"); } finally { this.popUpContextMenu = popUp; }
+      setMenu.call(this, menu);
     };
+  });
+}
+
+async function trayCaptured(app: ElectronApplication) {
+  return app.evaluate(() => !!(globalThis as FixtureTrayGlobal).fixtureTray);
+}
+
+async function selectRecentlyHeard(app: ElectronApplication) {
+  await captureTray(app);
+  await expect.poll(() => trayCaptured(app), { message: "the tray menu has not been rebuilt since launch" }).toBe(true);
+  await app.evaluate(() => new Promise<void>((done, reject) => {
+    const tray = (globalThis as FixtureTrayGlobal).fixtureTray!;
+    const popUp = tray.popUpContextMenu;
+    tray.popUpContextMenu = nativeMenu => {
+      const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
+      if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
+      item.click();
+      done();
+    };
+    try { tray.emit("right-click"); } finally { tray.popUpContextMenu = popUp; }
+    reject(new Error("The tray did not open its menu: no voice presentation"));
   }));
 }
 
@@ -286,6 +306,8 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => app.windows().some(win => win.url().endsWith("#/voice/popover"))).toBe(true);
     const popover = app.windows().find(win => win.url().endsWith("#/voice/popover"))!;
     const words = "check the release notes";
+    // Armed before the first hello: going from not listening to listening rebuilds the menu.
+    await captureTray(app);
     expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
     const card = popover.getByRole("status");
     await expect(card).toContainText(words);

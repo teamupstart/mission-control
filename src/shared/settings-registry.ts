@@ -238,6 +238,19 @@ export const SETTINGS_CATEGORIES = [
     keywords: ["report", "post_report", "guidance", "mute", "unmute", "muted", "noisy", "chatty", "inbox", "agent reports"],
   },
   {
+    id: "inbox",
+    label: "Inbox",
+    icon: "◉",
+    blurb: "Which kinds of row reach the inbox and its counts",
+    // `sessions` / `machine`, beside Reports: the categories are daemon-backed, so every window
+    // and the daemon's own figures read the same choice.
+    group: "sessions",
+    scope: "machine",
+    keywords: ["inbox", "categories", "to answer", "pipelines", "stuck", "waiting on you", "reports", "permission", "menus", "ensemble"],
+    // Drawn only while this preview flag is on - see `settingsCategoryAvailable`.
+    flag: "inbox-title-bar",
+  },
+  {
     id: "voice",
     label: "Voice",
     icon: "∿",

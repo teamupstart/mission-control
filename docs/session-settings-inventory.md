@@ -80,6 +80,13 @@ follow the dashboard's feature and build gates.
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
+| `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
+| `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
+| `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |
+| `inbox-pipelines` | 2 | Read/write | UI config `inbox.categories.pipelines`, offered while the `inbox-title-bar` flag is on |
+| `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
+| `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
+| `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
 | `cost-track` | 3 | Protected | Cost owner `enabled` affects external export and user-local Claude settings |
 | `cost-interval` | 3 | Read/write | `cost.exportIntervalMs` reconciles the Claude settings file through the cost owner. |
 | `cost-view` | 2 | Read/write | Cost config `view` |

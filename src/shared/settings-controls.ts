@@ -22,6 +22,7 @@ import type { FeatureFlagDefinition, FeatureFlagsConfig } from "@shared/feature-
 import { settingsCategoryAvailable, settingsCategoryInBuild, type SettingsCategoryId } from "./settings-registry.ts";
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { ACTIONS } from "./keyboard-settings.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import {
@@ -68,6 +69,59 @@ export const SHIPPING_LIFECYCLE_CONTROL = {
   kind: "jump",
   backup: backupDomains("shipping"),
 } satisfies SettingsControl;
+
+/**
+ * One checkbox per Inbox category (Settings > Inbox), each on its own `inbox/<category>` anchor,
+ * derived from the category list so a new category is searchable the moment it exists.
+ */
+export const INBOX_CATEGORY_COPY: Record<InboxCategory, { label: string; description: string; keywords: readonly string[] }> = {
+  sessionControl: {
+    label: "Session control requests",
+    description: "A session asking to control your other sessions.",
+    keywords: ["permission", "control", "request"],
+  },
+  parkedMenus: {
+    label: "Parked on a menu",
+    description: "A session parked on a terminal or permission menu.",
+    keywords: ["menu", "tui", "permission prompt", "dialog"],
+  },
+  ensembleGates: {
+    label: "Ensemble decisions",
+    description: "An ensemble run waiting on your decision, and a stuck finalization.",
+    keywords: ["ensemble", "decision", "finalization", "dossier"],
+  },
+  pipelines: {
+    label: "Pipelines",
+    description: "A pipeline whose lifecycle or engine stopped for a person.",
+    keywords: ["pipeline", "halt", "lifecycle", "conductor"],
+  },
+  stuck: {
+    label: "Stuck sessions",
+    description: "A session the stall rules flagged, and its snoozed reminders.",
+    keywords: ["stuck", "stall", "snooze", "remind me later"],
+  },
+  waitingOnYou: {
+    label: "Waiting on you",
+    description: "A session waiting on you that nothing else in the inbox accounts for.",
+    keywords: ["waiting", "blocked", "amber", "needs you"],
+  },
+  reports: {
+    label: "Reports",
+    description: "Agent reports, and the to read count.",
+    keywords: ["report", "to read", "post_report", "agent reports"],
+  },
+};
+
+const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((category) => ({
+  id: `inbox-${category}`,
+  label: `Inbox: ${INBOX_CATEGORY_COPY[category].label}`,
+  description: `${INBOX_CATEGORY_COPY[category].description} Off, these rows leave the inbox and its counts; nothing is resolved.`,
+  category: "inbox",
+  anchor: `inbox/${category}`,
+  keywords: ["inbox", "category", ...INBOX_CATEGORY_COPY[category].keywords],
+  kind: "toggle",
+  backup: backupDomains("ui"),
+}));
 
 /**
  * The per-harness cards, derived from the harness union rather than hand-listed, so a new
@@ -920,6 +974,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     // restored onto another installation would name agents that never ran there.
     backup: backupNotApplicable("operational-action"),
   },
+  ...INBOX_CATEGORY_CONTROLS,
   {
     id: "cost-track",
     label: "Track Claude estimated cost",

@@ -370,6 +370,11 @@ exactly as it found it. The chord is rebindable like every other shortcut
 (**Settings → Keyboard**); the search box at the top of the Settings rail opens the same
 palette, and shows the current chord as its hint.
 
+With the `inbox-title-bar` preview on, **Settings → Inbox** lists one checkbox per kind of inbox
+row, each findable here by name and flippable from its row. See
+[Settings: Inbox](skills-and-settings.md#settings) and
+[Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
+
 Results are grouped by what pressing <kbd>Enter</kbd> will *do*, and every row wears a **kind
 chip** and a second line saying what the thing is, or what it is doing right now:
 
@@ -2070,6 +2075,8 @@ Two details worth knowing:
 - **Disabled controls keep their tooltip**, which is where it matters most - a dead Send
   says "No pane to send to" rather than leaving you to guess. Directly disabled triggers
   get a hover anchor; controls disabled by a fieldset put the hover target on their row.
+  A bubble closes when its control turns disabled, and when a control turns enabled under
+  a resting pointer, so neither change leaves it stranded on screen.
 - **Every label is also a real accessible description**, wired to its control with
   `aria-describedby`, so a screen reader reaches the same sentence a pointer does.
 

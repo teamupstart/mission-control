@@ -56,6 +56,10 @@ import { beginOperation } from "./lib/operation-context.ts";
 import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
+import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
+import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { inboxFigures } from "@shared/inbox/index.ts";
+import { setInboxCategory } from "./lib/inbox-categories.ts";
 import { fitTopbar, observeTopbar } from "./topbarLadder.ts";
 import type { ActionBarHandle } from "./components/ActionBar.tsx";
 import type { SessionLaunchersHandle } from "./components/LaunchMenu.tsx";
@@ -1489,19 +1493,23 @@ export function App(): React.JSX.Element {
   // Owned here beside the flags' settings: its confirmed state is the event stream's, which App holds.
   const shapingSettings = useShapingSettings(shaping, hasSnapshot && connected, subscribeShaping);
   const { status: costStatus, update: updateCost } = cost;
+  // Settings → Inbox's toggles, bindable from the palette only while the preview lists them.
+  const uiInboxCategories = useUiConfig().inbox.categories;
+  const paletteInboxCategories = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags) ? uiInboxCategories : null;
   const paletteBindings = useMemo(
     () =>
       buildSettingsBindings({
         formatMessages: { value: richText, set: setRichText },
         guidedDispatch: { value: guidedDispatch, set: setGuidedDispatch },
         featureFlags: featureFlagsSettings,
+        ...(paletteInboxCategories ? { inboxCategories: { value: paletteInboxCategories, set: setInboxCategory } } : {}),
         autoMode: null,
         skillsEnabled: null,
         costTrack: costStatus
           ? { value: costStatus.config.enabled, set: (v) => void updateCost({ enabled: v }) }
           : null,
       }),
-    [richText, setRichText, guidedDispatch, setGuidedDispatch, costStatus, updateCost, featureFlagsSettings],
+    [richText, setRichText, guidedDispatch, setGuidedDispatch, costStatus, updateCost, featureFlagsSettings, paletteInboxCategories],
   );
   /**
    * Session names, for the run rows that are bound to one.
@@ -3059,12 +3067,21 @@ export function App(): React.JSX.Element {
   // rows and their counts. Idle shows stalled cards so a delayed or failed read still leaves
   // their fixes reachable. A previously dismissed card can appear briefly after a reload.
   const attentionDismissals = useAttentionDismissals(attentionDismissalsRevision, stalls);
+  // The `inbox-title-bar` preview: Settings → Inbox categories, Stuck Remind me later and
+  // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
+  // off none of these reach the fold, so it is exactly the fold it was.
+  const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  const inboxCategories = useUiConfig().inbox.categories;
+  const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
+  // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
+  // inbox holds back as it does for unknown dismissals.
+  const attentionHeld = attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null);
   // Idle's Stalled section: the idle stalls, by session, that the Board and the
   // Console rail draw under the Stalled rule and the inbox no longer folds. One map, handed to the
   // fleet ordering below and to both views, so the arrow keys walk the order the columns draw.
   const stalledById = useMemo(
-    () => stalledSessions(stalls, attentionDismissals.dismissed),
-    [stalls, attentionDismissals.dismissed],
+    () => stalledSessions(stalls, attentionDismissals.dismissed, inboxRules),
+    [stalls, attentionDismissals.dismissed, inboxRules],
   );
   const dismissAttention = attentionDismissals.dismiss;
   const dismissStall = useCallback(async (sessionId: string, stall: Stall) => {
@@ -3328,14 +3345,17 @@ export function App(): React.JSX.Element {
   }, []);
   const attention = useMemo(
     () =>
-      attentionDismissals.dismissed === null
+      attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null)
         // Held, but under the same rule as the full fold: "Agent reports are listed in the inbox"
         // off lists and counts no report here either, and a muted author's reports are left out.
-        ? foldWhileDismissalsUnknown(
-          alertSettings.reportsInInbox ? reports : undefined,
-          sessions,
-          mutedReportAuthors,
-        )
+        // Under the preview the categories decide instead, and mutes hide nothing.
+        ? inboxRules
+          ? foldWhileDismissalsUnknown(reports, sessions, undefined, { categories: inboxCategories, inboxRules: true })
+          : foldWhileDismissalsUnknown(
+            alertSettings.reportsInInbox ? reports : undefined,
+            sessions,
+            mutedReportAuthors,
+          )
         : foldAttention({
             sessions,
             reviews: answerableReviews,
@@ -3347,7 +3367,17 @@ export function App(): React.JSX.Element {
             dismissed: attentionDismissals.dismissed,
             // "Agent reports are listed in the inbox" off leaves out the Reports section and the
             // to read figure without marking anything read; each conversation keeps its reports.
-            ...(alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
+            ...(inboxRules
+              // Under the preview the Reports category decides, a mute only silences
+              // notifications, and Stuck rows honour snoozes and rule-scoped dismissals.
+              ? {
+                  reports,
+                  categories: inboxCategories,
+                  inboxRules: true,
+                  ...(attentionSnoozes.snoozes ? { snoozes: attentionSnoozes.snoozes } : {}),
+                  now: Date.now(),
+                }
+              : alertSettings.reportsInInbox ? { reports, mutedAuthors: mutedReportAuthors } : {}),
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
@@ -3366,8 +3396,18 @@ export function App(): React.JSX.Element {
       alertSettings.reportsInInbox,
       reports,
       mutedReportAuthors,
+      inboxRules,
+      inboxCategories,
+      attentionSnoozes.snoozes,
     ],
   );
+  // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
+  // snooze is holding back while the Stuck category is on (`inboxFigures`).
+  const inboxRulesControls = useMemo(
+    () => ({ onRemindLater: attentionSnoozes.snooze, onShowNow: attentionSnoozes.showNow }),
+    [attentionSnoozes.snooze, attentionSnoozes.showNow],
+  );
+  const snoozedFigure = inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }).snoozed : snoozed.length;
   const reportsById = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports]);
   // The band's report as the window's state moves on: followed to its replacement, and gone once
   // a Reports row lists it (`pinnedToShow`).
@@ -3473,7 +3513,7 @@ export function App(): React.JSX.Element {
   // have to stay walkable there.
   const { collapsedBoardColumns: collapsedColumns, boardSidebarAllSessions } = useUiConfig();
   const hasAnswers = attention.total > 0;
-  const hasOtherInboxItems = attention.toRead > 0 || snoozed.length > 0;
+  const hasOtherInboxItems = attention.toRead > 0 || snoozedFigure > 0;
   // A filter can hide the selected detail without clearing the saved drill-in intent.
   // Navigation follows the overview that BoardView renders until a detail is visible again.
   const boardDetailOpen = layout === "board" && boardOpen && selected !== null;
@@ -5256,7 +5296,7 @@ export function App(): React.JSX.Element {
           attention={counts.attention}
           working={counts.working}
           inbox={attention.total}
-          snoozed={snoozed.length}
+          snoozed={snoozedFigure}
           toRead={attention.toRead}
           inboxUnavailable={attentionDismissals.dismissed === null && attentionDismissals.unreadable}
           onOpenInbox={() => setInbox({ focusSessionId: null })}
@@ -5935,11 +5975,12 @@ export function App(): React.JSX.Element {
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
-                  held={attentionDismissals.dismissed === null}
+                  held={attentionHeld}
                   pinned={pinnedBand}
                   files={files}
                   // The question stays pending; "to answer" brings the operator back to decide.
                   onOpenPath={openSessionPathOnFleet}
+                  rules={inboxRules ? inboxRulesControls : undefined}
                 />
               )}
               {/* Open report: an agent report's attached document, from its stored copy. Opened from

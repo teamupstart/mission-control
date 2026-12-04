@@ -12,6 +12,9 @@ import { interruptReport, type InterruptOutcome } from "../lib/interrupting.ts";
 import type { AgentNameView } from "../lib/agent-names.ts";
 import { AgentNameWithCallSign, InboxActionButton } from "./AgentName.tsx";
 import { AgentDot } from "./session-bits.tsx";
+import { REVIEW_SNOOZE_DELAYS, type ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
+import { reminderClock } from "../lib/review-snooze.ts";
+import type { HintName } from "@shared/inbox.ts";
 
 /**
  * One Stuck row: a session the daemon's stall rules flagged, with the rule that
@@ -49,6 +52,8 @@ export function StuckCard({
   onComplete,
   onDismiss,
   onReplyBox,
+  dismissForRule = false,
+  onRemindLater,
 }: {
   session: Session;
   stall: Stall;
@@ -72,8 +77,26 @@ export function StuckCard({
    * the session keeps one compose box at a time.
    */
   onReplyBox?: (present: boolean) => void;
+  /**
+   * Under the `inbox-title-bar` preview, Dismiss sets aside this rule for this session for good,
+   * rather than until the row reports something new, and its tooltip says so.
+   */
+  dismissForRule?: boolean;
+  /**
+   * Remind me later, under the `inbox-title-bar` preview: hide the row for this rule until the
+   * chosen preset has passed. Resolves to why the daemon refused, or null. Absent draws nothing.
+   */
+  onRemindLater?: (delay: ReviewSnoozeDelayId) => Promise<string | null>;
 }): React.JSX.Element {
   const { busy, error, done, run, fixed } = useStallActions(session.id, stall);
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [laterError, setLaterError] = useState<string | null>(null);
+  const remindLater = (delay: ReviewSnoozeDelayId) => {
+    if (!onRemindLater) return;
+    setLaterError(null);
+    setLaterOpen(false);
+    void onRemindLater(delay).then(setLaterError);
+  };
   // The draft is kept across a change of stall: it is the operator's words, not a report about
   // an action.
   const [draft, setDraft] = useState("");
@@ -119,14 +142,31 @@ export function StuckCard({
           tooltip="Focus this session on the fleet"
           onClick={() => onOpenSession(session.id)}
         />
+        {onRemindLater && (
+          <InboxActionButton
+            action="remind-later"
+            name={subject}
+            label="Remind me later ▾"
+            tooltip="Set this row aside for a while. It comes back at the time you pick, or at once if the session stalls under another rule"
+            ariaExpanded={laterOpen}
+            ariaControls={laterOpen ? `stuck-later-${session.id}` : undefined}
+            onClick={() => setLaterOpen((open) => !open)}
+          />
+        )}
         <InboxActionButton
           action="dismiss"
           name={subject}
-          tooltip="Remove this from the inbox without resolving it. It stays dismissed until it reports something new"
+          tooltip={dismissForRule
+            ? `Remove this from the inbox without resolving it. It does not come back for this session under the ${STUCK_RULE_LABELS[stall.kind]} rule`
+            : "Remove this from the inbox without resolving it. It stays dismissed until it reports something new"}
           ariaLabel={`Dismiss ${name} from the inbox`}
           onClick={onDismiss}
         />
       </div>
+      {onRemindLater && laterOpen && (
+        <RemindLaterPicker id={`stuck-later-${session.id}`} name={subject} onPick={remindLater} />
+      )}
+      {laterError && <p className="inbox-line inbox-error" role="alert">{laterError}</p>}
       <p className="inbox-line inbox-stuck-reason">{stall.reason}</p>
       {facts && <p className="inbox-line">{stuckDetail(facts)}</p>}
       <div className="inbox-actions">
@@ -271,4 +311,34 @@ export function stuckDetail(facts: StallFacts): string {
     case "escalated":
       return facts.text ? `Foreman escalated: ${facts.text}` : "Foreman escalated a decision to you.";
   }
+}
+
+/**
+ * The presets a Stuck row's Remind me later offers: the shared `REVIEW_SNOOZE_DELAYS`, each
+ * saying when the row would come back. The daemon sets the actual return time from its own clock.
+ */
+function RemindLaterPicker({
+  id,
+  name,
+  onPick,
+}: {
+  id: string;
+  name: HintName;
+  onPick: (delay: ReviewSnoozeDelayId) => void;
+}): React.JSX.Element {
+  const now = Date.now();
+  return (
+    <div className="inbox-actions stuck-remind-later" id={id} role="group" aria-label="Remind me later">
+      {REVIEW_SNOOZE_DELAYS.map((delay) => (
+        <InboxActionButton
+          key={delay.id}
+          action="remind-later"
+          name={name}
+          label={delay.label}
+          tooltip={`Bring this row back in ${delay.label}, at ${reminderClock(now + delay.ms, now)}`}
+          onClick={() => onPick(delay.id)}
+        />
+      ))}
+    </div>
+  );
 }

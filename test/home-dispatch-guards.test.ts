@@ -111,10 +111,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
   // Workflow decisions add the session decision-history read and the operator recording route.
+  // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
+  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
+  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 519);
+  assert.equal(others.length, 522);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0e9390215f63aac6c571adc059dd44844182ad1d6ef9f539066d5751cfc11cbd");
+    "492c660d8c86a189cafad7f83258f905858f24f8693059801515c58d6e05c8a5");
 });
 
 function sourceFiles(dir: string): string[] {

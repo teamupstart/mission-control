@@ -419,6 +419,47 @@ refused, and the newer dismissal stands. If the row is still showing in that win
 appears beneath it ("another window dismissed this since this one last looked"); if the newer
 dismissal already hides the row there, there is nothing left to show and no message appears.
 
+### Inbox categories (preview)
+
+With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, you choose what reaches the
+inbox, and a Stuck row or a report can be set aside without waiting for it to report something new.
+With the flag off, everything in this section is inert and the inbox behaves as described above.
+
+**Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
+ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
+you turn it off. A category that is off leaves the list, the tabs and the counts, and nothing is
+answered, resolved or marked read, so turning it on again shows the same rows. Questions from
+agents belong to no category and always show. The Reports category replaces the alert popover's
+**Agent reports are listed in the inbox** switch: the first time the daemon sees the flag on, it
+copies that switch into the Reports category, once, and the popover then links to Settings > Inbox.
+The setting is stored per machine, under the published key `inbox.categories.<category>`.
+
+A row in a category that is off still accounts for its session, so the session is not drawn again
+under **Waiting on you** in its place.
+
+**Remind me later on a Stuck row.** A Stuck row offers **Remind me later ▾**, with the same presets
+as a question's. The daemon sets the return time from its own clock. The row moves to the
+**Snoozed** tab with its return time and a **Show now** button, and the snoozed figure counts it
+while the Stuck category is on. A snooze hides only the rule that fired: if the session stalls
+under a different rule, its row shows at once. A session holds at most one snooze, so snoozing it
+again replaces the first. The daemon's snooze sweep brings the row back when its time passes,
+in every open window and with no reload, and **Show now** brings it back early by the same path.
+Turning the Stuck category off removes snoozed Stuck rows from the Snoozed tab and its figure but
+keeps the snooze, so turning Stuck on again shows them with the same return time.
+
+**Dismiss on a Stuck row** sets aside that rule for that session for good: a later stall under the
+same rule, whatever it found, stays hidden. Each rule is dismissed on its own, so dismissing a second
+rule on the same session keeps the first one hidden too. A dismissal stored before the preview still
+matches as described in the table above. The session's snooze and its rule dismissals are deleted
+when the session is evicted.
+
+**Dismiss on a report** takes that report out of the inbox for good, together with every later
+version that replaces it. The report is not marked read, and its conversation entry is unchanged.
+
+**Mutes silence notifications only.** Under the preview, muting an agent in Settings > Reports, or
+from its report card, stops its notifications. Its reports stay listed in the inbox and counted in
+**to read**; use the Reports category or a report's **Dismiss** to take them out.
+
 ## Roundup
 
 Click **Roundup** for a one-look snapshot of every session, assembled from the same live

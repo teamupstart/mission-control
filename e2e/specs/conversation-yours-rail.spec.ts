@@ -184,6 +184,9 @@ async function conversationWithMessages(
   beforeTyping?: (target: FleetSession) => Promise<void>,
 ): Promise<ReturnType<Page["locator"]>> {
   await dispatch(page, daemon);
+  // The rail row can be the queued task's before it is the session's. Under load a click on the
+  // task row opens a card with no composer, so click once the session has bound a conversation.
+  await session(daemon);
 
   const row = page
     .getByRole("navigation", { name: "Sessions" })

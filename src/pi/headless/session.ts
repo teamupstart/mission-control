@@ -82,6 +82,12 @@ export class HeadlessSession {
   private inFlight: Promise<DaemonResult<HomeSessionRegistrationAnswer>> | null = null;
   private readonly registerOnce: () => Promise<DaemonResult<HomeSessionRegistrationAnswer>>;
   private readonly listeners = new Set<(answer: HomeSessionRegistrationAnswer) => void>();
+  /** Whether the inbox is open, for the banner's toggle; null where there is no inbox. Set by the wiring. */
+  inboxState: () => boolean | null = () => null;
+  /** Something newly needs the person (`freshAsks`); the inbox opens for it without the keys. */
+  onNewAsks: () => void = () => undefined;
+  /** The person's choices changed (`/mission-control`, `/mission-control-inbox`); the inbox follows them. */
+  onVisibility: (visibility: Visibility) => void = () => undefined;
 
   constructor(
     private readonly ctx: PiUiContext,
@@ -153,6 +159,7 @@ export class HeadlessSession {
         this.redraw();
       },
       notify: (notices) => this.toast(notices),
+      newAsks: () => this.onNewAsks(),
       after,
       now: async () => now(),
       log: () => undefined,
@@ -181,7 +188,14 @@ export class HeadlessSession {
     this.visibility = resolveVisibility(this.deps.defaults, overrides);
     this.poller?.setEnabled(this.visibility.banner);
     this.drawBanner();
+    this.onVisibility(this.visibility);
     return this.visibility;
+  }
+
+  /** Stores `overrides` without applying them: the surface already shows what they say. */
+  storeOverrides(overrides: VisibilityOverrides): void {
+    this.deps.store.write(overrides);
+    this.visibility = resolveVisibility(this.deps.defaults, overrides);
   }
 
   readOverrides(): VisibilityOverrides {
@@ -193,9 +207,8 @@ export class HeadlessSession {
     this.tui?.requestRender();
   }
 
-  /** Whether the inbox can be shown, for the banner's toggle; the inbox lands in a later phase. */
   inboxOpen(): boolean | null {
-    return null;
+    return this.inboxState();
   }
 
   private drawBanner(): void {

@@ -3,6 +3,7 @@ import type { PiApi, PiContext, PiEvent } from "../api.ts";
 import {
   ALL_COMMAND,
   COMPONENTS,
+  FOCUS_COMMAND,
   defaultsFromOptions,
   overridesForAll,
   parseAllCommand,
@@ -12,6 +13,8 @@ import { intentNudge } from "../../mod/flows/tool.ts";
 import { LAUNCHER_COMMAND, parseLauncherCommand } from "../../modv2/hooks/launcher-command.ts";
 import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA } from "../../modv2/hooks/launcher-tool.ts";
 import { createDaemonFetcher } from "./daemon.ts";
+import { INBOX_KEY } from "./banner.ts";
+import { PiInbox } from "./inbox.ts";
 import { PiLauncher, RECEIPT_ENTRY, TOOL_UNAVAILABLE } from "./launcher.ts";
 import { HeadlessSession, homeSessionEligible, type HeadlessDeps, type PiStartReason } from "./session.ts";
 import { fileOverridesStore, overridesPath } from "./store.ts";
@@ -63,6 +66,7 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
   const deps = depsFor(options);
   let session: HeadlessSession | null = null;
   let launcher: PiLauncher | null = null;
+  let inbox: PiInbox | null = null;
   let toolRegistered = false;
   let nudge: DispatchIntent | null = null;
   const after = deps.after ?? ((ms: number, fn: () => void) => {
@@ -89,6 +93,8 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
   };
 
   const stopSession = () => {
+    inbox?.stop();
+    inbox = null;
     launcher?.stop();
     launcher = null;
     session?.stop();
@@ -105,6 +111,21 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     const reason = START_REASONS.has(event.reason ?? "") ? (event.reason as PiStartReason) : "resume";
     const current = new HeadlessSession(ctx, deps, reason);
     session = current;
+    const box = new PiInbox({
+      ui: ctx.ui,
+      fetcher: deps.fetcher,
+      sessionId: current.sessionId,
+      cwd: current.cwd,
+      register: () => current.register(),
+      after,
+      now: deps.now ?? Date.now,
+      changed: () => current.redraw(),
+    });
+    inbox = box;
+    current.inboxState = () => box.isOpen();
+    // Opens for this session without the keys, once per ask; the stored setting stands.
+    current.onNewAsks = () => { if (!box.isOpen()) box.show(false); };
+    current.onVisibility = (visibility) => { if (visibility.inbox) box.show(false); else box.hide(); };
     const next = new PiLauncher({
       ui: ctx.ui,
       fetcher: deps.fetcher,
@@ -113,11 +134,13 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
       appendEntry: (type, data) => api.appendEntry(type, data),
       registerTool,
       after,
+      inputBlocked: () => box.isFocused(),
     });
     launcher = next;
     current.onRegistered((answer) => next.registered(answer));
     current.start();
     next.start(current.fresh);
+    if (current.visibility.inbox) box.show(false);
     // The menu needs the daemon's answer even when the banner is hidden and nothing polls.
     if (current.fresh) void current.register();
   }));
@@ -149,7 +172,8 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     handler: async (args, ctx) => {
       if (!session || !launcher) return notAvailable(ctx);
       const command = parseLauncherCommand(args);
-      if (command.type !== "launcher") return ctx.ui.notify("The Mission Control inbox arrives in a later phase of Pi headless mode.", "info");
+      if (command.type === "inbox") return focusInbox(ctx);
+      if (command.type === "pane") return toggleInbox(ctx);
       const refused = await launcher.summon({
         ...(command.kind ? { kind: command.kind } : {}),
         ...(command.words ? { words: command.words } : {}),
@@ -164,6 +188,46 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
   function notAvailable(ctx: PiUiContext): void {
     ctx.ui.notify("Mission Control needs an interactive Pi session you started yourself.", "warning");
   }
+
+  /** Remembers the inbox shown or hidden for later sessions, as modv2 stores its `inbox` setting. */
+  function rememberInbox(shown: boolean): void {
+    if (!session) return;
+    session.storeOverrides({ ...session.readOverrides(), inbox: shown });
+  }
+
+  function toggleInbox(ctx: PiUiContext): void {
+    if (!session || !inbox) return notAvailable(ctx);
+    const shown = inbox.isOpen();
+    session.applyOverrides({ ...session.readOverrides(), inbox: !shown });
+    ctx.ui.notify(`Mission Control inbox ${shown ? "hidden" : "shown"}.`, "info");
+  }
+
+  function focusInbox(ctx: PiUiContext): void {
+    if (!session || !inbox) return notAvailable(ctx);
+    rememberInbox(true);
+    inbox.focusIn();
+  }
+
+  api.registerCommand(COMPONENTS.inbox.command, {
+    description: "Show or hide the Mission Control inbox beside the conversation",
+    handler: async (_args, ctx) => toggleInbox(ctx),
+  });
+
+  api.registerCommand(FOCUS_COMMAND.name, {
+    description: FOCUS_COMMAND.description,
+    handler: async (_args, ctx) => focusInbox(ctx),
+  });
+
+  // One key cycles the inbox: open and focus it, focus it, close it. Pi delivers chords to an
+  // extension, so Pi needs none of the band workarounds modv2 has.
+  api.registerShortcut(INBOX_KEY, {
+    description: "Open, focus or close the Mission Control inbox",
+    handler: (ctx) => {
+      if (!session || !inbox) return notAvailable(ctx);
+      const result = inbox.cycle();
+      if (result !== "focused") rememberInbox(result === "opened");
+    },
+  });
 
   api.registerCommand(ALL_COMMAND.name, {
     description: ALL_COMMAND.description,

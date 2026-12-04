@@ -224,13 +224,13 @@ shared list, so a shared module never grows a Claude dependency.
 | `src/pi/headless/` | `register.ts`, `banner.ts`, `launcher.ts`, `chip.ts`, `details.ts`, `inbox-overlay.ts`, `follow-view.ts`, `theme.ts`, `keys.ts` |
 | `src/pi/extension.ts` | Calls `startHeadless(pi)` from `session_start` when the gate holds; no other change to the MCP bridge |
 | `src/cli/setup-steps/pi.ts` | The `pi` setup step and doctor's `pi-extension` and `pi-flag` checks |
-| `scripts/dev-headless-mode.mjs` | `LAUNCHERS.pi`, `piCommand`, the dev Pi extension build and `MISSION_PI_EXTENSION_PATH` for setup |
+| `scripts/dev-headless-mode.mjs` | `LAUNCHERS.pi`, `piCommand`, the dev Pi extension build and `MISSION_PI_DEV_EXTENSION` for setup |
 | `src/shared/launcher-menu.ts`, `launcher-model.ts` | The chip's agent segment and the Agent field, shared by both clients |
 
 ### Dev stack
 
 - Every run builds the Pi extension (`scripts/build-pi-extension.ts`) beside the v2 mod.
-- `setupEnv` adds `MISSION_PI_EXTENSION_PATH`, the dev build, so `mctl setup`'s `pi` step and
+- `setupEnv` adds `MISSION_PI_DEV_EXTENSION`, the dev build, so `mctl setup`'s `pi` step and
   doctor check that build (`pi-dev`) and install nothing, as `MISSION_MOD_PLUGIN_DIR` does for
   Claude.
 - `LAUNCHERS.pi = { label: "Pi", command: piCommand }`. `piCommand` returns
@@ -248,8 +248,10 @@ shared list, so a shared module never grows a Claude dependency.
   otherwise it is skipped with a note.
 - It turns on `pi-headless`, then runs the same install action as the dashboard's "Install Pi
   integration" when the link is missing.
-- It refuses to replace a link it did not make. A stale link is reported with its remedy and is
-  never repaired, as [the Pi extension plan](../pi-mission-control-extension/plan.md) decided.
+- It refuses to replace a link it did not make. Because `mctl setup` is an explicit operator action,
+  it runs the same publisher as the dashboard's Setup row, which also repairs a link Mission Control
+  made; the daemon's background reads still only report a stale link, as
+  [the Pi extension plan](../pi-mission-control-extension/plan.md) decided.
 - `mctl setup --off` turns `pi-headless` off and leaves the link. Doctor's `pi-extension`
   checks linked and current, and `pi-flag` checks the flag.
 
@@ -279,6 +281,14 @@ UI, so each phase also has engine-style tests that drive the extension against a
   shared behavior and states only Pi's setup, keys, layout and the deliberate differences.
 - `docs/feature-flags.md` lists `pi-headless`.
 - The `dev:headless-mode` usage and `CONTRIBUTING.md` name `--pi`.
+
+## As built
+
+- The inbox overlay is as tall as its content, up to the terminal, rather than always full height.
+- ↑ ↓ in the inbox skip the tab buttons, which 1 to 4 reach; Tab visits every control.
+- A Pi task's brief still labels added context "Context Claude added" (`briefText` in the daemon);
+  naming the agent that added it is a follow-up for both clients.
+- The shared modules stay under `src/modv2/hooks/`; the follow-up move is unchanged.
 
 ## Risks and open items
 

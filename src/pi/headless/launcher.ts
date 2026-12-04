@@ -73,6 +73,8 @@ export interface LauncherHost {
   /** Registers `start_dispatch` once the daemon says the launcher is on. */
   registerTool: () => void;
   after: (ms: number, fn: () => void) => { cancel: () => void };
+  /** True while another surface (the focused inbox) has the keyboard, so no key is the launcher's. */
+  inputBlocked?: () => boolean;
 }
 
 const rows = launcherMenuRows();
@@ -168,6 +170,7 @@ export class PiLauncher {
 
   /** A raw key at the prompt; true when the launcher took it. */
   key(data: string): boolean {
+    if (this.host.inputBlocked?.()) return false;
     const key = parseKey(data);
     if (!key) return false;
     const state = this.state;

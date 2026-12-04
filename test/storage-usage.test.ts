@@ -2493,6 +2493,51 @@ test("disabling the preview during a walk publishes walk-only figures and finish
   assert.deepEqual(store.lastAdoption(), adoption);
 });
 
+test("disabling the preview during activation inventory leaves the completed walk in walk-only mode", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  let archives = 20;
+  const rootFiles = t.mock.fn(async () => new Map([["", 8]]));
+  const monitor = new StorageUsageMonitor({
+    root: ROOT, store, ledgerEnabled: true, now: () => now, onChange() {}, rootFiles,
+    listDirectories: async () => ({directories: new Map([["", archives + 8], ["archives", archives]]), partial: null}),
+  });
+  await monitor.measure();
+  const savedUnits = store.readUnits();
+  const adoption = store.lastAdoption();
+  assert.deepEqual(adoption, {startedAt: 1000, finishedAt: 1000});
+  await monitor.setLedgerEnabled(false);
+  now = 2000;
+  archives = 40;
+  await monitor.measure();
+  const walkOnly = monitor.usage();
+  assert.equal(walkOnly.tracking?.mode, "walk-only");
+  assert.equal(walkOnly.totalBytes, 48);
+  assert.equal(walkOnly.measuredAt, now);
+
+  const entered = deferred();
+  const release = deferred();
+  rootFiles.mock.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return new Map([["", 8]]);
+  });
+  const activation = monitor.setLedgerEnabled(true);
+  await entered.promise;
+  assert.equal(monitor.usage().tracking?.mode, "ledger");
+  await monitor.setLedgerEnabled(false);
+  const writes = t.mock.method(store, "writeUnits");
+  release.resolve();
+  await activation;
+
+  assert.equal(writes.mock.callCount(), 0);
+  assert.deepEqual(monitor.usage(), walkOnly);
+  assert.deepEqual(store.readUnits(), savedUnits);
+  assert.deepEqual(store.lastAdoption(), adoption);
+});
+
 test("activation during an importable walk adopts the original history attempt and units", async () => {
   const db = openDb();
   db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");

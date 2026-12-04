@@ -27,7 +27,7 @@ const { setUiConfig } = await import("../src/server/ui-config.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { sseHandler } = await import("../src/server/sse.ts");
 const { computeInboxFigures } = await import("../src/server/inbox-figures.ts");
-const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { applyFeatureFlagIntent, featureEnabled } = await import("../src/server/feature-flags/index.ts");
 const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
 const snoozeStore = await import("../src/server/attention-snoozes.ts");
@@ -304,6 +304,26 @@ test("reportCountsNow omits inbox with the flag off and carries it with the flag
       asks: 0, blocking: 0, stillWorking: 0, unreadReports: 0, held: false, needYou: 0, working: 0,
     });
   } finally {
+    flag(false);
+  }
+});
+
+test("Enable all, as Alpha updates sets it, carries inbox in the counts with no choice stored for the flag", () => {
+  clearStores();
+  flag(false);
+  const registry = new Registry();
+  // "Turn them on too" clears the stored off, so the flag is left to Enable all alone.
+  const master = applyFeatureFlagIntent({ kind: "master", enabled: true, enableDisabled: true });
+  assert.ok(master.ok);
+  try {
+    assert.equal(Object.hasOwn(master.config.overrides, INBOX_TITLE_BAR_FLAG_ID), false);
+    assert.equal(featureEnabled(INBOX_TITLE_BAR_FLAG_ID), true);
+    assert.equal("inbox" in registry.reportCountsNow(), true);
+    // A stored off still wins over Enable all.
+    flag(false);
+    assert.equal("inbox" in registry.reportCountsNow(), false);
+  } finally {
+    assert.ok(applyFeatureFlagIntent({ kind: "master", enabled: false }).ok);
     flag(false);
   }
 });

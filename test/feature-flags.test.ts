@@ -73,6 +73,28 @@ test("an opt-in preview stays off under Enable all until its own choice turns it
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": true } }, optIn), true);
   assert.equal(resolveFeatureFlag("opt-in-one", { enableAll: true, overrides: { "opt-in-one": false } }, optIn), false);
 });
+test("the title-bar Inbox is an ordinary preview: Enable all, and so Alpha updates, turns it on", () => {
+  const id = registry.INBOX_TITLE_BAR_FLAG_ID;
+  const flag = registry.FEATURE_FLAGS.find((entry) => entry.id === id) as FeatureFlagDefinition | undefined;
+  assert.equal(flag?.stage, "preview", "not default-on: an install that is not on alpha starts with it off");
+  assert.equal(flag?.optIn, undefined, "no opt-in: Enable all reaches it like any other preview");
+  const resolve = (enableAll: boolean, stored?: boolean) =>
+    resolveFeatureFlag(id, { enableAll, overrides: stored === undefined ? {} : { [id]: stored } });
+  // Master off, master on, stored off, stored on.
+  assert.equal(resolve(false), false);
+  assert.equal(resolve(true), true, "the alpha path: Enable all on and no choice stored");
+  assert.equal(resolve(true, false), false, "an explicit off wins over Enable all");
+  assert.equal(resolve(false, false), false);
+  assert.equal(resolve(false, true), true);
+  assert.equal(resolve(true, true), true);
+  // Enable all with "Keep them off" keeps the explicit off; "Turn them on too" clears it.
+  const kept = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true });
+  assert.ok(kept.ok);
+  assert.equal(resolveFeatureFlag(id, kept.config), false);
+  const cleared = applyFeatureFlagIntent({ enableAll: false, overrides: { [id]: false } }, { kind: "master", enabled: true, enableDisabled: true });
+  assert.ok(cleared.ok);
+  assert.equal(resolveFeatureFlag(id, cleared.config), true);
+});
 test("headless-pane-extras is retired: headless-mode is the only headless flag, and a stored choice is ignored without error", () => {
   assert.ok((registry.RETIRED_FEATURE_FLAG_IDS as readonly string[]).includes("headless-pane-extras"));
   assert.deepEqual(registry.FEATURE_FLAGS.map((flag) => flag.id).filter((id) => id.startsWith("headless")), ["headless-mode"]);

@@ -449,7 +449,7 @@ test.describe("A report's author muted", () => {
     const session = await startSession(daemon, title);
     await enablePreview(page, daemon);
     const first = await postReport(daemon, session.cwd!, { title: "Lint rules audited", body: "Two rules overlap." });
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     const inbox = await openInbox(page);
     const card = inbox.getByRole("article", { name: `Report: ${first.title}` });
     await expect(card.getByRole("button", { name: first.title, exact: true })).toHaveAttribute("aria-expanded", "true");
@@ -466,11 +466,11 @@ test.describe("A report's author muted", () => {
     // Still listed and still counted, and a new report from the muted author joins it.
     await expect(listOption(inbox, first.title)).toBeVisible();
     await expect(tabCount(inbox, "To read")).toHaveText("1");
-    expect(await pulse(page, "to read")).toBe(1);
+    expect(await markFigure(page, "to read")).toBe(1);
     const second = await postReport(daemon, session.cwd!, { title: "Overlap removed", body: "Dropped the duplicate rule." });
     await expect(listOption(inbox, second.title)).toBeVisible();
     await expect(tabCount(inbox, "To read")).toHaveText("2");
-    await expect.poll(() => pulse(page, "to read")).toBe(2);
+    await expect.poll(() => markFigure(page, "to read")).toBe(2);
     await closeInbox(page);
 
     // Settings > Reports describes a mute as notification-only and lists the muted agent.

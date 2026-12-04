@@ -100,15 +100,16 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   expect(git("status", "--porcelain=v1", "--untracked-files=all")).toBe(before.status);
   expect(git("rev-parse", "HEAD")).toBe(before.head);
 
-  // The deadline arrives on the daemon's clock and then on the open page's clock, with no reload.
-  // History shows the link expired at its exact promised time and offers no Restore; the
-  // completed restore is independent and stays listed.
+  // The deadline arrives on the daemon's clock only. The open page follows the daemon within its
+  // one-minute saved-link bound, with no reload, while its own clock is still days short of the
+  // deadline. History shows the link expired at its exact promised time and offers no Restore;
+  // the completed restore is independent and stays listed.
   await expect(checkout.getByRole("button", { name: "Restore" })).toBeVisible();
   const ahead = recovery.expiresAt! - Date.now() + 1000;
   writeFileSync(join(daemon.home, "advance-recovery-clock"), String(ahead));
   await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 30000 }).toBe("expired");
-  await expect(checkout).toContainText("Recovery diff saved");
-  await page.clock.fastForward(ahead);
+  await page.clock.fastForward(61_000);
+  expect(await page.evaluate(() => Date.now())).toBeLessThan(recovery.expiresAt! - DAY);
   await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff expired ${exact}`);
   await expect(checkout).toContainText(`Restored to ${join(realpathSync(daemon.home), "restored-checkout")}`);
   await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);

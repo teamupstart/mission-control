@@ -30,7 +30,7 @@ const IDENTITY = {
 // executable bit actually on disk: a repository with core.filemode=false would otherwise hash
 // a chmod-only edit as unchanged, and Restore would write the committed mode instead.
 const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
-  "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.filemode=true"];
+  "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.filemode=true", "-c", "core.logAllRefUpdates=false"];
 
 /** A capture or restore that cannot proceed safely. The message is shown to the operator. */
 export class RecoveryHold extends Error {}
@@ -376,9 +376,10 @@ export interface ReplayExpectation {
  */
 export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string): Promise<void> {
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
-  await git(["init", "-q", dest]);
+  // No template: the repository holds only what the commands below write (see `replayedEntries`).
+  await git(["init", "-q", "--template=", dest]);
   await git(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
-  const branch = `recovery/${(expected.branch ?? "detached").replace(/[^A-Za-z0-9._/-]/g, "-")}-${label}`;
+  const branch = replayBranch(expected, label);
   await git(["-C", dest, "update-ref", `refs/heads/${branch}`, "refs/recovery/head"]);
   await git(["-C", dest, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
   const working = join(tmp, "checkout.index");
@@ -389,9 +390,40 @@ export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: st
   for (const name of ["base", "head", "index", "work"]) await git(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
   if (expected.originUrl) await git(["-C", dest, "remote", "add", "origin", expected.originUrl]);
   await verifyReplay(dest, tmp, expected);
-  // Replay writes only the saved files, so a file Git ignores can only have come from elsewhere.
-  const ignored = await git(["-C", dest, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], { GIT_INDEX_FILE: join(tmp, "verify.index") });
-  if (ignored) throw new RecoveryHold("The replayed checkout holds files the replay did not write.");
+}
+
+function replayBranch(expected: ReplayExpectation, label: string): string {
+  return `recovery/${(expected.branch ?? "detached").replace(/[^A-Za-z0-9._/-]/g, "-")}-${label}`;
+}
+
+type EntryKind = "d" | "f" | "l" | "o";
+const LOOSE_OBJECT_DIR = /^\.git\/objects\/[0-9a-f]{2}$/;
+const LOOSE_OBJECT = /^\.git\/objects\/[0-9a-f]{2}\/[0-9a-f]{38}(?:[0-9a-f]{24})?$/;
+const PACK_FILE = /^\.git\/objects\/pack\/pack-[0-9a-f]{40}(?:[0-9a-f]{24})?\.(?:pack|idx|rev)$/;
+
+/**
+ * Whether a path inside a replayed checkout, with its kind, is one replay writes: the captured
+ * working files and their directories, and the Git metadata that `init --template=`, `fetch`,
+ * `update-ref`, `symbolic-ref`, `read-tree` and `remote add` create with reflogs off. Anything
+ * else, a note in `.git` included, did not come from the replay.
+ */
+export async function replayedEntries(itemRepo: string, expected: ReplayExpectation, label: string): Promise<(path: string, kind: EntryKind) => boolean> {
+  const allowed = new Map<string, EntryKind>();
+  const withParents = (path: string, kind: EntryKind) => {
+    allowed.set(path, kind);
+    for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) allowed.set(path.slice(0, at), "d");
+  };
+  for (const line of (await git(["-C", itemRepo, "ls-tree", "-r", "-z", "--full-tree", expected.workTree])).split("\0")) {
+    if (!line) continue;
+    const mode = line.slice(0, line.indexOf(" "));
+    withParents(line.slice(line.indexOf("\t") + 1), mode === "120000" ? "l" : mode === "160000" ? "d" : "f");
+  }
+  for (const [path, kind] of [[".git/HEAD", "f"], [".git/config", "f"], [".git/index", "f"], [".git/shallow", "f"], [".git/packed-refs", "f"],
+    [".git/objects/info", "d"], [".git/objects/pack", "d"], [".git/refs/tags", "d"], [".git/refs/recovery", "d"],
+    [`.git/refs/heads/${replayBranch(expected, label)}`, "f"]] as const) withParents(path, kind);
+  return (path, kind) => allowed.get(path) === kind
+    || (kind === "d" && LOOSE_OBJECT_DIR.test(path))
+    || (kind === "f" && (LOOSE_OBJECT.test(path) || PACK_FILE.test(path)));
 }
 
 /** True when a quiet Git comparison finds no difference (exit 0), false when it finds one (exit 1). */

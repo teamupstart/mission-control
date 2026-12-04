@@ -7333,7 +7333,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(r, r.ok ? 200 : 500);
   });
 
-  app.get("/api/managed-episodes", (c) => c.json(episodeHistory().map(episode => ({ ...episode, recovery: recoveryViews(episode.id) }))));
+  // Recovery state is read on the worker's clock, the one that expires links and refuses Restore.
+  app.get("/api/managed-episodes", (c) => c.json(episodeHistory().map(episode =>
+    ({ ...episode, recovery: recovery ? recovery.views(episode.id) : recoveryViews(episode.id) }))));
   app.post("/api/recovery-items/:id/restore", async (c) => {
     const parsed = await parseBody(c, RestoreRecoveryItemSchema);
     if (!parsed.ok) return parsed.res;

@@ -5,21 +5,26 @@ import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { api, fetchTerminalTargets } from "../lib/api.ts";
 
-/** The longest single wait before re-reading history for an expiry; longer delays are re-armed. */
-const EXPIRY_WAIT_CAP_MS = 24 * 60 * 60 * 1000;
+/**
+ * While a link is saved, history re-reads at least this often. The daemon's clock decides expiry,
+ * so a page never trusts its own wall clock for it: a daemon that reaches the deadline first is
+ * followed within this bound.
+ */
+const SAVED_POLL_MS = 60 * 1000;
+
+/** The milliseconds each saved link had left on the daemon's clock when history was read. */
+function savedTimeLeft(episodes: ManagedEpisodeView[]): number[] {
+  return episodes.flatMap(e => e.recovery ?? []).flatMap(r => r.state === "saved" && r.expiresInMs !== null ? [r.expiresInMs] : []);
+}
 
 export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [episodes, setEpisodes] = useState<ManagedEpisodeView[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
-  const now = Date.now();
-  const saved = episodes.flatMap(e => e.recovery ?? []).filter(r => r.state === "saved" && r.expiresAt !== null);
-  // A saved link whose promised time has passed keeps polling until the daemon reports it expired.
+  // A saved link the daemon already counts as due keeps polling until it reports it expired.
   const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending" ||
     e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving")) ||
-    saved.some(r => r.expiresAt! <= now);
-  // Otherwise an open history re-reads at the next promised expiry, so Restore never outlives its link.
-  const nextExpiry = saved.reduce<number | null>((next, r) => r.expiresAt! > now && (next === null || r.expiresAt! < next) ? r.expiresAt! : next, null);
+    savedTimeLeft(episodes).some(left => left <= 0);
   useEffect(() => {
     if (!enabled) return;
     let current = true;
@@ -33,11 +38,17 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     };
     void read();
     const timer = waiting ? window.setInterval(read, 5000) : null;
-    // A new revision re-reads and re-arms, so a wait capped short of the expiry is scheduled again.
-    const expiry = nextExpiry === null ? undefined
-      : window.setTimeout(() => refresh(n => n + 1), Math.min(Math.max(nextExpiry - Date.now(), 0) + 250, EXPIRY_WAIT_CAP_MS));
-    return () => { current = false; window.clearTimeout(retry); window.clearTimeout(expiry); if (timer !== null) clearInterval(timer); };
-  }, [enabled, liveIds, revision, waiting, nextExpiry]);
+    return () => { current = false; window.clearTimeout(retry); if (timer !== null) clearInterval(timer); };
+  }, [enabled, liveIds, revision, waiting]);
+  // Each read re-arms one refresh: at the next expiry the daemon reported, measured from that read,
+  // and never later than the saved-link bound.
+  useEffect(() => {
+    const left = savedTimeLeft(episodes).filter(ms => ms > 0);
+    if (!enabled || !left.length) return;
+    const next = Math.min(...left);
+    const expiry = window.setTimeout(() => refresh(n => n + 1), Math.min(next + 250, SAVED_POLL_MS));
+    return () => window.clearTimeout(expiry);
+  }, [enabled, episodes]);
   return { episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 

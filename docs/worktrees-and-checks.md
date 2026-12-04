@@ -794,7 +794,8 @@ keep their own objects, so their messages, authors and order survive. Commits th
 on, the base and any older commit a merged side branch started from, are shallow boundaries with
 full trees. Binary files, modes, deletions, staged-only edits and local commits all replay. Capture replays the item in isolation, checks all three
 states and the source fingerprint again, and then publishes the item and its expiry in one
-transaction.
+transaction. The fingerprint is read once more after the item is moved into place, so a source
+edited during that last step holds capture instead of publishing an older state.
 
 Capture and Restore never run a filter driver from the repository's or the user's Git
 configuration. Every Git command that reads working files or writes an index runs with each
@@ -836,16 +837,25 @@ directory beside the destination, readable only by the operator. A rename cannot
 filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
 daemon checks again that the destination's parent still resolves to itself and is outside
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
-exclusively and records its identity. After replay it records a manifest of everything inside,
-including its `checkout` and `tmp` subdirectories, but only when the directory holds nothing but
-the verified `checkout` and the replay's own indexes in `tmp`. It records the manifest again when
-it reserves the destination. Verification writes nothing there; its scratch is a private
+exclusively and records its identity. Replay initializes the repository with no template and
+writes no reflogs, so every entry it creates is known: the captured working files and their
+directories, the Git metadata its own commands write, and its indexes in `tmp`. After replay the
+attempt reads the directory once and records that read as its manifest only when every entry in
+it is one of those. A note added in `.git`, or an empty directory, while replay ran keeps the
+workspace unrecorded, so cleanup leaves it. Every later manifest is derived from one proven
+read, never from a fresh one, including the manifest recorded when it reserves the destination. Verification writes nothing there; its scratch is a private
 directory under the state home. Before reserving the destination and again just before the
 rename, the attempt requires the directory and its `checkout` to still match what it recorded,
 and the destination's parent, and the reservation once it exists, to still resolve to themselves
 outside managed checkouts. A file added while the writer paused, a checkout replaced by a copy
-or a parent replaced by a link blocks the restore, and nothing is renamed. Restart, expiry and
-handoff use or remove the directory only while its identity and manifest still match. A replaced directory, one whose identity was never
+or a parent replaced by a link blocks the restore, and nothing is renamed. The destination is
+checked last, with no directory walk before the rename, and again after it: a rename that followed
+a parent linked away in that instant leaves the checkout where it landed and blocks the restore.
+Once the rename replaces the reservation, its identity is cleared from the journal, because
+ext4 and tmpfs can give its freed inode to the next directory created. Restart, expiry and
+handoff use or remove the directory only while its identity and manifest still match, and removal
+deletes only the entries that read proved, each while it is still the same inode. A directory that
+gained an entry is not removed. A replaced directory, one whose identity was never
 recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
 `tmp`, is kept whole. So is one left by a crash in the middle of a write. The restore is then
 marked blocked, with the path to review. Only a durable handoff before expiry
@@ -858,8 +868,10 @@ place counts as created only while its contents still match the manifest recorde
 every path, including ignored files and `.git`, with its inode, mode, size, modification time
 and change time. The change time catches an in-place edit whose modification time was put back,
 because no program can reset it. If anything was added, removed or rewritten, the abort keeps the directory and history
-shows the restore as blocked with the path to review. An abort removes nothing through a
-destination whose parent no longer resolves to itself. Verification only reads that checkout: it
+shows the restore as blocked with the path to review. An abort, and a restart that would remove
+an empty reservation, remove nothing through a destination whose parent no longer resolves to
+itself; the restore is blocked instead. Removing a matching checkout also deletes only the
+entries the manifest check read, so a file written while removal runs stays. Verification only reads that checkout: it
 compares private copies of the indexes in its private scratch directory and writes no object, so
 the manifest recorded at the move stays the proof. Before verification, after it and again just
 before the receipt, the handoff requires the same directory at the same resolved path, with
@@ -877,7 +889,10 @@ still works.
 
 At expiry, Restore is refused and a sweep removes the item and its pinned base, also after a
 restart. History keeps an "expired" entry. A completed restore is independent and stays. An open
-Session history reads again at a saved link's expiry, so Restore disappears without a reload. The
+Session history reads recovery state on the recovery worker's clock, which decides expiry, and each
+saved link reports the time it has left on that clock. The page re-reads at that expiry, measured
+from the read, and at least once a minute while a link is saved, so Restore disappears without a
+reload even when the browser's clock disagrees with the daemon's. The
 retention period is [Recovery diff retention](configuration.md#recovery-diff-retention).
 
 #### Orphaned task checkouts

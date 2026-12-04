@@ -715,6 +715,11 @@ export interface RecoveryCheckoutView {
   itemId: string | null;
   baseOid: string | null;
   expiresAt: number | null;
+  /**
+   * For a saved link, the milliseconds left until `expiresAt` on the daemon's clock when this
+   * view was read, so a page can schedule its refresh without trusting its own wall clock.
+   */
+  expiresInMs: number | null;
   restores: RecoveryRestoreView[];
 }
 

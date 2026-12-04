@@ -4310,8 +4310,11 @@ function createStorageLedgerTables(d: DatabaseSync): void {
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
       started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
     );
-    INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at)
-      SELECT 1, started_at, finished_at FROM storage_reconciles
+  `);
+  addColumn(d, "storage_reconciles", "duration_ms", "INTEGER");
+  addColumn(d, "storage_ledger_adoption", "duration_ms", "INTEGER");
+  d.exec(`INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at, duration_ms)
+      SELECT 1, started_at, finished_at, duration_ms FROM storage_reconciles
       WHERE NOT EXISTS (SELECT 1 FROM storage_ledger_adoption)
         AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
       ORDER BY id DESC LIMIT 1;

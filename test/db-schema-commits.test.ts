@@ -360,6 +360,23 @@ test("schema 108 gains empty storage tables and preserves units when reopened", 
   } finally { reopened.close(); }
 });
 
+test("older storage attempts and adoptions restore timing without a monotonic sample", async () => {
+  const { StorageLedgerStore } = await import("../src/server/storage-ledger-store.ts");
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    const store = new StorageLedgerStore(d, {current: "test", previous: null});
+    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000});
+    d.exec(`ALTER TABLE storage_reconciles DROP COLUMN duration_ms;
+      ALTER TABLE storage_ledger_adoption DROP COLUMN duration_ms;
+      INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);
+    d.prepare("UPDATE storage_reconciles SET finished_at=90, outcome='complete' WHERE id=?").run(id);
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal(store.latestReconcile()?.durationMs, 0);
+    assert.equal(store.lastAdoption()?.durationMs, 20);
+  } finally { d.close(); }
+});
+
 test("existing storage adoptions gain a nullable measured directory on upgrade", () => {
   const {d} = freshDatabase();
   try {

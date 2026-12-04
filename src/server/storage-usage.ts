@@ -51,12 +51,13 @@ const SETTLED_AT_FINISH = ["backups/database"];
  */
 const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
 
-// Keep the recorded wall-clock times even if a clock correction moves the finish before the start.
-function walkDurationMs(startedAt: number, finishedAt: number): number {
-  return Math.max(0, finishedAt - startedAt);
+// Older retained snapshots stored only the finish time and a wall-clock duration.
+function measurementStart(measurement: StorageMeasurement): number {
+  return measurement.startedAt ?? measurement.measuredAt - measurement.durationMs;
 }
 
 export interface StorageMeasurement {
+  startedAt?: number;
   /** Absent on measurements restored from before directory provenance was recorded. */
   resolvedRoot?: string;
   measuredAt: number;
@@ -134,6 +135,8 @@ export interface StorageUsageDeps {
    */
   volumeThresholds?: () => number[];
   now?: () => number;
+  /** Monotonic milliseconds, independent of the wall clock used for timestamps and scheduling. */
+  monotonicNow?: () => number;
   /** Called whenever the measurement, its state or the volume moved. */
   onChange: () => void;
 }
@@ -593,6 +596,7 @@ export class StorageUsageMonitor {
   private readonly readVolume: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
   private readonly slotPresent: (path: string) => boolean;
   private readonly now: () => number;
+  private readonly monotonicNow: () => number;
 
   private ledger: StorageLedger | null = null;
   private pendingUnitWrite: (UnitChanges & {updatedAt: number | null; resolvedRoot?: string}) | null = null;
@@ -618,6 +622,7 @@ export class StorageUsageMonitor {
     this.readVolume = deps.volume ?? volumeOf;
     this.slotPresent = deps.slotPresent ?? slotDirectoryPresent;
     this.now = deps.now ?? Date.now;
+    this.monotonicNow = deps.monotonicNow ?? (() => performance.now());
     try { this.inheritedBaseline = deps.store?.scheduleBaseline("previous") ?? null; }
     catch (error) {
       this.inheritedBaseline = null;
@@ -678,11 +683,11 @@ export class StorageUsageMonitor {
     if (retained) {
       this.last = retained.measurement;
       this.updatedAt = retained.updatedAt;
-      this.rememberWalkStart(this.last.measuredAt - this.last.durationMs);
+      this.rememberWalkStart(measurementStart(this.last));
     } else if (this.restored) {
       this.updatedAt = entries.reduce((at, e) => Math.max(at, e.measuredAt), Math.max(unitUpdate ?? 0, adopted?.finishedAt ?? 0));
       this.last = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
-        adopted ? walkDurationMs(adopted.startedAt, adopted.finishedAt) : 0, adopted?.partial);
+        adopted?.durationMs ?? 0, adopted?.partial);
     } else {
       this.last = null;
       this.updatedAt = null;
@@ -694,7 +699,7 @@ export class StorageUsageMonitor {
     this.updatedAt = updatedAt;
     this.hasWalkBaseline = true;
     this.showingRetainedWalk = true;
-    this.rememberWalkStart(measurement.measuredAt - measurement.durationMs);
+    this.rememberWalkStart(measurementStart(measurement));
   }
 
   private retainWalk(measurement: StorageMeasurement, updatedAt: number) {
@@ -724,10 +729,6 @@ export class StorageUsageMonitor {
       this.error = null;
       this.changed();
     }
-  }
-
-  private recordDuration() {
-    return this.record?.finishedAt == null ? null : walkDurationMs(this.record.startedAt, this.record.finishedAt);
   }
 
   private async rootFileInventory(root = walkRoot(this.root)) {
@@ -845,7 +846,7 @@ export class StorageUsageMonitor {
     if (attribution?.kind !== "adoptable") return;
 
     const imported = ledger.copy();
-    const startedAt = measurement.measuredAt - measurement.durationMs;
+    const startedAt = measurementStart(measurement);
     imported.adopt({...attribution, resolvedRoot: measurement.resolvedRoot}, startedAt, measurement.measuredAt);
     const folded = imported.fold(measurement.measuredAt, measurement.durationMs, measurement.partial);
     // Later root-file observations may only seed units if they reproduce the displayed walk.
@@ -854,7 +855,7 @@ export class StorageUsageMonitor {
         folded.slotBytes.size !== measurement.slotBytes.size ||
         [...folded.slotBytes].some(([key, bytes]) => measurement.slotBytes.get(key) !== bytes)) return;
     this.deps.store?.importRetainedWalk(imported.changedSince(), {
-      startedAt, finishedAt: measurement.measuredAt, partial: measurement.partial, resolvedRoot: measurement.resolvedRoot,
+      startedAt, finishedAt: measurement.measuredAt, durationMs: measurement.durationMs, partial: measurement.partial, resolvedRoot: measurement.resolvedRoot,
     }, updatedAt);
     this.pendingRetainedWrite = null;
     if (!retained) this.error = null;
@@ -938,7 +939,7 @@ export class StorageUsageMonitor {
       nextDueAt: this.ledger ? this.nextDueAt : undefined,
       tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: "off", pendingUnits: 0, unconfirmedUnits: 0 },
       reconcile: this.record && {
-        startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.recordDuration(),
+        startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.record.durationMs,
         outcome: this.record.outcome, trigger: this.record.trigger,
         driftBytes: this.ledger ? this.record.driftBytes : null,
         absDriftBytes: this.ledger ? this.record.absDriftBytes : null, nextDueAt: this.ledger ? this.nextDueAt : null,
@@ -982,6 +983,8 @@ export class StorageUsageMonitor {
     if (this.running) return this.running;
     if (this.stopped) return Promise.resolve();
     const started = this.now();
+    const startTick = this.monotonicNow();
+    const elapsedMs = () => Math.round(this.monotonicNow() - startTick);
     const previouslyRemoved = new Map([...this.pendingSlotRemovals].map(([root, keys]) => [root, new Map(keys)]));
     this.running = (async () => {
       const start = {startedAt: started, trigger, nextIntervalMs: this.interval};
@@ -1006,6 +1009,7 @@ export class StorageUsageMonitor {
         this.record = { ...row };
         const listing = await this.listDirectories(this.deps.root);
         const walkFinished = this.now();
+        const walkDuration = elapsedMs();
         row.walkedBytes = listing.directories.get("") ?? 0;
         const saved = this.ledger ? undefined : this.savedBaseline();
         let attribution: RootAttribution | undefined;
@@ -1019,7 +1023,7 @@ export class StorageUsageMonitor {
           }
         }
         const finished = this.ledger ? this.now() : walkFinished;
-        const duration = walkDurationMs(started, finished);
+        const duration = this.ledger ? elapsedMs() : walkDuration;
         // Decide against the live flag after async I/O. Only publish staged units
         // once both the history update and the adoption have committed.
         const baseline = this.ledger
@@ -1032,6 +1036,7 @@ export class StorageUsageMonitor {
         const root = listing.resolvedRoot ?? walkRoot(this.root);
         const rootFilesFirst = listing.traversal === "root-files-first";
         row.finishedAt = finished;
+        row.durationMs = duration;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
         if (candidate && accounted) {
           const { driftBytes, absDriftBytes, ...detail } = candidate.adopt({...accounted, resolvedRoot: root}, started, finished);
@@ -1076,8 +1081,8 @@ export class StorageUsageMonitor {
         }
         const observed = walkOnlyMeasurement && withoutSlots({...walkOnlyMeasurement, resolvedRoot: root}, removed, "walk-only");
         const retainDisplayed = accounted || (fallback && !this.ledger);
-        const retainable = retainDisplayed && measurement ? {...measurement, resolvedRoot: root}
-          : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: walkDurationMs(started, walkFinished)} : null;
+        const retainable = retainDisplayed && measurement ? {...measurement, startedAt: started, resolvedRoot: root}
+          : fallback ? {...fallback, startedAt: started, resolvedRoot: root, measuredAt: walkFinished, durationMs: walkDuration} : null;
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), resolvedRoot: root, partial: listing.partial};
         } else if (this.ledger && retainable) {
@@ -1131,6 +1136,7 @@ export class StorageUsageMonitor {
         console.warn(`[mission-control] storage measurement failed: ${this.error}`);
         if (completionPending) {
           row.finishedAt ??= this.now();
+          row.durationMs ??= elapsedMs();
           // The snapshot transaction rolled back. Keep the walk observations
           // in history, recording a retention failure if its total could not be saved.
           if (result?.kind === "retain") row.outcome = "failed";
@@ -1146,7 +1152,7 @@ export class StorageUsageMonitor {
         }
       } finally {
         this.ledger?.endWalk();
-        console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${walkDurationMs(started, row.finishedAt ?? this.now())} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
+        console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${row.durationMs ?? elapsedMs()} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
         if (this.ledger) this.reschedule?.(false, !launched);
       }
     })().finally(() => {

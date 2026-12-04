@@ -400,7 +400,9 @@ allocated bytes, measurement time, source and unit-walk timing, and
 `storage_reconciles`, the newest 200 full walk results and their drift detail.
 `storage_top_level_directories` marks measured directories by unit key so a
 subsequent walk can distinguish a vanished directory from a vanished root file.
-A singleton in `storage_ledger_adoption` saves the start and finish of the most
+The history row includes the monotonic elapsed time in `duration_ms`. Older
+rows use the nonnegative difference between their wall-clock timestamps.
+A singleton in `storage_ledger_adoption` saves the start, finish and duration of the most
 recent adopted walk in the same transaction as its units. This preserves seeded
 state and measurement timing beyond the 200-attempt history limit. An existing
 ledger with retained adoption history seeds this row from its latest adoption.

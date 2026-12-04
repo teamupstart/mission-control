@@ -203,6 +203,7 @@ const reconcileTiming = z.object({
 });
 
 export const StorageReconcileSchema = reconcileTiming.extend({
+  durationMs: byteCount.nullable().default(null),
   walkedBytes: byteCount.nullable(), ledgerBytes: byteCount.nullable(),
   detail: z.object({
     adopted: z.boolean(), adoptionError: z.string().optional(), adoptedUnits: byteCount, keptUnits: byteCount, keptDeltaBytes: z.number().int(),

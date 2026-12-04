@@ -150,7 +150,9 @@ until the next full walk accounts for any surviving links. A zero-byte slot can
 be forgotten immediately. With the preview off, Settings continues to subtract
 a missing slot from the walk-only display.
 
-Every full walk logs its start and finish to `daemon.log`.
+Every full walk logs its start and finish to `daemon.log`. The log and history
+record elapsed milliseconds from a monotonic clock, so adjusting the system
+clock during a walk preserves its duration. Start and finish times use the system clock.
 `GET /api/storage/reconciles` returns the newest 200 attempts, including failed
 and partial walks. The daemon records each start before launching the walk. Until
 completion, its finish time is null and its provisional outcome is failed. An

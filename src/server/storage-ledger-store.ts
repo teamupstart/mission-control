@@ -6,14 +6,14 @@ import type { StorageMeasurement } from "./storage-usage.ts";
 
 const count = z.number().int().nonnegative();
 const savedMeasurement = z.object({
-  resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
+  startedAt: count.optional(), resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
   categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
 export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 
-type Adoption = { resolvedRoot?: string; startedAt: number; finishedAt: number; partial?: string | null };
+type Adoption = { resolvedRoot?: string; startedAt: number; finishedAt: number; durationMs: number; partial?: string | null };
 export type ReconcileResult =
   | ({kind: "adopt"} & UnitChanges & Pick<Adoption, "partial" | "resolvedRoot">)
   | {kind: "retain"; measurement: StorageMeasurement};
@@ -28,7 +28,7 @@ export function completedReconcile<T extends WalkCompletion>(row: T, result?: Re
 
 export function unfinishedReconcile({startedAt, trigger, nextIntervalMs}: WalkStart): StorageReconcile {
   return {
-    startedAt, trigger, finishedAt: null, outcome: "failed", walkedBytes: null, ledgerBytes: null,
+    startedAt, trigger, finishedAt: null, durationMs: null, outcome: "failed", walkedBytes: null, ledgerBytes: null,
     driftBytes: null, absDriftBytes: null,
     detail: { adopted: false, adoptedUnits: 0, keptUnits: 0, keptDeltaBytes: 0, byCategory: {}, topUnits: [],
       unitWalks: 0, unitWalkMs: 0, failedUnitWalks: 0, partialUnitWalks: 0, watcher: "off", nextIntervalMs },
@@ -50,6 +50,9 @@ export interface LedgerStore {
   lastAdoption(): Adoption | null;
   listReconciles(limit: number): StorageReconcile[];
 }
+
+// Preview rows written before monotonic timing only have their wall-clock timestamps.
+const readDuration = "COALESCE(duration_ms, MAX(0, finished_at - started_at)) AS durationMs";
 
 export class StorageLedgerStore implements LedgerStore {
   constructor(private db: DatabaseSync, private generations: {current: string; previous: string | null}) {}
@@ -112,12 +115,12 @@ export class StorageLedgerStore implements LedgerStore {
     for (const key of removedKeys) remove.run(key);
   }
 
-  private saveAdoption({ startedAt, finishedAt, partial, resolvedRoot }: Adoption) {
+  private saveAdoption({ startedAt, finishedAt, durationMs, partial, resolvedRoot }: Adoption) {
     // The committed units supersede the walk-only display in this transaction.
     this.db.exec("DELETE FROM storage_retained_walk");
     this.db.exec("DELETE FROM storage_ledger_update");
     this.db.prepare(`INSERT OR REPLACE INTO storage_ledger_adoption
-      (singleton, started_at, finished_at, partial, resolved_root) VALUES (1, ?, ?, ?, ?)`).run(startedAt, finishedAt, partial ?? null, resolvedRoot ?? null);
+      (singleton, started_at, finished_at, duration_ms, partial, resolved_root) VALUES (1, ?, ?, ?, ?, ?)`).run(startedAt, finishedAt, durationMs, partial ?? null, resolvedRoot ?? null);
   }
 
   private transaction<T>(action: () => T) {
@@ -156,19 +159,19 @@ export class StorageLedgerStore implements LedgerStore {
   }
 
   finishReconcile(id: number, r: WalkCompletion, result?: ReconcileResult) {
-    const finishedAt = r.finishedAt;
-    if (finishedAt === null) throw new Error("Cannot finish a storage walk without its finish time");
+    const {finishedAt, durationMs} = r;
+    if (finishedAt === null || durationMs === null) throw new Error("Cannot finish a storage walk without its finish time and duration");
     const completion = completedReconcile(r, result);
     return this.transaction(() => {
-      const attempt = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, outcome=?,
+      const attempt = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, duration_ms=?, outcome=?,
         walked_bytes=?, ledger_bytes=?, drift_bytes=?, abs_drift_bytes=?, detail_json=?
-        WHERE id=? AND finished_at IS NULL RETURNING started_at, trigger`).get(r.finishedAt, r.outcome, r.walkedBytes,
+        WHERE id=? AND finished_at IS NULL RETURNING started_at, trigger`).get(finishedAt, durationMs, r.outcome, r.walkedBytes,
         r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(completion.detail), id);
       if (!attempt) throw new Error("Storage walk has no unfinished history row");
       const record = StorageReconcileSchema.parse({...completion, startedAt: attempt.started_at, trigger: attempt.trigger});
       if (result?.kind === "adopt") {
         this.applyChanges(result.changed, result.removedKeys);
-        this.saveAdoption({startedAt: record.startedAt, finishedAt, partial: result.partial, resolvedRoot: result.resolvedRoot});
+        this.saveAdoption({startedAt: record.startedAt, finishedAt, durationMs, partial: result.partial, resolvedRoot: result.resolvedRoot});
       } else if (result?.kind === "retain") {
         this.saveRetainedWalk(result.measurement, result.measurement.measuredAt);
       }
@@ -177,14 +180,14 @@ export class StorageLedgerStore implements LedgerStore {
   }
 
   lastAdoption() {
-    const row = this.db.prepare("SELECT started_at, finished_at, partial, resolved_root FROM storage_ledger_adoption WHERE singleton=1").get();
-    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at), ...(row.resolved_root ? {resolvedRoot: String(row.resolved_root)} : {}), ...(row.partial ? {partial: String(row.partial)} : {}) } : null;
+    const row = this.db.prepare(`SELECT started_at, finished_at, ${readDuration}, partial, resolved_root FROM storage_ledger_adoption WHERE singleton=1`).get();
+    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at), durationMs: Number(row.durationMs), ...(row.resolved_root ? {resolvedRoot: String(row.resolved_root)} : {}), ...(row.partial ? {partial: String(row.partial)} : {}) } : null;
   }
 
   latestReconcile() { return this.listReconciles(1)[0] ?? null; }
 
   listReconciles(limit: number) {
-    return this.db.prepare(`SELECT started_at AS startedAt, finished_at AS finishedAt, trigger, outcome,
+    return this.db.prepare(`SELECT started_at AS startedAt, finished_at AS finishedAt, ${readDuration}, trigger, outcome,
       walked_bytes AS walkedBytes, ledger_bytes AS ledgerBytes, drift_bytes AS driftBytes,
       abs_drift_bytes AS absDriftBytes, detail_json FROM storage_reconciles ORDER BY id DESC LIMIT ?`).all(limit)
       .map(row => StorageReconcileSchema.parse({ ...row, detail: JSON.parse(String(row.detail_json)) }));

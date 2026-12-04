@@ -766,8 +766,11 @@ grant arrives, before every read of the source, after each capture step and insi
 transaction that publishes the item or clean proof. A mode switched to report-only, a revoked
 grant or a generation that changes while a grant is outstanding or during capture holds capture
 with the reason, reads nothing more and publishes nothing. Inside each reading step the check runs
-again before every Git command in the source, the index copy and each working file, so a change
-that lands while one command runs stops the next read. The cleanup mode is the shared
+again before every Git command that can read the source or its object store, the index copy and
+each working file, so a change that lands while one command runs stops the next read. That
+includes commands launched from scratch that borrow the source's objects through an alternate:
+the published-base fetch, its merge-base and object checks, the base-tree read and the private
+checkout that proves a clean checkout's bytes. The cleanup mode is the shared
 managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
 `MISSION_WORKTREE_CLEANUP_PREVIEW` unset (configured) and `enforce` permit capture. Report-only
 holds it, shows the reason in history and leaves the request queued. Recovery capture and
@@ -786,7 +789,9 @@ against the checkout's top level, where Git resolves it, so the scratch fetch an
 checkout's `origin` name the same repository. That branch is the upstream when it tracks origin, otherwise origin's default
 branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
 holds capture with the reason. So do an unmerged index, a nested repository, an unreadable file
-and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. Only a
+and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. An
+intent-to-add entry (`git add -N`) holds capture too: a tree cannot carry that flag, so Restore
+would leave the file untracked. Only a
 missing or empty submodule directory counts as uninitialized. An unreadable one holds capture,
 because it might contain that work.
 The item is a self-contained Git repository under the state home's `recovery-diffs` directory,
@@ -842,34 +847,46 @@ daemon checks again that the destination's parent still resolves to itself and i
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
 exclusively and records its identity. Replay initializes the repository with no template and
 writes no reflogs, so every entry it creates is known: the captured working files and their
-directories, the Git metadata its own commands write, and its indexes in `tmp`. After replay the
-attempt reads the directory once and records that read as its manifest only when every entry in
-it is one of those, every file is proven to hold what replay wrote, and a second read equals the
-first. The proof is read-only: the commit, index and working bytes verify, every object hashes
-to its name (`git fsck --strict`), and HEAD, the branch, the shallow list and `.git/config` hold
-their exact bytes. The configuration is compared with one written by the same commands into a
-probe beside the checkout before the checkout exists. A note added in `.git`, an empty
-directory, an edited working file or configuration, or any change while the proof runs keeps the
+directories and the Git metadata its own commands write. Its private indexes go to scratch under
+the state home, never into that directory, so the directory holds the replayed checkout and
+nothing else. When replay finishes it records every entry of the checkout (inode, mode, size and
+times) where the operator never sees it. After replay the attempt reads the directory once and
+records that read as its manifest only when every entry in it is one of those, is exactly the
+entry replay recorded, every file is proven to hold what replay wrote, and a second read equals
+the first. The proof is read-only: the commit, index and working bytes verify, every object
+hashes to its name (`git fsck --strict`), the object store holds exactly the item's objects, each
+stored once, and HEAD, the branch, the shallow list and `.git/config` hold their exact bytes. The configuration is compared with one written by the same commands into a
+probe beside the checkout before the checkout exists. A note added in `.git`, an added object
+(even a valid one, or a second copy of one), an empty directory, an edited working file or
+configuration, a file swapped for an identical copy, or any change while the proof runs keeps the
 workspace unrecorded, so cleanup leaves it. Every later manifest is derived from one proven
 read, never from a fresh one, including the manifest recorded when it reserves the destination. Verification writes nothing there; its scratch is a private
 directory under the state home. Before reserving the destination and again just before the
 rename, the attempt requires the directory and its `checkout` to still match what it recorded,
 and the destination's parent, and the reservation once it exists, to still resolve to themselves
 outside managed checkouts. A file added while the writer paused, a checkout replaced by a copy
-or a parent replaced by a link blocks the restore, and nothing is moved. The exchange never
-replaces or unlinks what the destination path names: it must hand back the attempt's own empty
-reservation and leave the checkout at the resolved destination. Otherwise, for a reservation
-replaced by another directory or a parent linked away in that instant, the exchange is undone at
-once, both stay where they were, and the restore is blocked. The reservation is then inside the
+or a parent replaced by a link blocks the restore, and nothing is moved. The exchange is made
+between the workspace and the destination's parent, both held open and proven to be the
+journaled workspace and the resolved parent, so it never replaces or unlinks what the
+destination path names. It must hand back the attempt's own empty reservation and leave the
+checkout in that parent, which must still be the one the destination path names. Otherwise, for
+a reservation replaced by another directory or a parent moved or linked away in that instant, the
+exchange is undone at once through the same two held directories, so a directory that took the
+parent's path meanwhile is never reached. Both stay where they were and the restore is blocked.
+When the undo cannot prove the two entries the exchange swapped are still there, it moves
+neither and the restore is blocked with both paths to review. The reservation is then inside the
 workspace. That state is journaled, and the reservation stops being named, before it is removed,
 so its inode is never freed while the journal names it, and a restart after a crash in between
 recognizes it. Restart, expiry and handoff use or remove the directory only while its identity
 and manifest still match. Removal deletes only the entries that read proved: a file or link while
-its inode, mode, size, modification time and change time all still match, and a directory, by
-rmdir, while it is the same inode and mode. An entry rewritten in place or added meanwhile stops
-the removal and stays. A replaced directory, one whose identity was never
+its inode, mode, size, modification time and change time all still match, and a directory while
+it is the same inode and mode and empty. Each entry is removed from its own directory held open,
+which must be the recorded one. It is checked where it is, moved in one rename to a random private
+name in the same directory, checked again there, and only then unlinked, so a file that replaces
+it between the check and the removal is never unlinked: whatever the rename took is given its
+name back. An entry rewritten in place, replaced or added meanwhile stops the removal and stays. A replaced directory, one whose identity was never
 recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
-`tmp`, is kept whole. So is one left by a crash in the middle of a write. The restore is then
+beside it, is kept whole. So is one left by a crash in the middle of a write. The restore is then
 marked blocked, with the path to review. Only a durable handoff before expiry
 exposes the path. Restore refuses an
 occupied destination and a path inside a managed checkout or pool, checked after resolving
@@ -892,13 +909,15 @@ contents that still match the manifest. A replaced directory, or any added file,
 ignores, keeps the checkout and blocks the restore, also when the deadline arrives meanwhile.
 If a matching checkout cannot be removed, the restore is never recorded as aborted. What
 remains is recorded for the retry only when every remaining entry was part of the proven checkout
-and is unchanged. The restore then stays open with the path and reason in history, the item is
+and is unchanged, and the record is that same validated read, never a later one, so a file that
+arrives after the check is not adopted. The restore then stays open with the path and reason in history, the item is
 kept past its expiry, and the next sweep or restart retries the removal. A file that appears
 while removal is stopped part way blocks the restore instead and is left in place. When a checkout that was already
 moved into place fails verification after a restart, it is never handed off. Its contents sat at
 the destination while the daemon was down, so the daemon keeps the directory and history shows
 the restore as blocked, with the reason and the path to review. A new Restore to another location
-still works.
+still works. Settling a failed attempt as expired depends on the expiry itself, never on the
+wording of a reason, so a hold that quotes a path containing "expired" is still kept as that hold.
 
 At expiry, Restore is refused and a sweep removes the item and its pinned base, also after a
 restart. History keeps an "expired" entry. A completed restore is independent and stays. An open

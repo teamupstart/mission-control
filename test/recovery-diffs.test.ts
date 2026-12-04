@@ -8,7 +8,7 @@ import { tempDir } from "./temp-root.mjs";
 import { closeDb, getTask, openDb, upsertTask } from "../src/server/db.ts";
 import { confirmManagedShutdown } from "../src/server/managed-episodes.ts";
 import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RECOVERY_HOLD, type ManagedCleanupMode } from "../src/server/managed-cleanup-mode.ts";
-import { readSourceState, verifyReplay, type ReplayExpectation } from "../src/server/recovery/git.ts";
+import { INTENT_TO_ADD, proveReplay, readSourceState, replayRecoveryItem, verifyReplay, type ReplayExpectation } from "../src/server/recovery/git.ts";
 import { recoveryEvidence, recoveryEvidenceMatches, recoveryViews, RecoveryDiffWorker, type RecoveryStep } from "../src/server/recovery/worker.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadRequest } from "../src/server/recovery/read-access.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "../src/server/worktrees/config.ts";
@@ -937,7 +937,7 @@ test("restart and expiry never remove a restore workspace the attempt no longer 
     const row = settled(journal.id);
     assert.equal(row.state, "blocked");
     assert.equal(row.error, `The restore workspace at ${journal.private_path} holds files this attempt cannot prove it created and was left in place; review or remove it.`);
-    assert.deepEqual(readdirSync(String(journal.private_path)).sort(), ["checkout", "operator.txt", "tmp"]);
+    assert.deepEqual(readdirSync(String(journal.private_path)).sort(), ["checkout", "operator.txt"]);
     assert.deepEqual(treeBytes(String(journal.private_path)), kept);
   });
 
@@ -1007,7 +1007,7 @@ test("the cross-filesystem workspace beside the destination is removed only whil
   } finally { other.cleanup(); }
 });
 
-test("cleanup keeps a restore workspace whose checkout or tmp gained operator files, on restart and at expiry", async t => {
+test("cleanup keeps a restore workspace whose checkout or top level gained operator files, on restart and at expiry", async t => {
   isolate();
   const repo = recoveryRepo("workspace-nested");
   dirtyEverything(repo.checkout);
@@ -1028,11 +1028,11 @@ test("cleanup keeps a restore workspace whose checkout or tmp gained operator fi
     assert.equal(crashed.ok, false);
     const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
     assert.equal(journal.state, "promoting");
-    assert.deepEqual(readdirSync(String(journal.private_path)), ["tmp"]);
+    assert.deepEqual(readdirSync(String(journal.private_path)), []);
     return journal;
   };
-  /** Write an operator file inside one of the attempt's own subdirectories and snapshot the workspace. */
-  const plant = (journal: Record<string, unknown>, entry: "checkout" | "tmp") => {
+  /** Write an operator file in the replayed checkout or beside it, and snapshot the workspace. */
+  const plant = (journal: Record<string, unknown>, entry: "checkout" | "") => {
     writeFileSync(join(String(journal.private_path), entry, "operator.txt"), `operator bytes in ${entry}\n`);
     return treeBytes(String(journal.private_path));
   };
@@ -1046,14 +1046,14 @@ test("cleanup keeps a restore workspace whose checkout or tmp gained operator fi
 
   await t.test("restart before expiry blocks instead of retrying or handing off, and keeps the files", async () => {
     const inCheckout = await crashAfterReplay(root, item.itemId!, join(parent, "live-checkout"), () => now);
-    const inTmp = await crashAfterReplay(root, item.itemId!, join(parent, "live-tmp"), () => now);
+    const inTop = await crashAfterReplay(root, item.itemId!, join(parent, "live-top"), () => now);
     const promoted = await crashAfterPromotion("live-promoted");
     const untouched = await crashAfterReplay(root, item.itemId!, join(parent, "live-untouched"), () => now);
-    const kept = [plant(inCheckout, "checkout"), plant(inTmp, "tmp"), plant(promoted, "tmp")];
+    const kept = [plant(inCheckout, "checkout"), plant(inTop, ""), plant(promoted, "")];
     await restart();
     assertKept(inCheckout, kept[0]!, "checkout");
-    assertKept(inTmp, kept[1]!, "tmp");
-    assertKept(promoted, kept[2]!, "tmp");
+    assertKept(inTop, kept[1]!, "");
+    assertKept(promoted, kept[2]!, "");
     assert.equal(existsSync(join(parent, "live-checkout")), false);
     // An untouched attempt-owned workspace is still cleaned and the attempt still hands off.
     assert.equal(settled(untouched.id).state, "completed");
@@ -1063,16 +1063,16 @@ test("cleanup keeps a restore workspace whose checkout or tmp gained operator fi
 
   await t.test("restart past expiry blocks instead of aborting, and keeps the files", async () => {
     const inCheckout = await crashAfterReplay(root, item.itemId!, join(parent, "late-checkout"), () => now);
-    const inTmp = await crashAfterReplay(root, item.itemId!, join(parent, "late-tmp"), () => now);
+    const inTop = await crashAfterReplay(root, item.itemId!, join(parent, "late-top"), () => now);
     const promoted = await crashAfterPromotion("late-promoted");
     const untouched = await crashAfterReplay(root, item.itemId!, join(parent, "late-untouched"), () => now);
     const untouchedPromoted = await crashAfterPromotion("late-untouched-promoted");
-    const kept = [plant(inCheckout, "checkout"), plant(inTmp, "tmp"), plant(promoted, "tmp")];
+    const kept = [plant(inCheckout, "checkout"), plant(inTop, ""), plant(promoted, "")];
     now = Number(item.expiresAt) + 1;
     await restart();
     assertKept(inCheckout, kept[0]!, "checkout");
-    assertKept(inTmp, kept[1]!, "tmp");
-    assertKept(promoted, kept[2]!, "tmp");
+    assertKept(inTop, kept[1]!, "");
+    assertKept(promoted, kept[2]!, "");
     // Untouched attempt-owned workspaces, and an untouched promoted checkout, are still removed.
     for (const journal of [untouched, untouchedPromoted]) {
       assert.equal(settled(journal.id).state, "aborted", String(journal.destination));
@@ -2410,7 +2410,7 @@ test("a file the operator adds to the restore workspace while the writer pauses 
     seen.push(name);
     if (name !== "restore:replayed") return;
     workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
-    writeFileSync(join(workspace, "tmp", "operator.txt"), "operator bytes\n");
+    writeFileSync(join(workspace, "operator.txt"), "operator bytes\n");
     kept = treeBytes(workspace);
   } });
   const result = await w.restore(item.itemId!, destination);
@@ -2426,7 +2426,7 @@ test("a file the operator adds to the restore workspace while the writer pauses 
   closeDb();
   await worker({ root }).w.tick();
   assert.deepEqual(treeBytes(workspace), kept);
-  assert.equal(readFileSync(join(workspace, "tmp", "operator.txt"), "utf8"), "operator bytes\n");
+  assert.equal(readFileSync(join(workspace, "operator.txt"), "utf8"), "operator bytes\n");
 });
 
 test("a file the operator adds while a failed expiry removal is stopped part way is never journaled and survives later sweeps", async () => {
@@ -2845,4 +2845,259 @@ test("a grant revoked or report-only switched while a source Git command runs st
       assert.deepEqual(inventory(join(root, "items")), []);
     });
   }
+});
+
+/** The expectation a saved capture row replays against. */
+function expectationOf(row: Record<string, unknown>): ReplayExpectation {
+  return { baseOid: String(row.base_oid), headOid: String(row.head_oid), headTree: String(row.head_tree),
+    indexTree: String(row.index_tree), workTree: String(row.work_tree), workBytes: String(row.work_bytes),
+    branch: row.branch === null ? null : String(row.branch), originUrl: row.origin_url === null ? null : String(row.origin_url) };
+}
+
+test("a parent swapped after the promotion exchange is never reached by the undo, which keeps the new occupant in place", async () => {
+  const { root, item } = await savedItem("exchange-parent-swapped");
+  const parent = realpathSync(tempDir("recovery-dest-"));
+  const moved = `${parent}-moved`;
+  const destination = join(parent, "swapped");
+  let workspace = "";
+  let occupant = "";
+  const { w } = worker({ root, hook: name => {
+    if (name !== "restore:exchange-check") return;
+    workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+    // The exchange is done. Before it is checked, the parent moves away and an unrelated directory
+    // takes its path, with its own occupant where the destination was.
+    renameSync(parent, moved);
+    mkdirSync(join(parent, "swapped"), { recursive: true });
+    writeFileSync(join(parent, "swapped", "operator.txt"), "operator bytes\n");
+    const s = statSync(join(parent, "swapped"));
+    occupant = `${s.dev}:${s.ino}`;
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.equal(attempt.completed_at, null);
+  // The occupant was never moved: same directory, same single file.
+  const s = statSync(destination);
+  assert.equal(`${s.dev}:${s.ino}`, occupant);
+  assert.deepEqual(readdirSync(destination), ["operator.txt"]);
+  assert.equal(readFileSync(join(destination, "operator.txt"), "utf8"), "operator bytes\n");
+  // The undo went through the held directories: the reservation is back, empty, in the moved
+  // parent, and the replayed checkout is back in the workspace.
+  assert.deepEqual(readdirSync(join(moved, "swapped")), []);
+  assert.equal(readFileSync(join(workspace, "checkout", "new-untracked.txt"), "utf8"), "brand new\n");
+});
+
+test("expiry removal keeps a file replaced between its check and its removal, and journals only the remains it validated", async t => {
+  const promotedThenExpired = async (name: string) => {
+    isolate();
+    const repo = recoveryRepo(name);
+    dirtyEverything(repo.checkout);
+    const episode = endedEpisode(repo.repo, repo.checkout);
+    const root = tempDir("recovery-root-");
+    const clock = { now: Date.now() };
+    await worker({ root, now: () => clock.now, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+    return { root, clock, item: recoveryViews(episode.episodeId)[0]! };
+  };
+  await t.test("a file swapped for another after its check is given its name back, never unlinked", async () => {
+    const { root, clock, item } = await promotedThenExpired("removal-swap");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "swap");
+    const { w } = worker({ root, now: () => clock.now,
+      checkpoint: name => { if (name === "restore:verified") clock.now = Number(item.expiresAt); },
+      hook: (name, _id, path) => {
+        if (name !== "restore:removing-entry" || path !== "tracked.txt") return;
+        // A new file (new inode) takes the checked file's path in the instant before removal.
+        rmSync(join(destination, "tracked.txt"));
+        writeFileSync(join(destination, "tracked.txt"), "operator replacement\n");
+      } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.ok(String(attempt.error).includes(`The restored checkout at ${destination} changed while it was being removed and was left untouched`), String(attempt.error));
+    assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), "operator replacement\n");
+    assert.deepEqual(readdirSync(destination).filter(entry => entry.startsWith(".mission-control-removing-")), []);
+    clock.now = Number(item.expiresAt) + 1;
+    await w.tick();
+    closeDb();
+    await worker({ root, now: () => clock.now }).w.tick();
+    assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), "operator replacement\n");
+  });
+  await t.test("a file arriving after the remains are validated is not in the retry journal and survives the retry", async () => {
+    const { root, clock, item } = await promotedThenExpired("removal-validated");
+    const parent = realpathSync(tempDir("recovery-dest-"));
+    const destination = join(parent, "validated");
+    const checked: string[] = [];
+    // The parent refuses the final rmdir, so removal stops with an empty, proven checkout. The
+    // operator writes into it right after that read is validated, before it is journaled.
+    const { w } = worker({ root, now: () => clock.now,
+      checkpoint: name => { if (name === "restore:verified") { clock.now = Number(item.expiresAt); chmodSync(parent, 0o555); } },
+      hook: name => { if (name === "restore:removal-checked") { checked.push(name); writeFileSync(join(destination, "operator.txt"), "operator bytes\n"); } } });
+    try {
+      await w.restore(item.itemId!, destination);
+      assert.deepEqual(checked, ["restore:removal-checked"]);
+      const open = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+      assert.equal(open.state, "promoting");
+      assert.equal(open.promoted_manifest, createHash("sha256").update("").digest("hex"), "the validated, empty remains");
+    } finally { chmodSync(parent, 0o755); }
+    clock.now = Number(item.expiresAt) + 1;
+    await w.tick();
+    closeDb();
+    await worker({ root, now: () => clock.now }).w.tick();
+    assert.deepEqual(readdirSync(destination), ["operator.txt"]);
+    assert.equal(readFileSync(join(destination, "operator.txt"), "utf8"), "operator bytes\n");
+    assert.equal(openDb().prepare("SELECT state FROM managed_recovery_restores WHERE destination=?").get(destination)!.state, "blocked");
+  });
+});
+
+test("replay keeps its private indexes out of the workspace, and an object added to the replayed store is never adopted", async t => {
+  await t.test("a valid loose object added after replay blocks the workspace and is kept", async () => {
+    const { root, item } = await savedItem("replay-added-object");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "added-object");
+    let workspace = "";
+    let top: string[] = [];
+    let kept: string[] = [];
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:replay-written") return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      top = readdirSync(workspace);
+      execFileSync("git", ["-C", join(workspace, "checkout"), "hash-object", "-w", "--stdin"], { input: "operator object\n" });
+      kept = statManifest(workspace);
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    assert.deepEqual(top, ["checkout"], "replay wrote nothing beside the checkout");
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.ok(String(attempt.error).includes(`The restore workspace at ${workspace} holds files this attempt cannot prove it created`), String(attempt.error));
+    assert.equal(attempt.workspace_manifest, createHash("sha256").update("").digest("hex"));
+    assert.equal(existsSync(destination), false);
+    await worker({ root, now: () => Number(item.expiresAt) + 1 }).w.tick();
+    assert.deepEqual(statManifest(workspace), kept);
+  });
+  await t.test("a working file swapped for an identical copy after replay is not the file replay wrote", async () => {
+    const { root, item } = await savedItem("replay-identical-copy");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "identical-copy");
+    let workspace = "";
+    let kept: string[] = [];
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:replay-written") return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      // Same bytes and mode at the same path, so every content proof passes; only its identity differs.
+      const file = join(workspace, "checkout", "tracked.txt");
+      copyFileSync(file, `${file}.copy`);
+      renameSync(`${file}.copy`, file);
+      kept = statManifest(workspace);
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.ok(String(attempt.error).includes(`The restore workspace at ${workspace} holds files this attempt cannot prove it created`), String(attempt.error));
+    assert.equal(attempt.workspace_manifest, createHash("sha256").update("").digest("hex"));
+    await worker({ root, now: () => Number(item.expiresAt) + 1 }).w.tick();
+    assert.deepEqual(statManifest(workspace), kept);
+  });
+  await t.test("the replay proof rejects an object store holding an extra object or a second copy of one", async () => {
+    const { row } = await savedItem("replay-object-proof");
+    const expected = expectationOf(row);
+    const replay = async () => {
+      const dest = join(tempDir("recovery-replay-"), "checkout");
+      const record = await replayRecoveryItem(String(row.item_path), dest, tempDir("recovery-replay-tmp-"), expected, "proof");
+      await proveReplay(String(row.item_path), dest, tempDir("recovery-prove-"), expected, "proof", record);
+      return { dest, record };
+    };
+    const extra = await replay();
+    execFileSync("git", ["-C", extra.dest, "hash-object", "-w", "--stdin"], { input: "operator object\n" });
+    await assert.rejects(proveReplay(String(row.item_path), extra.dest, tempDir("recovery-prove-"), expected, "proof", extra.record),
+      /holds files the replay did not write/);
+    // The same object stored twice: a valid pack holding one object the store already has.
+    const duplicate = await replay();
+    execFileSync("git", ["-C", duplicate.dest, "pack-objects", "-q", join(duplicate.dest, ".git", "objects", "pack", "pack")], { input: `${expected.headOid}\n` });
+    await assert.rejects(proveReplay(String(row.item_path), duplicate.dest, tempDir("recovery-prove-"), expected, "proof", duplicate.record),
+      /holds files the replay did not write/);
+  });
+});
+
+test("every Git command that can read the source checkout or its object store runs only after the read guard passes", async t => {
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  for (const dirty of [true, false]) {
+    await t.test(dirty ? "a recovery item" : "an empty proof", async () => {
+      isolate();
+      const repo = recoveryRepo(dirty ? "guard-every-item" : "guard-every-empty");
+      if (dirty) dirtyEverything(repo.checkout);
+      const episode = endedEpisode(repo.repo, repo.checkout);
+      const bin = tempDir("recovery-git-wrapper-");
+      const log = join(bin, "calls.log");
+      writeFileSync(join(bin, "git"), `#!/bin/sh\nprintf '%s|%s\\n' "$*" "$GIT_ALTERNATE_OBJECT_DIRECTORIES" >> "${log}"\nexec "${real}" "$@"\n`, { mode: 0o755 });
+      const inner = isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access;
+      const access: RecoveryReadAccess = async request => {
+        const grant = await inner(request);
+        return grant.ok ? { ...grant, valid: () => { appendFileSync(log, "guard\n"); return grant.valid(); } } : grant;
+      };
+      const path = process.env.PATH;
+      process.env.PATH = `${bin}:${path}`;
+      try { await worker({ readAccess: access }).w.tick(); } finally { process.env.PATH = path; }
+      assert.equal(captures(episode.episodeId)[0]!.state, dirty ? "published" : "empty");
+      const calls = readFileSync(log, "utf8").split("\n").filter(Boolean);
+      // A command reads the source when it names the checkout or its repository, borrows the
+      // source's objects through the environment, or runs in a scratch repository whose alternates
+      // point there (the published-base fetch and the byte probe). Creating one reads nothing.
+      const reads = (call: string) => {
+        const [args, alternates] = call.split("|") as [string, string];
+        if (/(^| )init /.test(args)) return false;
+        if (/bytes-probe /.test(args) && / config /.test(args)) return false;
+        return args.includes(repo.checkout) || args.includes(repo.repo) || alternates.includes(repo.repo)
+          || /fetch\.git /.test(args) || /bytes-probe /.test(args);
+      };
+      const unguarded = calls.flatMap((call, i) => call !== "guard" && reads(call) && calls[i - 1] !== "guard" ? [call] : []);
+      assert.ok(calls.filter(call => call !== "guard" && reads(call)).length > 5, calls.join("\n"));
+      assert.deepEqual(unguarded, []);
+    });
+  }
+});
+
+test("an intent-to-add entry holds capture with its reason instead of restoring the file untracked", async () => {
+  isolate();
+  const repo = recoveryRepo("intent-to-add");
+  dirtyEverything(repo.checkout);
+  writeFileSync(join(repo.checkout, "intended.txt"), "added with -N\n");
+  git(repo.checkout, "add", "-N", "intended.txt");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, root, steps } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  assert.deepEqual(captures(episode.episodeId).map(r => [r.state, r.reason]), [["failed", INTENT_TO_ADD]]);
+  assert.deepEqual(steps, ["read"]);
+  assert.deepEqual([...inventory(join(root, "attempts")), ...inventory(join(root, "items"))], []);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  // The entry and the file are left exactly as they were.
+  assert.equal(git(repo.checkout, "diff-files", "--name-only", "--diff-filter=A"), "intended.txt");
+  assert.equal(readFileSync(join(repo.checkout, "intended.txt"), "utf8"), "added with -N\n");
+});
+
+test("a hold whose message quotes a path containing \"expired\" is settled as that hold, never as expiry", async () => {
+  isolate();
+  const repo = recoveryRepo("expired-word");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  // The daemon's state, and so the workspace path quoted in ownership holds, contains the word.
+  const root = tempDir("recovery-expired-state-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "kept");
+  const crashed = await worker({ root, checkpoint: name => { if (name === "restore:promoted") throw new Error("crash"); } }).w.restore(item.itemId!, destination);
+  assert.equal(crashed.ok, false);
+  const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.ok(String(journal.private_path).includes("expired"));
+  const kept = replaceWorkspace(String(journal.private_path));
+  const promoted = treeBytes(destination);
+  closeDb();
+  await worker({ root }).w.tick();
+  const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+  assert.equal(settled.state, "blocked");
+  assert.ok(String(settled.error).includes(`The restore workspace at ${journal.private_path} is not the one this attempt created`), String(settled.error));
+  assert.ok(String(settled.error).includes(`The checkout at ${destination} was left in place`), String(settled.error));
+  // Before expiry, an ownership hold never removes the promoted checkout or the operator's workspace.
+  assert.deepEqual(treeBytes(destination), promoted);
+  assert.deepEqual(treeBytes(String(journal.private_path)), kept);
 });

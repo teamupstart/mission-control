@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
+import { manifestLines } from "./manifest.ts";
 
 /**
  * Git mechanics for recovery diffs. Nothing here writes to the source checkout or its
@@ -83,6 +84,7 @@ export const CONVERTED_BYTES = "Git line-ending or filter conversion changes a w
  */
 async function workingBytes(dir: string, tree: string, env: NodeJS.ProcessEnv = {}, guard: SourceGuard = () => {}): Promise<string> {
   const hash = createHash("sha256");
+  guard();
   for (const line of (await git(["-C", dir, "ls-tree", "-r", "-z", "--full-tree", tree], env)).split("\0")) {
     if (!line) continue;
     guard();
@@ -104,25 +106,26 @@ async function workingBytes(dir: string, tree: string, env: NodeJS.ProcessEnv = 
 }
 
 /** Write `tree`'s files into `dest`'s work tree the way Restore does, using a private index. */
-async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}, run: typeof git = git): Promise<void> {
   const off = await filtersOff(dest);
-  await git(["-C", dest, ...off, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
-  await git(["-C", dest, ...off, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
+  await run(["-C", dest, ...off, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
+  await run(["-C", dest, ...off, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
 }
 
 /**
  * For a capture with no recovery item (an empty proof): check out the working tree into a
  * fresh repository, as Restore would, and require the raw bytes to match the source. Otherwise
- * Git's conversion would hide bytes on disk behind a clean-looking delta.
+ * Git's conversion would hide bytes on disk behind a clean-looking delta. The probe borrows the
+ * source's object store, so each command that can read it runs only after `guard` passes.
  */
-export async function requireReproducibleBytes(scratch: string, state: SourceState): Promise<void> {
+export async function requireReproducibleBytes(scratch: string, state: SourceState, guard: SourceGuard = () => {}): Promise<void> {
   const probe = join(scratch, "bytes-probe");
   rmSync(probe, { recursive: true, force: true });
   try {
     await git(["init", "-q", probe]);
     writeFileSync(join(probe, ".git", "objects", "info", "alternates"), `${join(scratch, "objects")}\n${join(state.commonDir, "objects")}\n`);
-    await checkoutWorkingFiles(probe, state.workTree, join(scratch, "bytes-probe.index"));
-    if (await workingBytes(probe, state.workTree) !== state.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
+    await checkoutWorkingFiles(probe, state.workTree, join(scratch, "bytes-probe.index"), {}, guarded(guard));
+    if (await workingBytes(probe, state.workTree, {}, guard) !== state.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
   } finally {
     rmSync(probe, { recursive: true, force: true });
     rmSync(join(scratch, "bytes-probe.index"), { force: true });
@@ -165,7 +168,10 @@ function absoluteOrigin(url: string, top: string): string {
  */
 export type SourceGuard = () => void;
 
-/** `git` for commands that read the source checkout: each one runs only after `guard` passes. */
+/**
+ * `git` for commands that can read the source checkout or its object store (directly, or from
+ * scratch through an alternate): each one runs only after `guard` passes.
+ */
 function guarded(guard: SourceGuard): typeof git {
   return (args, env, input) => { guard(); return git(args, env, input); };
 }
@@ -190,6 +196,11 @@ export async function readSourceState(source: string, scratch: string, label = "
   const staged = join(scratch, `${label}.index`);
   guard();
   try { copyFileSync(indexPath, staged); } catch { throw new RecoveryHold("The checkout's index is unreadable."); }
+  // An intent-to-add entry (`git add -N`) is a flag on an index entry. A tree cannot carry it, so
+  // `write-tree` would drop it and Restore would leave the file untracked. diff-files reports
+  // exactly those entries as added: every other index entry is compared, never added.
+  if (await sgit(["-C", source, ...off, "diff-files", "-z", "--name-only", "--diff-filter=A"], { ...env, GIT_INDEX_FILE: staged }))
+    throw new RecoveryHold(INTENT_TO_ADD);
   const indexTree = oid(await sgit(["-C", source, ...off, "write-tree"], { ...env, GIT_INDEX_FILE: staged })
     .catch(error => { throw new RecoveryHold(`The index cannot be represented: ${String((error as Error).message)}`); }), "index");
   // Start the working-file index from the staged tree with no stat data, so Git hashes every
@@ -218,6 +229,7 @@ export async function readSourceState(source: string, scratch: string, label = "
 }
 
 const DIRTY_SUBMODULE = "A submodule has uncommitted changes that a recovery diff cannot represent.";
+export const INTENT_TO_ADD = "The index has an intent-to-add entry (git add -N), which a recovery diff cannot represent. Stage the file or remove the entry; capture retries.";
 
 /** Hold unless the submodule at `path` is absent or empty (uninitialized), or has no local changes. */
 async function requireCleanSubmodule(source: string, path: string, guard: SourceGuard): Promise<void> {
@@ -245,7 +257,8 @@ export interface PublishedBase {
 }
 
 /**
- * Refresh the published branch from origin into scratch and choose the unique merge base.
+ * Refresh the published branch from origin into scratch and choose the unique merge base. The
+ * scratch repository borrows the source's object store, so its commands are guarded too.
  * The upstream counts only when it tracks origin; otherwise origin's default branch is used.
  * An episode's starting HEAD or a local tracking ref never stands in for publication.
  */
@@ -276,12 +289,13 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   let failure = "";
   for (const ref of candidates) {
     try {
-      await git(["-C", fetchRepo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", originUrl, `+${ref}:refs/published/base`]);
+      await sgit(["-C", fetchRepo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", originUrl, `+${ref}:refs/published/base`]);
       publishedRef = ref;
       break;
     } catch (error) { failure = (error as Error).message; }
   }
   if (!publishedRef) throw new RecoveryHold(`Could not refresh the published branch from origin: ${failure}`);
+  guard();
   const result = await run("git", [...SAFE, "-C", fetchRepo, "merge-base", "--all", state.headOid, "refs/published/base"],
     { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0" }), timeoutMs: GIT_TIMEOUT_MS });
   const bases = result.stdout.split("\n").map(line => line.trim()).filter(Boolean);
@@ -289,7 +303,7 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   if (!bases.length) throw new RecoveryHold("The checkout's history is unrelated to the published branch.");
   if (bases.length > 1) throw new RecoveryHold("The published base is ambiguous: the checkout has more than one merge base with origin.");
   const baseOid = oid(bases[0]!, "base");
-  await git(["-C", fetchRepo, "cat-file", "-e", `${baseOid}^{commit}`]);
+  await sgit(["-C", fetchRepo, "cat-file", "-e", `${baseOid}^{commit}`]);
   return { baseOid, originUrl, publishedRef };
 }
 
@@ -306,8 +320,8 @@ export function cleanAtBase(state: SourceState, baseTree: string, baseOid: strin
   return state.headOid === baseOid && deltasEmpty(state, baseTree);
 }
 
-export async function treeOf(source: string, commit: string): Promise<string> {
-  return oid(await git(["-C", source, "rev-parse", `${commit}^{tree}`]), "base tree");
+export async function treeOf(source: string, commit: string, guard: SourceGuard = () => {}): Promise<string> {
+  return oid(await guarded(guard)(["-C", source, "rev-parse", `${commit}^{tree}`]), "base tree");
 }
 
 export interface RecoveryRefs {
@@ -394,13 +408,15 @@ export interface ReplayExpectation {
 /**
  * Replay a recovery item into a fresh independent repository at `dest`: a recovery commit
  * with the captured HEAD content on top of the exact base, the saved index, and the working
- * files left unstaged. `tmp` holds the private indexes and stays outside the checkout.
+ * files left unstaged. `tmp` holds the private indexes and stays outside the checkout and its
+ * parent. The record lists every entry `dest` holds once replay is done, read where the operator
+ * never sees it.
  */
 export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string): Promise<ReplayRecord> {
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   // The configuration replay will leave, written by the same commands into a probe beside `dest`
   // (same filesystem, so the same probed settings) and read back before `dest` exists.
-  const probe = join(tmp, "config-probe");
+  const probe = join(dirname(dest), "config-probe");
   await git(["init", "-q", "--template=", probe]);
   if (expected.originUrl) await git(["-C", probe, "remote", "add", "origin", expected.originUrl]);
   const config = readFileSync(join(probe, ".git", "config"), "utf8");
@@ -419,12 +435,16 @@ export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: st
   for (const name of ["base", "head", "index", "work"]) await git(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
   if (expected.originUrl) await git(["-C", dest, "remote", "add", "origin", expected.originUrl]);
   await verifyReplay(dest, tmp, expected);
-  return { config };
+  const entries = manifestLines(dest);
+  if (!entries) throw new RecoveryHold("The replayed checkout could not be read back.");
+  return { config, entries };
 }
 
 /** What replay wrote that Git's own checks do not cover, recorded where the operator never sees it. */
 export interface ReplayRecord {
   config: string;
+  /** Every entry under the replayed checkout when replay finished, as `manifestLines` reads it. */
+  entries: string[];
 }
 
 /**
@@ -445,6 +465,16 @@ export async function proveReplay(itemRepo: string, dest: string, scratch: strin
   const fsck = await run("git", [...SAFE, "-C", dest, "fsck", "--no-dangling", "--no-progress", "--strict"],
     { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0" }), timeoutMs: GIT_TIMEOUT_MS });
   if (fsck.code !== 0) throw unproven();
+  // fsck proves each object hashes to its name, not that replay fetched it: the object store must
+  // hold exactly the item's objects, each stored once, so no added object (even a valid one, or a
+  // second copy in another pack) passes.
+  const objects = async (repo: string) => (await git(["-C", repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]))
+    .split("\n").filter(Boolean).sort();
+  const held = await objects(dest);
+  if (held.join("\n") !== (await objects(itemRepo)).join("\n")) throw unproven();
+  const counts = Object.fromEntries((await git(["-C", dest, "count-objects", "-v"])).split("\n").filter(Boolean)
+    .map(line => [line.slice(0, line.indexOf(":")), line.slice(line.indexOf(":") + 1).trim()]));
+  if (Number(counts.count) + Number(counts["in-pack"]) !== held.length || Number(counts.garbage) !== 0) throw unproven();
 }
 
 function replayBranch(expected: ReplayExpectation, label: string): string {

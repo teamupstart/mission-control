@@ -5064,6 +5064,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     workingTreeStatusTruncated: boolean;
     transcript: WorkflowTranscriptMessage[];
     transcriptAnchor: number | null;
+    /** Opaque file identity and prefix proof for resuming this submission's frozen window. */
+    transcriptSeal?: { file: string; prefix: string } | null;
     transcriptTruncated: boolean;
     /** Bytes from older retained turns dropped to keep newest transcript evidence in budget. */
     transcriptOmittedHeadBytes?: number;

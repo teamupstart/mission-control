@@ -114,11 +114,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
+  // Guarded checkout return adds POST /api/managed-episodes/:id/return, which refuses a request
+  // that is not a trusted loopback JSON request with 403.
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 522);
+  assert.equal(others.length, 523);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "ccb6eb86c28c0c06cd5f4678cefc232f3cf0d9f9cd86608dfd6a28427b43894a");
+    "8b839b083293ffb296935fd3c8bb45082d495a1be7186970135a102a88740fcf");
 });
 
 function sourceFiles(dir: string): string[] {

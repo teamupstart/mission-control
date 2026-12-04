@@ -43712,6 +43712,79 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+/* The section in the conversation (`ShapingTurnCard`): one quiet mono line under the turn that
+   carried it, like the advisor note, with the text as delivered under a left rule when open. */
+.task-context-turn {
+  margin: 2px 0 0;
+  font: 500 11px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pty-entry .task-context-turn {
+  margin-top: 6px;
+}
+.task-context-turn > summary {
+  display: flex;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  list-style: none;
+}
+.task-context-turn > summary::-webkit-details-marker {
+  display: none;
+}
+.task-context-turn > summary::before {
+  content: "▸";
+  color: var(--dim);
+}
+.task-context-turn[open] > summary::before {
+  content: "▾";
+}
+.task-context-turn > summary:hover {
+  color: var(--fg);
+}
+.task-context-turn.is-degraded > summary,
+p.task-context-turn.is-degraded {
+  color: color-mix(in oklab, var(--attention) 84%, var(--fg));
+}
+.task-context-turn-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 2px 3px;
+  padding: 4px 0 4px 11px;
+  border-left: 2px solid color-mix(in oklab, var(--working) 22%, var(--border-soft));
+  font: 12px/1.5 var(--sans);
+}
+.task-context-turn-body p {
+  margin: 0;
+}
+.task-context-turn-skills {
+  color: var(--muted);
+}
+.task-context-turn .task-context-delivered-text {
+  align-self: stretch;
+  font: 12px/1.55 var(--mono);
+  color: var(--fg);
+}
+.task-context-turn-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--working);
+  font: inherit;
+  cursor: pointer;
+}
+.task-context-turn-open:hover {
+  text-decoration: underline;
+}
+.task-context-turn-open:focus-visible,
+.task-context-turn .task-context-delivered-text:focus-visible {
+  outline: 1px solid var(--select);
+  outline-offset: 2px;
+}
 .tile-flag.tf-shaping {
   border-color: color-mix(in oklab, var(--attention) 48%, var(--border));
   background: color-mix(in oklab, var(--attention) 13%, transparent);

@@ -2474,6 +2474,80 @@ export function joinShapingSections(context: string, skills: string): string {
   return [context, skills].filter(Boolean).join("\n\n");
 }
 
+/** A turn cut around the section it carried. `after` is empty or starts with "\n\n". */
+export interface ShapedTurnSplit {
+  before: string;
+  section: string;
+  after: string;
+}
+
+/**
+ * The inverse of `withTaskContext`: `turnText` split around `delivered`, the section exactly as
+ * it was stored, or null when the turn does not carry it byte for byte. The section is the last
+ * thing appended before Mission Control's own fixed text, so the last occurrence of
+ * "\n\n" + `delivered` is the real one even when the operator's request quotes it, and what
+ * follows must be nothing or another "\n\n" block. Deliberately exact: a turn a harness stored
+ * differently is drawn as it always was, and there is no text-only fallback.
+ */
+export function splitShapedTurn(turnText: string, delivered: string | null | undefined): ShapedTurnSplit | null {
+  if (!delivered) return null;
+  const at = turnText.lastIndexOf(`\n\n${delivered}`);
+  if (at === -1) return null;
+  const after = turnText.slice(at + 2 + delivered.length);
+  if (after !== "" && !after.startsWith("\n\n")) return null;
+  return { before: turnText.slice(0, at), section: delivered, after };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The session's words for a record, shared by the header chip and the conversation card
+
+/** "1 entry" or "N entries". */
+export function shapingEntriesLabel(entries: number): string {
+  return `${entries} ${entries === 1 ? "entry" : "entries"}`;
+}
+
+function skillsLabel(skills: number): string {
+  return `${skills} ${skills === 1 ? "skill" : "skills"}`;
+}
+
+/**
+ * The counts the chip and the conversation card both word: "3 entries", "3 entries, 2 skills"
+ * once routed skills were announced, or "2 skills" when only skills were.
+ */
+export function shapingCountsLabel(record: TaskShaping): string {
+  const skills = announcedSkills(record).length;
+  if (skills === 0) return shapingEntriesLabel(record.entries);
+  if (record.entries === 0) return skillsLabel(skills);
+  return `${shapingEntriesLabel(record.entries)}, ${skillsLabel(skills)}`;
+}
+
+/**
+ * The chip's words for a record that is not degraded: "Context: 3 entries", "Context: 3 entries,
+ * 2 skills" once routed skills were announced, or "Skills: 2" when only skills were.
+ */
+export function shapingChipLabel(record: TaskShaping): string {
+  const skills = announcedSkills(record).length;
+  if (skills === 0 || record.entries > 0) return `Context: ${shapingCountsLabel(record)}`;
+  return `Skills: ${skills}`;
+}
+
+/** The reason a degraded record is degraded, in one sentence for a tooltip or a marker. */
+export function shapingDegradedReason(record: TaskShaping): string {
+  const problems = record.shapers.filter((shaper) => shaper.outcome !== "ok");
+  if (problems.length === 0) return "Task shaping reported a problem.";
+  return problems.map((shaper) => `${shaper.label}: ${shaper.reason ?? SHAPER_OUTCOME_WORDS[shaper.outcome]}`).join(" ");
+}
+
+/** One shaper's outcome as the session's surfaces word it. */
+export const SHAPER_OUTCOME_WORDS: Record<ShapingShaperSummary["outcome"], string> = {
+  ok: "Answered",
+  degraded: "Reported degraded",
+  failed: "Failed",
+  timed_out: "Timed out",
+  invalid: "Invalid reply",
+  unavailable: "Unavailable",
+};
+
 // ---------------------------------------------------------------------------------------------
 // The dry run
 

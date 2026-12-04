@@ -21,8 +21,9 @@ import { rememberWindowBackground, windowBackgroundPath } from "./window-backgro
 // mirroring harnesses.ts/foreman/config.ts/skills/config.ts: a schema-validated blob over
 // the `app_config` KV, so a new key needs no migration.
 //
-// The daemon stores these and does nothing else with them; no other module reads this
-// file. That is the point. They were per-origin `localStorage` until the Mission Control
+// The daemon mostly stores these and does nothing else with them; the Inbox figures
+// (`inbox-figures.ts`) are the exception, reading the Inbox categories and Board placement so
+// the tray counts what the dashboard counts. They were per-origin `localStorage` until the Mission Control
 // rename reset all four (docs/plans/ui-settings-to-daemon/plan.md), and the fix is simply
 // to keep them somewhere that is actually per-machine - which the daemon already is.
 
@@ -32,6 +33,18 @@ const skinListeners = new Set<() => void>();
 export function onUiSkinChanged(listener: () => void): () => void {
   skinListeners.add(listener);
   return () => { skinListeners.delete(listener); };
+}
+
+const configListeners = new Set<() => void>();
+
+/**
+ * Told after every saved change to the UI config, whichever route or setting wrote it. The
+ * daemon's own readers of these preferences - the Inbox figures read the Inbox categories and the
+ * Board placement settings - subscribe here, because `PUT /api/ui/config` broadcasts no event.
+ */
+export function onUiConfigChanged(listener: () => void): () => void {
+  configListeners.add(listener);
+  return () => { configListeners.delete(listener); };
 }
 
 const indicatorListeners = new Set<(indicators: string[]) => void>();
@@ -199,6 +212,10 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
       try { listener(next.voice.indicators); }
       catch (error) { console.warn("[voice] indicator listener failed:", error); }
     }
+  }
+  for (const listener of configListeners) {
+    try { listener(); }
+    catch (error) { console.warn("[ui-config] a config change listener failed:", error); }
   }
   if (patch.skin !== undefined) syncWindowBackground(next.skin);
   if (patch.skin !== undefined && stored?.skin !== next.skin) {

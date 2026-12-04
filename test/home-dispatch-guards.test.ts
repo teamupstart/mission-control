@@ -119,11 +119,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
   // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
   // JSON request with 403.
+  // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 525);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "bf21f41a17d03edc07af7c632f60ba1c1937a40dfd7b8e1098a66e9508e6d0de");
+    "a18d1164fd5122ab3094ccc23d547b5ce8ee3920e4d95f344ab48dd37763ef16");
 });
 
 function sourceFiles(dir: string): string[] {

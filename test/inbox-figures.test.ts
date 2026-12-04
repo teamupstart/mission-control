@@ -1,0 +1,546 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { rmSync } from "node:fs";
+import type { EnsembleSummary } from "../src/shared/ensemble.ts";
+import type { PipelineRun } from "../src/shared/pipeline.ts";
+import type { AttentionDismissal, AttentionSnooze, UiConfig } from "../src/shared/protocol.ts";
+import type { ResidentRunSummary } from "../src/shared/residents.ts";
+import type { Stall } from "../src/shared/stall.ts";
+import type { MissionReport, ReviewItem, ServerEvent, Session } from "../src/shared/types.ts";
+import type { WorkflowRunSummary } from "../src/shared/workflow.ts";
+import { tempDir } from "./temp-root.mjs";
+import { mkEnsembleSummary, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { mkReport } from "./helpers/report-fixture.ts";
+
+// The daemon's Inbox figures (`src/server/inbox-figures.ts`): that its one assembler folds what the
+// dashboard folds, that `reportCountsNow` publishes them only under the flag, and that every input
+// the fold reads - ensemble summaries, a snooze the sweep clears, a question it wakes - reaches the
+// counts stream with nothing else changing.
+
+const home = tempDir("mission-inbox-figures-");
+process.env.HARNESS_HOME = home;
+after(() => rmSync(home, { recursive: true, force: true }));
+
+const { openDb } = await import("../src/server/db.ts");
+const { Registry, invalidatesReportCounts } = await import("../src/server/registry.ts");
+const { setUiConfig } = await import("../src/server/ui-config.ts");
+const { ReviewManager } = await import("../src/server/reviews.ts");
+const { sseHandler } = await import("../src/server/sse.ts");
+const { computeInboxFigures } = await import("../src/server/inbox-figures.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+const { UI_CONFIG_DEFAULTS } = await import("../src/shared/protocol.ts");
+const snoozeStore = await import("../src/server/attention-snoozes.ts");
+const shared = await import("../src/shared/inbox/index.ts");
+// The dashboard's own helpers, so the browser side below is assembled exactly as `App.tsx` does.
+const { heldSessionIds } = await import("../src/web/lib/held.ts");
+const { awaitingSessionIds } = await import("../src/web/lib/awaiting.ts");
+const { residentPlacement: placeResidents } = await import("../src/web/lib/resident-placement.ts");
+const { residentMarksBySession, pinnedResidentSessions } = await import("../src/web/residents/marker.ts");
+const { Hono } = await import("hono");
+const { pipelineRunKeyOf } = await import("../src/shared/pipeline.ts");
+
+const T = 1_800_000_000_000;
+const HOUR = 60 * 60_000;
+
+const flag = (enabled: boolean) => {
+  const result = applyFeatureFlagIntent({ kind: "flag", id: INBOX_TITLE_BAR_FLAG_ID, enabled });
+  assert.ok(result.ok);
+};
+const clearStores = () => {
+  openDb().exec("DELETE FROM attention_snoozes");
+  openDb().exec("DELETE FROM attention_dismissals");
+  openDb().exec("DELETE FROM reviews");
+};
+
+function review(over: Partial<ReviewItem> & { id: string; sessionId: string }): ReviewItem {
+  return {
+    kind: "input",
+    title: "Which parser?",
+    body: "Which parser should I use?",
+    status: "pending",
+    response: null,
+    createdAt: 1000,
+    resolvedAt: null,
+    ...over,
+  };
+}
+
+function stall(sessionId: string, over: Partial<Stall> = {}): Stall {
+  return {
+    sessionId,
+    kind: "silent-working",
+    forMs: 12 * 60_000,
+    reason: "working 12m with no activity",
+    fingerprint: `{"kind":"silent-working","s":"${sessionId}"}`,
+    ...over,
+  };
+}
+
+function haltedRun(): PipelineRun {
+  return {
+    provider: "ai-conductor",
+    repoRoot: "/repo",
+    slug: "fix-the-thing",
+    worktree: "/repo/.worktrees/fix-the-thing",
+    tier: "L",
+    track: "technical",
+    steps: [{ name: "build_review", state: "failed" }],
+    lastStep: "build_review",
+    halt: { class: "needs-human", reason: "the build review found two blocking defects" },
+    group: "halted",
+    prUrl: null,
+    costTokens: null,
+    updatedAt: 5000,
+  } as PipelineRun;
+}
+
+function residentRun(taskId: string, pin: boolean): ResidentRunSummary {
+  return {
+    id: `run-${taskId}`,
+    taskId,
+    profileId: `profile-${taskId}`,
+    profileRevision: 1,
+    personaName: null,
+    loopState: "running",
+    pauseReason: null,
+    settings: {
+      identity: { name: "Watcher" },
+      board: { colorId: "amber", label: null, pin },
+      authority: { controlOtherSessions: false },
+    },
+  } as unknown as ResidentRunSummary;
+}
+
+/** The fixture fleet the plan names, with every Board input the Stuck rows depend on in play. */
+function fixture() {
+  const asking = mkSession({ id: "s-ask", name: "Asking", state: "awaiting_input", pendingReviews: 3 });
+  const busy = mkSession({ id: "s-busy", name: "Busy", state: "working", stateConfirmed: true });
+  const snoozedStuck = mkSession({ id: "s-snoozed", name: "Snoozed stuck", state: "working" });
+  // An idle stall Idle's Stalled section draws: never a Stuck row.
+  const idleStalled = mkSession({ id: "s-idle", name: "Idle stalled", state: "idle" });
+  // A resident in Drawer placement with an idle stall: off the fleet, so not drawn in Idle, and so
+  // it keeps its Stuck row.
+  const resident = mkSession({
+    id: "s-resident", name: "Resident", state: "idle", task: mkTaskSummary({ id: "resident-task", kind: "resident" }),
+  });
+  // A session an open workflow run holds, and one inside a declared wait.
+  const held = mkSession({ id: "s-held", name: "Held", state: "idle" });
+  const waiting = mkSession({ id: "s-wait", name: "Waiting", state: "idle", awaiting: { expectedBy: T + HOUR, startedAt: T - 1 } as Session["awaiting"] });
+  const sessions = [asking, busy, snoozedStuck, idleStalled, resident, held, waiting];
+  const reviews = [
+    review({ id: "q1", sessionId: "s-ask", createdAt: 1 }),
+    review({ id: "q2", sessionId: "s-ask", createdAt: 2 }),
+    review({ id: "f1", sessionId: "s-ask", kind: "plan-decisions", createdAt: 3 }),
+    // Still working: a message-mode question its confirmed-working agent works past.
+    review({ id: "q3", sessionId: "s-busy", waitMode: "message", createdAt: 4 }),
+    // Not answerable: its session is gone, and one already answered.
+    review({ id: "q-gone", sessionId: "s-gone", createdAt: 5 }),
+    review({ id: "q-done", sessionId: "s-ask", status: "answered", createdAt: 6 }),
+  ];
+  const stalls = [
+    stall("s-snoozed"),
+    stall("s-idle", { kind: "unfinished-work", reason: "idle with open work", fingerprint: '{"kind":"unfinished-work","s":"s-idle"}' }),
+    stall("s-resident", { kind: "unfinished-work", reason: "idle with open work", fingerprint: '{"kind":"unfinished-work","s":"s-resident"}' }),
+  ];
+  const reports = [mkReport({ id: "r-dismissed", sessionId: "s-ask" }), mkReport({ id: "r-unread", sessionId: "s-busy" })];
+  const residentRuns = [residentRun("resident-task", true)];
+  const workflowRuns = [{ id: "wf-1", sessionId: "s-held", status: "running", updatedAt: 1 } as unknown as WorkflowRunSummary];
+  const dismissals: AttentionDismissal[] = [{
+    ...shared.reportDismissalKey("r-dismissed"), dismissedAt: T, revision: 1,
+  }];
+  const snoozes: AttentionSnooze[] = [{ itemId: "stuck:s-snoozed", rule: "silent-working", until: T + HOUR, snoozedAt: T }];
+  const ui: Pick<UiConfig, "inbox" | "residentPlacement" | "groupBoardByRepo" | "blockedPlacement"> = {
+    inbox: { ...UI_CONFIG_DEFAULTS.inbox, categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, pipelines: false } },
+    residentPlacement: "drawer",
+    groupBoardByRepo: true,
+    blockedPlacement: "needs-you",
+  };
+  return {
+    sessions, reviews, stalls, reports, residentRuns, workflowRuns, dismissals, snoozes, ui,
+    ensembles: [] as EnsembleSummary[], pipelineRuns: [haltedRun()], pipelineCommissions: [], tasks: [],
+  };
+}
+
+/** The browser's fold of the fixture, assembled line for line as `App.tsx` assembles it. */
+function browserFigures(f: ReturnType<typeof fixture>) {
+  const dismissed = new Map(f.dismissals.map((entry) => [entry.itemId, entry.occurrence]));
+  const snoozes = new Map(f.snoozes.map((s) => [s.itemId, { rule: s.rule, until: s.until }]));
+  const runsBySession = new Map<string, WorkflowRunSummary[]>();
+  for (const run of f.workflowRuns) if (run.sessionId) runsBySession.set(run.sessionId, [...(runsBySession.get(run.sessionId) ?? []), run]);
+  const heldIds = heldSessionIds(runsBySession);
+  const residentBySession = residentMarksBySession(f.sessions, f.residentRuns, [], false);
+  const pinnedResidents = pinnedResidentSessions(residentBySession);
+  const placement = placeResidents({
+    placement: f.ui.residentPlacement,
+    residentIds: residentBySession.keys(),
+    toneOf: (id) => {
+      const session = f.sessions.find((candidate) => candidate.id === id);
+      return session ? shared.stateDisplay(session).tone : null;
+    },
+    drawerOpen: false,
+    openDetailId: null,
+  });
+  const awaitingIds = awaitingSessionIds(f.sessions, T);
+  const stalledById = shared.stalledSessions(f.stalls, dismissed, true);
+  const pipelineRunByKey = new Map(f.pipelineRuns.map((run) => [pipelineRunKeyOf(run), run]));
+  const pipelineCommissionById = new Map();
+  const placed = placement.excluded.size > 0 ? f.sessions.filter((s) => !placement.excluded.has(s.id)) : f.sessions;
+  const stalledDrawn = shared.stalledInOrder(shared.orderSessions(
+    placed, heldIds, f.ui.groupBoardByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents, f.ui.blockedPlacement,
+    awaitingIds, stalledById,
+  ).groups);
+  const live = new Set(f.sessions.map((s) => s.id));
+  const answerableReviews = f.reviews.filter((r) => r.status === "pending").filter((r) => live.has(r.sessionId));
+  const attention = shared.foldAttention({
+    sessions: f.sessions,
+    reviews: answerableReviews,
+    residentRuns: f.residentRuns,
+    ensembles: f.ensembles,
+    pipelineRuns: f.pipelineRuns,
+    pipelineCommissions: f.pipelineCommissions,
+    tasks: f.tasks,
+    dismissed,
+    reports: f.reports,
+    categories: f.ui.inbox.categories,
+    inboxRules: true,
+    snoozes,
+    now: T,
+    stalls: shared.inboxStalls(f.stalls, stalledDrawn),
+  });
+  return { attention, figures: shared.inboxFigures(attention), stalledDrawn };
+}
+
+function daemonInputs(f: ReturnType<typeof fixture>, over: Partial<Parameters<typeof computeInboxFigures>[0]> = {}) {
+  return {
+    sessions: f.sessions,
+    tasks: f.tasks,
+    reviews: f.reviews,
+    ensembles: f.ensembles,
+    residentRuns: f.residentRuns,
+    workflowRuns: f.workflowRuns,
+    pipelineRuns: f.pipelineRuns,
+    pipelineCommissions: f.pipelineCommissions,
+    reports: f.reports,
+    stalls: f.stalls,
+    ui: f.ui,
+    readDismissals: () => f.dismissals,
+    readSnoozes: () => f.snoozes,
+    now: T,
+    ...over,
+  };
+}
+
+test("the daemon's assembler folds the fixture fleet to the browser's figures", () => {
+  const f = fixture();
+  const browser = browserFigures(f);
+  // The fixture exercises what it claims to: the idle stall is Idle's, the drawer resident's is a
+  // Stuck row, the snoozed one is held back, the dismissed report and the halt (Pipelines off) are
+  // left out, and one question is still being worked past.
+  assert.deepEqual([...browser.stalledDrawn], ["s-idle"]);
+  assert.deepEqual(browser.attention.items.map((item) => item.id).sort(), [
+    "agent-reports:session:s-busy", "reviews:s-ask", "reviews:s-busy", "stuck:s-resident",
+  ].sort());
+  assert.equal(browser.attention.snoozedStuck?.length, 1);
+  assert.equal(browser.figures.asks, 5);
+  assert.equal(browser.figures.stillWorking, 1);
+  assert.equal(browser.figures.unreadReports, 1);
+
+  const daemon = computeInboxFigures(daemonInputs(f));
+  const columns = shared.boardColumnCounts(f.sessions, {
+    held: new Set(["s-held"]),
+    pinnedResidents: new Set(["s-resident"]),
+    awaiting: new Set(["s-wait"]),
+    stalls: shared.stalledSessions(f.stalls, new Map(f.dismissals.map((d) => [d.itemId, d.occurrence])), true),
+    pipelineRunByKey: new Map(f.pipelineRuns.map((run) => [pipelineRunKeyOf(run), run])),
+    blockedPlacement: f.ui.blockedPlacement,
+    groupByRepo: f.ui.groupBoardByRepo,
+  });
+  assert.deepEqual(daemon, {
+    asks: browser.figures.asks,
+    blocking: browser.figures.blocking,
+    stillWorking: browser.figures.stillWorking,
+    unreadReports: browser.figures.unreadReports,
+    held: false,
+    needYou: columns.attention.sessions,
+    working: columns.working.sessions,
+  });
+  assert.equal(daemon.needYou, 1);
+  assert.equal(daemon.working, 2);
+});
+
+test("a dismissals read that throws folds held, as the browser does while its read fails", () => {
+  const f = fixture();
+  const control = mkSession({
+    id: "s-control", name: "Control", state: "idle",
+    sessionControlRequest: { id: "req-1", reason: "To restart a stuck worker", requestedAt: T },
+  });
+  const sessions = [...f.sessions, control];
+  const failing = () => { throw new Error("database is locked"); };
+  const held = computeInboxFigures(daemonInputs(f, { sessions, readDismissals: failing }));
+  const expected = shared.inboxFigures(shared.foldWhileDismissalsUnknown(f.reports, sessions, undefined, {
+    categories: f.ui.inbox.categories, inboxRules: true,
+  }));
+  assert.equal(held.held, true);
+  assert.equal(held.asks, expected.asks);
+  assert.equal(held.asks, 1, "only the session control request is counted while held");
+  assert.equal(held.unreadReports, expected.unreadReports);
+
+  assert.equal(computeInboxFigures(daemonInputs(f, { sessions, readSnoozes: failing })).held, true, "an unreadable snooze table holds too");
+  const readable = computeInboxFigures(daemonInputs(f, { sessions }));
+  assert.equal(readable.held, false);
+  assert.equal(readable.asks, 6);
+});
+
+test("reportCountsNow omits inbox with the flag off and carries it with the flag on", () => {
+  clearStores();
+  flag(false);
+  const registry = new Registry();
+  assert.equal("inbox" in registry.reportCountsNow(), false);
+  flag(true);
+  try {
+    const counts = registry.reportCountsNow();
+    assert.deepEqual(counts.inbox, {
+      asks: 0, blocking: 0, stillWorking: 0, unreadReports: 0, held: false, needYou: 0, working: 0,
+    });
+  } finally {
+    flag(false);
+  }
+});
+
+test("invalidation fires on review events under the flag, and only the counts' own events with it off", () => {
+  clearStores();
+  const registry = new Registry();
+  let fired = 0;
+  const stop = registry.onReportCountsInvalidated(() => { fired += 1; });
+  const asked = review({ id: "q-inv", sessionId: "s-inv" });
+  flag(false);
+  fired = 0;
+  registry.upsertReview(asked);
+  assert.equal(fired, 0, "with the flag off a review does not change the counts");
+  flag(true);
+  try {
+    fired = 0;
+    registry.upsertReview({ ...asked, title: "Which parser, again?" });
+    assert.equal(fired, 1);
+    registry.invalidateReportCounts();
+    assert.equal(fired, 2, "a stall or UI config change reaches every counts reader");
+  } finally {
+    stop();
+    flag(false);
+  }
+});
+
+test("each input the fold reads invalidates the counts only while the flag is on, and a settings change only in the ui domain", () => {
+  const event = (type: string, extra: object = {}) => ({ type, ...extra }) as ServerEvent;
+  // The fleet counts' own events, and the flag's change, invalidate whichever way the flag stands.
+  const always = [
+    "session_upsert", "session_remove", "task_upsert", "task_remove", "pipeline_commission_upsert",
+    "pipeline_commission_remove", "pipeline_upsert", "pipeline_remove", "feature_flags",
+  ];
+  // Every other input of the Inbox fold invalidates only under the preview.
+  const gated = [
+    "review_upsert", "review_remove", "ensemble_upsert", "ensemble_remove", "resident_run_upsert",
+    "resident_run_remove", "workflow_run_upsert", "workflow_run_remove", "report_upsert",
+    "attention_dismissals_changed", "settings_restored",
+  ];
+  try {
+    for (const enabled of [false, true]) {
+      flag(enabled);
+      for (const type of always) assert.equal(invalidatesReportCounts(event(type)), true, `${type}, flag ${enabled}`);
+      for (const type of gated) assert.equal(invalidatesReportCounts(event(type)), enabled, `${type}, flag ${enabled}`);
+      assert.equal(invalidatesReportCounts(event("settings_config_changed", { domain: "ui" })), enabled, `ui settings, flag ${enabled}`);
+      assert.equal(invalidatesReportCounts(event("settings_config_changed", { domain: "away" })), false, `away settings, flag ${enabled}`);
+      assert.equal(invalidatesReportCounts(event("ui_skin_changed")), false, `skin, flag ${enabled}`);
+    }
+
+    // Through the registry: a ui settings event wakes counts readers under the flag only.
+    const registry = new Registry();
+    let fired = 0;
+    const stop = registry.onReportCountsInvalidated(() => { fired += 1; });
+    flag(false);
+    fired = 0;
+    registry.emitSettingsConfigChanged("ui");
+    assert.equal(fired, 0);
+    flag(true);
+    fired = 0;
+    registry.emitSettingsConfigChanged("ui");
+    assert.equal(fired, 1);
+    registry.emitSettingsConfigChanged("away");
+    assert.equal(fired, 1, "another settings domain leaves the counts alone");
+    stop();
+  } finally {
+    flag(false);
+  }
+});
+
+test("a saved UI config change reaches the counts: the Inbox categories move the figure under the flag", (t) => {
+  clearStores();
+  const registry = new Registry();
+  const id = "sdk:inbox-figures-ui";
+  registry.registerSdkSession({ id, agent: "claude", name: "quiet", cwd: "/repo/quiet", agentSessionId: "thread:quiet" });
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  registry.configureInboxFigures({ stalls: () => [stall(id)], now: () => T });
+  const unfollow = registry.followUiConfig();
+  let fired = 0;
+  const stop = registry.onReportCountsInvalidated(() => { fired += 1; });
+  const categories = (stuck: boolean) => ({ inbox: { categories: { ...UI_CONFIG_DEFAULTS.inbox.categories, stuck } } });
+  t.after(() => {
+    unfollow();
+    stop();
+    setUiConfig(categories(true));
+    flag(false);
+  });
+
+  flag(true);
+  assert.equal(registry.reportCountsNow().inbox?.asks, 1, "the Stuck row counts");
+  fired = 0;
+  setUiConfig(categories(false));
+  assert.equal(fired, 1, "the save invalidates the counts");
+  assert.equal(registry.reportCountsNow().inbox?.asks, 0, "with Stuck off the figure drops, not the stale memo");
+  setUiConfig(categories(true));
+  assert.equal(registry.reportCountsNow().inbox?.asks, 1);
+
+  flag(false);
+  const base = registry.reportCountsNow();
+  setUiConfig(categories(false));
+  assert.deepEqual(registry.reportCountsNow(), base, "with the flag off a UI config change leaves the counts as they were");
+  assert.equal("inbox" in registry.reportCountsNow(), false);
+
+  unfollow();
+  flag(true);
+  setUiConfig(categories(true));
+  const memo = registry.reportCountsNow().inbox?.asks;
+  setUiConfig(categories(false));
+  assert.equal(registry.reportCountsNow().inbox?.asks, memo, "without the follow, nothing drops the memo: the follow is what moves it");
+});
+
+test("an assembler failure omits inbox and keeps the session counts, once per invalidation", (t) => {
+  clearStores();
+  const errors = t.mock.method(console, "error", () => {});
+  const registry = new Registry();
+  const id = "sdk:inbox-figures-broken";
+  registry.registerSdkSession({ id, agent: "claude", name: "broken", cwd: "/repo/broken", agentSessionId: "thread:broken" });
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  flag(false);
+  const base = registry.reportCountsNow();
+  assert.equal(base.working, 1);
+  flag(true);
+  try {
+    // Not the dismissals reader, whose throw folds held: an input read the assembler cannot survive.
+    registry.configureInboxFigures({ stalls: () => { throw new Error("stall read broke"); } });
+    const counts = registry.reportCountsNow();
+    assert.deepEqual(counts, base, "the session counts still go out");
+    assert.equal("inbox" in counts, false, "no inbox key, so the tray falls back to needsYou");
+    assert.equal(errors.mock.callCount(), 1);
+    assert.match(String(errors.mock.calls[0]!.arguments[0]), /computing the Inbox figures failed/);
+    registry.reportCountsNow();
+    assert.equal(errors.mock.callCount(), 1, "the failure is memoized until the next invalidation");
+
+    registry.configureInboxFigures({ stalls: () => [] });
+    assert.equal(registry.reportCountsNow().inbox?.held, false, "a working read brings the figures back");
+  } finally {
+    flag(false);
+  }
+});
+
+/** A counts stream wired as `sse.ts` wires it, reading each frame's counts. */
+async function countsStream(registry: InstanceType<typeof Registry>) {
+  const app = new Hono().get("/events", sseHandler(registry));
+  const response = await app.request("/events?report_counts=1");
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffered = "";
+  const next = async (): Promise<MissionReport["counts"]> => {
+    for (;;) {
+      const end = buffered.indexOf("\n\n");
+      if (end >= 0) {
+        const frame = buffered.slice(0, end);
+        buffered = buffered.slice(end + 2);
+        const data = frame.split("\n").find((line) => line.startsWith("data: "));
+        if (frame.startsWith("event: report_counts") && data) return JSON.parse(data.slice(6));
+        continue;
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false, "the counts stream ended");
+      buffered += decoder.decode(value);
+    }
+  };
+  return { next, close: () => reader.cancel() };
+}
+
+test("ensemble decisions and parked finalizations reach the counts stream with no other event", { timeout: 10_000 }, async () => {
+  clearStores();
+  flag(true);
+  const registry = new Registry();
+  const stream = await countsStream(registry);
+  try {
+    const first = await stream.next();
+    assert.equal(first.inbox?.asks, 0);
+    let fired = 0;
+    const stop = registry.onReportCountsInvalidated(() => { fired += 1; });
+
+    registry.upsertEnsemble(mkEnsembleSummary({ id: "run-decide", status: "awaiting_decision", attention: true }));
+    assert.equal(fired, 1, "one upsert, one invalidation");
+    assert.equal((await stream.next()).inbox?.asks, 1);
+
+    registry.upsertEnsemble(mkEnsembleSummary({ id: "run-final", status: "finalizing", error: "merge failed" }));
+    assert.equal((await stream.next()).inbox?.asks, 2);
+
+    registry.removeEnsemble("run-decide");
+    assert.equal((await stream.next()).inbox?.asks, 1);
+    stop();
+  } finally {
+    await stream.close();
+    flag(false);
+  }
+});
+
+test("a Stuck snooze the sweep clears, and a question it wakes, raise the figure with nothing else changing", { timeout: 10_000 }, async () => {
+  clearStores();
+  flag(true);
+  const registry = new Registry();
+  const id = "sdk:inbox-figures-stuck";
+  registry.registerSdkSession({ id, agent: "claude", name: "stuck", cwd: "/repo/stuck", agentSessionId: "thread:stuck" });
+  registry.applyDriverEvent(id, { kind: "state", state: "working", activity: null });
+  const persisting = stall(id);
+  registry.configureInboxFigures({ stalls: () => [persisting], now: () => T });
+  const reviews = new ReviewManager(registry);
+  snoozeStore.snoozeAttentionItem({ itemId: `stuck:${id}`, rule: "silent-working", until: T + HOUR, snoozedAt: T });
+  registry.invalidateReportCounts();
+
+  const stream = await countsStream(registry);
+  try {
+    const before = (await stream.next()).inbox!;
+    assert.equal(before.asks, 0, "the snooze holds the Stuck row back");
+
+    const events: ServerEvent["type"][] = [];
+    const unsubscribe = registry.subscribe((event) => events.push(event.type));
+    let fired = 0;
+    const stop = registry.onReportCountsInvalidated(() => { fired += 1; });
+    registry.configureInboxFigures({ now: () => T + HOUR });
+    fired = 0;
+    reviews.sweepSnoozed(T + HOUR);
+    assert.deepEqual(events.filter((type) => type === "attention_dismissals_changed").length, 1);
+    assert.equal(fired, 1, "the sweep's broadcast invalidates the counts");
+    assert.equal((await stream.next()).inbox?.asks, before.asks + 1);
+
+    // A question snoozed with Remind me later comes back the same way, through `review_upsert`.
+    const asked = reviews.create(id, "input", "Which linter?", "Which linter?", null, { snoozable: true });
+    const withQuestion = (await stream.next()).inbox!.asks;
+    reviews.snooze(asked.id, HOUR, { mode: "hold" }, T + HOUR);
+    assert.equal((await stream.next()).inbox?.asks, withQuestion - 1);
+    events.length = 0;
+    fired = 0;
+    reviews.sweepSnoozed(T + 2 * HOUR);
+    assert.ok(events.includes("review_upsert"));
+    assert.ok(fired >= 1);
+    assert.equal((await stream.next()).inbox?.asks, withQuestion);
+    stop();
+    unsubscribe();
+  } finally {
+    await stream.close();
+    flag(false);
+  }
+});

@@ -65,7 +65,8 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
-import { workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
+import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
+import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
@@ -6520,7 +6521,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (decisionRequestId && !workflowDecisionVerified) {
       return c.json({ error: "The desktop could not verify this answer. Try submitting it again." }, 403);
     }
-    const result = resolveReview(id, parsed.data, by, workflowDecisionVerified);
+    const click = parsed.data.goalAmendmentClick;
+    const confirmed = !!(click && review && by === "human" && !sessionControlCallerRefusal(c)
+      && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
+      }));
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -6917,6 +6923,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return c.json({ error: parsed.error, pasted: false }, 400);
     const controller = sessionControlActor(c.req.raw)?.slice("session:".length);
     const origin = controller ? "session" : parsed.data.origin;
+    const edit = parsed.data.proposeGoalAmendment;
+    if (edit && !controller) return c.json({ error: "Only a verified controller can propose an amendment.", pasted: false }, 403);
+    const amendment = edit && controller ? proposeGoalAmendment(registry, session, controller, parsed.data.text, edit) : null;
+    if (typeof amendment === "string") return c.json({ error: amendment, pasted: false }, 409);
     // Before any delivery path, and carrying `pasted` for the same reason the 400 above
     // does: a refusal here is positive evidence that nothing reached the pane, which is
     // the one state the worker may cleanly re-queue from rather than escalate.
@@ -7090,7 +7100,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         session,
         text,
         undefined,
-        () => codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+        () => (amendment && !amendmentDeliveryCurrent(registry, amendment) ? "The proposed amendment is stale." : null)
+          ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
       )
@@ -7145,6 +7156,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (r.ok && amendment && delegatedTurn) {
+      try {
+        if (!("submitVerified" in r && r.submitVerified) || !amendmentDeliveryCurrent(registry, amendment))
+          return c.json({ ...r, amendmentError: "Submission or target revision could not be verified. No confirmation was filed." });
+        return c.json({ ...r, amendmentReviewId: fileAmendment(reviews, amendment.proposal, delegatedTurn) });
+      } catch (error) {
+        console.warn("[goal] could not file amendment confirmation", error);
+        return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
+      }
+    }
     return c.json(r, r.ok ? 200 : 500);
   });
 

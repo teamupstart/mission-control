@@ -2518,6 +2518,8 @@ for (const prior of [false, true]) {
     }
     assert.equal(walks, 1);
     assert.equal(monitor.usage().error, "walk failed after history insert");
+    assert.equal(monitor.usage().reconcile?.outcome, "failed");
+    assert.equal(monitor.usage().reconcile?.finishedAt, Date.now());
     assert.equal(store.listReconciles(2).length, prior ? 1 : 0);
     assert.equal(store.readRetainedWalk(), null);
     t.mock.timers.tick(5000);

@@ -744,6 +744,18 @@ test("a delayed walk-only read cannot undo a live preview activation", async ({d
     await release.promise;
     return route.fulfill({response, headers: {...response.headers(), "x-storage-fixture": "held"}});
   });
+  // Signal after the app's JSON read and its continuation have run. Network
+  // headers alone can arrive while the stale body is still in transit.
+  await dashboard.addInitScript(() => {
+    const read = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await read.call(this);
+      if (this.headers.get("x-storage-fixture") === "held") {
+        requestAnimationFrame(() => requestAnimationFrame(() => performance.mark("stale-storage-read")));
+      }
+      return body;
+    };
+  });
   await dashboard.reload();
   await held.promise;
   activated = true;
@@ -752,10 +764,8 @@ test("a delayed walk-only read cannot undo a live preview activation", async ({d
       data: {kind: "flag", id: "storage-ledger", enabled: true},
     })).ok()).toBeTruthy();
     await expect(dashboard.getByText(/^Updated/)).toBeVisible();
-    const landed = dashboard.waitForResponse(response => response.headers()["x-storage-fixture"] === "held");
     release.resolve();
-    await landed;
-    await dashboard.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await dashboard.waitForFunction(() => performance.getEntriesByName("stale-storage-read").length > 0);
     await expect(dashboard.getByText(/^Updated/)).toBeVisible();
   } finally {
     release.resolve();

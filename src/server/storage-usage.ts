@@ -993,7 +993,8 @@ export class StorageUsageMonitor {
           attemptId = this.writeWalkHistory(() => store.appendReconcile(start, this.ledger !== null));
           if (attemptId === undefined) this.writeWalkHistory(() => this.saveUnrecordedStart(started));
         }
-        completionPending = attemptId !== undefined || !store;
+        // Every launched walk needs a finished live record, including one without a SQLite row.
+        completionPending = true;
         this.lastMeasureStartedAt = started;
         this.observedWalk = true;
         launched = true;

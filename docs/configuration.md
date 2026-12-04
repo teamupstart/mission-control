@@ -309,8 +309,11 @@ the deadline before handing work to a runtime. Queued and retryable work remains
 for the next daemon startup; expiry does not fail or complete it.
 
 Active turns and workflow executions finish, record their ordinary results and release
-resources. A terminal prompt submitted before expiry can still await acknowledgement from
+resources. A workflow check still preparing its checkout defers a dependency claim that has
+yet to begin. A terminal prompt submitted before expiry can still await acknowledgement from
 its worker. During that wait the daemon keeps the worker and does not paste the prompt again.
+If the operator already started a turn in a terminal whose task prompt was deferred, the
+terminal and its checkout are kept. Reclaim them before dispatching the queued task again.
 Once those operations have settled, the daemon follows its existing clean
 shutdown path and exits 0, including when idle at expiry. There is no forced drain timeout.
 A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,

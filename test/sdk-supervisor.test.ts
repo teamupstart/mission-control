@@ -1373,6 +1373,37 @@ test("a steered follow-up leaves no completion outstanding once the turn ends", 
   }
 });
 
+for (const observed of [true, false]) {
+  test(`drain finishes when a ${observed ? "tracked" : "newly observed"} turn ends before its steer acknowledgement`, async (t) => {
+    const handle = fakeHandle();
+    const fake = withFakeDriver(async () => handle);
+    t.after(fake.restore);
+    const registry = new Registry();
+    const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+    t.after(() => supervisor.stopAll());
+    const session = await supervisor.start({ ...START, prompt: "" });
+    const id = session.id;
+    const signalWorking = async () => {
+      handle.push({ kind: "state", state: "working", activity: null });
+      await waitFor(() => registry.getSession(id)?.workCycle?.active === true);
+    };
+    if (observed) await signalWorking();
+    handle.send = async () => {
+      if (!observed) await signalWorking();
+      handle.push({ kind: "turn_done", usage: null });
+      await waitFor(() => registry.getSession(id)?.workCycle?.generation === 1);
+      assert.equal(supervisor.hasInFlightWork(), true, "drain waits for the pending acknowledgement");
+      return "steered";
+    };
+
+    assert.equal(await supervisor.send(id, { text: "add a follow-up" }), "steered");
+    assert.equal(supervisor.hasInFlightWork(), false, "the acknowledgement does not resurrect the completed turn");
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(registry.getSession(id)?.state, "idle");
+    assert.equal(registry.getSession(id)?.workCycle?.generation, 1, "the idle projection does not count a second completion");
+  });
+}
+
 // The durable half of the race above: an idle-only delivery accepted in the gap between a
 // `result` and the first frame of a turn the CLI started for itself, which then absorbs it.
 //

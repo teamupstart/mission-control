@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { LiveRunDraining } from "../live-run.ts";
 import {
   closeSync,
   constants,
@@ -2146,6 +2147,7 @@ export class CheckLeaseManager {
               ...(onClaimStart ? { onClaimStart } : {}),
               ...(signal ? { signal } : {}),
             });
+            if (claimed.kind === "deferred") throw new LiveRunDraining();
             if (claimed.kind === "unproven") throw new Error(claimed.reason);
             if (claimed.kind === "failed") {
               claimFailure = { warning: claimed.warning, fingerprintPaths: claimed.fingerprintPaths };
@@ -2177,7 +2179,7 @@ export class CheckLeaseManager {
             this.justAcquired.delete(path);
             // A dependency failure keeps its type, and only here, once the tree is confirmed
             // back: the caller turns it into a verdict, which it may only do with no lease left.
-            if (err instanceof CheckDependencyClaimError) throw err;
+            if (err instanceof CheckDependencyClaimError || err instanceof LiveRunDraining) throw err;
             throw new Error(cause);
           }
           if (inserted) this.store.setState(attemptId, "returning", this.now());

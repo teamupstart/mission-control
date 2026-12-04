@@ -926,13 +926,20 @@ export class SdkSupervisor {
         this.cancelCapacityRetry(id);
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
-          // Steering joins the active turn instead of creating another completion to wait
-          // for. Release this send's pessimistic reservation, while conservatively keeping
-          // one outstanding turn if the driver knew it was working before our event pump did.
-          this.unfinishedTurns.set(
-            id,
-            Math.max(1, (this.unfinishedTurns.get(id) ?? 1) - 1),
-          );
+          const outstanding = this.unfinishedTurns.get(id) ?? 0;
+          // If the driver knew of an unobserved turn, the reservation already represents
+          // that turn. Otherwise retire only the reservation for this send. Either way,
+          // a completion seen before the acknowledgement must not be counted again.
+          const remaining = unfinished === 0 ? outstanding : Math.max(0, outstanding - 1);
+          this.unfinishedTurns.set(id, remaining);
+          if (remaining === 0) {
+            this.recordTurnInProgress(id, false);
+            if (!this.shuttingDown && this.handles.get(id) === handle) {
+              // The event pump already logged the completion. Only restore idle if the
+              // pessimistic reservation caused it to defer that projection.
+              this.registry.applyDriverEvent(id, { kind: "state", state: "idle", activity: null });
+            }
+          }
         }
         return disposition;
       } catch (err) {

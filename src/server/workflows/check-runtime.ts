@@ -310,6 +310,7 @@ export class CheckRuntime {
     } catch (err) {
       // The tree is already back: `acquireForAttempt` throws this only after its return is
       // confirmed. Nothing ran, so this attempt never retakes the slot it gave up.
+      if (err instanceof LiveRunDraining) throw err;
       if (err instanceof CheckDependencyClaimError && headSha) {
         return await this.dependencyFailure(request, headSha, err.failure);
       }

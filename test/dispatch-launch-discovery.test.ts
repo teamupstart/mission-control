@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
+import { readyBacklog } from "../src/shared/backlog.ts";
 import { mkMuxHandle, mkTask } from "./helpers/session-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -495,4 +496,61 @@ test("a spawn that names no terminal or launch process binds nothing, even a wor
   assert.notEqual(task.sessionId, lateWorker, "the late worker was never bound");
   assert.deepEqual(prompted, [], "and never typed into");
   assert.deepEqual(killed, [], "a home with no identity is left standing, never closed by its name");
+});
+
+test("drain preserves an operator turn accepted while terminal dispatch waits for readiness", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const registry = new Registry();
+  const repo = seedRepo("drain-operator-turn");
+  const checkout = join(home, "drain-operator-slot");
+  const task = mkTask({ id: "drain-operator-turn", status: "dispatching", repoRoot: repo, agent: "claude" });
+  registry.upsertTask(task);
+  const resourceId = "multiplexer:tmux:$40@operator";
+  let admitting = true;
+  let teardowns = 0;
+  let deliveries = 0;
+  let worker = "";
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  t.mock.method(registry, "waitForReadySessionAtCwd", async (cwd: string, id: string) => {
+    await Promise.resolve();
+    const session = registry.getSession(id)!;
+    const pane = session.terminals[0] as { paneId: string };
+    registry.applyHook({ agent: "claude", event: "UserPromptSubmit", sessionId: "native-drain-operator", cwd,
+      transcriptPath: null, prompt: "operator work", env: { tmuxPane: pane.paneId } });
+    assert.equal(registry.getSession(id)?.workCycle?.active, true);
+    admitting = false;
+    return registry.getSession(id)!;
+  });
+  const dispatcher = new Dispatcher(registry, async () => { teardowns += 1; }, {
+    resolveRuntime: () => "terminal",
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+    worktrees: reusedSlotPool(repo, checkout),
+    spawn: async (_label, _short, cwd) => {
+      const session = discovered(cwd, "$40@operator");
+      worker = session.syntheticId;
+      registry.applyDiscovery([session]);
+      return { homeName: "drain-operator", homeBackend: "tmux", terminalResourceId: resourceId };
+    },
+    inject: async () => {
+      deliveries += 1;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  await dispatcher.dispatch(task.id);
+
+  assert.equal(deliveries, 0, "expiry still defers the task prompt");
+  assert.equal(teardowns, 0, "the operator's accepted turn owns the live terminal and checkout");
+  assert.equal(registry.getSession(worker)?.workCycle?.active, true);
+  const deferred = registry.getTask(task.id)!;
+  assert.equal(deferred.status, "backlog");
+  assert.equal(deferred.sessionId, null, "the operator turn never received the task");
+  assert.equal(deferred.worktreePath, realpathSync(checkout));
+  assert.equal(deferred.terminalResourceId, resourceId);
+  assert.equal(deferred.error, task.error);
+  assert.deepEqual(readyBacklog([deferred], null), [], "autopilot must leave the retained home alone");
+  admitting = true;
+  await dispatcher.dispatch(task.id);
+  assert.equal(deliveries, 0, "a later daemon must not dispatch another worker over the retained terminal");
+  assert.equal(registry.getTask(task.id)?.status, "backlog");
 });

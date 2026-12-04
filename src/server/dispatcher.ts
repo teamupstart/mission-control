@@ -492,6 +492,7 @@ export class Dispatcher {
     using _admission = liveRun.track();
     const task = this.registry.getTask(taskId);
     if (!task) return;
+    if (task.status === "backlog" && task.homeName) return;
     if (!liveRun.allowsStart()) {
       if (task.status === "dispatching") this.patch(taskId, { status: "backlog" });
       return;
@@ -515,6 +516,7 @@ export class Dispatcher {
     // Closes this attempt's own terminal home, once it has one. A replaced attempt calls it to
     // retire its worker without touching the task row, which belongs to its successor.
     let retireOwnHome: (() => Promise<void>) | null = null;
+    let terminalSessionId: string | null = null;
     // The state home whose `turnOneOutcomePath` a Pi wrapper with a fallback writes, if any.
     let outcomeStateHome: string | null = null;
     // What this launch RESOLVED, frozen at the resolver's own boundary and carried to
@@ -1359,6 +1361,7 @@ export class Dispatcher {
         ? this.registry.bindLaunchedAgentSession(ready.session.id, task.agent, piLaunch.sessionId)
         : ready.session;
       if (!session) throw new Error("agent session changed before its launch identity was recorded");
+      terminalSessionId = session.id;
       // Pi's launch marker was recorded before the spawn, under this exact key. Nothing to do
       // here - see the note at that call site for why the ordering is not deferred to now.
 
@@ -1482,16 +1485,26 @@ export class Dispatcher {
         return;
       }
       if (err instanceof LiveRunDraining) {
-        // No agent crossed the launch gate. Return provisioned resources through their owner
-        // before restoring the queue entry; expiry never records a task failure.
-        const returned = task.kind === "pipeline" || await this.teardownTaskResources(taskId, cur, cur.error,
-          () => currentAttempt() && this.stillDispatching(taskId), undefined, { deleteFallbackBranch: provisionedWorktrees });
+        // The task prompt was deferred, but the discovered terminal may have accepted work
+        // from the operator while dispatch waited. Keep its home and checkout in that case.
+        const ownsAttempt = () => currentAttempt() && this.stillDispatching(taskId);
+        const terminalWork = () => {
+          const terminal = terminalSessionId ? this.registry.getSession(terminalSessionId) : undefined;
+          return terminal?.state === "working" || terminal?.workCycle?.active === true
+            || (terminal?.workCycle?.generation ?? 0) > 0;
+        };
+        const returned = task.kind === "pipeline" || (!terminalWork() && await this.teardownTaskResources(
+          taskId, cur, cur.error, ownsAttempt, undefined, {
+            deleteFallbackBranch: provisionedWorktrees,
+            beforeHomeClose: () => ownsAttempt() && !terminalWork(),
+          },
+        ));
         const latest = this.registry.getTask(taskId);
         if (currentAttempt() && latest?.status === "dispatching") {
           this.patch(taskId, {
             status: task.status === "failed" || (task.kind === "pipeline" && task.status === "running")
               ? task.status : "backlog",
-            error: returned ? task.error : latest.error,
+            error: returned || terminalWork() ? task.error : latest.error,
             dispatchedAt: task.dispatchedAt,
           });
         }
@@ -3581,6 +3594,7 @@ export async function teardownWorktree(
       const blocked = await beforeReturn?.(tree.worktreePath);
       if (blocked) throw new Error(blocked);
     }
+    if (extensions.beforeHomeClose?.() === false) throw new Error("the terminal must be preserved");
     const killed = await killHome(task.homeName, undefined, task.homeBackend ?? null, task.terminalResourceId ?? null);
     if (!killed.ok) {
       // A refused close is harmless only when the recorded resource is proved absent.
@@ -3629,6 +3643,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Recheck the caller's cleanup authority immediately before closing a terminal. */
+  beforeHomeClose?: () => boolean;
   /** A deferred launch can delete its disposable fallback branch after returning the tree. */
   deleteFallbackBranch?: boolean;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */

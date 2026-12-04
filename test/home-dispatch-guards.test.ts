@@ -111,10 +111,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
   // Recovery diffs add POST /api/recovery-items/:id/restore.
+  // Workflow decisions add the session decision-history read and the operator recording route.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 518);
+  assert.equal(others.length, 520);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0672046fd89423457065d48252251808f917c64a5feeb0bca3e80e0a06d9e2eb");
+    "0ec7a06af3657007933674b7c16383769c71282cc9553c0c544873ea6351224d");
 });
 
 function sourceFiles(dir: string): string[] {

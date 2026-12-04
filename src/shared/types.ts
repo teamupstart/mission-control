@@ -3372,6 +3372,8 @@ export interface ReviewItem {
    * carry on. Persisted (`reviews.snoozable`); absent means no.
    */
   snoozable?: boolean;
+  /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
+  workflowDecisionEligible?: boolean;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**

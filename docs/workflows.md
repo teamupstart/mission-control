@@ -1408,6 +1408,19 @@ changed, missing, oversized, or invalid source blocks the whole run in the histo
 `image_evidence_capture` recovery phase. Explicit retry of a capture fault revives the same
 submission and therefore the same reserved bytes.
 
+A repository snapshot can also block capture. The free-space guard records
+`artifact_storage_space` when a write would cut into the 64 MiB reserve.
+`ENOSPC` means the filesystem reported that it ran out of space during capture.
+Free space on the volume holding Mission Control state. For the latest failed
+manual or session-triggered submission, **Retry repository capture** reuses the
+same round and its reserved evidence, even at the repair limit. If the operator
+chose **Review it anyway**, retry honors that decision for the same submission.
+The dashboard keeps retry as the primary action if a fresh request reaches the round
+limit. To include new evidence, grant more rounds if needed, then start a fresh
+repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
+or external-source replay path. Prior review evidence and snapshots remain available
+under the normal retention policy.
+
 The refusal names the registered item's display name and client id. The run page shows what
 capture found, which item failed, that no reviewer ran and no repair round was spent, and the
 recovery path that applies.
@@ -2423,14 +2436,14 @@ snapshots its budget when its row is created, and editing the binding changes wh
 run may spend.
 
 What the grant does depends on what stopped the run, and the difference is not cosmetic.
-Every arm restores a status something watches, because nothing polls a blocked run.
+The grant itself does not spend a round.
 
-- A **parked repair round on a self-resuming review** - `auto` resumption and `Live`
-  delivery - is put back in `waiting_for_session` at the phase it was parked in, which the
-  round-limit block records when it writes itself. That is the arm the grant used to be
-  missing, and its absence is what made the button look broken: it raised the number and left
-  the run `blocked`, a status `sweepResumptions` does not look at, so the rounds it had just
-  bought could only be spent by a human clicking the resume.
+- A **self-resuming review** with `auto` resumption and `Live` delivery returns to
+  `waiting_for_session` when the recorded phase supports that status. For example, a grant
+  from parked Persona feedback lets the session observer pick up the next repair.
+- **Blocked-only phases**, including `capture_error` and `resumption_failed`, stay blocked
+  after the grant. Use **Resubmit** to capture the current checkout on the same run and
+  send it through the review gates.
 - A **parked round on any other posture** keeps the number alone and stays blocked, correctly:
   a `manual` version or a `Preview` binding has no observer to be handed back to, so the next
   round is the operator's to start and the header says so.
@@ -2925,6 +2938,25 @@ commit ID before the checkout probe and again when it spends the handoff. A diff
 commit starts a fresh review even if it has the same tree. Another pending observation
 can extend the handoff again. A passing observation spends the final handoff. An explicit
 **Run again** starts a separate review.
+
+Without an Inspector head, the published head comes from the completed Pull Request action. That
+action completes on adoption and keeps the head the adoption ledger held at that moment. The
+Inspector reads GitHub about every ninety seconds, so that head is often missing or still the
+previous push when Foreman claims the author's next idle a few seconds after End. Before such a
+claim, the daemon requires the checkout to still be at the exact commit the publication's
+continuation captured. A commit made after the action, even with the same tree, keeps its fresh
+review. The daemon then reads the ledger row for that same pull request. An observation
+qualifies only when it names that commit, belongs to the same session, repository and branch, is
+open, and was observed no earlier than the action's own reading. A matching commit alone is not
+enough. When the row has no qualifying observation, the daemon asks GitHub once, bounded to ten
+seconds, and concurrent claims share that one read. The ordinary comparison still
+requires the checkout to sit at that head with the accepted content. When the claim is written,
+the daemon reads the row again and applies every one of those conditions. Its observation must
+also be no earlier than the one the readback used: a poll stamps the row with its sweep's start
+time and replaces the whole observation, so a delayed poll, or a cleared time, can no longer prove
+the commit, while a newer poll of the same head can. The claim receipt records the readback it
+used. A failed, timed out, closed, merged, foreign or
+different-head readback leaves the head unproven, and the claim starts a fresh review as before.
 
 **Foreman complete** lets an active binding claim Foreman's existing queue-drain or prompted
 completion proof. Foreman still runs as a separate HTTP-only worker and never reads workflow

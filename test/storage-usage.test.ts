@@ -2538,6 +2538,68 @@ test("disabling the preview during activation inventory leaves the completed wal
   assert.deepEqual(store.lastAdoption(), adoption);
 });
 
+test("activation inventory completing during a newer full walk leaves adoption to that walk", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const rootFiles = t.mock.fn(async () => new Map([["", 0]]));
+  let now = 1000;
+  let bytes = 20;
+  const listing = () => ({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
+  const listDirectories = t.mock.fn(async () => listing());
+  const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, rootFiles, listDirectories, now: () => now, onChange() {}});
+  await monitor.measure();
+  const savedUnits = store.readUnits();
+  const adoption = store.lastAdoption();
+  assert.deepEqual(adoption, {startedAt: 1000, finishedAt: 1000});
+
+  await monitor.setLedgerEnabled(false);
+  now = 2000;
+  bytes = 48;
+  await monitor.measure();
+  const releaseInventory = deferred();
+  rootFiles.mock.mockImplementationOnce(async () => {
+    await releaseInventory.promise;
+    return new Map([["", 0]]);
+  });
+  const activation = monitor.setLedgerEnabled(true);
+  assert.equal(store.readRetainedWalk()?.measurement.totalBytes, 48);
+
+  const releaseWalk = deferred();
+  listDirectories.mock.mockImplementationOnce(async () => {
+    await releaseWalk.promise;
+    return listing();
+  });
+  now = 3000;
+  bytes = 96;
+  const walking = monitor.measure();
+  const writes = t.mock.method(store, "writeUnits");
+  releaseInventory.resolve();
+  await activation;
+  assert.equal(monitor.usage().tracking?.mode, "ledger");
+  assert.equal(monitor.usage().measuring, true);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.deepEqual(store.readUnits(), savedUnits);
+  assert.deepEqual(store.lastAdoption(), adoption);
+
+  now = 3037;
+  releaseWalk.resolve();
+  await walking;
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.deepEqual(saved.lastAdoption(), {startedAt: 3000, finishedAt: 3037});
+    assert.equal(saved.readRetainedWalk(), null);
+    const restored = new StorageUsageMonitor({root: ROOT, store: saved, ledgerEnabled: true, onChange() {}}).usage();
+    assert.equal(restored.tracking?.restored, true);
+    assert.equal(restored.totalBytes, 96);
+    assert.equal(restored.measuredAt, 3037);
+    assert.equal(restored.updatedAt, 3037);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("rejected activation inventory retains the completed walk across restart and preserves the previous adoption", async t => {
   const db = openDb();
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk");

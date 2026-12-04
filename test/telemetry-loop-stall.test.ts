@@ -133,7 +133,7 @@ test("each finished storage reconcile captures bounded facts only when collectio
   const {observeStorageReconcile} = await import("../src/server/telemetry/diagnostics.ts");
   const {unfinishedReconcile} = await import("../src/server/storage-ledger-store.ts");
   const row = unfinishedReconcile({startedAt: Date.now(), trigger: "manual", nextIntervalMs: 12 * 3600_000, nextIntervalHours: 12});
-  Object.assign(row, {finishedAt: row.startedAt + 30, outcome: "complete", walkedBytes: 500, absDriftBytes: 5});
+  Object.assign(row, {finishedAt: row.startedAt + 30, durationMs: 30, outcome: "complete", walkedBytes: 500, absDriftBytes: 5});
   assert.equal(observeStorageReconcile(1, row).kind, "disabled");
   assert.deepEqual(journal(), []);
   setTelemetryConfig({enabled: true});
@@ -152,22 +152,25 @@ test("each finished storage reconcile captures bounded facts only when collectio
 });
 
 test("telemetry and reconcile history carry the selected back-off step with a scaled base interval", async t => {
+  const {storageWatchListing} = await import("./helpers/storage-watch-listing.ts");
   const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
   const {StorageLedgerStore} = await import("../src/server/storage-ledger-store.ts");
   const {observeStorageReconcile} = await import("../src/server/telemetry/diagnostics.ts");
   const db = openDb();
   const store = new StorageLedgerStore(db, {current: "scaled-interval", previous: null});
   setTelemetryConfig({enabled: true});
+  let now = Date.now();
   const monitor = new StorageUsageMonitor({root: tempDir("storage-step-"), store, ledgerEnabled: true,
     reconciled: observeStorageReconcile, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 1024], ["update-downloads", 1024]]), partial: null}),
-    rootFiles: async () => new Map(), directoryBytes: () => null,
+    listDirectories: async () => storageWatchListing({directories: new Map([["", 1024], ["update-downloads", 1024]]), partial: null}),
+    now: () => now, monotonicNow: () => now, directoryBytes: () => null,
     createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, walked() {}}),
   });
   const minute = 60_000;
   t.after(monitor.start({firstMeasureMs: minute, measureEveryMs: minute, volumeEveryMs: minute}));
   await monitor.checkVolume();
   for (const [minutes, hours] of [[1, 6], [2, 12], [4, 24]] as const) {
+    now += minute;
     await monitor.measure();
     const row = store.latestReconcile()!;
     assert.equal(row.detail.nextIntervalHours, hours);

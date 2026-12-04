@@ -1,8 +1,9 @@
 import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
-import type { DiskUsageListing, StorageMeasurement } from "./storage-usage.ts";
+import type { AccountedListing, DiskUsageListing, StorageMeasurement } from "./storage-usage.ts";
 import { POOLS_ROOT, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
+  resolvedRoot?: string;
   key: string;
   bytes: number;
   measuredAt: number;
@@ -11,6 +12,11 @@ export interface StorageUnit {
   intervalMs: number | null;
   /** The walk saw this key as a top-level directory, even if it later disappears. */
   topLevelDirectory?: boolean;
+}
+
+/** A missing slot may still have links elsewhere to every block it was charged. */
+export function canForgetLedgerSlot(bytes: number | undefined) {
+  return bytes === undefined || bytes === 0;
 }
 
 export function categoryOf(key: string): StorageCategoryId {
@@ -33,17 +39,17 @@ export function walkedUnitBytes(listing: DiskUsageListing) {
 
 export class StorageLedger {
   private units: Map<string, StorageUnit>;
-  private removed = new Map<string, number>();
+  private removed = new Map<string, {at: number; unchargedOnly: boolean}>();
   private touchedDuringWalk: Set<string> | null = null;
   private dirty = new Set<string>();
 
-  constructor(entries: StorageUnit[] = []) {
+  constructor(entries: StorageUnit[] = [], public resolvedRoot?: string) {
     this.units = new Map(entries.map(entry => [entry.key, entry]));
   }
 
   /** Stage adoption separately so a rejected SQLite transaction cannot change live units. */
   copy() {
-    const copy = new StorageLedger();
+    const copy = new StorageLedger([], this.resolvedRoot);
     copy.units = new Map(this.units);
     copy.dirty = new Set(this.dirty);
     copy.removed = new Map(this.removed);
@@ -64,10 +70,15 @@ export class StorageLedger {
     this.dirty.add(entry.key);
   }
 
-  remove(key: string, at: number) {
+  remove(key: string, at: number, unchargedOnly = false) {
     this.units.delete(key);
-    this.removed.set(key, at);
+    this.removed.set(key, {at, unchargedOnly});
     this.dirty.add(key);
+  }
+
+  removeUnchargedSlot(key: string, at: number) {
+    // Replay the tombstone across a live flag toggle even if the deletion already committed.
+    if (canForgetLedgerSlot(this.units.get(key)?.bytes)) this.remove(key, at, true);
   }
 
   changedSince() {
@@ -106,7 +117,7 @@ export class StorageLedger {
       pools.set(pool, (pools.get(pool) ?? 0) + bytes);
       if (isPoolSlotKey(key)) slotBytes.set(key, bytes);
     }
-    return { measuredAt, durationMs, partial, totalBytes, slotBytes,
+    return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
       categories: STORAGE_CATEGORIES.map(({ id }) => ({ id, bytes: sums.get(id) ?? 0 })),
       pools: Array.from(pools, ([name, bytes]) => ({ name, bytes }))
         .sort((a,b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
@@ -114,19 +125,16 @@ export class StorageLedger {
   }
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
-  adopt(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>, started: number, finished = started, backupBytes: number | null = null) {
+  adopt(listing: AccountedListing, started: number, finished = started) {
+    const sameDirectory = this.resolvedRoot === listing.resolvedRoot;
+    if (!sameDirectory) this.endWalk();
+    this.resolvedRoot = listing.resolvedRoot;
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
     const walked = walkedUnitBytes(listing);
-    // du reports the root files and directory blocks together. A later lstat
-    // can give different sizes, e.g. when the database grows during the walk.
-    let inventoriedRootBytes = 0;
-    const walkedRootBytes = walked.get("") ?? 0;
-    for (const [key, bytes] of rootFiles) {
-      // A file that replaced a walked directory was outside du's root remainder.
-      if (key === "" || !walked.has(key)) inventoriedRootBytes += bytes;
-    }
-    const compareRootTogether = rootFiles.has("") && walkedRootBytes !== inventoriedRootBytes;
+    const {rootFiles, walkedRootBytes} = listing;
+    walked.set("", walkedRootBytes);
+    const compareRootTogether = listing.comparison === "root-group";
     let savedRootBytes = 0;
     let rootGroupComparable = true;
     let driftBytes = 0;
@@ -136,33 +144,35 @@ export class StorageLedger {
     const byCategory: Partial<Record<StorageCategoryId, number>> = {};
     const differences: { key: string; bytes: number }[] = [];
     const keys = new Set([...walked.keys(), ...rootFiles.keys(), ...this.units.keys()]);
-    const backupKey = "backups/database";
-    if (backupBytes !== null) keys.add(backupKey);
     for (const key of keys) {
       const previous = this.units.get(key);
       const directoryBytes = key === "" ? undefined : walked.get(key);
       const slash = key.indexOf("/");
       const parentIsFile = slash !== -1 && rootFiles.has(key.slice(0, slash));
-      const closingBackup = key === backupKey ? backupBytes : null;
-      const adoptedBytes = parentIsFile ? undefined : closingBackup ?? rootFiles.get(key) ?? walked.get(key);
+      const adoptedBytes = parentIsFile ? undefined : rootFiles.get(key) ?? walked.get(key);
       // Compare the directory and its children as walked, even if the ledger
       // will now adopt a replacement file and drop its former descendants.
       // When only the root aggregate is comparable, a saved directory's
       // walked size comes exclusively from du, even if lstat now finds a file.
-      const observedBytes = closingBackup !== null || (compareRootTogether && previous?.topLevelDirectory)
+      const observedBytes = compareRootTogether && previous?.topLevelDirectory
         ? directoryBytes : directoryBytes ?? adoptedBytes;
       const file = key !== "" && rootFiles.has(key);
       // A known directory never contributes to the walked root-file remainder.
       const inRootGroup = compareRootTogether && !previous?.topLevelDirectory && directoryBytes === undefined &&
         (rootFiles.has(key) || (observedBytes === undefined && slash === -1));
-      if (touched?.has(key) || (previous && previous.measuredAt > started) || (this.removed.get(key) ?? -1) >= started ||
-        (listing.partial && previous && (adoptedBytes === undefined || (listing.unreadable?.has(key) && adoptedBytes < previous.bytes)))) {
+      const local = sameDirectory ? previous : undefined;
+      const keepPartial = listing.partial && local && (adoptedBytes === undefined ||
+        (listing.unreadable?.has(key) && adoptedBytes < local.bytes));
+      const removal = this.removed.get(key);
+      // beginWalk clears older removals. Only replayed removals outside a live walk need their timestamp.
+      const keepRemoval = removal && (touched !== null || removal.at >= started) &&
+        (!removal.unchargedOnly || canForgetLedgerSlot(adoptedBytes));
+      if (keepPartial || touched?.has(key) || keepRemoval) {
         if (!file) keptUnits++;
         if (inRootGroup) rootGroupComparable = false;
         continue;
       }
-      if (closingBackup !== null && closingBackup !== (directoryBytes ?? 0)) keptUnits++;
-      else if (!file) adoptedUnits++;
+      if (!file) adoptedUnits++;
       const delta = (observedBytes ?? 0) - (previous?.bytes ?? 0);
       if (inRootGroup) {
         savedRootBytes += previous?.bytes ?? 0;
@@ -176,7 +186,7 @@ export class StorageLedger {
       if (adoptedBytes === undefined) this.remove(key, finished);
       else this.set({ key, bytes: adoptedBytes, measuredAt: finished, source: "reconcile",
         topLevelDirectory: key !== "" && slash === -1 && !file,
-        walkMs: previous?.walkMs ?? null, intervalMs: previous?.intervalMs ?? null });
+        walkMs: local?.walkMs ?? null, intervalMs: local?.intervalMs ?? null });
     }
     if (compareRootTogether && rootGroupComparable) {
       // Compare the saved root group to du's remainder. Only the total is

@@ -141,7 +141,8 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "claude-fable-5", label: "Fable 5", hint: "previous-generation Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-5", label: "Opus 5", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-4-8", label: "Opus 4.8", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
-    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "previous-generation Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
   ],
   codex: [

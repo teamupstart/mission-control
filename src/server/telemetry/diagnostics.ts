@@ -124,7 +124,7 @@ export function observeStorageReconcile(id: number, row: ScheduledReconcile): Te
     event: STORAGE_RECONCILED_EVENT, actor: SYSTEM_ACTOR,
     source: {kind: "mission.daemon", id: `storage-reconcile:${id}:${row.startedAt}`, revision: 1},
     facts: {
-      duration_ms: Math.max(0, (row.finishedAt ?? row.startedAt) - row.startedAt),
+      duration_ms: row.durationMs ?? 0,
       drift_bp: drift === null ? null : Math.min(10000, Math.round(drift * 10000 / Math.max(1, row.walkedBytes ?? 0))),
       units: detail.adoptedUnits + detail.keptUnits, units_kept: detail.keptUnits,
       unit_walks: detail.unitWalks, unit_walk_ms: detail.unitWalkMs, watcher: detail.watcher,

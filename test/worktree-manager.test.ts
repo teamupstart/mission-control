@@ -109,7 +109,7 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 });
 
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
-  assert.deepEqual(getWorktreesConfig(), { enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7 });
+  assert.deepEqual(getWorktreesConfig(), { enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14 });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));
   assert.throws(() =>
@@ -538,14 +538,14 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
     ownerReferenced: async () => false,
     resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }),
   });
-  const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m, undefined, storageUnitSink);
+  const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m);
   assert.equal(first.provider, "mission");
   assert.ok(first.leaseId);
   assert.equal(first.branch, null, "a detached native checkout must not invent a harness branch");
   assert.equal(gitIn(first.path, "rev-parse", "HEAD"), sha);
   m.settleDomainLease(first.leaseId!);
 
-  const fallback = await provisionWorktree(clone, "task-native-2", "fallback", "fallba", sha, 0, m, undefined, storageUnitSink);
+  const fallback = await provisionWorktree(clone, "task-native-2", "fallback", "fallba", sha, 0, m);
   assert.equal(fallback.provider, "git", "a positive capacity refusal should degrade once to Git");
   assert.equal(fallback.leaseId, null);
   assert.equal(gitIn(fallback.path, "rev-parse", "HEAD"), sha);
@@ -576,9 +576,9 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
     provider: fallback.provider,
     worktreeLeaseId: fallback.leaseId,
     homeName: null,
-  }, undefined, undefined, m, undefined, { storageUnitSink });
+  }, undefined, undefined, m);
 
-  const reused = await provisionWorktree(clone, "task-native-3", "reuse", "reuse1", sha, 0, m, undefined, storageUnitSink);
+  const reused = await provisionWorktree(clone, "task-native-3", "reuse", "reuse1", sha, 0, m);
   assert.equal(reused.provider, "mission");
   m.settleDomainLease(reused.leaseId!);
   assert.equal(reused.path, first.path, "native cleanup should retain and reuse the warm slot");

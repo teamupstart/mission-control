@@ -1,3 +1,4 @@
+import { storagePacing } from "../src/server/storage-pacing.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { StorageUnitQueue, unitMeasurer, type UnitMeasurer, type UnitResult } from "../src/server/storage-unit-queue.ts";
@@ -10,6 +11,18 @@ import { tempDir } from "./temp-root.mjs";
 process.env.MISSION_STORAGE_WATCH = "off";
 
 import { deferred } from "./helpers/deferred.ts";
+
+test("storage pacing scales ledger intervals and both cooldowns from a single positive integer", () => {
+  for (const value of [undefined, "", "-1", "0", "1.5", "invalid"]) {
+    const pacing = storagePacing(value);
+    assert.equal(pacing.rotationMs, 60_000);
+    assert.deepEqual(pacing.cooldown(2000), {changeMs: 18_000, lifecycleMs: 10_000});
+  }
+  const pacing = storagePacing("10");
+  assert.deepEqual([pacing.rotationMs, pacing.minimumIntervalMs, pacing.nearLimitIntervalMs,
+    pacing.maxIntervalMs, pacing.warningClearMs], [6000, 12_000, 24_000, 90_000, 30_000]);
+  assert.deepEqual(pacing.cooldown(2000), {changeMs: 1800, lifecycleMs: 1000});
+});
 
 test("lifecycle jumps the queue without shortening a slow change walk's cooldown", async t => {
   t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});
@@ -181,23 +194,19 @@ test("a lifecycle event cancels an active old-target walk before it finishes and
   assert.equal(monitor.usage().tracking?.pendingUnits, 0);
 });
 
-test("unit subprocess with a valid total is partial on nonzero exit and failed on SIGKILL", async () => {
+test("unit subprocess with a valid total is partial on nonzero exit and failed on SIGKILL", async t => {
   const root = tempDir("unit-exit-");
   const key = "worktrees/task";
   mkdirSync(join(root, key), {recursive: true});
-  const override = process.env.MISSION_DU_BIN;
-  process.env.MISSION_DU_BIN = join(root, "du");
-  try {
-    const measure = unitMeasurer();
-    for (const [termination, kind] of [["exit 1", "partial"], ["kill -KILL $$", "failed"]] as const) {
-      writeFileSync(join(root, "du"), `#!/bin/sh\nprintf '24\\t%s\\n' "$3"\n${termination}\n`, {mode: 0o755});
-      const result = await measure(root, key, new AbortController().signal, "normal");
-      assert.equal(result?.kind, kind);
-      assert.equal("bytes" in result ? result.bytes : undefined, kind === "partial" ? 24 * 1024 : undefined);
-    }
-  } finally {
-    if (override === undefined) delete process.env.MISSION_DU_BIN;
-    else process.env.MISSION_DU_BIN = override;
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", () => resolve(join(root, "du")));
+  const measure = unitMeasurer();
+  for (const [termination, kind] of [["exit 1", "partial"], ["kill -KILL $$", "failed"]] as const) {
+    writeFileSync(join(root, "du"), `#!/bin/sh\nprintf '24\\t%s\\n' "$3"\n${termination}\n`, {mode: 0o755});
+    const result = await measure(root, key, new AbortController().signal, "normal");
+    assert.equal(result?.kind, kind);
+    assert.equal("bytes" in result ? result.bytes : undefined, kind === "partial" ? 24 * 1024 : undefined);
   }
 });
 
@@ -356,6 +365,8 @@ for (const limit of [8 * 2 ** 30, 100 * 2 ** 30]) {
   for (const offset of [-1, 0, 1]) {
     test(`leased rotation at the proximity cutoff for a ${limit / 2 ** 30} GiB limit, offset ${offset} bytes`, async t => {
       const fixture = rotationFixture(t, async () => ({kind: "ok", bytes: 1024, durationMs: 0}));
+      // Include the filesystem-specific container blocks before fixing the one-byte boundary.
+      await fixture.monitor.checkVolume();
       await fixture.advanceTo(7);
       const distance = Math.max(2 ** 30, limit * 0.02) + offset;
       fixture.setThresholds(fixture.monitor.usage().totalBytes! + distance, limit);

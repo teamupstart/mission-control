@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {storageWatchListing} from "./helpers/storage-watch-listing.ts";
 import { watcherModeFor, type ChangeReport, type WatchState } from "../src/server/storage-watch.ts";
 
 test("recursive watching defaults to macOS and accepts explicit on and off on each platform", () => {
@@ -26,8 +27,8 @@ test("a live stream backs off small-drift checks, drops to six hours on loss and
   let failure = false;
   const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, leasedUnitPaths: () => [join(root, key)],
     measureUnit: async (_, unit) => { walked.push(unit); return {kind: "ok", bytes: 1024, durationMs: 0}; },
-    listDirectories: async () => ({directories: new Map([["", 1024], ["worktrees", 1024], [key, 1024]]), partial: failure ? "partial" : null}),
-    rootFiles: async () => new Map(), directoryBytes: () => null, onChange() {},
+    listDirectories: async () => storageWatchListing({directories: new Map([["", 1024], ["worktrees", 1024], [key, 1024]]), partial: failure ? "partial" : null}),
+    monotonicNow: Date.now, directoryBytes: () => null, onChange() {},
     createWatch(transition, report) {
       publish = report;
       const watcher = {state: "live" as WatchState,
@@ -88,8 +89,8 @@ for (const {boundary, walkedTotal, cutoff} of [
       t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1000});
       const monitor = new StorageUsageMonitor({
         root: tempDir("storage-drift-"), ledgerEnabled: true, onChange() {},
-        listDirectories: async () => ({directories: new Map([["", bytes], ["update-downloads", bytes]]), partial: null}),
-        rootFiles: async () => new Map(), directoryBytes: () => null,
+        listDirectories: async () => storageWatchListing({directories: new Map([["", bytes], ["update-downloads", bytes]]), partial: null}),
+        monotonicNow: Date.now, directoryBytes: () => null,
         createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, walked() {}}),
       });
       t.after(monitor.start({firstMeasureMs: hour, measureEveryMs: 6 * hour, volumeEveryMs: hour}));
@@ -290,10 +291,10 @@ test("an adopting reconcile settles an overdue estimate and a later report remai
   const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, onChange() {},
     storageThresholds: () => ({warning: 1000, limit: 2000}),
     measureUnit: async () => ({kind: "failed", durationMs: 1}),
-    rootFiles: async () => new Map(), directoryBytes: () => null,
+    monotonicNow: Date.now, directoryBytes: () => null,
     async listDirectories() {
       await new Promise<void>(done => { allowListing = done; });
-      return {directories: new Map([["", 1024], ["worktrees", 1024], [key, 1024]]), partial: null};
+      return storageWatchListing({directories: new Map([["", 1024], ["worktrees", 1024], [key, 1024]]), partial: null});
     },
     createWatch(transition, report) {
       publish = report;

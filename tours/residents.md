@@ -3,12 +3,12 @@
 ## Agents that stay on the job
 <!-- stage: residents -->
 
-A resident is a long-running agent with a standing role. You author its profile once and launch it, and it runs as an ordinary session that keeps its role through compaction and restarts. It wakes on its own loop, does its job, and ends only when you choose Complete & close. This tour shows the resident that ships with Mission Control, how to change it or write your own, and where running residents live.
+A resident is a long-running agent with a standing role. You author its profile once and launch it, and it runs as an ordinary session that keeps its role through compaction and restarts. It wakes on its own loop, does its job, and ends only when you choose Complete & close. This tour shows Agent Shepherd, one of the residents that ship with Mission Control, how to change it or write your own, and where running residents live.
 
 ## Agent Shepherd ships ready to launch
 <!-- stage: agent-shepherd -->
 
-Agent Shepherd is built in and installed on every machine. It keeps your agents moving and passes the decisions only you can make through to you.
+Agent Shepherd is built in and installed on every machine. It keeps your agents moving and passes the decisions only you can make through to you. Sidekick, the project manager on call, is listed beside it under Built-in.
 
 - **Unblocks stuck work:** Removes dependencies on work that already shipped, and grants repair rounds while a workflow is still finding real bugs.
 - **Keeps reviews in scope:** Holds reviewers to the task's original intent and to legitimate bugs, not redesigns.

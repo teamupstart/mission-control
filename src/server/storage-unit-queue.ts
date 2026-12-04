@@ -1,12 +1,8 @@
 import { run } from "./util/exec.ts";
+import { defaultStoragePacing, type StoragePacing } from "./storage-pacing.ts";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { priorityDuCommand } from "./storage-du.ts";
-
-export function storagePaceDivisor() {
-  const value = Number(process.env.MISSION_STORAGE_PACE_DIVISOR);
-  return Number.isSafeInteger(value) && value > 0 ? value : 1;
-}
 
 export type UnitResult =
   | { kind: "gone" | "failed"; durationMs: number }
@@ -16,7 +12,7 @@ export type UnitMeasurer = (root: string, key: string, signal: AbortSignal, prio
 const UNIT_TIMEOUT_MS = 5 * 60_000;
 
 async function runUnit(bin: string, args: string[], signal: AbortSignal, timeout: number) {
-  const result = await run(bin, args, {signal, timeoutMs: timeout, killSignal: "SIGKILL", env: {...process.env}});
+  const result = await run(bin, args, {signal, timeoutMs: timeout, killSignal: "SIGKILL"});
   return {stdout: result.stdout, partial: result.code !== 0, failed: result.outcomeUnknown || result.overflowed};
 }
 
@@ -61,6 +57,7 @@ export class StorageUnitQueue {
   private lifecycleAt = 0;
   private resolvedRoot: string;
   constructor(private deps: {
+    pacing?: StoragePacing;
     resolveRoot: () => string; now: () => number; measure: UnitMeasurer;
     rank?(key: string, kind: Kind): number;
     result(key: string, result: UnitResult, started: number): void; skipped?(key: string): void; changed(): void;
@@ -150,9 +147,9 @@ export class StorageUnitQueue {
       }
     } finally {
       const end = this.deps.now();
-      const rest = Math.max(1000, 9 * (end - started));
-      this.coolUntil = Math.max(this.coolUntil, end + rest / storagePaceDivisor());
-      this.lifecycleAt = end + Math.min(rest, 10_000) / storagePaceDivisor();
+      const rest = (this.deps.pacing ?? defaultStoragePacing).cooldown(end - started);
+      this.coolUntil = Math.max(this.coolUntil, end + rest.changeMs);
+      this.lifecycleAt = end + rest.lifecycleMs;
       this.active = undefined;
       this.schedule();
       this.deps.changed();

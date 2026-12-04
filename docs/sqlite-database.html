@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 170 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 176 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>170</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>176</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -530,7 +530,7 @@ LIMIT 20;
 
           <div class="catalog">
             <details class="family" open>
-              <summary><strong>Tasks and work episodes</strong><span>19 tables</span></summary>
+              <summary><strong>Tasks and work episodes</strong><span>20 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>tasks</code><p>The backlog and execution record: intent, harness choices, repository and worktree coordinates, current session binding, source or schedule provenance, status, and outcome.</p></div>
                 <div class="table-row"><code>task_shaping_text</code><p>The task context section the task's latest shaped launch delivered in turn one, one row per task. Written in the same transaction as the summary on <code>tasks.shaping</code>, replaced by the next launch that delivers a section and deleted by one that delivers none.</p></div>
@@ -539,6 +539,7 @@ LIMIT 20;
                 <div class="table-row"><code>session_work_episodes</code><p>The current unit of work associated with a live session, including its branch, the last accepted primary pull request poll's state and observation time, and restart rebind state.</p></div>
                 <div class="table-row"><code>session_work_episode_prompts</code><p>Prompt timestamps for one session and episode, used to make prompting idempotent.</p></div>
                 <div class="table-row"><code>work_episode_prs</code><p>One work episode's pull request in a SECONDARY repository of a multi-repo task, one row per repo, with its state, head and merge instant. The primary repo's pull request is never in here - it stays on the episode and binding rows - so a single-repo task has no rows at all.</p></div>
+                <div class="table-row"><code>work_episode_sibling_prs</code><p>The pull requests a work episode's own agent was observed creating with <code>gh pr create</code> while that episode was the agent's current, settled episode and bound to an active task, with their merge, close and operator-resolution instants. A creation outside that state is not recorded, so a pull request missing here is not a tracking failure. A row in the same repository as the episode's primary pull request, other than the primary and other than a pull request another task tracks, is a stacked sibling: the task does not complete, close its session or release dependents on a merge while one is still open. <code>needs_decision</code> marks one opened from a branch not built on the episode's own, which the operator confirms or resolves.</p></div>
                 <div class="table-row"><code>task_work_episode_bindings</code><p>The current one-to-one task and work-episode association. A unique session index prevents two active tasks from claiming the same session.</p></div>
                 <div class="table-row"><code>historical_task_work_episode_bindings</code><p>Retained task-to-episode provenance after the current binding moves on.</p></div>
                 <div class="table-row"><code>retro_followups</code><p>The one-to-one link from a completed source task and merged work episode to its separate post-merge retro task. The pair is unique so retries and duplicate clicks reuse the same follow-up without reopening or mutating the source task.</p></div>
@@ -555,10 +556,11 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>38 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>43 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
+                <div class="table-row"><code>goal_amendment_proposals</code><p>Links an inbox review to the relayed instruction, sender, target task, Goal revision, and proposed wording. Records the binding that froze the proposal when its workflow started.</p></div>
                 <div class="table-row"><code>session_events</code><p>An append-only session event log. Hook ingestion writes most of it. The daemon also records each delegated session-control action (<code>session_control_action</code>, with the controller, target, action and HTTP status) and every blocker change (<code>session_blocker_set</code>, <code>session_blocker_updated</code>, <code>session_blocker_reply_flagged</code>, <code>session_blocker_cleared</code>), which names its <code>actor</code>, and every declared wait (<code>session_awaiting_set</code>, <code>session_awaiting_updated</code>, <code>session_awaiting_cleared</code>, the last with its <code>actor</code>, how long it lasted and whether it was overdue). It also proves whether precise hooks have ever been observed for a session.</p></div>
                 <div class="table-row"><code>session_work_cycles</code><p>The current normalized lifecycle projection for one logical conversation: completed generation, active state, completion and update times, and any Foreman hold for a delivered spoken turn.</p></div>
                 <div class="table-row"><code>session_notes</code><p>Current Foreman-facing note state for a stable note key: purpose, brief, recommendation, disposition, and last handled marker.</p></div>
@@ -577,7 +579,11 @@ LIMIT 20;
                 <div class="table-row"><code>terminal_launch_warnings</code><p>Stores the names of variables missing at a terminal launch. The launch directory identifies the warning until discovery binds it to the agent process, so its session can show the same warning after a daemon restart.</p></div>
                 <div class="table-row"><code>managed_launches</code><p>Terminal launch provenance and original directory grants.</p></div>
                 <div class="table-row"><code>managed_episodes</code><p>Recoverable work episodes, observed delivery, end intent and verified shutdown.</p></div>
-                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode.</p></div>
+                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode, with the visible reason a recovery capture is still pending, and the guarded return&#39;s outcome: returned with its time, or the visible reason it is held. A returned row gives up its path (the original moves to <code>released_path</code>) so the next tenant can use it.</p></div>
+                <div class="table-row"><code>managed_recovery_captures</code><p>Recovery diff capture attempts for an ended episode&#39;s owned checkout: the attempt&#39;s private staging and item paths, recorded before any resource exists, the verified published base, the source fingerprint (including a digest of the raw working-file bytes), and the published item&#39;s digest and expiry. A verified empty delta is a metadata-only proof with no item or expiry. The recovery bytes live under the state home&#39;s <code>recovery-diffs</code> directory, never in archives or backups.</p></div>
+                <div class="table-row"><code>managed_return_intents</code><p>Write-ahead records of guarded checkout returns: the exact native lease or disposable Git registration, the source fingerprint and recovery evidence that authorized the attempt, the daemon incarnation and Git worker process group allowed to act on it, and its settlement. A restart replays from this row and never removes a path or settles a return before the prior worker has provably exited.</p></div>
+                <div class="table-row"><code>managed_release_receipts</code><p>Immutable receipts for native pool slots a managed return published as available, written in the same transaction as availability and keyed by pool, slot, lease, owner and checkout generation, so a later tenant of the slot can never satisfy or overwrite them. Each is marked settled with its end obligation.</p></div>
+                <div class="table-row"><code>managed_recovery_restores</code><p>Restore attempts from a recovery diff to a separate checkout: requested destination, attempt-private path, the reserved and promoted directory identities that let a restart finish or abort the same attempt, a manifest of the promoted contents that an abort must match before it removes them, the identity and content manifest of the attempt-private workspace that cleanup must match before it removes anything there, and the durable handoff time.</p></div>
                 <div class="table-row"><code>sdk_child_lifetimes</code><p>Unresolved SDK child process lifetimes. A confirmed child exit removes its row. The SDK session retains driver tracking and closure evidence.</p></div>
                 <div class="table-row"><code>sdk_sessions</code><p>Restorable daemon-owned session identity, runtime choices, lifecycle status, whether a turn was interrupted, and the measured resident native-compaction token limit replayed on resume.</p></div>
                 <div class="table-row"><code>session_runtime_transfers</code><p>Durable reservations for Continue in terminal: expected task and pinned workflow ownership, source process lifetime, prepared resume lease, launch proof, revision and recovery outcome. An unresolved row holds ownership across source removal and daemon restart until a proven successor is adopted or absence permits safe settlement. It contains neither credentials nor copied workflow evidence.</p></div>

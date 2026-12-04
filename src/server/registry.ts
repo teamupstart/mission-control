@@ -4,6 +4,7 @@ import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffR
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
@@ -13,6 +14,7 @@ import { voiceStateStore } from "./voice/state.ts";
 import { storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
@@ -128,7 +130,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, hasOperatorHandoffHold, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
+import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, hasOperatorHandoffHold, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import { taskHasWorktrees, taskRepoPrSummaries, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
@@ -212,7 +214,7 @@ import { clampPrompt } from "./util/prompt-text.ts";
 // for rather than re-spelled as a `startsWith`, which would read `.worktrees/add-widgets` as
 // living inside `.worktrees/add`.
 import { withinRoot } from "./util/repo-doc.ts";
-import { gitInfo } from "./util/git.ts";
+import { gitInfo, gitRemoteUrls, headContainsBranch } from "./util/git.ts";
 import {
   clearPendingTurns as clearPendingTurnsDb,
   clearQueue as clearQueueDb,
@@ -311,6 +313,19 @@ import {
   workEpisodeRepoPrsForTask,
   managedTasksAwaitingPrMerge,
   recordManagedPrObservation,
+  recordWorkEpisodeCreatedPr,
+  unresolvedSiblingPrsForTask,
+  stackHoldsTaskCompletion,
+  stackDecisionPrsForTask,
+  workEpisodeSiblingPrsForTask,
+  isSameSessionStackPr,
+  markWorkEpisodeSiblingPrMerged,
+  markWorkEpisodeSiblingPrClosed,
+  reopenWorkEpisodeSiblingPr,
+  closedSiblingPrsForTask,
+  pullRequestKey,
+  openStackCreationsForEpisode,
+  gitHubRepoKeys,
   workCycleFor as dbWorkCycleFor,
   hasDeliveredSpokenHold,
   workCycleForBoundSession,
@@ -991,6 +1006,7 @@ export class Registry extends EventEmitter {
   /** Re-entrancy state for `emitEvent`: a change announced from inside another's delivery. */
   private emitting = false;
   private emitQueue: ServerEvent[] = [];
+  private publishingCommittedReview: string | null = null;
   private reviews = new Map<string, ReviewItem>();
   /**
    * Agent reports waiting to be read, by id: a cache and a notifier for `ReportManager`, which
@@ -1755,8 +1771,13 @@ export class Registry extends EventEmitter {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
+    const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     this.emitEvent({ type: "feature_flags", config });
+    if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
+      const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
+      for (const id of sessions) this.refreshPendingCount(id);
+    }
     if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
     if (shapingWasOn === false && resolveFeatureFlag("task-shaping", config)) this.republishShaping();
   }
@@ -1980,14 +2001,14 @@ export class Registry extends EventEmitter {
   }
 
   /** A restored SDK process may verify the same native conversation and work episode. */
-  operatorReplyIdentity(id: string): string | null {
-    return this.boundIdentity(id, true);
+  operatorReplyIdentity(id: string, episode: "live" | "recorded" = "live"): string | null {
+    return this.boundIdentity(id, true, episode);
   }
 
-  private boundIdentity(id: string, forReply: boolean): string | null {
+  private boundIdentity(id: string, forReply: boolean, source: "live" | "recorded" = "live"): string | null {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping" || this.sessionResetInProgress(id)) return null;
-    const episode = this.workEpisodeForSession(id);
+    const episode = source === "recorded" ? this.recordedWorkEpisodeForSession(id) : this.workEpisodeForSession(id);
     if (!episode || episode.awaitingAgentRebind) return null;
     return JSON.stringify([forReply && session.runtime === "sdk" ? null : session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
   }
@@ -2285,12 +2306,14 @@ export class Registry extends EventEmitter {
   beginSessionReset(id: string): void {
     if (this.sessionControlGrants.has(id)) this.setSessionControlEnabled(id, false);
     this.resettingSessionCounts.set(id, (this.resettingSessionCounts.get(id) ?? 0) + 1);
+    this.refreshPendingCount(id);
   }
 
   endSessionReset(id: string): void {
     const count = this.resettingSessionCounts.get(id);
     if (!count || count === 1) {
       this.resettingSessionCounts.delete(id);
+      this.refreshPendingCount(id);
       return;
     }
     this.resettingSessionCounts.set(id, count - 1);
@@ -2303,6 +2326,17 @@ export class Registry extends EventEmitter {
   subscribe(fn: (e: ServerEvent) => void): () => void {
     this.on("event", fn);
     return () => this.off("event", fn);
+  }
+
+  /** A failed observer cannot interrupt publication of a review and Goal that committed together. */
+  publishCommittedReview(id: string, publish: () => ReviewItem): ReviewItem {
+    const previous = this.publishingCommittedReview;
+    this.publishingCommittedReview = id;
+    try {
+      return publish();
+    } finally {
+      this.publishingCommittedReview = previous;
+    }
   }
 
   /** Publish one driverless startup view after its durable row has been classified. */
@@ -2439,6 +2473,17 @@ export class Registry extends EventEmitter {
   }
 
   /**
+   * Fired with a task id when one of its same-session stacked pull requests merged or closed.
+   *
+   * The task's agent may still be here and idle, and nothing else would touch that session
+   * again, so `TaskManager` re-asks the live-agent settle for it. Listeners must not throw.
+   */
+  onStackedPrsMoved(fn: (taskId: string) => void): () => void {
+    this.on("task_stacked_prs_moved", fn);
+    return () => this.off("task_stacked_prs_moved", fn);
+  }
+
+  /**
    * A pending turn POSITIVELY reached the agent.
    *
    * Raised from the one place that already knew it - `PendingTurnManager.journalDelivered`,
@@ -2562,7 +2607,17 @@ export class Registry extends EventEmitter {
       : event.type === "session_upsert" && event.session.task?.shaping !== undefined
         ? { ...event, session: sessionShapingForReads(event.session) }
         : event;
-    this.emit("event", e);
+    if (this.publishingCommittedReview) {
+      for (const listener of this.rawListeners("event")) {
+        try {
+          listener.call(this, e);
+        } catch (error) {
+          console.warn(`[registry] listener failed during publication of committed review ${this.publishingCommittedReview}`, error);
+        }
+      }
+    } else {
+      this.emit("event", e);
+    }
     // The Line's one hook into the stores it folds over.
     //
     // Here rather than in each of the ten `upsert*`/`remove*` methods, and that is the whole
@@ -2721,7 +2776,10 @@ export class Registry extends EventEmitter {
   }
 
   upsertWorkflowRun(run: WorkflowRunSummary): void {
+    const firstPublication = !this.workflowRuns.has(run.id);
     this.workflowRuns.set(run.id, run);
+    // The first run freezes the binding's Goal before the manager publishes it.
+    if (firstPublication) this.syncSessionsForGoal(run.noteKey);
     this.emitEvent({ type: "workflow_run_upsert", run });
   }
 
@@ -2734,12 +2792,23 @@ export class Registry extends EventEmitter {
   }
 
   upsertWorkflowBinding(binding: WorkflowBindingSummary): void {
+    const previous = this.workflowBindings.get(binding.id);
     this.workflowBindings.set(binding.id, binding);
+    const oldActiveKey = previous?.state === "active" ? previous.noteKey : null;
+    const activeKey = binding.state === "active" ? binding.noteKey : null;
+    if (activeKey !== oldActiveKey) {
+      if (oldActiveKey) this.syncSessionsForGoal(oldActiveKey);
+      if (activeKey) this.syncSessionsForGoal(activeKey);
+    }
     this.emitEvent({ type: "workflow_binding_upsert", binding });
   }
 
   removeWorkflowBinding(id: string): void {
-    if (this.workflowBindings.delete(id)) this.emitEvent({ type: "workflow_binding_remove", id });
+    const previous = this.workflowBindings.get(id);
+    if (!previous) return;
+    this.workflowBindings.delete(id);
+    if (previous.state === "active") this.syncSessionsForGoal(previous.noteKey);
+    this.emitEvent({ type: "workflow_binding_remove", id });
   }
 
   // ---- ensemble catalog ----
@@ -3429,7 +3498,7 @@ export class Registry extends EventEmitter {
       lastSeen: now,
       lastActivity: prev?.lastActivity ?? null,
       workCycle: undefined,
-      pendingReviews: this.countPending(d.syntheticId),
+      pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
@@ -3719,7 +3788,7 @@ export class Registry extends EventEmitter {
       lastSeen: now,
       lastActivity: null,
       workCycle: undefined,
-      pendingReviews: this.countPending(input.id),
+      pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
       task: null,
       prUrl: null,
@@ -4140,7 +4209,10 @@ export class Registry extends EventEmitter {
     // the PR. The ordinary discovery refresh remains authoritative for later branch moves.
     const gitBranch = s.gitBranch ?? (s.cwd ? gitInfo(s.cwd).branch : null);
     const next: Session = { ...s, gitBranch };
-    const recorded = this.applyCreatedPrimaryPr(next, sessionWorkEpisodeFor(s.id), url);
+    const episode = sessionWorkEpisodeFor(s.id);
+    const recorded = this.applyCreatedPrimaryPr(next, episode, url);
+    const createdAt = Date.now();
+    this.recordCreatedPrs(next, episode, urls, createdAt);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
     if (recorded || !sessionEqual(s, next)) this.emitSession(next);
@@ -4373,6 +4445,7 @@ export class Registry extends EventEmitter {
           : { kind: "none" },
       );
       const recorded = createdPr && this.applyCreatedPrimaryPr(next, binding, createdPr);
+      if (createdPr) this.recordCreatedPrs(next, binding, evt.prUrls ?? [createdPr], ts);
       // Binding the agent session id can change the note key, so re-resolve
       // everything keyed by it NOW rather than waiting for the next discovery
       // sweep. A `/clear` mints a new agent session id mid-pane, and until this
@@ -5468,6 +5541,10 @@ export class Registry extends EventEmitter {
         if (dependency.type === "task") {
           const source = this.tasks.get(dependency.taskId) ?? getDurableTask(dependency.taskId);
           if (source?.status === "done" || (source && source.extraRepos.length && episodeForTask(source))) return dependency;
+          // Its session also opened stacked pull requests that have not landed, or the stack's
+          // base is disputed with another task: part of the source's work is still open or
+          // owes an operator's decision, so its dependents wait for the task's own completion.
+          if (stackHoldsTaskCompletion(dependency.taskId)) return dependency;
         }
         if (
           dependencyBoundaryAt !== null &&
@@ -5734,6 +5811,11 @@ export class Registry extends EventEmitter {
         const next = this.rolloverWorkEpisode(existing, now, session);
         if (next) return next;
       }
+      // A session in the middle of shipping a stack moves between its own branches: it opens
+      // PR A, checks out a new branch for B, comes back to rebase. Ending its claim on the task
+      // there would cancel the task and orphan every pull request it already opened (#1955),
+      // so while it is continuing that stack the episode, and with it the task, stays.
+      if (this.keepsStackedWorkAcrossBranches(existing, session)) return existing;
       return this.startWorkEpisode(
         session.id,
         session.agentSessionId,
@@ -6067,6 +6149,107 @@ export class Registry extends EventEmitter {
       prObservation: { state: match.state, observedAt: match.observedAt ?? at },
       updatedAt: at,
     };
+  }
+
+  /**
+   * Is this branch move the session continuing a stack it is shipping, rather than leaving its
+   * task for unrelated work? Only for the episode a still-active task is bound to, and only on
+   * creation evidence:
+   *
+   * - the task is still held by stacked siblings, or its stack's primary merged and the
+   *   siblings have resolved (the completion is due), or the episode's agent has already opened
+   *   two or more pull requests still open in one repository the checkout pushes to: a stack
+   *   exists, and moving between its branches is part of shipping it;
+   * - the agent has opened exactly one: an ordinary single pull request, kept when the
+   *   session moved onto a branch a recorded creation was opened from, or onto one built on
+   *   the episode's branch (its HEAD contains that branch's tip), which is where B is cut;
+   * - otherwise, only while the agent is mid-turn: it may be splitting the next pull request
+   *   out on a branch cut from the default branch right now. Every later observation asks
+   *   again, so if the turn ends without a second pull request, the ordinary rule ends the
+   *   claim then; if it opened one, there are two, and the claim stays.
+   *
+   * A move to an unrelated branch with nothing opened there keeps the ordinary rule and ends
+   * the claim, and so does a session whose pull request nobody watched it create.
+   */
+  private keepsStackedWorkAcrossBranches(existing: SessionWorkEpisode, session: Session): boolean {
+    if (existing.awaitingAgentRebind) return false;
+    const binding = taskWorkEpisodeForSession(existing.sessionId);
+    if (!binding || binding.episodeId !== existing.episodeId || binding.agentSessionId !== existing.agentSessionId) return false;
+    const task = this.tasks.get(binding.taskId);
+    if (!task || !isActiveTask(task.status) || task.kind === "chat") return false;
+    // An open sibling, a primary whose ownership is disputed with another task, or an open pull
+    // request still awaiting the operator's ownership decision: each is owed to an operator, and a
+    // branch move must not erase it by ending the claim it is read from.
+    if (stackHoldsTaskCompletion(task.id) || stackDecisionPrsForTask(task.id).length > 0) return true;
+    // The stack's primary merged and every sibling has since resolved: the task's completion
+    // is due, and a branch move cannot be allowed to cancel it first.
+    if (existing.mergedAt !== null &&
+      workEpisodeSiblingPrsForTask(task.id).some((row) => row.episodeId === existing.episodeId)) return true;
+    const open = openStackCreationsForEpisode(existing.episodeId, task.id, existing.prUrl);
+    // A stack is two or more open pull requests in ONE repository. One in each of two
+    // repositories the checkout pushes to is not a same-repository stack.
+    const perRepo = new Map<string, number>();
+    for (const created of open) {
+      if (created.repo !== null) perRepo.set(created.repo, (perRepo.get(created.repo) ?? 0) + 1);
+    }
+    if ([...perRepo.values()].some((count) => count >= 2)) return true;
+    if (open.length === 0) return false;
+    if (session.gitBranch !== null && open.some((created) => created.branch === session.gitBranch)) return true;
+    if (headContainsBranch(session.cwd, existing.branch) === true) return true;
+    // A turn in progress, as last reported: a discovery rebuild starts from an unconfirmed
+    // `working` default, so it reads the live session's confirmed state instead.
+    const reported = session.stateConfirmed ? session : this.sessions.get(session.id);
+    return reported?.stateConfirmed === true && reported.state === "working";
+  }
+
+  /**
+   * Remember a pull request this session's own agent was just observed creating.
+   *
+   * The primary guard refuses a second URL for one episode, and it is right to: the scalar is
+   * the episode's deliverable and must not be overwritten. But a session that splits its
+   * change into a stack opens PR B and PR C beside A, and before this those were simply
+   * dropped - so A's merge completed the task, closed the session and released its dependents
+   * while B and C sat open with nobody to land them (#1955).
+   *
+   * Ownership is taken only from proof-grade creation evidence - the hook matched the
+   * `gh pr create` command, or the driver watched it on its own tool stream - for this
+   * agent's CURRENT, settled work episode, while that episode belongs to a task. A URL an agent
+   * merely printed, viewed or named in a blocker never reaches here. Which recorded creations
+   * are siblings (same repository as the primary, not the primary, not some task's own pull
+   * request) is decided on read; see `workEpisodeSiblingPrsForTask`.
+   */
+  private recordCreatedPrs(session: Session, episode: SessionWorkEpisode | null, urls: readonly string[], at: number): void {
+    if (!episode || episode.awaitingAgentRebind || !session.agentSessionId ||
+      episode.agentSessionId !== session.agentSessionId || at < episode.startedAt) return;
+    const binding = taskWorkEpisodeForSession(session.id);
+    if (!binding || binding.episodeId !== episode.episodeId || binding.agentSessionId !== episode.agentSessionId) return;
+    const owner = this.tasks.get(binding.taskId) ?? getDurableTask(binding.taskId);
+    if (!owner || !isActiveTask(owner.status) || urls.length === 0) return;
+    // Read once per creation event, not per URL: both are synchronous Git reads, and neither
+    // depends on which pull request was created.
+    // Which GitHub repositories this checkout pushes to, read from its git config on disk. Only a
+    // pull request in one of them can make a later branch move part of the same stack.
+    const remotes = gitRemoteUrls(session.cwd);
+    // Opened from a branch not built on the episode's own, such as one cut from the default
+    // branch: the same agent's verified creation keeps it attributed and holding, and whether
+    // it belongs to this task is left to the operator.
+    // The checkout's branch as of this creation, read from its HEAD: the agent can switch branches
+    // and run `gh pr create` before discovery next refreshes the session's stored branch. Only the
+    // record reads it; the session's branch, and the branch-change rule, stay discovery's.
+    const branch = gitInfo(session.cwd).branch ?? session.gitBranch;
+    const needsDecision = episode.branch !== null && branch !== null &&
+      branch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
+    const repoKeys = remotes === null ? null : gitHubRepoKeys(remotes);
+    for (const url of urls) {
+      recordWorkEpisodeCreatedPr({
+        episodeId: episode.episodeId,
+        prUrl: url,
+        sessionId: session.id,
+        taskId: binding.taskId,
+        branch,
+        needsDecision,
+      }, repoKeys, at);
+    }
   }
 
   /**
@@ -6698,6 +6881,20 @@ export class Registry extends EventEmitter {
           edge.agentSessionId === binding.agentSessionId && edge.branch === binding.branch))));
   }
 
+  /**
+   * A stacked sibling closed without merging is resolved: nobody is going to land it, so it no
+   * longer holds its task. Its task is then asked again whether it is finished.
+   */
+  reconcileClosedSiblingPrs(urls: Set<string>): void {
+    if (urls.size === 0) return;
+    const now = Date.now();
+    const moved = new Set<string>();
+    for (const url of urls) for (const taskId of markWorkEpisodeSiblingPrClosed(url, now)) moved.add(taskId);
+    if (moved.size === 0) return;
+    this.emit("pr_merges_recorded");
+    for (const taskId of moved) this.emit("task_stacked_prs_moved", taskId);
+  }
+
   reconcileClosedDependencyPrs(urls: Set<string>): void {
     if (urls.size === 0) return;
     for (const source of this.completedDependencySources()) {
@@ -6845,8 +7042,46 @@ export class Registry extends EventEmitter {
       for (const repoPr of workEpisodeRepoPrsForTask(task.id)) {
         if (repoPr.mergedAt === null) urls.add(repoPr.prUrl);
       }
+      // And the same-session stacked siblings, so their merge or close is observed after the
+      // session has moved off their branches - or gone away entirely.
+      for (const sibling of unresolvedSiblingPrsForTask(task.id)) urls.add(sibling.prUrl);
     }
+    for (const url of this.closedStackedPrUrls()) urls.add(url);
     return [...urls];
+  }
+
+  /**
+   * Stacked siblings closed without merging, on tasks that can still complete. A closed pull
+   * request can be reopened, so the poller re-reads these EVERY tick rather than on the
+   * backoff: a reopen must be seen before another sibling's merge can finish the task.
+   */
+  closedStackedPrUrls(): string[] {
+    // One URL per pull request, keyed canonically: two spellings are one pull request to poll.
+    const urls = new Map<string, string>();
+    for (const task of this.tasks.values()) {
+      if (task.status === "done" || task.kind === "chat") continue;
+      for (const sibling of closedSiblingPrsForTask(task.id)) {
+        if (!urls.has(pullRequestKey(sibling.prUrl))) urls.set(pullRequestKey(sibling.prUrl), sibling.prUrl);
+      }
+    }
+    return [...urls.values()];
+  }
+
+  /**
+   * Siblings recorded closed whose close this tick did NOT confirm: the poller read them open
+   * again, read a merge that has not reached the default branch, or got no answer at all. A
+   * close counts only while it is confirmed, so each holds its task once more until a later
+   * tick reads it closed again. Run BEFORE the tick's merges are recorded, so another
+   * sibling's merge in the same tick finds it already holding.
+   */
+  reconcileReopenedSiblingPrs(urls: Set<string>): void {
+    if (urls.size === 0) return;
+    const now = Date.now();
+    for (const url of urls) {
+      for (const taskId of reopenWorkEpisodeSiblingPr(url, now)) {
+        console.log(`[pr] ${url} is no longer confirmed closed: it holds task ${taskId} again until it merges or is read closed`);
+      }
+    }
   }
 
   /**
@@ -7024,10 +7259,19 @@ export class Registry extends EventEmitter {
       }
       if (stamped) this.refreshTaskRepoPrs(task.id);
     }
+    // Same-session stacked siblings. A durable stamp and a reason to re-ask whether the task
+    // is finished, exactly like a secondary repository's merge, and for the same reasons none
+    // of `reconcileWorkEpisodeMerge` applies: a sibling's merge alone completes nothing.
+    const siblingTasks = new Set<string>();
+    const now = Date.now();
+    for (const [url, mergedAt] of mergedUrls) {
+      for (const taskId of markWorkEpisodeSiblingPrMerged(url, mergedAt, now)) siblingTasks.add(taskId);
+    }
     this.cleanupDependencyProvenance();
     // Announced after the cleanup above, so the listener that reads this record reads it
     // settled. See `onPrMergesRecorded`.
-    if (targets.size > 0 || repoMerges > 0) this.emit("pr_merges_recorded");
+    if (targets.size > 0 || repoMerges > 0 || siblingTasks.size > 0) this.emit("pr_merges_recorded");
+    for (const taskId of siblingTasks) this.emit("task_stacked_prs_moved", taskId);
   }
 
   /** MCP `report_status`: update a session's activity line without a hook. */
@@ -7081,6 +7325,11 @@ export class Registry extends EventEmitter {
   private storeSessionBinding(next: Session, cleared = false): void {
     const previous = this.sessions.get(next.id);
     this.sessions.set(next.id, next);
+    // A new binding can invalidate an outstanding proposal even at the same Goal revision.
+    // Episode and task changes already refresh the count in resyncSessionTask.
+    next.pendingReviews = previous && previous.agentSessionId === next.agentSessionId && previous.cwd === next.cwd
+      && previous.pid === next.pid && previous.state === next.state
+      ? previous.pendingReviews : this.countPending(next.id);
     if (cleared || previous?.agentSessionId || !next.agentSessionId) return;
     const identity = this.operatorReplyIdentity(next.id);
     if (!identity) return;
@@ -8112,7 +8361,7 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)) n++;
     return n;
   }
 
@@ -8135,7 +8384,7 @@ export class Registry extends EventEmitter {
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review) && !isInactiveGoalAmendment(this, review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8161,8 +8410,11 @@ export class Registry extends EventEmitter {
 
   private publishReview(review: ReviewItem): void {
     if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
-    this.emitEvent({ type: "review_upsert", review });
-    this.refreshPendingCount(review.sessionId);
+    try {
+      this.emitEvent({ type: "review_upsert", review });
+    } finally {
+      this.refreshPendingCount(review.sessionId);
+    }
     // A pending question for the operator must never sit behind a declared wait: the session
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is
@@ -8229,7 +8481,7 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message");
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment);
   }
 
   /**
@@ -9388,6 +9640,13 @@ export class Registry extends EventEmitter {
     const parsed = parsePrUrl(url);
     if (!parsed) return false;
     if (getInspectorPrRow(parsed.key)?.stack) return true;
+    // Every member of a same-session stack, the episode's primary included: a member can be
+    // based on another member's branch until GitHub retargets it, and which one became the
+    // primary depends only on what the poller adopted first. A merge into a branch other than
+    // the default branch is not that work landing.
+    // Scoped to the named task when there is one, so another task's stack never changes the
+    // merge handling of a pull request this task tracks.
+    if (isSameSessionStackPr(url, taskId)) return true;
     const sameRepo = (task: Task | undefined): boolean => {
       const parent = task?.stackParentTaskId && task.stackPrUrl ? parsePrUrl(task.stackPrUrl) : null;
       return Boolean(parent && parent.owner.toLowerCase() === parsed.owner.toLowerCase()
@@ -9560,19 +9819,20 @@ export class Registry extends EventEmitter {
     const summary = this.taskSummaryFor(id, s.cwd);
     const workspace = this.workspaceFor(id, s.cwd, s.runtime);
     const name = this.emulatorDisplayName(s);
+    const pendingReviews = this.countPending(id);
     // The invite depends on the task's kind (see `foremanInviteFor`), so a chip that just
     // arrived or moved re-resolves it in the same frame.
     const foremanInvite = this.foremanInviteFor({ ...s, task: summary });
     if (
       !forcePublish && terminalsEqual(observed.terminals, s.terminals) &&
       (!s.managedEpisode || managedEpisode(s.managedEpisode.id)?.deliveryOutcome === s.managedEpisode.deliveryOutcome) &&
-      s.name === name &&
+      s.name === name && s.pendingReviews === pendingReviews &&
       JSON.stringify(s.task) === JSON.stringify(summary) &&
       s.foremanInvite === foremanInvite &&
       s.workspaceRoot === workspace.root &&
       JSON.stringify(s.workspace ?? null) === JSON.stringify(workspace.view)
     ) return;
-    const next = { ...s, name, task: summary, foremanInvite, workspaceRoot: workspace.root, workspace: workspace.view };
+    const next = { ...s, name, task: summary, pendingReviews, foremanInvite, workspaceRoot: workspace.root, workspace: workspace.view };
     this.sessions.set(id, next);
     this.emitSession(next);
   }
@@ -11562,6 +11822,26 @@ export class Registry extends EventEmitter {
     return !!session && isSessionGoalSteering(noteKeyFor(session), resolvedRevision, clampPrompt(text.trim()));
   }
 
+  /** Persist with the human's answer, then publish the committed Goal to its live sessions. */
+  prepareConfirmedAmendment(id: string, instruction: string, objective: string, sender: string, reviewId: string) {
+    const prev = this.getGoal(id)!;
+    const now = Date.now();
+    const revision = prev.promptRevision + 1;
+    const goal: SessionGoal = {
+      ...prev, ...recentPromptHistory(prev, { revision, digest: promptDigest(instruction), acceptedAt: now }),
+      text: goalLine(objective), source: "heuristic", objective, prompt: instruction, focus: goalLine(instruction),
+      rationale: `Operator confirmed instruction from ${sender} in review ${reviewId}.`,
+      relationship: "amend", objectiveVersion: prev.objectiveVersion + 1, promptRevision: revision,
+      resolvedPromptRevision: revision, pendingPrompts: [], latestPromptAcceptedAt: now, updatedAt: now, deliverableUpdatedAt: now,
+    };
+    delete goal.contextPending;
+    delete goal.contextPolicy;
+    return {
+      persist: () => upsertSessionGoal(goal),
+      publish: () => { this.goals.set(goal.noteKey, goal); this.syncSessionsForGoal(goal.noteKey); },
+    };
+  }
+
   /** Opening provenance is private to accepted-prompt capture, not part of SetGoal. */
   private mergeGoal(
     id: string,
@@ -11673,8 +11953,9 @@ export class Registry extends EventEmitter {
     for (const [id, s] of this.sessions) {
       if (noteKeyFor(s) !== key) continue;
       const summary = this.goalSummaryFor(s);
-      if (JSON.stringify(s.goal) === JSON.stringify(summary)) continue;
-      const next = { ...s, goal: summary };
+      const pendingReviews = this.countPending(id);
+      if (s.pendingReviews === pendingReviews && JSON.stringify(s.goal) === JSON.stringify(summary)) continue;
+      const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
     }

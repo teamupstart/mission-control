@@ -12,7 +12,7 @@ export function cleanupWithSyscallFaults() {
   if (fixture) return fixture;
   const dir = tempDir("cleanup-syscalls-");
   const native = resolve("native/state-lock");
-  for (const name of ["binding.gyp", "cleanup_payload.h", "cleanup_receipt.h"]) copyFileSync(join(native, name), join(dir, name));
+  for (const name of ["binding.gyp", "checkout_watch.h", "cleanup_payload.h", "cleanup_receipt.h"]) copyFileSync(join(native, name), join(dir, name));
   copyFileSync(join(native, "state_lock.cc"), join(dir, "production_state_lock.cc"));
   copyFileSync(new URL("../fixtures/repository-cleanup-syscalls.cc", import.meta.url), join(dir, "state_lock.cc"));
   const require = createRequire(import.meta.url);

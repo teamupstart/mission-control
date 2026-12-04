@@ -1,3 +1,4 @@
+import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -209,6 +210,7 @@ export function ReviewCard({
   const question = review.kind === "input";
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
+  const goalAmendment = review.goalAmendment;
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -302,6 +304,15 @@ export function ReviewCard({
     }
     setBusy(true);
     setErr(null);
+    let goalAmendmentClick: string | undefined;
+    if (goalAmendment && selections?.[0]?.selected.includes("confirm")) {
+      goalAmendmentClick = crypto.randomUUID();
+      if (!authorizeSessionControl({ sessionId: review.sessionId, requestId: goalAmendmentClick, enabled: true, goalAmendmentReviewId: review.id })) {
+        setBusy(false);
+        setErr("Confirm this Goal amendment in the Mission Control desktop app.");
+        return;
+      }
+    }
     const r = await api.resolveReview(
       review.id,
       action,
@@ -311,6 +322,7 @@ export function ReviewCard({
       action === "answer" && finalBundle && approveFuture && approvesFinalBundle(selections),
       voiceSubmitId,
       decisionRequestId,
+      goalAmendmentClick,
     );
     setBusy(false);
     if (!r.ok) {
@@ -394,13 +406,31 @@ export function ReviewCard({
       <QuestionStatus review={review} session={agent} />
       <ReminderBanner review={review} />
 
-      {showsBody(review) && (
+      {(goalAmendment || showsBody(review)) && (
         <div className="review-content">
           {review.kind === "diff" && <DiffView diff={review.body} />}
           {(review.kind === "plan" || review.kind === "plan-decisions") && (
             <PlanView markdown={review.body} />
           )}
-          {review.kind === "input" && (
+          {goalAmendment && (
+            <div className="goal-amendment">
+              <dl>
+                <AmendmentField label="Sender" value={`${goalAmendment.senderName} (${goalAmendment.senderId})`} />
+                <AmendmentField label="Delivered instruction" value={goalAmendment.instruction} />
+                <AmendmentField label={`Current Goal (revision ${goalAmendment.promptRevision})`} value={goalAmendment.currentGoal} />
+                <AmendmentField label="Proposed Goal" value={goalAmendment.proposedGoal} />
+              </dl>
+              <details>
+                <Tooltip label="Show the target session, task, and delivery identifiers"><summary>Delivery details</summary></Tooltip>
+                <dl>
+                  <AmendmentField label="Target session" value={goalAmendment.targetSessionId} />
+                  <AmendmentField label="Task" value={goalAmendment.taskId} />
+                  {goalAmendment.deliveryId && <AmendmentField label="Delivery" value={goalAmendment.deliveryId} />}
+                </dl>
+              </details>
+            </div>
+          )}
+          {review.kind === "input" && !goalAmendment && (
             <QuestionBody
               className="question"
               text={inputBody(review)}
@@ -433,7 +463,7 @@ export function ReviewCard({
           // form it draws. An option-carrying `input` also serves the product-issue
           // confirmation, which acts on the selection alone and would drop a note.
           allowNote={review.kind === "plan-decisions"}
-          allowChat
+          allowChat={!goalAmendment}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
           // `namePrefix` two option-carrying `input` reviews share a radio group and answering
@@ -577,4 +607,8 @@ function QuestionStatus({
       <span className="review-wait-asked">{line.asked}</span>
     </p>
   );
+}
+
+function AmendmentField({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }

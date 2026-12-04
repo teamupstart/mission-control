@@ -3,6 +3,7 @@ import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answe
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
+import { recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -65,7 +66,8 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
-import { workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
+import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
+import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
 import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
@@ -243,6 +245,7 @@ import {
   DeleteArchiveSchema,
   OpenArchiveArtifactSchema,
   EndManagedEpisodeSchema,
+  RestoreRecoveryItemSchema,
   LaunchSessionTerminalSchema,
   SaveSessionFileSchema,
   AppendFileCommentMessageSchema,
@@ -1406,6 +1409,8 @@ export interface RouteDeps {
    * embedded session can exist.
    */
   sdkSessions?: SdkSupervisor;
+  /** Recovery diffs for ended managed episodes. Restore answers 503 when it is absent. */
+  recovery?: RecoveryDiffWorker;
   /** Private desktop authorization; defaults to the owning utility-process channel. */
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
@@ -1539,6 +1544,7 @@ export const ROUTE_DEP_NAMES = [
   "residentLoop",
   "ensembles",
   "sdkSessions",
+  "recovery",
   "authorizeSessionControl",
   "authorizeSessionSettings",
   "authorizeWorkflowDecision",
@@ -1871,6 +1877,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     reviews,
     tasks,
     queues,
+    recovery,
     away,
     personas,
     workflows,
@@ -6520,7 +6527,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (decisionRequestId && !workflowDecisionVerified) {
       return c.json({ error: "The desktop could not verify this answer. Try submitting it again." }, 403);
     }
-    const result = resolveReview(id, parsed.data, by, workflowDecisionVerified);
+    const click = parsed.data.goalAmendmentClick;
+    const confirmed = !!(click && review && by === "human" && !sessionControlCallerRefusal(c)
+      && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
+      }));
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -6917,6 +6929,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return c.json({ error: parsed.error, pasted: false }, 400);
     const controller = sessionControlActor(c.req.raw)?.slice("session:".length);
     const origin = controller ? "session" : parsed.data.origin;
+    const edit = parsed.data.proposeGoalAmendment;
+    if (edit && !controller) return c.json({ error: "Only a verified controller can propose an amendment.", pasted: false }, 403);
+    const amendment = edit && controller ? proposeGoalAmendment(registry, session, controller, parsed.data.text, edit) : null;
+    if (typeof amendment === "string") return c.json({ error: amendment, pasted: false }, 409);
     // Before any delivery path, and carrying `pasted` for the same reason the 400 above
     // does: a refusal here is positive evidence that nothing reached the pane, which is
     // the one state the worker may cleanly re-queue from rather than escalate.
@@ -7090,7 +7106,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         session,
         text,
         undefined,
-        () => codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+        () => (amendment && !amendmentDeliveryCurrent(registry, amendment) ? "The proposed amendment is stale." : null)
+          ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
       )
@@ -7145,6 +7162,16 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (r.ok && amendment && delegatedTurn) {
+      try {
+        if (!("submitVerified" in r && r.submitVerified) || !amendmentDeliveryCurrent(registry, amendment))
+          return c.json({ ...r, amendmentError: "Submission or target revision could not be verified. No confirmation was filed." });
+        return c.json({ ...r, amendmentReviewId: fileAmendment(reviews, amendment.proposal, delegatedTurn) });
+      } catch (error) {
+        console.warn("[goal] could not file amendment confirmation", error);
+        return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
+      }
+    }
     return c.json(r, r.ok ? 200 : 500);
   });
 
@@ -7306,7 +7333,31 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(r, r.ok ? 200 : 500);
   });
 
-  app.get("/api/managed-episodes", (c) => c.json(episodeHistory()));
+  // Recovery state is read on the worker's clock, the one that expires links and refuses Restore.
+  // Batched across the listed episodes, so the query count does not grow with the history.
+  app.get("/api/managed-episodes", (c) => {
+    const episodes = episodeHistory();
+    const ids = episodes.map(episode => episode.id);
+    const views = recovery ? recovery.viewsFor(ids) : recoveryViewsFor(ids);
+    return c.json(episodes.map(episode => ({ ...episode, recovery: views.get(episode.id) ?? [] })));
+  });
+  // A browser write: refuse a cross-site simple request before the body is read, and cap the body
+  // at what the schema can accept (a 4096-character destination, each at most one JSON escape).
+  app.post(
+    "/api/recovery-items/:id/restore",
+    async (c, next) => trustedLoopbackJsonRequest(c) ? next() : c.json({ ok: false, error: "forbidden" }, 403),
+    bodyLimit({
+      maxSize: 4096 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024,
+      onError: (c) => c.json({ ok: false, error: "Restore request is too large" }, 413),
+    }),
+    async (c) => {
+      const parsed = await parseBody(c, RestoreRecoveryItemSchema);
+      if (!parsed.ok) return parsed.res;
+      if (!recovery) return c.json({ ok: false, error: "Recovery diffs are unavailable" }, 503);
+      const result = await recovery.restore(c.req.param("id"), parsed.data.destination);
+      return result.ok ? c.json(result) : c.json({ ok: false, error: result.error }, result.status);
+    },
+  );
   app.post("/api/managed-episodes/:id/end", async (c) => {
     const parsed = await parseBody(c, EndManagedEpisodeSchema);
     if (!parsed.ok) return parsed.res;
@@ -9819,6 +9870,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ...getTypedSettings(), ...specialized, ...workflowDefaults, pipelineRuntime,
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
   ]);
+
+  app.get("/api/storage/reconciles", (c) => {
+    if (!storageUsage) return storageUnavailable(c);
+    return c.json({ reconciles: storageUsage.listReconciles() });
+  });
 
   app.post("/api/storage/usage/measure", (c) => {
     if (!storageUsage || !storageHealth) return storageUnavailable(c);

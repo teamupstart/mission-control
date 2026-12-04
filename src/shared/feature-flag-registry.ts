@@ -27,6 +27,7 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
@@ -39,6 +40,22 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
     keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: "storage-ledger",
+    label: "Storage usage ledger",
+    description: "Restore the last known storage usage and full-check schedule after restarting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how storage measurements are persisted.",
+    keywords: ["storage", "ledger", "disk", "measurement"],
+  },
+  {
+    id: RELAYED_GOAL_FLAG,
+    label: "Relayed Goal amendments",
+    description: "Confirm a change to an implementation session's Goal from the attention inbox.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize a change to the human Goal.",
+    keywords: ["goal", "relay", "amendment", "session control"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,

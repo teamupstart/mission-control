@@ -23,6 +23,9 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one

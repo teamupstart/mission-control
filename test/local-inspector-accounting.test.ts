@@ -153,17 +153,18 @@ for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-b
     const bundle = join(root, "repository-mcp.mjs");
     const replacementClock = join(root, "replacement-clock");
     const replacementTimer = join(root, "replacement-timer");
-    const remainingMs = mode === "replacement" ? 1 : 0;
-    // Freeze time in the MCP child, then advance to the requested admission boundary.
+    const remainingAtReplacement = mode === "replacement" ? 1 : 0;
+    // Freeze time in the MCP child, then advance relative to its actual dispatched budget.
+    // Inspector uses the Command's remaining time, not the generic repository default.
     // Hold the last millisecond open so real Git I/O can demonstrate admitted evidence.
     // The daemon's deadline, shutdown timer, and the initial query timer stay real.
     const clock = mode === "replacement" || mode === "expired-budget" ? `
-      import { existsSync as fixtureExists, appendFileSync as recordTimer, readFileSync as readDescriptor } from "node:fs";
-      const { budgets } = JSON.parse(readDescriptor(process.env.REPOSITORY_MCP_DESCRIPTOR, "utf8"));
-      const elapsedMs = budgets.attemptMs - ${remainingMs};
+      import { existsSync as fixtureExists, appendFileSync as recordTimer, readFileSync as readFixture } from "node:fs";
+      const fixtureLaunch = JSON.parse(readFixture(process.env.REPOSITORY_MCP_DESCRIPTOR, "utf8"));
+      const fixtureElapsed = fixtureLaunch.budgets.attemptMs - ${remainingAtReplacement};
       const fixtureStart = Date.now();
       const replacementStarted = () => fixtureExists(${JSON.stringify(replacementClock)});
-      Date.now = () => fixtureStart + (replacementStarted() ? elapsedMs : 0);
+      Date.now = () => fixtureStart + (replacementStarted() ? fixtureElapsed : 0);
       const realTimeout = AbortSignal.timeout;
       AbortSignal.timeout = ms => {
         if (!replacementStarted()) return realTimeout(ms);
@@ -264,7 +265,7 @@ for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-b
     assert.deepEqual(cancelled.handles, []);
     assert.ok(rows.every(row => row.workloadId === cancelled.workloadId && row.attemptId === first?.id));
     report(mode, { attempt: first?.state, providerCalls: h.providerCalls,
-      replacementRemainingMs: clock ? remainingMs : undefined, audit: rows.map(row => ({
+      replacementRemainingMs: clock ? remainingAtReplacement : undefined, audit: rows.map(row => ({
       status: row.status, scope: row.cancellationScope, handles: row.handles.length,
     })) });
   });

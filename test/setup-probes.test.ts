@@ -766,10 +766,10 @@ test("Factory Droid Setup probes only run under explicit preview", async () => {
   const fixture = deps({
     flagEnabled: (id) => enabled && id === "factory-droid-preview",
     factoryKeyPresent: async () => { keyReads++; return false; },
-    resolveBinPath: async (bin) => {
-      if (bin !== "droid") return null;
+    executableDiagnostic: async (id) => {
+      if (id !== "droid") return null;
       searches++;
-      return "/tools/droid";
+      return { path: "/tools/droid", source: "operator override" };
     },
   });
   const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.label.startsWith("Factory Droid"));
@@ -777,9 +777,9 @@ test("Factory Droid Setup probes only run under explicit preview", async () => {
   assert.equal(searches, 0);
   assert.equal(keyReads, 0);
   enabled = true;
-  assert.deepEqual((await rows()).map((row) => [row.label, row.status.state]), [
-    ["Factory Droid CLI", "satisfied"],
-    ["Factory Droid API key", "missing"],
+  assert.deepEqual((await rows()).map((row) => [row.label, row.status]), [
+    ["Factory Droid CLI", { state: "satisfied", evidence: "/tools/droid", source: "operator override" }],
+    ["Factory Droid API key", { state: "missing" }],
   ]);
   assert.equal(searches, 1);
   enabled = false;

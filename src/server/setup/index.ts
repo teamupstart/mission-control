@@ -556,7 +556,7 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
-  "factory-droid-cli": (deps) => present("droid", deps),
+  "factory-droid-cli": (deps) => present("droid", deps, "droid"),
   "factory-droid-key": async (deps) => (await deps.factoryKeyPresent?.())
     ? { state: "satisfied", evidence: "Key file present (not validated)" }
     : { state: "missing" },

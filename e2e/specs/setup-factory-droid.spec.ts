@@ -1,10 +1,15 @@
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { SetupChecksSnapshot } from "../../src/shared/setup-catalog.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { expectRowStatus } from "../fixtures/setup-panel.ts";
+import { expectRowStatus, setupRow } from "../fixtures/setup-panel.ts";
+
+test.use({ daemonEnv: { MISSION_DROID_BIN: "", FLEET_DROID_BIN: "", HARNESS_DROID_BIN: "" } });
 
 test("Factory Droid readiness follows its own switch in an open Setup panel", async ({ dashboard: page, daemon }) => {
+  const droidBin = join(daemon.home, ".local", "bin");
+  await mkdir(droidBin, { recursive: true });
+  await writeFile(join(droidBin, "droid"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   await page.goto(`${daemon.baseURL}/#/settings/setup`);
   const rail = page.getByRole("navigation", { name: "Setup families" });
   await expect(rail).toBeVisible();
@@ -27,7 +32,11 @@ test("Factory Droid readiness follows its own switch in an open Setup panel", as
   await expect(family).toHaveCount(0);
   await set({ kind: "flag", id: "factory-droid-preview", enabled: true });
   await family.click();
-  await expect(page.getByText("Factory Droid CLI", { exact: true })).toBeVisible();
+  const cli = setupRow(page, "dependency-factory-droid-cli");
+  await expect(cli.getByText("Factory Droid CLI", { exact: true })).toBeVisible();
+  await expectRowStatus(page, "dependency-factory-droid-cli", "Ready");
+  await expect(cli.getByText("~/.local/bin/droid", { exact: true })).toBeVisible();
+  await expect(cli.getByText("Source: supported application location", { exact: true })).toBeVisible();
   await expectRowStatus(page, "dependency-factory-droid-key", "Missing");
   await expect(page.getByText("Factory Droid API key", { exact: true })).toBeVisible();
   await checkDispatchRefused();

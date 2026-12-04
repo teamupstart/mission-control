@@ -34,7 +34,9 @@ nor Alpha updates turns it on. Turning it off hides the family without a restart
 models, and background jobs are unchanged, even when the flag is on.
 
 - **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
-  the Mission Control daemon and make `droid` available on that daemon's PATH.
+  the Mission Control daemon. Setup checks `~/.local/bin/droid` and then searches the daemon's
+  PATH. Set [`MISSION_DROID_BIN`](configuration.md#configuration) in the daemon environment
+  to select a different executable. Setup shows the resolved path and its source.
 - **API key:** On the daemon host, use your secret manager or a private editor to put only the
   Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
   directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user

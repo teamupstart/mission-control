@@ -11,9 +11,10 @@ const savedMeasurement = z.object({
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
-type Changes = { changed: StorageUnit[]; removedKeys: string[]; partial?: string | null };
+export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 
 type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
+export type ReconcileAdoption = UnitChanges & Pick<Adoption, "partial">;
 type UnitWrite = { updatedAt: number | null; adoption?: Adoption };
 
 export interface LedgerStore {
@@ -25,7 +26,7 @@ export interface LedgerStore {
   scheduleBaseline(owner?: "current" | "previous"): number | null;
   setScheduleBaseline(start: number | null, state?: "active" | "handoff"): void;
   appendReconcile(record: StorageReconcile, ledgerEnabled?: boolean): number;
-  finishReconcile(id: number, record: StorageReconcile, changes?: Changes): void;
+  finishReconcile(id: number, record: StorageReconcile, adoption?: ReconcileAdoption): void;
   latestReconcile(): StorageReconcile | null;
   lastAdoption(): Adoption | null;
   listReconciles(limit: number): StorageReconcile[];
@@ -125,15 +126,20 @@ export class StorageLedgerStore implements LedgerStore {
     });
   }
 
-  finishReconcile(id: number, r: StorageReconcile, changes?: Changes) {
+  finishReconcile(id: number, r: StorageReconcile, adoption?: ReconcileAdoption) {
+    const finishedAt = r.finishedAt;
+    if (finishedAt === null) throw new Error("Cannot finish a storage walk without its finish time");
+    const detail = {...r.detail, adopted: Boolean(adoption), adoptedUnits: adoption ? r.detail.adoptedUnits : 0};
     this.transaction(() => {
       const result = this.db.prepare(`UPDATE storage_reconciles SET finished_at=?, outcome=?,
         walked_bytes=?, ledger_bytes=?, drift_bytes=?, abs_drift_bytes=?, detail_json=?
         WHERE id=? AND finished_at IS NULL`).run(r.finishedAt, r.outcome, r.walkedBytes,
-        r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(r.detail), id);
+        r.ledgerBytes, r.driftBytes, r.absDriftBytes, JSON.stringify(detail), id);
       if (result.changes !== 1) throw new Error("Storage walk has no unfinished history row");
-      if (changes) this.applyChanges(changes.changed, changes.removedKeys);
-      if (r.detail.adopted && r.finishedAt !== null) this.saveAdoption({ startedAt: r.startedAt, finishedAt: r.finishedAt, partial: changes?.partial });
+      if (adoption) {
+        this.applyChanges(adoption.changed, adoption.removedKeys);
+        this.saveAdoption({startedAt: r.startedAt, finishedAt, partial: adoption.partial});
+      }
     });
   }
 

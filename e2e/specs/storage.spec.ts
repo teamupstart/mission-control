@@ -989,6 +989,40 @@ test("Measure again works with the preview off after SQLite rejects deactivation
   }
 });
 
+test("Storage keeps its saved figures across restart when a root file gains an alias during a ledger walk", async ({dashboard, daemon}) => {
+  const bin = tempDir("storage-new-alias-");
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -e",
+    'if [ -f "${0%/*}/link" ]; then',
+    '  for root do :; done',
+    '  ln "$root/shared-file" "$root/archives/alias"',
+    "fi",
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":")});
+  mkdirSync(join(daemon.home, "archives"), {recursive: true});
+  writeFileSync(join(daemon.home, "shared-file"), Buffer.alloc(64 * 1024, 1));
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBeTruthy();
+  const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const before = await usage();
+  writeFileSync(join(bin, "link"), "");
+  await dashboard.getByRole("button", {name: "Measure again"}).click();
+  await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(before.measuredAt!);
+  expect(existsSync(join(daemon.home, "archives", "alias"))).toBe(true);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted/)).toBeVisible();
+  expect(await usage()).toMatchObject({totalBytes: before.totalBytes, updatedAt: before.updatedAt, categories: before.categories});
+  await shoot(dashboard, "ledger-new-alias-restored");
+});
+
 test("disabling the preview preserves a backup that arrived after du measured the folder", async ({dashboard, daemon}) => {
   const bin = tempDir("storage-backup-arrival-");
   writeFileSync(join(bin, "du"), [

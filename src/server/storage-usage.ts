@@ -1,5 +1,5 @@
 import { StorageLedger } from "./storage-ledger.ts";
-import type { LedgerStore } from "./storage-ledger-store.ts";
+import type { LedgerStore, ReconcileAdoption, UnitChanges } from "./storage-ledger-store.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -438,7 +438,8 @@ export class StorageUsageMonitor {
   private readonly now: () => number;
 
   private ledger: StorageLedger | null = null;
-  private pendingDeactivation: {ledger: StorageLedger; updatedAt: number | null} | null = null;
+  private pendingUnitWrite: (UnitChanges & {updatedAt: number | null}) | null = null;
+  private pendingScheduleDeletion = false;
   private restored = false;
   private hasWalkBaseline = false;
   private showingRetainedWalk = false;
@@ -570,7 +571,7 @@ export class StorageUsageMonitor {
   setLedgerEnabled(enabled: boolean) {
     if (this.stopped) return;
     if (enabled === Boolean(this.ledger)) {
-      if (!enabled && this.pendingDeactivation) this.finishDeactivation();
+      if (!enabled) this.finishDeactivation();
       return;
     }
     let importing: Promise<void> | undefined;
@@ -579,12 +580,13 @@ export class StorageUsageMonitor {
       this.restore();
       // Resume any unsaved slot removals. Clearing the old scheduling row is
       // only needed while walk-only mode can accept a walk without a history row.
-      if (this.pendingDeactivation) {
-        const pending = this.pendingDeactivation;
-        for (const key of pending.ledger.changedSince().removedKeys) {
+      this.pendingScheduleDeletion = false;
+      if (this.pendingUnitWrite) {
+        const pending = this.pendingUnitWrite;
+        for (const key of pending.removedKeys) {
           if (!this.pendingSlotRemovals.has(key)) this.pendingSlotRemovals.set(key, pending.updatedAt!);
         }
-        this.pendingDeactivation = null;
+        this.pendingUnitWrite = null;
       }
       if (this.observedWalk && this.lastMeasureStartedAt !== null) {
         try { this.deps.store?.setScheduleBaseline(this.lastMeasureStartedAt); }
@@ -619,7 +621,7 @@ export class StorageUsageMonitor {
         const retained = this.retainWalk(measurement, Math.max(this.updatedAt ?? 0, measurement.measuredAt));
         importing = this.rootFileInventory(listing.resolvedRoot).then(({files, hasExternalLinks}) => {
           // Walk-only du can charge a nested alias to its directory.
-          if (listing.rootAttributionUncertain || (listing.walkOnly && hasExternalLinks)) return;
+          if (listing.rootAttributionUncertain || hasExternalLinks) return;
           if (this.ledger !== ledger || this.pendingListing !== listing || this.running) return;
           const imported = ledger.copy();
           const startedAt = measurement.measuredAt - measurement.durationMs;
@@ -646,7 +648,9 @@ export class StorageUsageMonitor {
       }
     } else {
       this.inactiveSlotKeys = [...(this.last?.slotBytes.keys() ?? [])];
-      this.pendingDeactivation = {ledger: this.ledger!, updatedAt: this.updatedAt};
+      const changes = this.ledger!.changedSince();
+      if (changes.changed.length || changes.removedKeys.length) this.pendingUnitWrite = {...changes, updatedAt: this.updatedAt};
+      this.pendingScheduleDeletion = true;
       this.ledger = null;
       this.showingRetainedWalk = false;
       this.last = this.walkMeasurement;
@@ -667,21 +671,28 @@ export class StorageUsageMonitor {
   listReconciles() { return this.deps.store?.listReconciles(200) ?? []; }
 
   private finishDeactivation() {
-    const pending = this.pendingDeactivation;
-    if (!pending) return;
     try {
-      this.flush(pending.ledger, pending.updatedAt);
+      this.flushPendingUnits();
     } finally {
-      this.deps.store?.setScheduleBaseline(null);
+      if (this.pendingScheduleDeletion) {
+        this.deps.store?.setScheduleBaseline(null);
+        this.pendingScheduleDeletion = false;
+      }
     }
-    this.pendingDeactivation = null;
   }
 
-  private flush(ledger = this.ledger, updatedAt = this.updatedAt) {
-    if (!ledger || !this.deps.store) return;
-    const { changed, removedKeys } = ledger.changedSince();
-    this.deps.store.writeUnits(changed, removedKeys, { updatedAt });
-    ledger.markSaved();
+  private flushPendingUnits() {
+    const pending = this.pendingUnitWrite;
+    if (!pending) return;
+    this.deps.store?.writeUnits(pending.changed, pending.removedKeys, {updatedAt: pending.updatedAt});
+    this.pendingUnitWrite = null;
+  }
+
+  private flush() {
+    if (!this.ledger || !this.deps.store) return;
+    const { changed, removedKeys } = this.ledger.changedSince();
+    this.deps.store.writeUnits(changed, removedKeys, { updatedAt: this.updatedAt });
+    this.ledger.markSaved();
   }
 
   get root(): string {
@@ -752,9 +763,9 @@ export class StorageUsageMonitor {
     }
   }
 
-  private finishWalkHistory(id: number | undefined, row: StorageReconcile, adoption?: StorageLedger | null, partial: string | null = null) {
+  private finishWalkHistory(id: number | undefined, row: StorageReconcile, adoption?: ReconcileAdoption) {
     if (id !== undefined) {
-      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, adoption ? {...adoption.changedSince(), partial} : undefined));
+      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, adoption));
     }
   }
 
@@ -773,6 +784,7 @@ export class StorageUsageMonitor {
       };
       let attemptId: number | undefined;
       let launched = false;
+      let adoptionWrite: ReconcileAdoption | undefined;
       console.info(`[mission-control] storage walk started trigger=${trigger} started_at=${started}`);
       this.ledger?.beginWalk();
       try {
@@ -808,10 +820,10 @@ export class StorageUsageMonitor {
           : (saved === undefined ? this.savedBaseline() : saved);
         const candidate = baseline?.units;
         const canPersist = !this.deps.store || attemptId !== undefined;
-        // Walk-only du may charge a root inode to its nested alias. The total
+        // Plain du may charge a root inode to its nested alias. The total
         // remains comparable, but its directory sizes cannot be compared or adopted.
-        const comparableInventory = listing.rootAttributionUncertain || (listing.walkOnly && inventory?.hasExternalLinks)
-          ? undefined : inventory;
+        const ambiguous = listing.rootAttributionUncertain || (!listing.rootFilesFirst && inventory?.hasExternalLinks);
+        const comparableInventory = ambiguous ? undefined : inventory;
         const adoption = this.ledger && canPersist && comparableInventory ? candidate : null;
         const root = listing.resolvedRoot ?? this.root;
         const backupPath = join(root, "backups/database");
@@ -821,7 +833,7 @@ export class StorageUsageMonitor {
         if (candidate && comparableInventory) {
           // Keep history relative to du, but settle backup allocation alongside the live copy list.
           const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(listing, comparableInventory.files, started, finished, backupBytes);
-          row.detail = { ...row.detail, ...detail, adopted: adoption !== null, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
+          row.detail = { ...row.detail, ...detail, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
             row.absDriftBytes = absDriftBytes;
@@ -844,12 +856,21 @@ export class StorageUsageMonitor {
           root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
         row.outcome = listing.partial ? "partial" : "complete";
-        this.finishWalkHistory(attemptId, row, adoption, listing.partial);
+        if (adoption) adoptionWrite = {...adoption.changedSince(), partial: listing.partial};
+        this.finishWalkHistory(attemptId, row, adoptionWrite);
+        row.detail.adopted = Boolean(adoptionWrite);
         this.record = row;
         this.error = null;
         // History describes the walk that ran. A root-files-first result cannot
         // replace the last plain-du figures, even if the flag changed mid-walk.
         if (!measurement) return;
+        if (this.ledger && !listing.walkOnly && ambiguous) {
+          // The plain walk can still serve walk-only mode. Its directory and
+          // root-file charges overlap, so keep the previous ledger and its age.
+          this.walkMeasurement = withoutSlots(measurement, [...this.pendingSlotRemovals.keys()]);
+          this.pendingListing = null;
+          return;
+        }
         this.measurementRoot = listing.resolvedRoot ?? walkRoot(this.root);
         this.pendingListing = listing.rootFilesFirst ? null : listing;
         // A newer walk can measure a newly allocated slot at the same path.
@@ -888,7 +909,7 @@ export class StorageUsageMonitor {
           row.finishedAt ??= this.now();
           // A failed adoption rolls back the history update too. Finalize the
           // same attempt with the walk's observations and no unit writes.
-          if (row.detail.adopted) {
+          if (adoptionWrite) {
             row.detail = {...row.detail, adopted: false, adoptedUnits: 0, adoptionError: this.error};
           }
           try {
@@ -1015,9 +1036,8 @@ export class StorageUsageMonitor {
       clearTimeout(legacyFirst);
       clearInterval(volumeLoop);
       try {
-        const pending = this.pendingDeactivation;
-        if (pending) this.flush(pending.ledger, pending.updatedAt);
-        else this.flush();
+        if (this.ledger) this.flush();
+        else this.flushPendingUnits();
       } catch (error) {
         console.warn("[mission-control] could not save pending storage ledger changes at shutdown", error);
       }

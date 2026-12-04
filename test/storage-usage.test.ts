@@ -1159,6 +1159,62 @@ test("a full walk charges root hard links once, including a link shared with a n
   }
 });
 
+test("a root hard link appearing during plain du preserves the saved ledger on reopen", async t => {
+  const root = tempDir("ledger-new-alias-");
+  const file = join(root, "root-file");
+  mkdirSync(join(root, "archives"));
+  writeFileSync(file, Buffer.alloc(64 * 1024, 1));
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+  const monitor = new StorageUsageMonitor({...deps, store});
+  await monitor.measure();
+  const before = monitor.usage();
+  const units = store.readUnits();
+  assert.ok(before.totalBytes && lstatSync(file).blocks > 0);
+  const bin = tempDir("ledger-new-alias-bin-");
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  // Opening inventory has completed when the walker launches this command.
+  // Measure Archives separately to force the legal alias-first attribution.
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -e", "for root do :; done",
+    'ln "$root/root-file" "$root/archives/alias"',
+    'dd if=/dev/zero of="$root/archives/growth" bs=1024 count=8 2>/dev/null',
+    '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
+  ].join("\n"), {mode: 0o755});
+  now = 2000;
+  await monitor.measure();
+  assert.equal(lstatSync(file).nlink, 2);
+  assert.equal(monitor.usage().error, null);
+  const row = store.latestReconcile()!;
+  assert.equal(row.outcome, "complete");
+  assert.equal(row.finishedAt, now);
+  assert.equal(row.ledgerBytes, before.totalBytes);
+  assert.ok(row.walkedBytes! > before.totalBytes);
+  assert.equal(row.driftBytes, row.walkedBytes! - before.totalBytes);
+  assert.equal(row.absDriftBytes, row.driftBytes);
+  assert.deepEqual(row.detail.topUnits, []);
+  assert.deepEqual(row.detail.byCategory, {});
+  assert.equal(row.detail.adopted, false);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.deepEqual(saved.readUnits(), units);
+    assert.equal(saved.lastAdoption()?.finishedAt, 1000);
+    assert.equal(saved.readRetainedWalk(), null);
+    for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
+      assert.equal(usage.totalBytes, before.totalBytes);
+      assert.equal(usage.updatedAt, before.updatedAt);
+      assert.deepEqual(usage.categories, before.categories);
+    }
+  } finally { reopened.close(); }
+});
+
 test("walk-only history excludes drift from moving a shared inode's charge to its nested alias", async () => {
   const root = tempDir("ledger-alias-drift-");
   const db = openDb();
@@ -1471,6 +1527,7 @@ test("deactivation retries a rejected scheduling baseline deletion after the slo
   t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
   const {db, store, monitor, stop, checkReopened} = await removeMeasuredSlotBeforeFlush(t);
   try {
+    const unitWrites = t.mock.method(store, "writeUnits");
     const baseline = store.scheduleBaseline();
     assert.equal(baseline, 100_000);
     db.exec(`CREATE TEMP TRIGGER reject_schedule_clear BEFORE DELETE ON storage_schedule
@@ -1479,16 +1536,47 @@ test("deactivation retries a rejected scheduling baseline deletion after the slo
     assert.equal(monitor.usage().tracking?.mode, "walk-only");
     assert.equal(store.scheduleBaseline(), baseline);
     checkReopened();
+    assert.equal(unitWrites.mock.callCount(), 1);
 
     db.exec("DROP TRIGGER reject_schedule_clear");
     monitor.setLedgerEnabled(false);
     assert.equal(monitor.usage().tracking?.mode, "walk-only");
     assert.equal(store.scheduleBaseline(), null);
+    assert.equal(unitWrites.mock.callCount(), 1, "retry only the schedule deletion");
     assert.equal(monitor.usage().totalBytes, 10);
   } finally {
     db.exec("DROP TRIGGER IF EXISTS reject_schedule_clear");
     stop();
   }
+});
+
+test("the history adoption marker follows the unit write committed with the attempt", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, now: () => 1000,
+    onChange() {}, rootFiles: async () => new Map([["", 0]]),
+    listDirectories: async () => ({directories: new Map([["", 10], ["archives", 10]]), partial: null})});
+  await monitor.measure();
+  const seed = store.latestReconcile()!;
+  const archives = store.readUnits().find(unit => unit.key === "archives")!;
+  const row = {...seed, startedAt: 2000, finishedAt: 2010, walkedBytes: 20};
+  const start = {...row, finishedAt: null};
+  const id = store.appendReconcile(start);
+  store.finishReconcile(id, {...row, detail: {...row.detail, adopted: false}}, {
+    changed: [{...archives, bytes: 20, measuredAt: 2010}], removedKeys: [],
+    partial: null,
+  });
+  assert.equal(store.latestReconcile()?.detail.adopted, true);
+  assert.equal(store.readUnits().find(unit => unit.key === "archives")?.bytes, 20);
+  const adopted = store.lastAdoption();
+  assert.deepEqual(adopted, {startedAt: 2000, finishedAt: 2010});
+
+  const next = store.appendReconcile({...start, startedAt: 3000});
+  store.finishReconcile(next, {...row, startedAt: 3000, finishedAt: 3010, detail: {...row.detail, adopted: true}});
+  assert.equal(store.latestReconcile()?.detail.adopted, false);
+  assert.equal(store.latestReconcile()?.detail.adoptedUnits, 0);
+  assert.deepEqual(store.lastAdoption(), adopted);
 });
 
 test("successful walk history reports elapsed time and signed and absolute drift in both flag modes", async () => {

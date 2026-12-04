@@ -3,7 +3,7 @@ import { completedReconcile, unfinishedReconcile, type LedgerStore, type Reconci
 import { storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { lstat, opendir, readdir, statfs } from "node:fs/promises";
+import { lstat, readdir, statfs } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
   STORAGE_CATEGORIES,
@@ -55,8 +55,6 @@ const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
 export interface StorageMeasurement {
   /** Absent on measurements restored from before directory provenance was recorded. */
   resolvedRoot?: string;
-  /** Slots whose du total could include blocks still linked elsewhere. */
-  uncertainSlots?: string[];
   measuredAt: number;
   durationMs: number;
   totalBytes: number;
@@ -85,8 +83,6 @@ export interface DiskUsageListing {
   /** The directory passed to du, kept for root file accounting on this listing. */
   resolvedRoot?: string;
   traversal?: "plain" | "root-files-first";
-  /** Slot charges accounted for entirely by exclusive blocks at walk completion. */
-  exclusiveSlots?: ReadonlySet<string>;
   /** Root blocks witnessed separately from directories by explicit du operands, including the root inode. */
   measuredRootFiles?: ReadonlyMap<string, number>;
   unreadable?: Set<string>;
@@ -215,7 +211,7 @@ export function totalOnly(listing: DiskUsageListing, refresh = false) {
   // directories, so only their grand total can survive uncertain attribution.
   const fallback = listing.traversal === "root-files-first" || listing.measuredRootFiles
     ? {...listing, directories: new Map([["", listing.directories.get("")!]])} : listing;
-  return {kind: "total-only", fallback: withSlotEvidence(measuredSizes(fallback), listing), refresh} as const;
+  return {kind: "total-only", fallback: measuredSizes(fallback), refresh} as const;
 }
 
 export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
@@ -317,37 +313,6 @@ function classifyDirectories(
   return ambiguousDirectory ? totalOnly(listing) : accountRoot({...listing, directories, measuredRootFiles}, closing.files);
 }
 
-/** du deduplicates links across subtrees but its directory totals do not identify shared inodes.
- * Certify small slots from shallow metadata only. Larger or unreadable checkouts wait for du. */
-async function exclusiveSlotCharges(root: string, directories: Map<string, number>, device: bigint) {
-  const exclusive = new Set<string>();
-  let remaining = 256;
-  async function exclusiveBytes(path: string, depth: number): Promise<number | null> {
-    if (remaining-- <= 0) return null;
-    const stat = await lstat(path, {bigint: true});
-    if (stat.dev !== device) return null;
-    let bytes = Number(stat.blocks * 512n);
-    if (!stat.isDirectory()) return depth < 2 && stat.nlink === 1n ? bytes : null;
-    if (depth === 0) return null;
-    for await (const entry of await opendir(path)) {
-      const child = await exclusiveBytes(join(path, entry.name), depth - 1);
-      if (child === null) return null;
-      bytes += child;
-    }
-    return bytes;
-  }
-  for (const [key, bytes] of directories) {
-    if (remaining <= 0) break;
-    if (!/^worktree-pools\/[^/]+\/[^/]+$/.test(key)) continue;
-    // Read the ordinal and its checkout's immediate entries only. Compare to
-    // the actual du line so a partial or changed allocation cannot qualify.
-    try {
-      if (await exclusiveBytes(join(root, key), 2) === bytes) exclusive.add(key);
-    } catch { /* A missing or unreadable slot has no proof of exclusivity. */ }
-  }
-  return exclusive;
-}
-
 async function duListing(resolved: string, ledgerEnabled: boolean): Promise<WalkListing> {
   const inventory = await rootInventory(resolved).catch(error => {
     if (ledgerEnabled) throw error;
@@ -385,7 +350,6 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Walk
   const listing: DiskUsageListing = {
     resolvedRoot: resolved,
     directories,
-    exclusiveSlots: inventory && result.code === 0 ? await exclusiveSlotCharges(resolved, directories, inventory.device) : undefined,
     traversal: rootFilesFirst ? "root-files-first" : "plain",
     unreadable: new Set(result.stderr.split("\n").flatMap(line => {
       const start = line.indexOf(resolved);
@@ -444,7 +408,7 @@ async function rootInventory(root: string) {
   for (const [inode, {name, remaining}] of links) {
     if (remaining > 0n) externalLinks.set(name, inode);
   }
-  return { device: rootStat.dev, files, directories, fileInodes, operandChangedAt, rootChangedAt: rootStat.ctimeNs, externalLinks };
+  return { files, directories, fileInodes, operandChangedAt, rootChangedAt: rootStat.ctimeNs, externalLinks };
 }
 
 function allocatedBytes(path: string): number | null {
@@ -579,20 +543,21 @@ function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string
   };
 }
 
-function withSlotEvidence<T extends {slotBytes: Map<string, number>}>(measurement: T, listing: DiskUsageListing) {
-  const uncertainSlots = [...measurement.slotBytes.keys()].filter(key => !listing.exclusiveSlots?.has(key));
-  return {...measurement, uncertainSlots};
+// Once a slot is gone, its measured size cannot prove how many blocks were freed.
+// The durable slot charge itself supplies the policy across restart, including for legacy rows.
+type SlotRemovalMode = "ledger" | "walk-only";
+function canForgetSlot(bytes: number, mode: SlotRemovalMode) {
+  return bytes === 0 || mode === "walk-only";
 }
 
-/** Apply a known deletion to the retained walk-only view as well as the live ledger. */
-function withoutSlots(measurement: StorageMeasurement, removed: readonly string[]): StorageMeasurement {
+function withoutSlots(measurement: StorageMeasurement, removed: readonly string[], mode: SlotRemovalMode): StorageMeasurement {
   if (!removed.length) return measurement;
   const slotBytes = new Map(measurement.slotBytes);
   const byPool = new Map<string, number>();
   let freed = 0;
   for (const key of removed) {
     const bytes = slotBytes.get(key);
-    if (bytes === undefined || measurement.uncertainSlots?.includes(key)) continue;
+    if (bytes === undefined || !canForgetSlot(bytes, mode)) continue;
     slotBytes.delete(key);
     freed += bytes;
     const pool = key.split("/")[1]!;
@@ -646,7 +611,7 @@ export class StorageUsageMonitor {
   private readonly pendingSlotRemovals = new Map<string, Map<string, number>>();
   private pendingListing: CompletedWalkListing | null = null;
   private walkMeasurement: StorageMeasurement | null = null;
-  private inactiveMeasurement: StorageMeasurement | null = null;
+  private inactiveMeasurement: {measurement: StorageMeasurement; restored: boolean} | null = null;
   private reschedule?: (reset: boolean, rejectedStart?: boolean) => void;
   private nextDueAt: number | null = null;
   private interval = 6 * 3600_000;
@@ -804,6 +769,11 @@ export class StorageUsageMonitor {
     let importing: Promise<void> | undefined;
     if (enabled) {
       this.restore();
+      // Reopening the ledger during a toggle does not predate this daemon if
+      // the same measurement was already published live before deactivation.
+      const inactive = this.inactiveMeasurement;
+      if (inactive && !inactive.restored && this.last?.measuredAt === inactive.measurement.measuredAt &&
+          this.last.resolvedRoot === inactive.measurement.resolvedRoot) this.restored = false;
       // Resume any unsaved slot removals. Clearing the old scheduling row is
       // only needed while walk-only mode can accept a walk without a history row.
       this.pendingScheduleDeletion = false;
@@ -819,7 +789,7 @@ export class StorageUsageMonitor {
       const ledger = this.ledger!;
       this.inactiveMeasurement = null;
       const unitRemovals = this.pendingSlotRemovals.get(ledger.resolvedRoot ?? "");
-      if (unitRemovals) for (const [key, at] of unitRemovals) ledger.removeExclusiveSlot(key, at);
+      if (unitRemovals) for (const [key, at] of unitRemovals) ledger.removeUnchargedSlot(key, at);
       if (this.last) {
         const adjusted = this.applyPendingSlotRemovals(this.last, this.updatedAt ?? this.last.measuredAt);
         if (adjusted.measurement !== this.last) {
@@ -841,7 +811,7 @@ export class StorageUsageMonitor {
         this.pendingSlotRemovals.clear();
       }
     } else {
-      this.inactiveMeasurement = this.last;
+      this.inactiveMeasurement = this.last && {measurement: this.last, restored: this.restored};
       const changes = this.ledger!.changedSince();
       if (changes.changed.length || changes.removedKeys.length) this.pendingUnitWrite = {...changes, updatedAt: this.updatedAt, resolvedRoot: this.ledger!.resolvedRoot};
       this.pendingScheduleDeletion = true;
@@ -1100,14 +1070,14 @@ export class StorageUsageMonitor {
             remeasured.push(key);
           } else removed.push(key);
         }
-        const observed = measurement && withoutSlots({...measurement, resolvedRoot: root}, removed);
+        const observed = measurement && withoutSlots({...measurement, resolvedRoot: root}, removed, "walk-only");
         const retainDisplayed = accounted || (fallback && !this.ledger);
-        const retainable = retainDisplayed && measurement ? withSlotEvidence({...measurement, resolvedRoot: root}, listing)
+        const retainable = retainDisplayed && measurement ? {...measurement, resolvedRoot: root}
           : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)} : null;
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), resolvedRoot: root, partial: listing.partial};
         } else if (this.ledger && retainable) {
-          result = {kind: "retain", measurement: withoutSlots(retainable, removed)};
+          result = {kind: "retain", measurement: withoutSlots(retainable, removed, "ledger")};
         }
         row.outcome = listing.partial ? "partial" : "complete";
         row = this.finishWalkHistory(attemptId, row, result);
@@ -1135,7 +1105,7 @@ export class StorageUsageMonitor {
         // walk-only display may independently subtract slots before activation.
         this.pendingListing = !rootFilesFirst && retainable ? {listing, measurement: retainable} : null;
         if (!rootFilesFirst) this.walkMeasurement = observed;
-        this.last = observed;
+        if (!this.ledger) this.last = observed;
         if (adoption) {
           adoption.markSaved();
           this.ledger = adoption;
@@ -1145,7 +1115,7 @@ export class StorageUsageMonitor {
           this.pendingSlotRemovals.clear();
           if (this.walkMeasurement?.resolvedRoot === root) {
             const vanished = [...this.walkMeasurement.slotBytes.keys()].filter(key => !folded.slotBytes.has(key));
-            this.walkMeasurement = withoutSlots(this.walkMeasurement, vanished);
+            this.walkMeasurement = withoutSlots(this.walkMeasurement, vanished, "walk-only");
           }
           this.updatedAt = finished;
           this.restored = false;
@@ -1201,32 +1171,30 @@ export class StorageUsageMonitor {
     }
   }
 
-  /**
-   * Drop measured slots that are gone from disk, so a cleanup shows in the totals at once
-   * instead of at the next measurement. Only ever lowers the numbers; a slot created since the
-   * measurement is counted by the next one.
-   */
+  /** Apply disappearances to each view according to the allocation evidence that view requires. */
   forgetRemovedSlots(): void {
     const last = this.last;
     // Each view can describe a different target of the configured symlink.
     // A legacy snapshot with no recorded directory must wait for the next walk.
-    const removedFrom = (measurement: StorageMeasurement | null) => {
+    const removedFrom = (measurement: StorageMeasurement | null, mode: SlotRemovalMode) => {
       if (!measurement?.resolvedRoot) return [];
       const root = measurement.resolvedRoot;
-      return [...measurement.slotBytes.keys()].filter(key => !measurement.uncertainSlots?.includes(key) && !this.slotPresent(join(root, key)));
+      return [...measurement.slotBytes].flatMap(([key, bytes]) =>
+        canForgetSlot(bytes, mode) && !this.slotPresent(join(root, key)) ? [key] : []);
     };
-    const removed = removedFrom(last);
-    const walkRemoved = this.walkMeasurement === last ? removed : removedFrom(this.walkMeasurement);
-    const inactiveRemoved = removedFrom(this.inactiveMeasurement);
+    const removed = removedFrom(last, this.ledger ? "ledger" : "walk-only");
+    const walkRemoved = this.walkMeasurement === last ? removed : removedFrom(this.walkMeasurement, "walk-only");
+    const inactive = this.inactiveMeasurement?.measurement ?? null;
+    const inactiveRemoved = removedFrom(inactive, "ledger");
     if (!removed.length && !walkRemoved.length && !inactiveRemoved.length) return;
     const now = this.now();
-    if (this.inactiveMeasurement?.resolvedRoot && inactiveRemoved.length) {
-      this.rememberRemovedSlots(this.inactiveMeasurement.resolvedRoot, inactiveRemoved, now);
-      this.inactiveMeasurement = withoutSlots(this.inactiveMeasurement, inactiveRemoved);
+    if (inactive?.resolvedRoot && inactiveRemoved.length) {
+      this.rememberRemovedSlots(inactive.resolvedRoot, inactiveRemoved, now);
+      this.inactiveMeasurement = {measurement: withoutSlots(inactive, inactiveRemoved, "ledger"), restored: false};
     }
     if (this.walkMeasurement?.resolvedRoot && walkRemoved.length) {
       if (this.pendingListing) this.rememberRemovedSlots(this.walkMeasurement.resolvedRoot, walkRemoved, now);
-      this.walkMeasurement = withoutSlots(this.walkMeasurement, walkRemoved);
+      this.walkMeasurement = withoutSlots(this.walkMeasurement, walkRemoved, "walk-only");
     }
     if (!last?.resolvedRoot || !removed.length) return;
     if (!this.ledger || this.pendingListing || this.running) this.rememberRemovedSlots(last.resolvedRoot, removed, now);
@@ -1234,9 +1202,9 @@ export class StorageUsageMonitor {
       this.updatedAt = now;
       this.restored = false;
       if (this.ledger.resolvedRoot === last.resolvedRoot) {
-        for (const key of removed) this.ledger.removeExclusiveSlot(key, now);
+        for (const key of removed) this.ledger.removeUnchargedSlot(key, now);
       }
-      if (this.showingRetainedWalk) this.retainWalk(withoutSlots(last, removed), now);
+      if (this.showingRetainedWalk) this.retainWalk(withoutSlots(last, removed, "ledger"), now);
       else this.last = this.ledger.fold(last.measuredAt, last.durationMs, last.partial);
     } else {
       this.last = this.walkMeasurement;
@@ -1247,7 +1215,7 @@ export class StorageUsageMonitor {
   private applyPendingSlotRemovals(original: StorageMeasurement, updatedAt: number) {
     const removals = this.pendingSlotRemovals.get(original.resolvedRoot ?? "");
     if (!removals) return {measurement: original, updatedAt};
-    const measurement = withoutSlots(original, [...removals.keys()]);
+    const measurement = withoutSlots(original, [...removals.keys()], "ledger");
     for (const [key, at] of removals) {
       if (original.slotBytes.has(key) && !measurement.slotBytes.has(key)) updatedAt = Math.max(updatedAt, at);
     }

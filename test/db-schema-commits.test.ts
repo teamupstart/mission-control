@@ -342,7 +342,7 @@ test("v98 slots have no evidence for ordinary files from earlier returns", () =>
 test("schema 108 gains empty storage tables and preserves units when reopened", () => {
   const { d, path } = freshDatabase();
   upgradeDatabaseToCurrentSchema(d);
-  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_exclusive_slots; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; DROP TABLE storage_schedule; PRAGMA user_version = 108");
+  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; DROP TABLE storage_schedule; PRAGMA user_version = 108");
   upgradeDatabaseToCurrentSchema(d);
   assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_adoption").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_update").all(), []);
@@ -350,7 +350,6 @@ test("schema 108 gains empty storage tables and preserves units when reopened", 
   assert.deepEqual(d.prepare("SELECT * FROM storage_schedule").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_units").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_top_level_directories").all(), []);
-  assert.deepEqual(d.prepare("SELECT * FROM storage_exclusive_slots").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_reconciles").all(), []);
   d.exec("INSERT INTO storage_units VALUES ('archives', 12, 10, 'reconcile', NULL, NULL)");
   d.close();

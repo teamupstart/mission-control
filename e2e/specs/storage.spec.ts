@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { StorageView } from "../../src/shared/storage-health.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
@@ -617,12 +617,12 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
     });
     expect(change.ok()).toBe(true);
     await expect(dashboard.getByText(enabled ? /^Updated .*Last checked/ : /^Measured .*in /)).toBeVisible();
-    await expect(poolRow).toContainText(formatBytes(corrected));
-    expect(await poolBytes()).toBe(corrected);
+    await expect(poolRow).toContainText(formatBytes(enabled ? beforeRemoval : corrected));
+    expect(await poolBytes()).toBe(enabled ? beforeRemoval : corrected);
   }
   await shoot(dashboard, "ledger-toggle-after-slot-removal");
   const saved = await usage();
-  expect(saved.updatedAt).toBeGreaterThan(saved.measuredAt!);
+  expect(saved.updatedAt).toBe(saved.measuredAt!);
   await daemon.shutdown();
   await daemon.restart();
   await dashboard.clock.setFixedTime(new Date(saved.updatedAt! + 120_000));
@@ -630,7 +630,7 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   const age = dashboard.getByText(/^As of 2m ago, from before the daemon restarted\./);
   await expect(age).toBeVisible();
   expect(await usage()).toMatchObject({totalBytes: saved.totalBytes, updatedAt: saved.updatedAt, measuredAt: saved.measuredAt});
-  await expect(poolRow).toContainText(formatBytes(corrected));
+  await expect(poolRow).toContainText(formatBytes(beforeRemoval));
   await age.scrollIntoViewIfNeeded();
   await shoot(dashboard, "ledger-slot-removal-age-restored");
 });
@@ -988,7 +988,11 @@ test("preview activation after root-file growth restores the displayed walk and 
   await shoot(dashboard, "ledger-root-growth-restored");
 });
 
-async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedSlot: boolean, adopted = false) {
+type SlotFixture = "independent" | "retained" | "adopted" | "linked later";
+async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, fixture: SlotFixture) {
+  const sharedSlot = fixture !== "independent";
+  const linkAfterWalk = fixture === "linked later";
+  const adopted = fixture === "adopted" || linkAfterWalk;
   const nested = join(daemon.home, adopted ? "archives" : "linked-directory");
   const file = join(adopted ? nested : daemon.home, "linked-allocation");
   mkdirSync(nested, {recursive: true});
@@ -1004,7 +1008,8 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedS
   })).ok()).toBe(true);
   if (sharedSlot) {
     appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nslot-alias\nslot-cache\n");
-    linkSync(file, join(slot.path, "slot-alias"));
+    if (linkAfterWalk) renameSync(file, join(slot.path, "slot-alias"));
+    else linkSync(file, join(slot.path, "slot-alias"));
     writeFileSync(join(slot.path, "slot-cache"), Buffer.alloc(MIB, 2));
   } else {
     linkSync(file, join(nested, "alias"));
@@ -1022,6 +1027,7 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedS
   await dashboard.getByRole("button", {name: "Measure now"}).click();
   await expect(dashboard.getByText(adopted ? /^Updated/ : /^Measured .*in \d+s\./)).toBeVisible();
   const before = await usage();
+  if (linkAfterWalk) linkSync(join(slot.path, "slot-alias"), file);
   if (!adopted) await enable();
   await expect(dashboard.getByText(/^Updated/)).toBeVisible();
   if (adopted) {
@@ -1030,7 +1036,7 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedS
     const snapshot = withDaemonDb(daemon, db => db.prepare("SELECT measurement_json FROM storage_retained_walk").get());
     const retained = JSON.parse(String(snapshot?.measurement_json));
     const key = relative(daemon.home, dirname(slot.path));
-    expect(retained.exclusiveSlots).not.toContain(key);
+    expect(new Map(retained.slotBytes).has(key)).toBe(true);
   }
   await daemon.shutdown();
   await daemon.restart();
@@ -1049,8 +1055,6 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedS
     data: {action: "destroy", target: {kind: "slot", slotId: idle.id}},
   });
   expect(preview.ok()).toBe(true);
-  if (!sharedSlot) withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER reject_slot_snapshot BEFORE INSERT ON storage_retained_walk
-    BEGIN SELECT RAISE(ABORT, 'slot snapshot rejected'); END`));
   const executed = await dashboard.request.post(daemon.baseURL + "/api/worktrees/actions/execute", {
     data: {token: (await preview.json()).token, acknowledgements: []},
   });
@@ -1058,10 +1062,13 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, sharedS
   return {before, usage, nested, file, slot};
 }
 
-for (const adopted of [true, false]) {
-  test(adopted ? "Storage preserves an adopted slot charge shared with Archives after restart"
-    : "Storage preserves the total and age after deleting a slot with shared blocks", async ({dashboard, daemon}) => {
-    const {before, usage, file, slot} = await removeMeasuredSlot(dashboard, daemon, true, adopted);
+for (const [fixture, title, image] of [
+  ["linked later", "Storage preserves the measurement after a slot file gains an Archives link", "ledger-slot-linked-after-measurement"],
+  ["adopted", "Storage preserves an adopted slot charge shared with Archives after restart", "ledger-adopted-archives-link-restored"],
+  ["retained", "Storage preserves the total and age after deleting a slot with shared blocks", "ledger-shared-slot-removal-restored"],
+] as const) {
+  test(title, async ({dashboard, daemon}) => {
+    const {before, usage, file, slot} = await removeMeasuredSlot(dashboard, daemon, fixture);
     await expect.poll(() => existsSync(slot.path)).toBe(false);
     expect(existsSync(file)).toBe(true);
     await daemon.shutdown();
@@ -1072,19 +1079,17 @@ for (const adopted of [true, false]) {
     expect(await usage()).toMatchObject({totalBytes: before.totalBytes, categories: before.categories,
       updatedAt: before.measuredAt, measuredAt: before.measuredAt});
     await age.scrollIntoViewIfNeeded();
-    await shoot(dashboard, adopted ? "ledger-adopted-archives-link-restored" : "ledger-shared-slot-removal-restored");
+    await shoot(dashboard, image);
   });
 }
 
 test("preview activation with a nested hard link restores the walk-only total and age on restart", async ({dashboard, daemon}) => {
-  const {before, usage, nested} = await removeMeasuredSlot(dashboard, daemon, false);
-  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const {before, usage, nested, slot} = await removeMeasuredSlot(dashboard, daemon, "independent");
+  await expect.poll(() => existsSync(slot.path)).toBe(false);
   const corrected = await usage();
-  expect(corrected.totalBytes).toBeLessThan(before.totalBytes);
-  expect(corrected.updatedAt).toBeGreaterThan(before.measuredAt);
+  expect(corrected.totalBytes).toBe(before.totalBytes);
+  expect(corrected.updatedAt).toBe(before.measuredAt);
   expect(corrected.measuredAt).toBe(before.measuredAt);
-  await expect(dashboard.getByText(/Could not save the retained storage measurement: slot snapshot rejected/)).toBeVisible();
-  withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_slot_snapshot"));
   await daemon.shutdown();
   await daemon.restart();
   await dashboard.clock.setFixedTime(new Date(corrected.updatedAt + 120_000));

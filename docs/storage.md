@@ -67,8 +67,8 @@ by up to six hours, and so can the storage limit warning, which is judged agains
 when the last measurement finished and how long it took, and keeps showing it while the next one
 runs. A walk that cannot read some entries reports that its sizes may be low; one that fails
 keeps the last good measurement. The backups category always reflects the copies the backup
-service lists now, so saving a lower backup limit shows in the totals at once, and slots a
-cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
+service lists now, so saving a lower backup limit shows in the totals at once. With the
+preview off, slots a cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
 checked every minute. A new reading replaces the shown one once it has moved 64 MiB, and at once,
 however small the move, when it falls on the other side of the free-space floor, so the floor is
 judged on every check. Between walks, the backups figure moves by exactly what the kept copies
@@ -99,11 +99,8 @@ If SQLite rejects a walk-only history insert, the daemon also attempts to save
 the observed start in `.storage-walk-start` in the state directory. This timestamp
 can restore the last observed start independently of the scheduling baseline.
 Measure again can start a check sooner. The saved size takes its age
-from the latest saved ledger update, including a measured slot removal. A removal
-observed after restart changes the status from “As of” to “Updated” and dates the
-reduced total to that removal. The last full check keeps its own time. Switching the preview
-off and on preserves known slot removals. A walk completed in walk-only mode
-can initialize the ledger once, with subsequent removals applied. The import saves
+from the latest saved ledger update. The last full check keeps its own time.
+Switching the preview on can initialize the ledger from a completed walk. The import saves
 the original walk times, so the six-hour schedule survives a restart. Only adoption
 or a saved unit change refreshes the age. If a check fails, Settings
 shows its error and keeps the time of the last walk that produced a measurement.
@@ -130,8 +127,7 @@ until the next ledger walk, scheduled from the original walk start. If SQLite
 rejects the retained measurement, the preview stays active and still tries to
 import the units. If the units cannot be imported either, Settings shows the
 live measurement and a save error. The next ledger flush and shutdown retry
-the latest pending snapshot. This includes the reduced total and update time
-after a measured slot disappears. SQLite stores the resolved directory with
+the latest pending snapshot. SQLite stores the resolved directory with
 both adopted units and retained measurements. Each view checks its own
 directory for removed slots, including after restart or a symlink change.
 Older measurements without a recorded directory keep their figures until a
@@ -140,12 +136,11 @@ A subsequent walk can count a new slot at the same path.
 
 A walk-only scan still publishes its figures if it could not inventory the root
 before running `du`. Its total remains in history and cannot seed the preview.
-A slot can share blocks with a file anywhere in the state directory. The ledger
-subtracts a deleted slot immediately only when its last walk could account for
-the entire slot charge with unshared allocations. This check reads shallow
-checkout entries with a budget of 256 entries across the walk. For deeper
-checkouts, shared files, or older measurements without that evidence, Settings
-keeps the saved figures and their age until the next full walk.
+A slot file can gain a hard link elsewhere even after its size was measured.
+When a nonzero slot disappears, the ledger keeps the measured figures and age
+until the next full walk accounts for any surviving links. A zero-byte slot can
+be forgotten immediately. With the preview off, Settings continues to subtract
+a missing slot from the walk-only display.
 
 Every full walk logs its start and finish to daemon.log. GET
 A partial walk keeps its low-size warning with the saved measurement across restart.

@@ -118,9 +118,12 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
   Electron main consumes them. The dashboard never reads them. `inbox.held` is true only when
-  the daemon's own dismissals read fails. The badge-to-daemon parity and the count
-  invariants apply only while neither the dashboard nor the daemon is held; a held surface
-  promises only its held fold's total and says it is held.
+  the daemon's own dismissals read fails. Two separate conditions:
+  - the dashboard's count invariants (source-plan section 4) hold whenever its own fold read
+    the dismissals, whatever the daemon's state. Phase 3 checks them in the browser alone;
+  - the badge-to-daemon parity holds only while neither surface is held.
+
+  A held surface promises only its held fold's total and says it is held.
 
 ## Requirement ownership
 

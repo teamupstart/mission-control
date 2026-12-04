@@ -4,7 +4,7 @@ export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from
 export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
-import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
@@ -3847,10 +3847,13 @@ const WorktreeRepositoryKeySchema = z
  * do not repeat any of these values.
  */
 const TaskRetentionDaysSchema = z.number().int().min(TASK_RETENTION_MIN_DAYS).max(TASK_RETENTION_MAX_DAYS);
+/** Stamped on each verified recovery diff when it is published; edits apply to future diffs. */
+const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETENTION_MIN_DAYS).max(RECOVERY_DIFF_RETENTION_MAX_DAYS);
 
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
       .number()
@@ -3894,6 +3897,7 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
       .number()
@@ -6409,6 +6413,11 @@ export const EndManagedEpisodeSchema = z.object({
 });
 
 export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
+
+/** Restore a recovery diff to a separate checkout at an absolute path the daemon validates. */
+export const RestoreRecoveryItemSchema = z.object({
+  destination: z.string().min(1).max(4096),
+}).strict();
 
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),

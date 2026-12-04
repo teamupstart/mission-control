@@ -338,3 +338,86 @@ test("v98 slots have no evidence for ordinary files from earlier returns", () =>
     assert.deepEqual({ ...column }, { name: "returned_install_proof", dflt_value: null });
   } finally { d.close(); }
 });
+
+test("schema 109 gains empty storage tables and preserves units when reopened", () => {
+  const { d, path } = freshDatabase();
+  upgradeDatabaseToCurrentSchema(d);
+  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; DROP TABLE storage_schedule; PRAGMA user_version = 109");
+  upgradeDatabaseToCurrentSchema(d);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_adoption").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_update").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_retained_walk").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_schedule").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_units").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_top_level_directories").all(), []);
+  assert.deepEqual(d.prepare("SELECT * FROM storage_reconciles").all(), []);
+  d.exec("INSERT INTO storage_units VALUES ('archives', 12, 10, 'reconcile', NULL, NULL)");
+  d.close();
+  const reopened = new DatabaseSync(path);
+  try {
+    upgradeDatabaseToCurrentSchema(reopened);
+    assert.equal(reopened.prepare("SELECT bytes FROM storage_units").get()?.bytes, 12);
+  } finally { reopened.close(); }
+});
+
+test("older storage attempts and adoptions restore timing without a monotonic sample", async () => {
+  const { StorageLedgerStore } = await import("../src/server/storage-ledger-store.ts");
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    const store = new StorageLedgerStore(d, {current: "test", previous: null});
+    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000});
+    d.exec(`ALTER TABLE storage_reconciles DROP COLUMN duration_ms;
+      ALTER TABLE storage_ledger_adoption DROP COLUMN duration_ms;
+      INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);
+    d.prepare("UPDATE storage_reconciles SET finished_at=90, outcome='complete' WHERE id=?").run(id);
+    upgradeDatabaseToCurrentSchema(d);
+    assert.equal(store.latestReconcile()?.durationMs, 0);
+    assert.equal(store.lastAdoption()?.durationMs, 20);
+  } finally { d.close(); }
+});
+
+test("existing storage adoptions gain a nullable measured directory on upgrade", () => {
+  const {d} = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE storage_ledger_adoption DROP COLUMN resolved_root;
+      INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);
+    upgradeDatabaseToCurrentSchema(d);
+    const saved = d.prepare("SELECT finished_at, resolved_root FROM storage_ledger_adoption").get();
+    assert.equal(saved?.finished_at, 120);
+    assert.equal(saved?.resolved_root, null);
+  } finally { d.close(); }
+});
+
+test("an existing ledger recovers its latest adopted walk when the adoption table is introduced", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`DROP TABLE storage_ledger_adoption;
+      INSERT INTO storage_reconciles (started_at, finished_at, trigger, outcome, detail_json) VALUES
+        (100, 110, 'manual', 'complete', '{"adopted":true}'),
+        (200, 225, 'scheduled', 'partial', '{"adopted":true}'),
+        (300, 340, 'manual', 'complete', '{"adopted":false}')`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT started_at, finished_at FROM storage_ledger_adoption").get();
+    assert.equal(row?.started_at, 200);
+    assert.equal(row?.finished_at, 225);
+  } finally {
+    d.close();
+  }
+});
+
+test("a scheduling baseline from before the handoff marker stays untrusted on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE storage_schedule DROP COLUMN handed_off;
+      INSERT INTO storage_schedule (singleton, baseline, owner_generation) VALUES (1, 1000, 'departed')`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT baseline, owner_generation, handed_off FROM storage_schedule").get()!;
+    assert.equal(row.baseline, 1000);
+    assert.equal(row.owner_generation, "departed");
+    assert.equal(row.handed_off, 0);
+  } finally { d.close(); }
+});

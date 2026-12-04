@@ -2155,6 +2155,10 @@ export const api = {
     expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
   }),
   resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
+  /** Restore a recovery diff to a separate checkout. The daemon replays and verifies before handoff. */
+  restoreRecoveryItem: (itemId: string, destination: string) =>
+    post<ActionResult & { restore?: import("@shared/types.ts").RecoveryRestoreView; baseOid?: string }>(
+      `/api/recovery-items/${encodeURIComponent(itemId)}/restore`, { destination }),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
   /** Pause one session: freeze it now, or once its current turn ends. */
   pauseSession: (id: string, mode: SessionPauseMode = "now") =>

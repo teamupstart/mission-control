@@ -4,7 +4,7 @@ import { expect, test } from "../fixtures/test.ts";
 import { runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { say } from "../fixtures/voice.ts";
 
-test.use({ daemonEnv: { NODE_OPTIONS: "--import=" + new URL("../fixtures/voice-wall-clock-step.mjs", import.meta.url).href } });
+test.use({ daemonEnv: { NODE_OPTIONS: "--import=" + new URL("../fixtures/daemon-wall-clock-step.mjs", import.meta.url).href } });
 
 test("a new card can still be cancelled after the daemon clock steps back on the same stream", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon, 30);
@@ -19,7 +19,7 @@ test("a new card can still be cancelled after the daemon clock steps back on the
     await expect(page.getByRole("status").filter({ hasText: "Cancelled" }).last()).toBeVisible();
   }
   await cancel("establish the original clock", Date.now());
-  writeFileSync(join(daemon.home, "step-voice-clock-back"), "");
+  writeFileSync(join(daemon.home, "step-daemon-clock-back"), "");
   const response = await page.request.head(daemon.baseURL + "/api/voice/config");
   const shifted = Number(response.headers()["x-voice-server-time-ms"]);
   expect(Date.now() - shifted).toBeGreaterThanOrEqual(60_000);

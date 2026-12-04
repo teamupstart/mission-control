@@ -110,11 +110,15 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/usage/automation accepts workflow:persona in its spend role enum.
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
+  // Storage adds GET /api/storage/reconciles for the local walk history.
+  // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
+  // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
+  // Sitrep adds GET /api/tasks/sessionless-failures for failed task history.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 519);
+  assert.equal(others.length, 522);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0e9390215f63aac6c571adc059dd44844182ad1d6ef9f539066d5751cfc11cbd");
+    "34bca5539852c34e234ba9a6e098a579aabc92b9c16ec893a3e6143a38fae68c");
 });
 
 function sourceFiles(dir: string): string[] {

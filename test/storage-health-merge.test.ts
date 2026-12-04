@@ -48,3 +48,39 @@ test("everything but the measurement is taken from the newer delivery", () => {
   const midWalk = { ...walk(10, true, 5), problems: [] };
   assert.equal(mergeStorageHealth(finished, midWalk).problems, midWalk.problems);
 });
+
+test("a later walk replaces the displayed total after clock rollback and rejects late responses", () => {
+  const recorded = (sequence: number, startedAt: number, measuring: boolean, totalBytes: number) => {
+    const health = walk(startedAt, measuring, measuring ? 5020 : startedAt + 20);
+    health.usage.totalBytes = totalBytes;
+    health.usage.reconcile = {sequence, startedAt, finishedAt: measuring ? null : startedAt + 20,
+      trigger: "manual", outcome: "complete", durationMs: measuring ? null : 20,
+      driftBytes: null, absDriftBytes: null, nextDueAt: null};
+    return health;
+  };
+  const previous = recorded(7, 5000, false, 80);
+  const starting = recorded(8, 4000, true, 80);
+  const finished = recorded(8, 4000, false, 36);
+  assert.equal(mergeStorageHealth(previous, starting).usage, starting.usage);
+  assert.equal(mergeStorageHealth(previous, finished).usage, finished.usage);
+  assert.equal(mergeStorageHealth(starting, previous).usage, starting.usage);
+  assert.equal(mergeStorageHealth(finished, previous).usage, finished.usage);
+  assert.equal(mergeStorageHealth(finished, starting).usage, finished.usage);
+});
+
+test("two updates from the same walk use ledger update time", () => {
+  const older = walk(10, false, 20);
+  const newer = { ...older, usage: { ...older.usage, updatedAt: 30 } };
+  assert.equal(mergeStorageHealth(newer, older).usage.updatedAt, 30);
+});
+
+test("a mode switch wins when both deliveries have the same walk start and measuring state", () => {
+  const ledger = walk(10, false, 20);
+  ledger.usage.tracking = {mode: "ledger", watcher: "off", restored: true, pendingUnits: 0, unconfirmedUnits: 0};
+  const walkOnly = walk(10, false, null);
+  walkOnly.usage.tracking = {...ledger.usage.tracking, mode: "walk-only", restored: false};
+  walkOnly.usage.totalBytes = null;
+  walkOnly.usage.categories = [];
+  walkOnly.usage.pools = [];
+  assert.deepEqual(mergeStorageHealth(ledger, walkOnly).usage, walkOnly.usage);
+});

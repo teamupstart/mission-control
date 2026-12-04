@@ -99,9 +99,20 @@ leaves the name to its row header and draws no name line of its own. `agentNameP
 shows counts only, so it names no agent.
 
 The inbox's sections follow one fixed order, `INBOX_SECTION_ORDER` in
-`src/web/lib/attention.ts`, whatever order the fold derives them in. Later sections are inserted at
+`src/shared/inbox/fold.ts`, whatever order the fold derives them in. Later sections are inserted at
 fixed places in it rather than appended. **Reports** is its last entry, directly after **Stuck
 finalizations**, so the inbox's own **Snoozed** heading always comes right after it.
+
+The fold, the Board's column assignment and the figures derived from them live in
+`src/shared/inbox/`, which imports neither `node:` built-ins nor React, so the daemon can compute
+the same figures from the same code. `src/web/lib/attention.ts` and `src/web/lib/fleet-order.ts`
+re-export them. `inboxFigures` turns a fold into its action total, splits that total into
+blocking asks and questions an agent is still working past, and adds the unread report count;
+`InboxFigures` in `src/shared/inbox/figures.ts` states what counts on each side. It reads
+each row as the fold resolved it: a question row carries whether its resident was paused, and a
+pipeline row carries the sessions of its task, so the figures never rejoin the fleet.
+`boardColumnCounts` counts each Board column over whatever sessions the caller passes, splitting
+a column by `blockedDrawingOf`, the same rule the Board uses to draw the Blocked lane and frame.
 
 ### Answering questions by voice
 

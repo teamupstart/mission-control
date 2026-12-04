@@ -403,7 +403,9 @@ let db: DatabaseSync | undefined;
 // 106: record the start of the current attachment for review-answer eligibility.
 // 107: retain desktop verification of operator review answers.
 // 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 108;
+// 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
+// 110: persist storage ledger measurements, walk history, and scheduling handoffs.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 110;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -471,9 +473,17 @@ export function openDb(): DatabaseSync {
       { cause: error },
     );
   }
+  createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
   db = opened;
   return opened;
+}
+
+let createdOnOpen = false;
+
+/** Whether this daemon opened a new state database. An empty walk history alone cannot prove first use. */
+export function databaseCreatedOnOpen(): boolean {
+  return createdOnOpen;
 }
 
 let ranMigrationOnOpen = false;
@@ -632,6 +642,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
  */
 function createSchemaObjects(d: DatabaseSync): void {
   createAppConfig(d);
+  createStorageLedgerTables(d);
   d.exec(`
     CREATE TABLE IF NOT EXISTS pr_branch_update_attempts (
       pr_url TEXT NOT NULL,
@@ -846,6 +857,25 @@ function createSchemaObjects(d: DatabaseSync): void {
       path TEXT NOT NULL UNIQUE, generation TEXT NOT NULL, end_requested_at INTEGER, end_session_id TEXT, shutdown_at INTEGER, shutdown_session_id TEXT,
       PRIMARY KEY(episode_id,repo_root)
     );
+    -- One row per capture attempt for an ended episode's owned checkout. The staging path and
+    -- promoted item path are committed before any resource is created, so startup can retire
+    -- exactly this attempt's bytes. Recovery bytes live under the state home, outside archives.
+    CREATE TABLE IF NOT EXISTS managed_recovery_captures (
+      id TEXT PRIMARY KEY, episode_id TEXT NOT NULL, repo_root TEXT NOT NULL, path TEXT NOT NULL,
+      generation TEXT NOT NULL, end_requested_at INTEGER NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL,
+      staging_path TEXT NOT NULL, item_path TEXT NOT NULL, base_oid TEXT, head_oid TEXT, head_tree TEXT,
+      index_tree TEXT, work_tree TEXT, work_bytes TEXT, fingerprint TEXT, origin_url TEXT, branch TEXT, digest TEXT,
+      created_at INTEGER NOT NULL, published_at INTEGER, expires_at INTEGER, expired_at INTEGER,
+      cleanup_pending INTEGER NOT NULL DEFAULT 1, reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_recovery_result ON managed_recovery_captures(episode_id,repo_root,generation)
+      WHERE state IN ('capturing','published','empty','expired');
+    CREATE TABLE IF NOT EXISTS managed_recovery_restores (
+      id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES managed_recovery_captures(id), destination TEXT NOT NULL,
+      private_path TEXT NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL, reserved_identity TEXT, promoted_identity TEXT,
+      promoted_manifest TEXT, workspace_identity TEXT, workspace_manifest TEXT, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, completed_at INTEGER, error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_recovery_restore_capture ON managed_recovery_restores(capture_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_session ON managed_episodes(session_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_task ON managed_episodes(task_id);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_history ON managed_episodes(state,shutdown_at) WHERE refusal IS NULL;
@@ -4277,7 +4307,55 @@ function migrateTextArtifactCitations(d: DatabaseSync): void {
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
  */
+function createStorageLedgerTables(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS storage_units (
+      key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, measured_at INTEGER NOT NULL,
+      source TEXT NOT NULL, walk_ms INTEGER, interval_ms INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS storage_top_level_directories (
+      key TEXT PRIMARY KEY REFERENCES storage_units(key) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS storage_reconciles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, finished_at INTEGER,
+      trigger TEXT NOT NULL, outcome TEXT NOT NULL, walked_bytes INTEGER, ledger_bytes INTEGER,
+      drift_bytes INTEGER, abs_drift_bytes INTEGER, detail_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_schedule (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), baseline INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_retained_walk (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      updated_at INTEGER NOT NULL, measurement_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_update (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_adoption (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
+    );
+  `);
+  addColumn(d, "storage_reconciles", "duration_ms", "INTEGER");
+  addColumn(d, "storage_ledger_adoption", "duration_ms", "INTEGER");
+  d.exec(`INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at, duration_ms)
+      SELECT 1, started_at, finished_at, duration_ms FROM storage_reconciles
+      WHERE NOT EXISTS (SELECT 1 FROM storage_ledger_adoption)
+        AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
+      ORDER BY id DESC LIMIT 1;
+  `);
+  addColumn(d, "storage_ledger_adoption", "resolved_root", "TEXT");
+  if (addColumn(d, "storage_ledger_adoption", "partial", "TEXT")) {
+    d.exec(`UPDATE storage_ledger_adoption AS a SET partial='Some files could not be read, so sizes may be low.'
+      WHERE EXISTS (SELECT 1 FROM storage_reconciles AS r WHERE r.started_at=a.started_at
+        AND r.finished_at=a.finished_at AND r.outcome='partial' AND json_extract(r.detail_json, '$.adopted')=1)`);
+  }
+  addColumn(d, "storage_schedule", "owner_generation", "TEXT");
+  addColumn(d, "storage_schedule", "handed_off", "INTEGER NOT NULL DEFAULT 0");
+}
+
 function migrate(d: DatabaseSync): void {
+  if (databaseSchemaVersion(d) < 110) createStorageLedgerTables(d);
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {
@@ -5188,6 +5266,8 @@ function migrate(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
         WHERE task_id IS NOT NULL AND merged_at IS NULL;
     `);
+    // Phase 2 recovery: the visible reason an ended checkout's capture is still pending.
+    addColumn(d, "managed_episode_checkouts", "recovery_hold", "TEXT");
     d.exec("RELEASE managed_episode_upgrade");
   } catch (error) {
     d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, readlinkSync, statSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { closeDb, getTask, openDb, upsertTask } from "../src/server/db.ts";
@@ -60,6 +60,8 @@ for (const mode of ["configured", "enforce"] as const) {
     isolate();
     const repo = recoveryRepo(`publish-${mode}`);
     dirtyEverything(repo.checkout);
+    // A new working-tree symlink whose target does not exist: Git stores the target text.
+    symlinkSync("../missing/target.txt", join(repo.checkout, "dangling-link"));
     const before = snapshot(repo.checkout);
     const episode = endedEpisode(repo.repo, repo.checkout);
     const reservation = openDb().prepare("SELECT * FROM managed_episode_checkouts WHERE episode_id=?").get(episode.episodeId);
@@ -90,6 +92,10 @@ for (const mode of ["configured", "enforce"] as const) {
     assert.equal(git(destination, "show", ":tracked.txt"), "staged version");
     assert.equal(git(destination, "rev-parse", "HEAD^"), repo.base);
     assert.equal(existsSync(join(destination, "ignored.log")), false);
+    // The symlink comes back as a symlink with its exact, still dangling, target.
+    assert.equal(lstatSync(join(destination, "dangling-link")).isSymbolicLink(), true);
+    assert.equal(readlinkSync(join(destination, "dangling-link")), "../missing/target.txt");
+    assert.equal(existsSync(join(destination, "dangling-link")), false);
     assert.equal(git(destination, "remote", "get-url", "origin"), repo.origin);
     // A retry for the same destination returns the receipt without replaying.
     writeFileSync(join(destination, "operator-edit.txt"), "kept");
@@ -1421,4 +1427,36 @@ test("an index with unresolved merge stages holds capture without an item or emp
   assert.equal(readFileSync(join(gitDir, "index")).toString("base64"), index);
   assert.equal(git(repo.checkout, "ls-files", "-u"), unmerged);
   assert.equal(existsSync(join(gitDir, "MERGE_HEAD")), true);
+});
+
+test("a new nested repository holds capture without an item or empty proof and is left as it was", async () => {
+  isolate();
+  const repo = recoveryRepo("nested-repo");
+  const nested = join(repo.checkout, "vendored");
+  mkdirSync(nested);
+  execFileSync("git", ["init", "-q", "-b", "main", nested]);
+  writeFileSync(join(nested, "inner.txt"), "nested work\n");
+  git(nested, "add", "inner.txt");
+  git(nested, "commit", "-qm", "nested commit");
+  writeFileSync(join(nested, "inner.txt"), "uncommitted nested edit\n");
+  const before = { head: git(nested, "rev-parse", "HEAD"), status: git(nested, "status", "--porcelain=v1"), bytes: treeBytes(nested),
+    outer: git(repo.checkout, "status", "--porcelain=v1", "--untracked-files=all") };
+  assert.equal(before.outer, "?? vendored/");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.equal(view!.reason, "A nested repository or changed submodule cannot be represented in a recovery diff.");
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  // The nested repository keeps its HEAD, its uncommitted edit and every byte, .git included.
+  assert.equal(git(nested, "rev-parse", "HEAD"), before.head);
+  assert.equal(git(nested, "status", "--porcelain=v1"), before.status);
+  assert.deepEqual(treeBytes(nested), before.bytes);
+  assert.equal(git(repo.checkout, "status", "--porcelain=v1", "--untracked-files=all"), before.outer);
 });

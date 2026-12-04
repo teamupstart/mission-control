@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "../temp-root.mjs";
 import { mkSession, mkTask } from "./session-fixture.ts";
@@ -60,7 +60,10 @@ export function dirtyEverything(checkout: string) {
 export function snapshot(checkout: string) {
   const files: Record<string, string> = {};
   for (const name of readdirSync(checkout).filter(n => n !== ".git" && n !== "ignored.log").sort()) {
-    files[name] = `${(statSync(join(checkout, name)).mode & 0o111) ? "x" : "-"}:${readFileSync(join(checkout, name)).toString("base64")}`;
+    const path = join(checkout, name);
+    // A symlink is recorded as itself (its target text), never followed, so a dangling one counts.
+    files[name] = lstatSync(path).isSymbolicLink() ? `l:${readlinkSync(path)}`
+      : `${(statSync(path).mode & 0o111) ? "x" : "-"}:${readFileSync(path).toString("base64")}`;
   }
   return {
     files,

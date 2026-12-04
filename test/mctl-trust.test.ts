@@ -176,6 +176,10 @@ test("outside a repository status still reports, and grant and revoke refuse", a
     const status = cli(daemon, dir);
     assert.equal(await runCli(["trust", "status"], status.io), 0);
     assert.equal(status.text().out, "Live delivery: off\nAuto-trust: off\nNo repository is trusted for workflows\n");
+    // A named path outside any repository, such as a misspelled action, is said rather than dropped.
+    const typo = cli(daemon, dir);
+    assert.equal(await runCli(["trust", "grnat"], typo.io), 0);
+    assert.equal(typo.text().out, "Live delivery: off\nAuto-trust: off\ngrnat: not in a git repository\nNo repository is trusted for workflows\n");
     for (const action of ["grant", "revoke"]) {
       const refused = cli(daemon, dir);
       assert.equal(await runCli(["trust", action], refused.io), 1);

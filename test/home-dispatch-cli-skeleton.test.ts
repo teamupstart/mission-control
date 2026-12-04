@@ -63,6 +63,21 @@ test("help lists every command, and an unknown or missing command is a usage err
   assert.equal(findCommand("frobnicate"), undefined);
 });
 
+test("mctl <command> --help prints that command's usage and exits 0 without running it", async () => {
+  for (const command of COMMANDS) {
+    for (const flag of ["--help", "-h"]) {
+      const { io, out, err } = capture();
+      assert.equal(await runCli([command.name, flag], io), 0, `${command.name} ${flag}`);
+      assert.equal(out.join(""), `usage: ${command.usage}\n\n${command.summary}\n`);
+      assert.deepEqual(err, [], `${command.name} ${flag} ran nothing`);
+    }
+  }
+  // Help among other arguments belongs to the command, which refuses what it does not know.
+  const mixed = capture();
+  assert.equal(await runCli(["status", "--json", "--help"], mixed.io), 2);
+  assert.match(mixed.err.join(""), /unexpected argument --help/);
+});
+
 // P2's handoff: P14 owns the step bodies except `agents` (P15) and `codex` (P7).
 const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", mod: "P14", agents: "P15", codex: "P7", doctor: "P14" };
 

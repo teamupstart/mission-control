@@ -1923,18 +1923,22 @@ test("live file tracking sizes downloads, build outputs and renamed trees withou
   await expect(dashboard.getByRole("row").filter({hasText: "App updates"})).toContainText(formatBytes(await bytes("updates")));
   await shoot(dashboard, "live-app-download");
   const tree = tempDir("ready-build-");
-  writeFileSync(join(tree, "bundle"), Buffer.alloc(20 * MIB, 3));
+  // Linux can report the children of the moved tree, while macOS can report
+  // only the directory. Even the known allocation crosses the 128 MiB warning.
+  const bundleBytes = 100 * MIB;
+  writeFileSync(join(tree, "bundle"), Buffer.alloc(bundleBytes, 3));
   const prior = await bytes("pools");
-  expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: 1024 * MIB, warnAtPercent: 100}})).ok()).toBe(true);
+  expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: 256 * MIB, warnAtPercent: 50}})).ok()).toBe(true);
   writeFileSync(marker, "");
   try {
     renameSync(tree, join(path, "build-tree"));
     await expect(dashboard.getByText(/Mission Control may be over your .* could not be measured yet/).first()).toBeVisible({timeout: 30_000});
+    await expect(dashboard.getByRole("row").filter({hasText: "Native worktree pools"})).toContainText(formatBytes(prior));
     await shoot(dashboard, "live-unconfirmed-warning");
   } finally {
     rmSync(marker, {force: true});
   }
-  await expect.poll(() => bytes("pools"), {timeout: 30_000}).toBeGreaterThanOrEqual(prior + 20 * MIB);
+  await expect.poll(() => bytes("pools"), {timeout: 30_000}).toBeGreaterThanOrEqual(prior + bundleBytes);
   await expect(dashboard.getByText(/could not be measured yet/)).toHaveCount(0);
   expect(await history()).toBe(walks);
 });

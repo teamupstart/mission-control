@@ -75,6 +75,23 @@ The installer remains a separate phase, and the later Setup phase replaces this 
 the authoritative environment reading. A launch that carries tools
 still passes the separate MCP bundle `initialize` and `tools/list` verification.
 
+### Factory Droid SDK probe
+
+From a source checkout with dependencies installed, export `FACTORY_API_KEY` in the
+current shell and run `node --import tsx scripts/probe-factory-sdk.ts`. Install the
+Droid CLI separately. Pass its absolute path as the script's first argument to
+select a specific binary. The probe uses the CLI's streaming JSON-RPC transport,
+which Factory also uses in its Node SDK. [Droid Exec protocol](https://docs.factory.com/droid-exec/overview#interactive-stream-jsonrpc-mode)
+
+The probe asks Droid for its model catalog, then opens, closes and resumes a
+session in an empty scratch directory. It sends no model prompts and removes
+the scratch directory and its private Droid home when it finishes. It reports the
+catalog count and the session round trip. A credentialed model turn provides a
+separate check of account access. The probe is a development entry point for
+[Factory dispatch support](https://github.com/teamupstart/mission-control/issues/1945).
+
+### Terminal registry
+
 Terminal mechanics are similarly collected in the [terminal registry](../src/server/terminal/registry.ts).
 Multiplexer and emulator adapters can compose for one visible session. The binding layer
 chooses the innermost pane for writing and capture, while focus walks outward to the

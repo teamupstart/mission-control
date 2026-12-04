@@ -286,7 +286,12 @@ and history boundary. Its snapshot state reads `released`.
 Publication records the directory's device and inode. Replacing a missing generation
 keeps its original charge even while other runs use the new copy. If the directory is missing when
 the final claim and reader lease are released, cleanup records a failure and keeps its
-byte charge through restart. A fresh capture of the same digest takes a separate charge.
+byte charge through restart. A publication that predates recorded directory identities
+has no evidence that tells deletion from displacement once its name, or the whole digest
+directory, is absent. When it has
+no removal journal, cleanup logs `repository_digest_missing` once, records
+`publication_missing` and keeps its charge. Later sweeps leave it quiet until a directory
+returns to the published name, which cleanup then removes normally. A fresh capture of the same digest takes a separate charge.
 Before the first rename, cleanup syncs the private staging
 directory and its parent so the slot remains reachable after a storage crash. It
 records the identity of the directory containing the vacant slot for this ticket. It holds the source open and verifies the

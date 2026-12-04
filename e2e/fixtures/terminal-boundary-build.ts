@@ -24,6 +24,11 @@ export async function buildTerminalBoundaryDaemon(root: string, id: string, wezt
         plugin.onLoad({ filter: /worktrees\/episode-admission\.ts$/ }, () => ({
           loader: "js", contents: 'export const supportsGuardedEpisodeReturn = ref => ref.role === "primary" || process.env.MC_E2E_ADMIT_SECONDARY_CHECKOUT === "1";',
         }));
+        // The isolated test reader for recovery capture: it grants read access to exactly the
+        // requested checkout generation. Production has no detached-volume reader yet.
+        plugin.onLoad({ filter: /recovery\/read-access\.ts$/ }, () => ({
+          loader: "js", contents: "export const openRecoveryReadAccess = async r => ({ ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => true, release: () => {} });",
+        }));
       }
       plugin.onResolve({ filter: /\/(processes|proc-cwd)\.ts$/ }, (args) =>
         ["src/server/discovery/correlate.ts", "src/server/managed-episodes.ts", "src/server/dispatcher.ts", "src/server/terminal/launch-process.ts", "src/server/session-transfers/coordinator.ts"].some((path) => args.importer === join(root, path)) ? { path: fixture } : undefined,

@@ -3,6 +3,7 @@ import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answe
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
 import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
+import { recoveryViews, type RecoveryDiffWorker } from "./recovery/worker.ts";
 import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -242,6 +243,7 @@ import {
   DeleteArchiveSchema,
   OpenArchiveArtifactSchema,
   EndManagedEpisodeSchema,
+  RestoreRecoveryItemSchema,
   LaunchSessionTerminalSchema,
   SaveSessionFileSchema,
   AppendFileCommentMessageSchema,
@@ -1404,6 +1406,8 @@ export interface RouteDeps {
    * embedded session can exist.
    */
   sdkSessions?: SdkSupervisor;
+  /** Recovery diffs for ended managed episodes. Restore answers 503 when it is absent. */
+  recovery?: RecoveryDiffWorker;
   /** Private desktop authorization; defaults to the owning utility-process channel. */
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
@@ -1536,6 +1540,7 @@ export const ROUTE_DEP_NAMES = [
   "residentLoop",
   "ensembles",
   "sdkSessions",
+  "recovery",
   "authorizeSessionControl",
   "authorizeSessionSettings",
   "handoffDeps",
@@ -1867,6 +1872,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     reviews,
     tasks,
     queues,
+    recovery,
     away,
     personas,
     workflows,
@@ -7257,7 +7263,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json(r, r.ok ? 200 : 500);
   });
 
-  app.get("/api/managed-episodes", (c) => c.json(episodeHistory()));
+  app.get("/api/managed-episodes", (c) => c.json(episodeHistory().map(episode => ({ ...episode, recovery: recoveryViews(episode.id) }))));
+  app.post("/api/recovery-items/:id/restore", async (c) => {
+    const parsed = await parseBody(c, RestoreRecoveryItemSchema);
+    if (!parsed.ok) return parsed.res;
+    if (!recovery) return c.json({ ok: false, error: "Recovery diffs are unavailable" }, 503);
+    const result = await recovery.restore(c.req.param("id"), parsed.data.destination);
+    return result.ok ? c.json(result) : c.json({ ok: false, error: result.error }, result.status);
+  });
   app.post("/api/managed-episodes/:id/end", async (c) => {
     const parsed = await parseBody(c, EndManagedEpisodeSchema);
     if (!parsed.ok) return parsed.res;

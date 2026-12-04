@@ -1,7 +1,7 @@
 import { POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
+import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
@@ -690,7 +690,37 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
   );
 }
 
+/** How long a managed session's recovery diff stays restorable. Edits apply to future diffs. */
+function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
+  const [draft, setDraft] = useState(String(days));
+  const [saving, setSaving] = useState(false);
+  const value = Number(draft);
+  const valid = Number.isInteger(value) && value >= RECOVERY_DIFF_RETENTION_MIN_DAYS && value <= RECOVERY_DIFF_RETENTION_MAX_DAYS;
+  return (
+    <section className="wt-group" data-anchor="worktrees/recovery-diffs" aria-label="Recovery diffs">
+      <h4>Recovery diffs</h4>
+      <p className="settings-hint" id="recovery-diff-retention-note">When you end a managed session, its unfinished local work is saved as a recovery diff you can restore to a separate checkout from Session history. Changes apply to future diffs; existing recovery links keep their promised dates.</p>
+      <div className="kb-row">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="recovery-diff-retention-days">Recovery diff retention (days)</label>
+          <span className="kb-row-desc">Default: 14 days; allowed: {RECOVERY_DIFF_RETENTION_MIN_DAYS}–{RECOVERY_DIFF_RETENTION_MAX_DAYS} days. Expired diffs are deleted automatically.</span>
+        </div>
+        <div className="kb-row-controls">
+          <input id="recovery-diff-retention-days" className="wt-number" type="number" min={RECOVERY_DIFF_RETENTION_MIN_DAYS} max={RECOVERY_DIFF_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="recovery-diff-retention-note" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
+          <Tooltip label="Save how long future recovery diffs stay restorable">
+            <button className="btn btn-secondary" type="button" disabled={saving || !valid || value === days} onClick={() => {
+              setSaving(true);
+              void save({ recoveryDiffRetentionDays: value }).finally(() => setSaving(false));
+            }}>{saving ? "Saving…" : "Save recovery retention"}</button>
+          </Tooltip>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): React.JSX.Element {
+  const managedCompletion = useFeatureFlag("managed-session-completion");
   const { inventory, loading, error, preview, previewError, previewChanged, busy, operations } = state;
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const [lastRequest, setLastRequest] = useState<WorktreeActionRequest | null>(null);
@@ -874,6 +904,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       </section>
 
       {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
 
       <section className="wt-group" data-anchor="worktrees/legacy-drain">
         <div className="settings-section-head wt-group-head">

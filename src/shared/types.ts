@@ -699,6 +699,31 @@ export interface ManagedEpisodeView {
   deliveryOutcome: string | null;
   observedPrState: PrState | "observed" | null;
   checkouts: string[];
+  /** Per owned checkout recovery-diff state. Present only on session history reads. */
+  recovery?: RecoveryCheckoutView[];
+}
+
+/**
+ * One owned checkout's recovery diff, as Session history shows it. `saved` items are
+ * restorable until `expiresAt`; `no-changes` records a verified empty delta with no item.
+ */
+export interface RecoveryCheckoutView {
+  repoRoot: string;
+  path: string;
+  state: "waiting-shutdown" | "pending" | "saving" | "saved" | "no-changes" | "expired";
+  reason: string | null;
+  itemId: string | null;
+  baseOid: string | null;
+  expiresAt: number | null;
+  restores: RecoveryRestoreView[];
+}
+
+export interface RecoveryRestoreView {
+  id: string;
+  destination: string;
+  state: "restoring" | "promoting" | "completed" | "failed" | "aborted" | "blocked";
+  error: string | null;
+  completedAt: number | null;
 }
 
 export interface Session {

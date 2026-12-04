@@ -1,0 +1,125 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test, expect } from "../fixtures/test.ts";
+import { api, dispatch } from "../fixtures/session-control.ts";
+import { artifactsDir } from "../fixtures/artifacts.ts";
+import type { ManagedEpisodeView } from "../../src/shared/types.ts";
+
+// The mixed-episode bundle admits the primary checkout and installs the isolated test reader.
+test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1", MISSION_RECOVERY_POLL_MS: "500" } });
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test("an ended session's recovery diff shows its exact expiry and restores to a separate checkout", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120000);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
+  const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("recovery-diffs") : null;
+  if (evidence) mkdirSync(evidence, { recursive: true });
+
+  // Settings > Worktrees: a changed retention applies to the next diff.
+  await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
+  const section = page.getByRole("region", { name: "Recovery diffs" });
+  const days = section.getByLabel("Recovery diff retention (days)");
+  await expect(days).toHaveValue("14");
+  await expect(section).toContainText("Changes apply to future diffs; existing recovery links keep their promised dates.");
+  const save = section.getByRole("button", { name: "Save recovery retention" });
+  await days.fill("0");
+  await expect(save).toBeDisabled();
+  await days.fill("3");
+  const saved = page.waitForResponse(r => new URL(r.url()).pathname === "/api/worktrees/config" && r.request().method() === "PUT");
+  await save.click();
+  expect((await saved).request().postDataJSON()).toEqual({ recoveryDiffRetentionDays: 3 });
+  await expect(save).toBeDisabled();
+  if (evidence) await section.screenshot({ path: join(evidence, "settings.png") });
+
+  const session = await dispatch(daemon, "Recovery diff source");
+  const episodeId = session.managedEpisode!.id;
+  const cwd = session.cwd!;
+  const git = (...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(join(cwd, "local-commit.txt"), "committed locally\n");
+  git("add", "local-commit.txt");
+  git("-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-qm", "Local only");
+  writeFileSync(join(cwd, "staged.txt"), "staged bytes\n");
+  git("add", "staged.txt");
+  writeFileSync(join(cwd, "staged.txt"), "working bytes\n");
+  writeFileSync(join(cwd, "untracked.txt"), "new file\n");
+  const before = { status: git("status", "--porcelain=v1", "--untracked-files=all"), head: git("rev-parse", "HEAD") };
+
+  const ending = Date.now();
+  await api(daemon, `/api/managed-episodes/${encodeURIComponent(episodeId)}/end`,
+    { expectedSessionId: session.id, expectedTaskId: session.task!.id, expectedDisposition: "Ended without shipping" });
+  const view = async () => (await api(daemon, "/api/managed-episodes") as ManagedEpisodeView[]).find(e => e.id === episodeId);
+  await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 60000 }).toBe("saved");
+  const recovery = (await view())!.recovery![0]!;
+  expect(recovery.expiresAt!).toBeGreaterThanOrEqual(ending + 3 * DAY);
+  expect(recovery.expiresAt!).toBeLessThanOrEqual(Date.now() + 3 * DAY);
+
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.goto(daemon.baseURL);
+  const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Recovery diff source" });
+  const checkout = entry.getByRole("group", { name: `Recovery for ${recovery.path}` });
+  const exact = await page.evaluate(ms => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "long" }), recovery.expiresAt!);
+  await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff saved · Expires ${exact}`);
+  if (evidence) await entry.screenshot({ path: join(evidence, "history-saved.png") });
+
+  // An occupied destination is refused and left byte-for-byte.
+  const occupied = join(daemon.home, "occupied-restore");
+  mkdirSync(occupied);
+  writeFileSync(join(occupied, "sentinel"), "operator bytes");
+  await checkout.getByRole("button", { name: "Restore" }).click();
+  const destination = checkout.getByRole("textbox", { name: "Restore destination" });
+  await expect(destination).toHaveValue(`${recovery.repoRoot}-recovery-${recovery.itemId!.slice(0, 8)}`);
+  await destination.fill(occupied);
+  await checkout.getByRole("button", { name: "Restore to separate checkout" }).click();
+  await expect(checkout.getByRole("alert")).toHaveText("The destination is occupied.");
+  expect(readFileSync(join(occupied, "sentinel"), "utf8")).toBe("operator bytes");
+
+  const target = join(daemon.home, "restored-checkout");
+  await destination.fill(target);
+  const restored = page.waitForResponse(r => new URL(r.url()).pathname === `/api/recovery-items/${recovery.itemId}/restore`);
+  await checkout.getByRole("button", { name: "Restore to separate checkout" }).click();
+  expect((await restored).status()).toBe(200);
+  await expect(checkout).toContainText(`Restored to ${join(realpathSync(daemon.home), "restored-checkout")}`);
+  await expect(checkout.getByRole("alert")).toHaveCount(0);
+  if (evidence) await entry.screenshot({ path: join(evidence, "history-restored.png") });
+
+  const inTarget = (...args: string[]) => execFileSync("git", ["-C", target, ...args], { encoding: "utf8" }).trim();
+  expect(inTarget("status", "--porcelain=v1", "--untracked-files=all")).toBe(before.status);
+  expect(inTarget("show", ":staged.txt")).toBe("staged bytes");
+  expect(readFileSync(join(target, "staged.txt"), "utf8")).toBe("working bytes\n");
+  expect(readFileSync(join(target, "untracked.txt"), "utf8")).toBe("new file\n");
+  expect(readFileSync(join(target, "local-commit.txt"), "utf8")).toBe("committed locally\n");
+  expect(inTarget("rev-parse", "HEAD^")).toBe(recovery.baseOid);
+  // The original checkout stays held and untouched.
+  expect(existsSync(cwd)).toBe(true);
+  expect(git("status", "--porcelain=v1", "--untracked-files=all")).toBe(before.status);
+  expect(git("rev-parse", "HEAD")).toBe(before.head);
+});
+
+test("a recoverable session keeps its held checkout visible before any end request", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120000);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
+  const session = await dispatch(daemon, "Held before end");
+  const episodeId = session.managedEpisode!.id;
+  // The runtime exits unexpectedly: the episode is recoverable and nobody has asked to end it.
+  await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/send`, { text: "E2E_EXIT_SDK_PROCESS", submit: true, origin: "human" });
+  const view = async () => (await api(daemon, "/api/managed-episodes") as ManagedEpisodeView[]).find(e => e.id === episodeId);
+  await expect.poll(async () => (await view())?.state, { timeout: 60000 }).toBe("recoverable");
+  const episode = (await view())!;
+  expect(episode.checkouts).toEqual([session.cwd]);
+  expect(episode.recovery).toEqual([]);
+
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.goto(daemon.baseURL);
+  const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Held before end" });
+  await expect(entry).toContainText(`${session.cwd} · Held for guarded recovery`);
+  // No recovery state or Restore exists until an end request starts capture.
+  await expect(entry.getByRole("group", { name: `Recovery for ${session.cwd}` })).toHaveCount(0);
+  await expect(entry.getByRole("button", { name: "Restore" })).toHaveCount(0);
+  if (process.env.MC_E2E_EVIDENCE) {
+    const evidence = artifactsDir("recovery-diffs");
+    mkdirSync(evidence, { recursive: true });
+    await entry.screenshot({ path: join(evidence, "history-held-before-end.png") });
+  }
+});

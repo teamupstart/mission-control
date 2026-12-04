@@ -1,0 +1,378 @@
+import { createHash } from "node:crypto";
+import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+import { run } from "../util/exec.ts";
+
+/**
+ * Git mechanics for recovery diffs. Nothing here writes to the source checkout or its
+ * repository: every object, index and fetched ref goes to maintenance-owned scratch.
+ *
+ * A recovery item is a self-contained bare repository, shallow at the verified published
+ * base, holding the original unpublished commits up to HEAD and two commits on top of HEAD:
+ * the saved index and the working files (including non-ignored new files). Each is a full Git
+ * tree, so binary content, file modes, symlinks and deletions replay exactly.
+ *
+ * Git hashes working files through its clean conversion (line endings, `text`/`eol`
+ * attributes, filter drivers), so a tree can match while the bytes on disk differ. Capture
+ * therefore also records a digest of the raw working-file bytes, folds it into the source
+ * fingerprint, and requires a fresh checkout of the captured tree to reproduce it exactly.
+ */
+
+const GIT_TIMEOUT_MS = 10 * 60_000;
+const OID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+const IDENTITY = {
+  GIT_AUTHOR_NAME: "Mission Control recovery", GIT_AUTHOR_EMAIL: "recovery@mission-control.invalid",
+  GIT_COMMITTER_NAME: "Mission Control recovery", GIT_COMMITTER_EMAIL: "recovery@mission-control.invalid",
+  GIT_AUTHOR_DATE: "@0 +0000", GIT_COMMITTER_DATE: "@0 +0000",
+};
+// Never run repository hooks, fsmonitor daemons or pagers from maintenance reads. Record the
+// executable bit actually on disk: a repository with core.filemode=false would otherwise hash
+// a chmod-only edit as unchanged, and Restore would write the committed mode instead.
+const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
+  "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.filemode=true"];
+
+/** A capture or restore that cannot proceed safely. The message is shown to the operator. */
+export class RecoveryHold extends Error {}
+
+async function git(args: string[], env: NodeJS.ProcessEnv = {}, input?: string): Promise<string> {
+  const result = await run("git", [...SAFE, ...args], {
+    env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", ...env }),
+    timeoutMs: GIT_TIMEOUT_MS, maxBuffer: 256 * 1024 * 1024, ...(input === undefined ? {} : { input }),
+  });
+  if (result.code !== 0) {
+    const detail = (result.stderr || result.stdout).trim().split("\n").slice(-3).join(" ");
+    const command = args.filter((arg, i) => args[i - 1] !== "-C" && arg !== "-C" && !arg.startsWith("-"))[0] ?? "command";
+    throw new RecoveryHold(`git ${command} failed: ${detail || `exit ${result.code}`}`);
+  }
+  return result.stdout;
+}
+
+function oid(value: string, what: string): string {
+  const trimmed = value.trim();
+  if (!OID.test(trimmed)) throw new RecoveryHold(`Git returned no object ID for ${what}.`);
+  return trimmed;
+}
+
+export interface SourceState {
+  commonDir: string;
+  headOid: string;
+  headTree: string;
+  indexTree: string;
+  workTree: string;
+  /** Digest of the raw bytes of every file in `workTree`, as they are on disk. */
+  workBytes: string;
+  branch: string | null;
+  fingerprint: string;
+}
+
+/**
+ * The source fingerprint: HEAD, staged state, working files and their raw bytes. A change to
+ * any one differs, including a line-ending-only edit that Git's conversion hides from the tree.
+ */
+export function recoveryFingerprint(state: Pick<SourceState, "headOid" | "indexTree" | "workTree" | "workBytes">): string {
+  return createHash("sha256").update(`${state.headOid}\n${state.indexTree}\n${state.workTree}\n${state.workBytes}\n`).digest("hex");
+}
+
+export const CONVERTED_BYTES = "Git line-ending or filter conversion changes a working file's bytes, so a recovery diff cannot reproduce them exactly.";
+
+/**
+ * Digest every file `tree` lists, read raw from `dir` with no Git conversion: regular files by
+ * content, symlinks by target, each with its type and executable bit as they are on disk.
+ * Gitlinks are pointers and are covered by the submodule checks.
+ */
+async function workingBytes(dir: string, tree: string, env: NodeJS.ProcessEnv = {}): Promise<string> {
+  const hash = createHash("sha256");
+  for (const line of (await git(["-C", dir, "ls-tree", "-r", "-z", "--full-tree", tree], env)).split("\0")) {
+    if (!line) continue;
+    const mode = line.slice(0, line.indexOf(" "));
+    const path = line.slice(line.indexOf("\t") + 1);
+    if (mode === "160000") continue;
+    let bytes: Buffer | string;
+    let disk: string;
+    try {
+      const stat = lstatSync(join(dir, path));
+      disk = stat.isSymbolicLink() ? "link" : stat.isFile() ? (stat.mode & 0o100 ? "exec" : "file") : "other";
+      bytes = mode === "120000" ? readlinkSync(join(dir, path)) : readFileSync(join(dir, path));
+    } catch {
+      throw new RecoveryHold("A working file changed or became unreadable during capture. Capture will retry.");
+    }
+    hash.update(`${mode}\0${disk}\0${path}\0`).update(bytes).update("\0");
+  }
+  return hash.digest("hex");
+}
+
+/** Write `tree`'s files into `dest`'s work tree the way Restore does, using a private index. */
+async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
+  await git(["-C", dest, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
+  await git(["-C", dest, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
+}
+
+/**
+ * For a capture with no recovery item (an empty proof): check out the working tree into a
+ * fresh repository, as Restore would, and require the raw bytes to match the source. Otherwise
+ * Git's conversion would hide bytes on disk behind a clean-looking delta.
+ */
+export async function requireReproducibleBytes(scratch: string, state: SourceState): Promise<void> {
+  const probe = join(scratch, "bytes-probe");
+  rmSync(probe, { recursive: true, force: true });
+  try {
+    await git(["init", "-q", probe]);
+    writeFileSync(join(probe, ".git", "objects", "info", "alternates"), `${join(scratch, "objects")}\n${join(state.commonDir, "objects")}\n`);
+    await checkoutWorkingFiles(probe, state.workTree, join(scratch, "bytes-probe.index"));
+    if (await workingBytes(probe, state.workTree) !== state.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
+  } finally {
+    rmSync(probe, { recursive: true, force: true });
+    rmSync(join(scratch, "bytes-probe.index"), { force: true });
+  }
+}
+
+function objectEnv(scratch: string, commonDir: string): NodeJS.ProcessEnv {
+  return { GIT_OBJECT_DIRECTORY: join(scratch, "objects"), GIT_ALTERNATE_OBJECT_DIRECTORIES: join(commonDir, "objects") };
+}
+
+/**
+ * Read HEAD, the index and the working files of `source` into trees in `scratch`'s private
+ * object store. The source's index is copied, never locked or rewritten.
+ */
+export async function readSourceState(source: string, scratch: string, label = "read"): Promise<SourceState> {
+  const [top, commonDir, indexPath] = (await git(["-C", source, "rev-parse", "--path-format=absolute",
+    "--show-toplevel", "--git-common-dir", "--git-path", "index"])).trim().split("\n");
+  if (!top || !commonDir || !indexPath) throw new RecoveryHold("The checkout is not a readable Git working tree.");
+  const headOid = oid(await git(["-C", source, "rev-parse", "--verify", "-q", "HEAD^{commit}"])
+    .catch(() => { throw new RecoveryHold("The checkout has no commit to recover from."); }), "HEAD");
+  const branch = (await git(["-C", source, "symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim() || null;
+  mkdirSync(join(scratch, "objects"), { recursive: true, mode: 0o700 });
+  const env = objectEnv(scratch, commonDir);
+  const staged = join(scratch, `${label}.index`);
+  try { copyFileSync(indexPath, staged); } catch { throw new RecoveryHold("The checkout's index is unreadable."); }
+  const indexTree = oid(await git(["-C", source, "write-tree"], { ...env, GIT_INDEX_FILE: staged })
+    .catch(error => { throw new RecoveryHold(`The index cannot be represented: ${String((error as Error).message)}`); }), "index");
+  // Start the working-file index from the staged tree with no stat data, so Git hashes every
+  // file. A copied index would carry a new mtime and could trust stale stat data for a
+  // same-size rewrite within one timestamp.
+  const working = join(scratch, `${label}.work.index`);
+  await git(["-C", source, "read-tree", indexTree], { ...env, GIT_INDEX_FILE: working });
+  await git(["-C", source, "add", "-A", "--", ":/"], { ...env, GIT_INDEX_FILE: working });
+  const workTree = oid(await git(["-C", source, "write-tree"], { ...env, GIT_INDEX_FILE: working }), "working files");
+  const headTree = oid(await git(["-C", source, "rev-parse", "HEAD^{tree}"], env), "HEAD tree");
+  // `git add` records an embedded repository as a gitlink, which is a pointer, not content.
+  const links = async (tree: string) => new Set((await git(["-C", source, "ls-tree", "-r", "-z", tree], env))
+    .split("\0").filter(line => line.startsWith("160000 ")));
+  const committed = await links(headTree);
+  for (const tree of [indexTree, workTree]) {
+    for (const link of await links(tree)) {
+      if (!committed.has(link)) throw new RecoveryHold("A nested repository or changed submodule cannot be represented in a recovery diff.");
+    }
+  }
+  // A gitlink records only the submodule's commit. Uncommitted work inside a submodule leaves
+  // it unchanged, so a dirty submodule would otherwise look like a clean, empty delta.
+  for (const link of await links(workTree)) await requireCleanSubmodule(source, link.slice(link.indexOf("\t") + 1));
+  const workBytes = await workingBytes(source, workTree, env);
+  const state = { commonDir, headOid, headTree, indexTree, workTree, workBytes, branch };
+  return { ...state, fingerprint: recoveryFingerprint(state) };
+}
+
+const DIRTY_SUBMODULE = "A submodule has uncommitted changes that a recovery diff cannot represent.";
+
+/** Hold unless the submodule at `path` is absent or empty (uninitialized), or has no local changes. */
+async function requireCleanSubmodule(source: string, path: string): Promise<void> {
+  const dir = join(source, path);
+  let entries: string[];
+  try { entries = readdirSync(dir); } catch (error) {
+    // Only a missing directory is an uninitialized submodule; anything unreadable might hold work.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw new RecoveryHold("A submodule's working tree is unreadable.");
+  }
+  if (!entries.length) return;
+  if (!entries.includes(".git")) throw new RecoveryHold(DIRTY_SUBMODULE);
+  const status = await git(["-C", dir, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"])
+    .catch(() => { throw new RecoveryHold("A submodule's working tree is unreadable."); });
+  if (status.trim()) throw new RecoveryHold(DIRTY_SUBMODULE);
+}
+
+export interface PublishedBase {
+  baseOid: string;
+  originUrl: string;
+  publishedRef: string;
+}
+
+/**
+ * Refresh the published branch from origin into scratch and choose the unique merge base.
+ * The upstream counts only when it tracks origin; otherwise origin's default branch is used.
+ * An episode's starting HEAD or a local tracking ref never stands in for publication.
+ */
+export async function verifyPublishedBase(source: string, scratch: string, state: SourceState,
+  onFetch: () => void = () => {}): Promise<PublishedBase> {
+  const originUrl = (await git(["-C", source, "remote", "get-url", "origin"]).catch(() => "")).trim();
+  if (!originUrl) throw new RecoveryHold("The repository has no origin remote to verify a published base.");
+  const fetchRepo = join(scratch, "fetch.git");
+  await git(["init", "-q", "--bare", fetchRepo]);
+  writeFileSync(join(fetchRepo, "objects", "info", "alternates"), `${join(state.commonDir, "objects")}\n${join(scratch, "objects")}\n`);
+  const candidates: string[] = [];
+  if (state.branch) {
+    const remote = (await git(["-C", source, "config", "--get", `branch.${state.branch}.remote`]).catch(() => "")).trim();
+    const merge = (await git(["-C", source, "config", "--get", `branch.${state.branch}.merge`]).catch(() => "")).trim();
+    if (remote === "origin" && merge.startsWith("refs/heads/")) candidates.push(merge);
+  }
+  onFetch();
+  const symref = await git(["-C", source, "ls-remote", "--symref", "origin", "HEAD"]).catch(error => {
+    throw new RecoveryHold(`Could not verify origin: ${(error as Error).message}`);
+  });
+  const fallback = /^ref: (refs\/heads\/\S+)\s+HEAD$/m.exec(symref)?.[1];
+  if (fallback && !candidates.includes(fallback)) candidates.push(fallback);
+  if (!candidates.length) throw new RecoveryHold("Could not verify origin's default branch.");
+  let publishedRef: string | null = null;
+  let failure = "";
+  for (const ref of candidates) {
+    try {
+      await git(["-C", fetchRepo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", originUrl, `+${ref}:refs/published/base`]);
+      publishedRef = ref;
+      break;
+    } catch (error) { failure = (error as Error).message; }
+  }
+  if (!publishedRef) throw new RecoveryHold(`Could not refresh the published branch from origin: ${failure}`);
+  const result = await run("git", [...SAFE, "-C", fetchRepo, "merge-base", "--all", state.headOid, "refs/published/base"],
+    { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0" }), timeoutMs: GIT_TIMEOUT_MS });
+  const bases = result.stdout.split("\n").map(line => line.trim()).filter(Boolean);
+  if (result.code !== 0 && result.code !== 1) throw new RecoveryHold(`Could not compute the published base: ${result.stderr.trim()}`);
+  if (!bases.length) throw new RecoveryHold("The checkout's history is unrelated to the published branch.");
+  if (bases.length > 1) throw new RecoveryHold("The published base is ambiguous: the checkout has more than one merge base with origin.");
+  const baseOid = oid(bases[0]!, "base");
+  await git(["-C", fetchRepo, "cat-file", "-e", `${baseOid}^{commit}`]);
+  return { baseOid, originUrl, publishedRef };
+}
+
+export function deltasEmpty(state: SourceState, baseTree: string): boolean {
+  return baseTree === state.headTree && state.headTree === state.indexTree && state.indexTree === state.workTree;
+}
+
+/**
+ * A clean proof needs HEAD to be the verified published base itself as well as equal trees.
+ * Unpublished commits that net to no change (a commit and its revert) are still unfinished
+ * work: they get a recovery item that carries the commits, never a clean proof.
+ */
+export function cleanAtBase(state: SourceState, baseTree: string, baseOid: string): boolean {
+  return state.headOid === baseOid && deltasEmpty(state, baseTree);
+}
+
+export async function treeOf(source: string, commit: string): Promise<string> {
+  return oid(await git(["-C", source, "rev-parse", `${commit}^{tree}`]), "base tree");
+}
+
+export interface RecoveryRefs {
+  base: string;
+  head: string;
+  index: string;
+  work: string;
+}
+
+/**
+ * Build the self-contained recovery repository at `itemRepo`. It holds the base snapshot, the
+ * original unpublished commits from the base to HEAD (their real objects, so their messages,
+ * authors and order survive even when they net to no change), and two carrier commits for the
+ * saved index and working files. Commits the unpublished history rests on (the base, and any
+ * older commit a merged side branch started from) are shallow boundaries with full trees, so
+ * the item stays usable after the original checkout and its repository change.
+ */
+export async function buildRecoveryItem(source: string, scratch: string, itemRepo: string, state: SourceState, baseOid: string): Promise<RecoveryRefs> {
+  const env = { ...objectEnv(scratch, state.commonDir), ...IDENTITY };
+  const commit = async (tree: string, parent: string, message: string) =>
+    oid(await git(["-C", source, "commit-tree", tree, "-p", parent, "-m", message], env), message);
+  const index = await commit(state.indexTree, state.headOid, "Recovered staged changes");
+  const work = await commit(state.workTree, index, "Recovered working files");
+  const objects = new Set([index, work]);
+  const boundaries = new Set([baseOid]);
+  // Every object of the unpublished commits, and the commits that history rests on.
+  for (const line of (await git(["-C", source, "rev-list", "--objects", "--boundary", state.headOid, "--not", baseOid], env)).split("\n")) {
+    const [id] = line.split(" ");
+    if (!id) continue;
+    if (id.startsWith("-")) boundaries.add(id.slice(1));
+    else objects.add(id);
+  }
+  // Boundary commits are shallow in the item: each needs its commit and full tree.
+  for (const line of (await git(["-C", source, "rev-list", "--objects", "--no-walk", ...boundaries], env)).split("\n")) {
+    const [id] = line.split(" ");
+    if (id) objects.add(id);
+  }
+  for (const tree of new Set([state.indexTree, state.workTree])) {
+    objects.add(tree);
+    for (const line of (await git(["-C", source, "ls-tree", "-r", "-t", "-z", tree], env)).split("\0")) {
+      const match = /^\d+ (blob|tree) ([0-9a-f]+)\t/.exec(line);
+      if (match) objects.add(match[2]!);
+    }
+  }
+  await git(["init", "-q", "--bare", itemRepo]);
+  await git(["-C", source, "pack-objects", "-q", join(itemRepo, "objects", "pack", "pack")], env, [...objects].join("\n") + "\n");
+  writeFileSync(join(itemRepo, "shallow"), [...boundaries].sort().join("\n") + "\n");
+  const refs = { base: baseOid, head: state.headOid, index, work };
+  for (const [name, value] of Object.entries(refs)) await git(["-C", itemRepo, "update-ref", `refs/recovery/${name}`, value]);
+  await git(["-C", itemRepo, "fsck", "--no-dangling", "--connectivity-only"]);
+  return refs;
+}
+
+/** SHA-256 over every file of a recovery item, in path order. */
+export function digestTree(root: string): string {
+  const hash = createHash("sha256");
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const path = join(dir, entry.name);
+      const relative = prefix + entry.name;
+      if (entry.isDirectory()) walk(path, relative + "/");
+      else if (entry.isFile()) hash.update(`${relative}\0`).update(readFileSync(path)).update("\0");
+      else hash.update(`${relative}\0other\0`);
+    }
+  };
+  walk(root, "");
+  return hash.digest("hex");
+}
+
+export interface ReplayExpectation {
+  baseOid: string;
+  /** The original HEAD commit: the restored branch must be exactly this commit. */
+  headOid: string;
+  headTree: string;
+  indexTree: string;
+  workTree: string;
+  workBytes: string;
+  branch: string | null;
+  originUrl: string | null;
+}
+
+/**
+ * Replay a recovery item into a fresh independent repository at `dest`: a recovery commit
+ * with the captured HEAD content on top of the exact base, the saved index, and the working
+ * files left unstaged. `tmp` holds the private indexes and stays outside the checkout.
+ */
+export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string): Promise<void> {
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  await git(["init", "-q", dest]);
+  await git(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
+  const branch = `recovery/${(expected.branch ?? "detached").replace(/[^A-Za-z0-9._/-]/g, "-")}-${label}`;
+  await git(["-C", dest, "update-ref", `refs/heads/${branch}`, "refs/recovery/head"]);
+  await git(["-C", dest, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  const working = join(tmp, "checkout.index");
+  await checkoutWorkingFiles(dest, expected.workTree, working);
+  await git(["-C", dest, "read-tree", expected.indexTree]);
+  await run("git", [...SAFE, "-C", dest, "update-index", "-q", "--refresh"], { env: isolatedGitEnvironment(), timeoutMs: GIT_TIMEOUT_MS });
+  for (const name of ["base", "head", "index", "work"]) await git(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
+  if (expected.originUrl) await git(["-C", dest, "remote", "add", "origin", expected.originUrl]);
+  await verifyReplay(dest, tmp, expected);
+}
+
+/** Verify a replayed checkout's HEAD content, index and working files against the capture. */
+export async function verifyReplay(dest: string, tmp: string, expected: ReplayExpectation): Promise<void> {
+  // The exact original commit, which fixes its whole unpublished history, on top of the base.
+  const [headOid, headTree] = (await git(["-C", dest, "rev-parse", "HEAD", "HEAD^{tree}"])).trim().split("\n");
+  const onBase = await git(["-C", dest, "merge-base", "--is-ancestor", expected.baseOid, "HEAD"]).then(() => true, () => false);
+  if (headOid !== expected.headOid || headTree !== expected.headTree || !onBase) throw new RecoveryHold("The restored commit content did not verify.");
+  const indexTree = (await git(["-C", dest, "write-tree"], { GIT_INDEX_FILE: join(dest, ".git", "index") })).trim();
+  if (indexTree !== expected.indexTree) throw new RecoveryHold("The restored index did not verify.");
+  const index = join(tmp, "verify.index");
+  await git(["-C", dest, "read-tree", indexTree], { GIT_INDEX_FILE: index });
+  await git(["-C", dest, "add", "-A", "--", ":/"], { GIT_INDEX_FILE: index });
+  if ((await git(["-C", dest, "write-tree"], { GIT_INDEX_FILE: index })).trim() !== expected.workTree)
+    throw new RecoveryHold("The restored working files did not verify.");
+  // The tree check goes through Git's conversion; the bytes on disk must match exactly too.
+  if (await workingBytes(dest, expected.workTree) !== expected.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
+}

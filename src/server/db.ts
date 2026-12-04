@@ -832,6 +832,25 @@ function createSchemaObjects(d: DatabaseSync): void {
       path TEXT NOT NULL UNIQUE, generation TEXT NOT NULL, end_requested_at INTEGER, end_session_id TEXT, shutdown_at INTEGER, shutdown_session_id TEXT,
       PRIMARY KEY(episode_id,repo_root)
     );
+    -- One row per capture attempt for an ended episode's owned checkout. The staging path and
+    -- promoted item path are committed before any resource is created, so startup can retire
+    -- exactly this attempt's bytes. Recovery bytes live under the state home, outside archives.
+    CREATE TABLE IF NOT EXISTS managed_recovery_captures (
+      id TEXT PRIMARY KEY, episode_id TEXT NOT NULL, repo_root TEXT NOT NULL, path TEXT NOT NULL,
+      generation TEXT NOT NULL, end_requested_at INTEGER NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL,
+      staging_path TEXT NOT NULL, item_path TEXT NOT NULL, base_oid TEXT, head_oid TEXT, head_tree TEXT,
+      index_tree TEXT, work_tree TEXT, work_bytes TEXT, fingerprint TEXT, origin_url TEXT, branch TEXT, digest TEXT,
+      created_at INTEGER NOT NULL, published_at INTEGER, expires_at INTEGER, expired_at INTEGER,
+      cleanup_pending INTEGER NOT NULL DEFAULT 1, reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_recovery_result ON managed_recovery_captures(episode_id,repo_root,generation)
+      WHERE state IN ('capturing','published','empty','expired');
+    CREATE TABLE IF NOT EXISTS managed_recovery_restores (
+      id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES managed_recovery_captures(id), destination TEXT NOT NULL,
+      private_path TEXT NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL, reserved_identity TEXT, promoted_identity TEXT,
+      promoted_manifest TEXT, workspace_identity TEXT, workspace_manifest TEXT, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, completed_at INTEGER, error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_recovery_restore_capture ON managed_recovery_restores(capture_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_session ON managed_episodes(session_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_task ON managed_episodes(task_id);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_history ON managed_episodes(state,shutdown_at) WHERE refusal IS NULL;
@@ -5120,6 +5139,8 @@ function migrate(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
         WHERE task_id IS NOT NULL AND merged_at IS NULL;
     `);
+    // Phase 2 recovery: the visible reason an ended checkout's capture is still pending.
+    addColumn(d, "managed_episode_checkouts", "recovery_hold", "TEXT");
     d.exec("RELEASE managed_episode_upgrade");
   } catch (error) {
     d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");

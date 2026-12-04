@@ -750,6 +750,110 @@ passed. A census entry's
 is gone, or `no-link` when it has no `.git` at all. Blockers are bounded sentences that never
 carry a path or claim data.
 
+#### Recovery diffs for ended managed sessions
+
+When an operator ends an enrolled managed episode that owns a checkout, the checkout stays held.
+Before the end request, history lists each owned checkout as held for guarded recovery. The daemon saves the unfinished local work as a recovery diff that the operator can restore to a
+separate checkout from **Session history**. No checkout is reset, removed or returned here.
+Production checkout providers do not yet offer guarded recovery admission, so only the isolated
+test adapters reach this path today.
+
+Capture starts only after Phase 1's durable end request has a verified shutdown for the same
+session incarnation, every resume launch receipt is resolved, and the checkout generation still
+matches. An end request alone authorizes no fetch, pin, scratch write or publication. The worker
+then consults the shared managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
+`MISSION_WORKTREE_CLEANUP_PREVIEW` unset (configured) and `enforce` permit capture. Report-only
+holds it, shows the reason in history and leaves the request queued. Recovery capture and
+guarded provider return use the same predicate. The legacy retention window does not affect it.
+
+The provider must then grant read-only maintenance access to the exact volume, keyed by
+repository, episode, volume and checkout generation (`src/server/recovery/read-access.ts`). A
+missing, stale or mismatched grant keeps capture pending with zero Git reads. The grant never
+authorizes mutation.
+
+Each attempt records its private staging path and item path before it creates anything. Capture
+reads HEAD, the index and the non-ignored working files into trees in a private object store and
+never writes to the source repository. It refreshes the published branch from origin into
+maintenance storage. That branch is the upstream when it tracks origin, otherwise origin's default
+branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
+holds capture with the reason. So do an unmerged index, a nested repository, an unreadable file
+and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. Only a
+missing or empty submodule directory counts as uninitialized. An unreadable one holds capture,
+because it might contain that work.
+The item is a self-contained Git repository under the state home's `recovery-diffs` directory,
+outside archives, backups and logs. It holds the base snapshot, the original unpublished commits
+from the base to HEAD, and commits for the saved index and the working files. The local commits
+keep their own objects, so their messages, authors and order survive. Commits that history rests
+on, the base and any older commit a merged side branch started from, are shallow boundaries with
+full trees. Binary files, modes, deletions, staged-only edits and local commits all replay. Capture replays the item in isolation, checks all three
+states and the source fingerprint again, and then publishes the item and its expiry in one
+transaction.
+
+Git hashes working files through its conversion (line endings, `text` and `eol` attributes,
+`core.autocrlf` and filter drivers), so its trees can match while the bytes on disk differ. Capture
+also records a digest of the raw working-file bytes and includes it in the source fingerprint.
+A fresh checkout of the captured tree, done as Restore does it, must reproduce those bytes
+exactly. That is the capture replay for a recovery item, or a private probe checkout for a
+clean proof. Otherwise capture holds with the reason. Examples are a CRLF file under an
+`eol=lf` attribute, a file written before its attribute was added, and smudged filter content.
+Restore checks the same digest at the destination.
+
+Capture also records the executable bit actually on disk, even when the repository sets
+`core.filemode=false`. That setting would otherwise make Git treat a chmod-only edit as
+unchanged. Such an edit becomes a mode change in the recovery diff, and Restore reproduces it
+as an unstaged mode change. The byte digest includes each file's type and executable bit, so a
+bit that Restore could not reproduce holds capture, and a later chmod makes a clean proof
+ineligible.
+
+A clean checkout at its verified published base gets a metadata-only proof with no item, link or
+expiry, bound to the generation and fingerprint. The proof needs HEAD to be that base commit.
+Unpublished commits that net to no change, such as a commit and its revert, leave every tree
+equal to the base, but they are still unfinished work. They get a restorable item that carries
+the commits, never a clean proof, and the guard Phase 3 uses refuses a stored proof whose HEAD
+is not the base. Any later change, including an index-only one,
+makes that proof ineligible. The guard Phase 3 uses to hold evidence through a return rejects
+expired evidence and a published item whose bytes are missing or fail their digest. A restart discards an interrupted attempt's staged or promoted bytes
+before retrying.
+
+**Restore** asks for a destination and creates an independent repository there with `origin` set
+to the original remote. It puts a recovery branch at the original HEAD commit, with the
+unpublished commits on the exact base, restores the saved index and leaves the working files
+unstaged. Verification checks the HEAD commit and tree and that the base is an ancestor. The daemon replays and
+verifies the result in a private directory. It then reserves the destination exclusively and
+moves the checkout in with a single rename. That private directory is under the state home when
+the destination is on the same filesystem. Otherwise it is a hidden `.mission-control-restore-<id>`
+directory beside the destination, readable only by the operator. A rename cannot cross
+filesystems, so this keeps the move atomic on any volume. The attempt creates that directory
+exclusively and records its identity. Each time the attempt finishes writing there (replay,
+the move into place, verification), it records a manifest of everything inside, including
+its `checkout` and `tmp` subdirectories. Restart, expiry and handoff use or remove the
+directory only while both still match. A replaced directory, one whose identity was never
+recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
+`tmp`, is kept whole. So is one left by a crash in the middle of a write. The restore is then
+marked blocked, with the path to review. Only a durable handoff before expiry
+exposes the path. Restore refuses an
+occupied destination and a path inside a managed checkout or pool, checked after resolving
+symlinks in the destination's parent and again after reserving it. It never writes to the
+original checkout. A restart resumes an interrupted restore while the link is valid and aborts it
+after expiry, removing only directories it can prove it created. A checkout already moved into
+place counts as created only while its contents still match the manifest recorded at the move:
+every path, including ignored files and `.git`, with its inode, mode, size, modification time
+and change time. The change time catches an in-place edit whose modification time was put back,
+because no program can reset it. If anything was added, removed or rewritten, the abort keeps the directory and history
+shows the restore as blocked with the path to review. Final verification refreshes Git's own
+index and object times in that checkout, so the manifest is recorded again after it succeeds.
+If a matching checkout cannot be removed, the restore is never recorded as aborted. It stays
+open with the path and reason in history, the item is kept past its expiry, and the next sweep
+or restart retries the removal. When a checkout that was already
+moved into place fails verification after a restart, it is never handed off. Its contents sat at
+the destination while the daemon was down, so the daemon keeps the directory and history shows
+the restore as blocked, with the reason and the path to review. A new Restore to another location
+still works.
+
+At expiry, Restore is refused and a sweep removes the item and its pinned base, also after a
+restart. History keeps an "expired" entry. A completed restore is independent and stays. The
+retention period is [Recovery diff retention](configuration.md#recovery-diff-retention).
+
 #### Orphaned task checkouts
 
 A disposable Git task checkout is **orphaned** when Git no longer recognizes it. Re-cloning the

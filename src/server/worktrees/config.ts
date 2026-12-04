@@ -1,4 +1,4 @@
-import { normalizeTaskRetentionDays } from "@shared/worktree-retention.ts";
+import { normalizeRecoveryDiffRetentionDays, normalizeTaskRetentionDays } from "@shared/worktree-retention.ts";
 import {
   WorktreesConfigSchema,
   type WorktreeClaim,
@@ -29,6 +29,7 @@ export function getWorktreesConfig(): WorktreesConfig {
   return WorktreesConfigSchema.parse({
     ...stored,
     taskRetentionDays: normalizeTaskRetentionDays(stored?.taskRetentionDays),
+    recoveryDiffRetentionDays: normalizeRecoveryDiffRetentionDays(stored?.recoveryDiffRetentionDays),
   });
 }
 

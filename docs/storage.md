@@ -129,7 +129,8 @@ rejects the retained measurement, the preview stays active and still tries to
 import the units. If the units cannot be imported either, Settings shows the
 live measurement and a save error. The next ledger flush and shutdown retry
 the latest pending snapshot. This includes the reduced total and update time
-after a measured slot disappears. A subsequent plain walk can count a new slot
+after a measured slot disappears. The removal check uses the resolved directory
+from the measurement, even if the configured symlink has since changed. A subsequent plain walk can count a new slot
 at the same path. A restart restores the last saved figures.
 
 Every full walk logs its start and finish to daemon.log. GET
@@ -187,7 +188,7 @@ compares inode identity and change times across the walk for top-level
 directories in either traversal and for explicit file operands. If an operand
 may have been swapped at its path, Settings keeps the prior figures and age.
 If this was the first walk, its reported bytes remain in history and Settings
-stays unmeasured.
+stays unmeasured. This also applies when the preview turns on during the walk.
 
 When the first usable walk has ambiguous attribution,
 the daemon commits its retained total and measurement time together with walk

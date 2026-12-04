@@ -80,7 +80,6 @@ interface ClosingInventory {
 export interface DiskUsageListing {
   /** The directory passed to du, kept for root file accounting on this listing. */
   resolvedRoot?: string;
-  walkOnly?: boolean;
   traversal?: "plain" | "root-files-first";
   /** Root blocks witnessed separately from directories by explicit du operands, including the root inode. */
   measuredRootFiles?: ReadonlyMap<string, number>;
@@ -340,7 +339,6 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Walk
   const listing: DiskUsageListing = {
     resolvedRoot: resolved,
     directories,
-    walkOnly: !ledgerEnabled,
     traversal: rootFilesFirst ? "root-files-first" : "plain",
     unreadable: new Set(result.stderr.split("\n").flatMap(line => {
       const start = line.indexOf(resolved);
@@ -958,6 +956,7 @@ export class StorageUsageMonitor {
       const start = {startedAt: started, trigger, nextIntervalMs: this.interval};
       let row = unfinishedReconcile(start);
       let attemptId: number | undefined;
+      let completionPending = false;
       let launched = false;
       let result: ReconcileResult | undefined;
       console.info(`[mission-control] storage walk started trigger=${trigger} started_at=${started}`);
@@ -968,6 +967,7 @@ export class StorageUsageMonitor {
           attemptId = this.writeWalkHistory(() => store.appendReconcile(start, this.ledger !== null));
           if (attemptId === undefined) this.writeWalkHistory(() => this.saveUnrecordedStart(started));
         }
+        completionPending = attemptId !== undefined || !store;
         this.lastMeasureStartedAt = started;
         this.observedWalk = true;
         launched = true;
@@ -1025,7 +1025,7 @@ export class StorageUsageMonitor {
         const measurement = rootFilesFirst && (!this.ledger || !accounted) ? null : measurementFrom({
           root, listing: settled ?? accounted ?? listing, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
-        const ambiguousLedgerWalk = this.ledger && !listing.walkOnly &&
+        const ambiguousLedgerWalk = this.ledger &&
           (attribution?.kind === "total-only" || attribution?.kind === "unverified-total") ? attribution : null;
         const fallback = ambiguousLedgerWalk?.kind === "total-only" && (!this.last || ambiguousLedgerWalk.refresh)
           ? ambiguousLedgerWalk.fallback : null;
@@ -1044,12 +1044,13 @@ export class StorageUsageMonitor {
         } else if (fallback) {
           const walked = {...fallback, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)};
           result = {kind: "retain", measurement: withoutSlots(walked, removed)};
-        } else if (this.ledger && !ambiguousLedgerWalk && observed) {
-          // The flag can turn on while an ordinary walk is in flight.
+        } else if (this.ledger && accounted && observed) {
+          // An importable walk can finish after activation without a durable start row.
           result = {kind: "retain", measurement: observed};
         }
         row.outcome = listing.partial ? "partial" : "complete";
         row = this.finishWalkHistory(attemptId, row, result);
+        completionPending = false;
         this.record = row;
         // A committed adoption or retained result supersedes any older pending snapshot.
         if (result && attemptId !== undefined) this.pendingRetainedWrite = null;
@@ -1093,7 +1094,7 @@ export class StorageUsageMonitor {
       } catch (error) {
         this.error = errorMessage(error);
         console.warn(`[mission-control] storage measurement failed: ${this.error}`);
-        if (this.record !== row && (attemptId !== undefined || !this.deps.store)) {
+        if (completionPending) {
           row.finishedAt ??= this.now();
           // The snapshot transaction rolled back. Keep the walk observations
           // in history, recording a retention failure if its total could not be saved.
@@ -1147,7 +1148,7 @@ export class StorageUsageMonitor {
   forgetRemovedSlots(): void {
     const last = this.last;
     const keys = new Set([...(last?.slotBytes.keys() ?? []), ...this.inactiveSlotKeys.filter(key => !this.pendingSlotRemovals.has(key))]);
-    const removed = [...keys].filter(key => !this.slotPresent(join(this.root, key)));
+    const removed = [...keys].filter(key => !this.slotPresent(join(this.measurementRoot, key)));
     if (!removed.length) return;
     const now = this.now();
     if (this.ledger) {

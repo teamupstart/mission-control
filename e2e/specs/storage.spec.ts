@@ -885,14 +885,15 @@ for (const change of ["root-file growth", "growth on a later walk", "shrinkage b
   });
 }
 
-for (const operand of ["file", "directory", "plain directory"] as const) {
+for (const operand of ["file", "directory", "plain directory", "directory during activation"] as const) {
   test(`Storage keeps an unverified first walk in history after a temporary ${operand} swap without restoring its total`, async ({dashboard, daemon}) => {
     await daemon.shutdown();
     const bin = tempDir("storage-swapped-operand-");
     mkdirSync(join(daemon.home, "links"), {recursive: true});
     const file = join(daemon.home, "swapped-file");
     writeFileSync(file, Buffer.alloc(MIB, 1));
-    if (operand !== "plain directory") linkSync(file, join(daemon.home, "links", "alias"));
+    const activateDuring = operand === "directory during activation";
+    if (operand === "file" || operand === "directory") linkSync(file, join(daemon.home, "links", "alias"));
     const directory = join(daemon.home, "archives");
     if (operand !== "file") {
       mkdirSync(directory, {recursive: true});
@@ -907,14 +908,25 @@ for (const operand of ["file", "directory", "plain directory"] as const) {
         'mv "$file" "$original"', 'dd if=/dev/zero of="$file" bs=1024 count=1024 2>/dev/null',
         '/usr/bin/du "$@"', 'mv -f "$original" "$file"',
       ]),
+      ...(activateDuring ? ['touch "${0%/*}/walked"', 'while [ -f "${0%/*}/hold" ]; do sleep 0.1; done'] : []),
     ].join("\n"), {mode: 0o755});
     await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_WALK_ROOT: daemon.home});
-    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    const enable = async () => expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
       data: {kind: "flag", id: "storage-ledger", enabled: true},
     })).ok()).toBe(true);
+    if (activateDuring) writeFileSync(join(bin, "hold"), "");
+    else await enable();
     const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
     await dashboard.goto(daemon.baseURL + "/#/settings/storage");
-    await dashboard.getByRole("button", {name: "Measure now"}).click();
+    try {
+      await dashboard.getByRole("button", {name: "Measure now"}).click();
+      if (activateDuring) {
+        await expect.poll(() => existsSync(join(bin, "walked"))).toBe(true);
+        await enable();
+      }
+    } finally {
+      if (activateDuring) rmSync(join(bin, "hold"), {force: true});
+    }
     await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(0);
     const response = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
     const [attempt] = (await response.json()).reconciles;
@@ -924,7 +936,12 @@ for (const operand of ["file", "directory", "plain directory"] as const) {
     await daemon.shutdown();
     await daemon.restart();
     await dashboard.reload();
-    await expect(dashboard.getByText("Not measured yet. Measure now or wait for the next full check.")).toBeVisible();
+    const unmeasured = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
+    await expect(unmeasured).toBeVisible();
+    if (activateDuring) {
+      await unmeasured.scrollIntoViewIfNeeded();
+      await shoot(dashboard, "ledger-unverified-activation-restarted");
+    }
     expect(await usage()).toMatchObject({totalBytes: null, updatedAt: null, measuredAt: null, measuring: false,
       reconcile: {startedAt: attempt.startedAt, finishedAt: attempt.finishedAt}});
   });

@@ -1344,7 +1344,7 @@ async function removeMeasuredSlotBeforeFlush(t: TestContext) {
   assert.equal(monitor.usage().updatedAt, removedAt);
   assert.equal(monitor.usage().totalBytes, 10);
   assert.equal(store.readUnits().find(unit => unit.key === slot)?.bytes, 40);
-  const checkReopened = (removed = true) => {
+  const checkReopened = (removed = true, lastStart = measuredAt) => {
     const reopened = new DatabaseSync(join(stateHome, "harness.db"));
     try {
       const saved = new StorageLedgerStore(reopened);
@@ -1353,7 +1353,7 @@ async function removeMeasuredSlotBeforeFlush(t: TestContext) {
       assert.equal(restored.usage().totalBytes, removed ? 10 : 50);
       assert.equal(restored.usage().updatedAt, removed ? removedAt : measuredAt);
       assert.equal(restored.usage().measuredAt, measuredAt);
-      assert.equal(restored.usage().startedAt, measuredAt);
+      assert.equal(restored.usage().startedAt, lastStart);
       assert.equal(restored.usage().tracking?.restored, true);
       assert.equal(restored.slotBytes(join(ROOT, slot)), removed ? null : 40);
     } finally {
@@ -1395,14 +1395,17 @@ test("walk-only shutdown completes its handoff when the pending deactivation flu
     assert.throws(() => monitor.setLedgerEnabled(false), /slot removal rejected/);
     assert.equal(monitor.usage().tracking?.mode, "walk-only");
     assert.equal(store.scheduleBaseline("previous"), null);
+    const lastStart = Date.now();
+    await monitor.measure();
+    const successor = new SqliteStorageLedgerStore(db, {current: "successor", previous: "test"});
     const writes = t.mock.method(store, "writeUnits");
     const warnings = t.mock.method(console, "warn");
     assert.doesNotThrow(stop);
     assert.equal(writes.mock.callCount(), 1);
     assert.match(String(writes.mock.calls[0]?.error), /slot removal rejected/);
     assert.ok(warnings.mock.calls.some(call => call.arguments.join(" ").includes("slot removal rejected")));
-    assert.equal(store.scheduleBaseline("previous"), 100_000);
-    checkReopened(false);
+    assert.equal(successor.scheduleBaseline("previous"), lastStart);
+    checkReopened(false, lastStart);
   } finally {
     db.exec("DROP TRIGGER reject_pending_flush");
     stop();

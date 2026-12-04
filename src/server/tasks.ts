@@ -1,4 +1,3 @@
-import type { StorageUnitSink } from "./storage-unit-sink.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
@@ -134,7 +133,6 @@ import {
   orphanedWorktreeReclaimMode,
   worktreeCleanupReportOnly,
   proveOrphanedContent,
-  removeOrphanedTaskCheckout,
   type LocalOnlyFile,
   type OrphanReturnEvidence,
   type RecordedPullRequestLookup,
@@ -651,7 +649,6 @@ export type AutomaticReclaimOutcome =
   | { kind: "failed"; detail: string };
 
 export interface TaskManagerStartupDeps {
-  storageUnitSink?: StorageUnitSink;
   /**
    * The BACKGROUND teardown seam, injectable so cleanup ordering can be exercised without real
    * providers.
@@ -1261,9 +1258,7 @@ export class TaskManager {
   private dispatcher: Dispatcher;
   private readonly teardownWorktree: typeof teardownWorktree = (
     task, legacy = this.legacyWorktrees, priority, manager = this.worktrees, beforeReturn, extensions,
-  ) => teardownWorktree(task, legacy, priority, manager, beforeReturn, {
-    ...extensions, storageUnitSink: this.startupDeps.storageUnitSink,
-  });
+  ) => teardownWorktree(task, legacy, priority, manager, beforeReturn, extensions);
   private readonly worktrees: WorktreeManager;
   private readonly legacyWorktrees: LegacyTreehouseService;
   /**
@@ -1390,11 +1385,10 @@ export class TaskManager {
     private pause?: TaskPause,
   ) {
     this.closeMergedSessionDeps = { ...defaultCloseMergedSessionDeps(), ...closeMergedSessionDeps };
-    this.worktrees = worktrees ?? new WorktreeManager(undefined, { storageUnitSink: startupDeps.storageUnitSink });
+    this.worktrees = worktrees ?? new WorktreeManager();
     this.legacyWorktrees = legacyWorktrees ?? new LegacyTreehouseService();
     this.stackReadiness = new StackReadiness(registry, getShippingConfig, defaultStackGitHub);
     this.dispatcher = new Dispatcher(registry, undefined, {
-      storageUnitSink: startupDeps.storageUnitSink,
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
@@ -7695,7 +7689,7 @@ export class TaskManager {
         // The guard runs on the set-aside directory, after every identity and content check, so
         // the local-only set it archives is computed from the exact bytes the delete removes,
         // and that archive is held - present and re-verified - until the delete has finished.
-        return removeOrphanedTaskCheckout(ref, slot, claimed(path), (at) => this.processOccupancyBlocker([at]),
+        return this.worktrees.removeOrphanedTaskCheckout(ref, slot, claimed(path), (at) => this.processOccupancyBlocker([at]),
           async (aside, commonDir, finish) => {
             const proof = await proveOrphanedContent({ ref, commonDir, contentPath: aside, fetchRemote: true,
               pullRequest: () => this.orphanPullRequest(task, ref) });
@@ -7705,7 +7699,7 @@ export class TaskManager {
               throw new Error("local-only files in the orphaned checkout need the archive library");
             }
             return this.archives.withCheckoutFilesHeld(this.checkoutPreservation(task, ref, proof), finish);
-          }, undefined, this.startupDeps.storageUnitSink);
+          });
   }
 
   async backgroundWorktreeSafety(

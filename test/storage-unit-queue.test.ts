@@ -1,3 +1,4 @@
+import { storagePacing } from "../src/server/storage-pacing.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { StorageUnitQueue, unitMeasurer, type UnitMeasurer, type UnitResult } from "../src/server/storage-unit-queue.ts";
@@ -7,6 +8,18 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync,
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
+
+test("storage pacing scales ledger intervals and both cooldowns from a single positive integer", () => {
+  for (const value of [undefined, "", "-1", "0", "1.5", "invalid"]) {
+    const pacing = storagePacing(value);
+    assert.equal(pacing.rotationMs, 60_000);
+    assert.deepEqual(pacing.cooldown(2000), {changeMs: 18_000, lifecycleMs: 10_000});
+  }
+  const pacing = storagePacing("10");
+  assert.deepEqual([pacing.rotationMs, pacing.minimumIntervalMs, pacing.nearLimitIntervalMs,
+    pacing.maxIntervalMs, pacing.warningClearMs], [6000, 12_000, 24_000, 90_000, 30_000]);
+  assert.deepEqual(pacing.cooldown(2000), {changeMs: 1800, lifecycleMs: 1000});
+});
 
 test("lifecycle jumps the queue without shortening a slow change walk's cooldown", async t => {
   t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});

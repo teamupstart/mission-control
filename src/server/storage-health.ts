@@ -1,4 +1,4 @@
-import { storagePaceDivisor } from "./storage-unit-queue.ts";
+import { defaultStoragePacing, type StoragePacing } from "./storage-pacing.ts";
 import { databaseBackupStatusFrom, type DatabaseBackupStatus } from "@shared/database-backups.ts";
 import {
   backupFailedProblems,
@@ -18,6 +18,7 @@ import {
 } from "@shared/storage-limits.ts";
 
 interface StorageHealthDeps {
+  pacing?: StoragePacing;
   backups: {
     status(): DatabaseBackupStatus;
     keptCopies(): StorageBackupCopy[];
@@ -172,7 +173,7 @@ export class StorageHealthService {
     let holds = conditions.storageLimit;
     if (ledger && holds === false && current.storageLimitSince !== null) {
       this.clearSince ??= now;
-      const remaining = this.clearSince + 300_000 / storagePaceDivisor() - now;
+      const remaining = this.clearSince + (this.deps.pacing ?? defaultStoragePacing).warningClearMs - now;
       if (remaining > 0) {
         holds = null;
         this.clearTimer ??= setTimeout(() => { this.clearTimer = undefined; this.recompute(); }, remaining);

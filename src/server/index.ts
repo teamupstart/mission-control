@@ -155,6 +155,7 @@ import { SettingsBackupService } from "./settings-backups/service.ts";
 import { startSettingsBackupLoop } from "./settings-backups/loop.ts";
 import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
+import { storagePacing } from "./storage-pacing.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
 import { StorageLedgerStore } from "./storage-ledger-store.ts";
@@ -301,7 +302,9 @@ const databaseBackups = new DatabaseBackupService(database);
 // and the backup loop's startup prune seeds it.
 // The state directory's measured size and its volume's free space. `storageHealth` is assigned
 // on the next line, before any measurement or volume check can finish and call back.
+const pacing = storagePacing(process.env.MISSION_STORAGE_PACE_DIVISOR);
 const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  pacing,
   store: new StorageLedgerStore(database, stateOwnership.generations),
   newStateDatabase: databaseCreatedOnOpen(),
   ledgerEnabled: featureEnabled("storage-ledger"),
@@ -325,6 +328,7 @@ const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
   },
 });
 const storageHealth: StorageHealthService = new StorageHealthService({
+  pacing,
   backups: databaseBackups,
   usage: storageUsage,
   limits: getStorageLimitsConfig,
@@ -435,7 +439,7 @@ const tasks = new TaskManager(
   sdkSessions,
   pendingTurns,
   archives,
-  checkoutStorage,
+  undefined,
   worktrees,
   legacyWorktrees,
   pauses,

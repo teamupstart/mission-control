@@ -1,13 +1,9 @@
+import { defaultStoragePacing, type StoragePacing } from "./storage-pacing.ts";
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { executableLocator } from "./executables/locator.ts";
 import { priorityDuCommand } from "./storage-du.ts";
-
-export function storagePaceDivisor() {
-  const value = Number(process.env.MISSION_STORAGE_PACE_DIVISOR);
-  return Number.isSafeInteger(value) && value > 0 ? value : 1;
-}
 
 export type UnitResult =
   | { kind: "gone" | "failed"; durationMs: number }
@@ -65,6 +61,7 @@ export class StorageUnitQueue {
   private lifecycleAt = 0;
   private resolvedRoot: string;
   constructor(private deps: {
+    pacing?: StoragePacing;
     resolveRoot: () => string; now: () => number; measure: UnitMeasurer;
     result(key: string, result: UnitResult): void; skipped?(key: string): void; changed(): void;
   }) { this.resolvedRoot = deps.resolveRoot(); }
@@ -130,9 +127,9 @@ export class StorageUnitQueue {
       }
     } finally {
       const end = this.deps.now();
-      const rest = Math.max(1000, 9 * (end - started));
-      this.coolUntil = Math.max(this.coolUntil, end + rest / storagePaceDivisor());
-      this.lifecycleAt = end + Math.min(rest, 10_000) / storagePaceDivisor();
+      const rest = (this.deps.pacing ?? defaultStoragePacing).cooldown(end - started);
+      this.coolUntil = Math.max(this.coolUntil, end + rest.changeMs);
+      this.lifecycleAt = end + rest.lifecycleMs;
       this.active = undefined;
       this.schedule();
       this.deps.changed();

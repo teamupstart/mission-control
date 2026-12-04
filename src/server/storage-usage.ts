@@ -1,12 +1,14 @@
-import { measureUnit, StorageUnitQueue, storagePaceDivisor, type UnitMeasurer, type UnitResult } from "./storage-unit-queue.ts";
+import { RetainedStorageWalk } from "./retained-storage-walk.ts";
+import { StorageWalkSchedule } from "./storage-walk-schedule.ts";
+import { defaultStoragePacing, type StoragePacing } from "./storage-pacing.ts";
+import { measureUnit, StorageUnitQueue, type UnitMeasurer, type UnitResult } from "./storage-unit-queue.ts";
 import { refreshUnitInventory } from "./storage-unit-inventory.ts";
 import type { StorageReason } from "./storage-unit-sink.ts";
 import { priorityDuCommand } from "./storage-du.ts";
-import { canForgetLedgerSlot, categoryOf, StorageLedger, walkedUnitBytes } from "./storage-ledger.ts";
+import { canForgetLedgerSlot, StorageLedger, walkedUnitBytes } from "./storage-ledger.ts";
 import { completedReconcile, unfinishedReconcile, type LedgerStore, type ReconcileResult, type UnitChanges } from "./storage-ledger-store.ts";
 import { MAX_UNIT_DEPTH, POOLS_ROOT, isCheckoutUnitKey, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { lstat, readdir, statfs } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
@@ -31,8 +33,6 @@ const MEASURE_TIMEOUT_MS = 60 * 60 * 1_000;
 
 /** A depth-3 listing of a large state directory runs to tens of thousands of lines. */
 const MEASURE_MAX_BUFFER = 64 * 1024 * 1024;
-
-const UNRECORDED_WALK_START = ".storage-walk-start";
 
 /**
  * Directories re-summed for the walk-only display when a walk finishes. A backup capture that lands after `du` has passed `backups/database` but
@@ -115,6 +115,7 @@ interface CompletedWalkListing {
 }
 
 export interface StorageUsageDeps {
+  pacing?: StoragePacing;
   measureUnit?: UnitMeasurer;
   leasedUnitPaths?: () => string[];
   storageThresholds?: () => { warning: number; limit: number } | null;
@@ -602,13 +603,13 @@ function withoutSlots(measurement: StorageMeasurement, removed: readonly string[
  * arrive while it can still help.
  */
 export class StorageUsageMonitor {
-  private last: StorageMeasurement | null = null;
+  private view: StorageMeasurement | RetainedStorageWalk | null = null;
+  private get retained() { return this.view instanceof RetainedStorageWalk ? this.view : null; }
+  private get last() { return this.view instanceof RetainedStorageWalk ? this.view.measurement : this.view; }
   private running: Promise<void> | null = null;
   private error: string | null = null;
   private volumeReading: StorageVolume | null = null;
-  private lastMeasureStartedAt: number | null = null;
-  private lastWalkStartTick: number | null = null;
-  private readonly inheritedBaseline: number | null;
+  private readonly schedule: StorageWalkSchedule;
   private stopped = false;
   private readonly listDirectories: (root: string) => Promise<WalkListing>;
   private readonly directoryBytes: (path: string) => number | null;
@@ -621,23 +622,17 @@ export class StorageUsageMonitor {
   private ledger: StorageLedger | null = null;
   private pendingUnitWrite: (UnitChanges & {updatedAt: number | null; resolvedRoot?: string; poolSlotRetries?: string[]}) | null = null;
   private pendingRetainedWrite: {measurement: StorageMeasurement; updatedAt: number; error: string | null} | null = null;
-  private pendingScheduleDeletion = false;
   private restored = false;
   private hasWalkBaseline = false;
-  private showingRetainedWalk = false;
-  private retainedDirty = false;
-  private worktreeInventoryKeys?: Set<string>;
-  private worktreeRevision = 0;
   private updatedAt: number | null = null;
   private record: StorageReconcile | null = null;
   private readonly pendingSlotRemovals = new Map<string, Map<string, number>>();
   private pendingListing: CompletedWalkListing | null = null;
   private walkMeasurement: StorageMeasurement | null = null;
   private inactiveMeasurement: {measurement: StorageMeasurement; restored: boolean} | null = null;
-  private reschedule?: (reset: boolean, rejectedStart?: boolean, importing?: Promise<void>) => void;
-  private nextDueAt: number | null = null;
-  private interval = 6 * 3600_000;
+  private restartUnitTimers?: (importing?: Promise<void>) => void;
 
+  private readonly pacing: StoragePacing;
   private queue: StorageUnitQueue;
   private publishTimer?: NodeJS.Timeout;
   private rotation?: NodeJS.Timeout;
@@ -657,77 +652,24 @@ export class StorageUsageMonitor {
     this.publishTimer.unref();
   }
 
-  private retainedBytes(key: string) {
-    if (!this.showingRetainedWalk || !this.last) return undefined;
-    if (isPoolSlotKey(key)) return this.last.slotBytes.get(key) ?? 0;
-    return this.last.retainedUnitBytes?.get(key);
-  }
-
-  private finishWorktreeBaseline() {
-    const last = this.last;
-    const keys = this.worktreeInventoryKeys;
-    if (!last?.rebuildingWorktrees || !keys || !last.retainedUnitBytes) return;
-    let bytes = 0;
-    for (const key of keys) {
-      const size = last.retainedUnitBytes.get(key);
-      if (size === undefined) return;
-      bytes += size;
-    }
-    // Drop stale observations of siblings that disappeared before the inventory completed.
-    for (const key of last.retainedUnitBytes.keys()) {
-      if (categoryOf(key) === "worktrees" && !keys.has(key)) last.retainedUnitBytes.delete(key);
-    }
-    const previous = last.categories.find(category => category.id === "worktrees")!.bytes;
-    this.last = {...last, rebuildingWorktrees: undefined, totalBytes: last.totalBytes + bytes - previous,
-      categories: last.categories.map(category => category.id === "worktrees" ? {...category, bytes} : category)};
-    this.worktreeInventoryKeys = undefined;
-    this.retainedDirty = true;
-    if (!this.restored) this.updatedAt = this.now();
-    this.publishSoon();
-  }
-
   private refold(key: string, bytes: number | null) {
     if (!this.ledger) return;
-    if (this.showingRetainedWalk && this.last) {
-      const last = this.last;
-      const next = bytes ?? 0;
-      const previous = this.retainedBytes(key);
-      const delta = next - (previous ?? next);
-      const units = last.retainedUnitBytes ?? new Map<string, number>();
-      // Older retained rows lack a breakdown for some units. Anchor their first
-      // observation without charging their already included allocation twice.
-      if (units.get(key) !== next) this.retainedDirty = true;
-      units.set(key, next);
-      this.last = {...last, retainedUnitBytes: units};
-      if (last.rebuildingWorktrees && categoryOf(key) === "worktrees") {
-        this.finishWorktreeBaseline();
-        return;
-      }
-      const [root, pool] = key.split("/");
-      const slot = isPoolSlotKey(key);
-      if (!delta && !(slot && last.slotBytes.has(key) !== (bytes !== null))) return;
-      const category = categoryOf(key);
-      const slotBytes = new Map(last.slotBytes);
-      const pools = new Map(last.pools.map(pool => [pool.name, pool.bytes]));
-      if (root === POOLS_ROOT && pool) {
-        pools.set(pool, Math.max(0, (pools.get(pool) ?? 0) + delta));
-        if (slot && bytes === null) slotBytes.delete(key);
-        else if (slot && bytes !== null) slotBytes.set(key, bytes);
-      }
-      this.last = {...this.last, totalBytes: Math.max(0, last.totalBytes + delta), slotBytes,
-        categories: last.categories.map(c => c.id === category ? {...c, bytes: Math.max(0, c.bytes + delta)} : c),
-        pools: Array.from(pools, ([name, size]) => ({name, bytes: size})).sort((a,b) => b.bytes - a.bytes || a.name.localeCompare(b.name))};
-      this.retainedDirty = true;
+    if (this.retained) {
+      if (!this.retained.update(key, bytes)) return;
     } else {
-      this.last = this.ledger.fold(this.last?.measuredAt, this.last?.durationMs, this.last?.partial);
+      this.view = this.ledger.fold(this.last?.measuredAt, this.last?.durationMs, this.last?.partial);
     }
+    this.unitDisplayChanged();
+  }
+
+  private unitDisplayChanged() {
     if (!this.restored) this.updatedAt = this.now();
     this.publishSoon();
   }
 
   private book(key: string, bytes: number, directory = false) {
     if (!this.ledger) return;
-    if (this.ledger.get(key)?.bytes === bytes && (!this.showingRetainedWalk || this.retainedBytes(key) === bytes)) return;
+    if (this.ledger.get(key)?.bytes === bytes && (!this.retained || this.retained.bytes(key) === bytes)) return;
     this.ledger.set({key, bytes, measuredAt: this.now(), source: "bookkeeping", walkMs: null,
       intervalMs: null, topLevelDirectory: directory && !key.includes("/") && !!key});
     this.refold(key, bytes);
@@ -765,7 +707,7 @@ export class StorageUsageMonitor {
     else {
       try {
         if (!lstatSync(path, {throwIfNoEntry: false})) {
-          if (this.ledger.get(DATABASE_BACKUP_UNIT) || (this.showingRetainedWalk && this.retainedBytes(DATABASE_BACKUP_UNIT) !== 0)) {
+          if (this.ledger.get(DATABASE_BACKUP_UNIT) || (this.retained && this.retained.bytes(DATABASE_BACKUP_UNIT) !== 0)) {
             this.removeUnit(DATABASE_BACKUP_UNIT);
           }
         }
@@ -810,10 +752,7 @@ export class StorageUsageMonitor {
     if (!this.ledger || this.stopped) return;
     const key = storageUnitKey([this.root, this.queue.refreshRoot()], path);
     if (!key || !isCheckoutUnitKey(key)) return;
-    if (this.last?.rebuildingWorktrees && categoryOf(key) === "worktrees") {
-      this.worktreeRevision++;
-      this.worktreeInventoryKeys?.add(key);
-    }
+    this.retained?.touched(key);
     if (reason === "removed") {
       if (this.walkMeasurement?.resolvedRoot === this.queue.root) this.walkMeasurement = withoutSlots(this.walkMeasurement, [key], "walk-only");
       this.removeUnit(key, true);
@@ -824,7 +763,7 @@ export class StorageUsageMonitor {
         this.queue.forget(key);
         this.savePoolSlotRetry(key);
       }
-      if (reason === "created" && this.showingRetainedWalk && this.last && this.retainedBytes(key) === undefined) {
+      if (reason === "created" && this.retained && this.retained.bytes(key) === undefined) {
         this.refold(key, 0);
       }
       this.queue.request(key, "lifecycle");
@@ -836,7 +775,7 @@ export class StorageUsageMonitor {
     const total = this.last?.totalBytes ?? 0;
     const next = thresholds && (total < thresholds.warning ? thresholds.warning : thresholds.limit);
     const near = thresholds && next != null && Math.abs(next - total) <= Math.max(2 ** 30, thresholds.limit * 0.02);
-    return (near ? 4 : 15) * 60_000 / storagePaceDivisor();
+    return near ? this.pacing.nearLimitIntervalMs : this.pacing.maxIntervalMs;
   }
 
   private finishUnit(key: string, result: UnitResult) {
@@ -853,18 +792,18 @@ export class StorageUsageMonitor {
       this.clearPoolSlotRetry(key);
     }
     const previous = this.ledger.get(key);
-    const minimum = 120_000 / storagePaceDivisor();
+    const minimum = this.pacing.minimumIntervalMs;
     const delta = result.kind === "ok" && previous ? Math.abs(previous.bytes - result.bytes) : Infinity;
     const quiet = previous && delta < 16 * 2 ** 20 && (delta === 0 || delta < previous.bytes / 100);
     const oldInterval = this.unsized.get(key)?.intervalMs ?? previous?.intervalMs ?? minimum;
     const intervalMs = Math.ceil(result.kind !== "ok" || quiet ? Math.min(this.intervalCap(), oldInterval * 2) : minimum);
     const measuredAt = this.now();
-    const needsWorktreeSize = this.last?.rebuildingWorktrees && categoryOf(key) === "worktrees" && this.retainedBytes(key) === undefined;
+    const needsWorktreeSize = this.retained?.rebuilding(key) && this.retained?.bytes(key) === undefined;
     if ((!previous && result.kind === "failed") || (needsWorktreeSize && result.kind !== "ok")) {
       this.unsized.set(key, {intervalMs, measuredAt});
     } else {
       this.unsized.delete(key);
-      const bytes = result.kind === "ok" ? result.bytes : Math.max(this.retainedBytes(key) ?? previous?.bytes ?? 0, "bytes" in result ? result.bytes : 0);
+      const bytes = result.kind === "ok" ? result.bytes : Math.max(this.retained?.bytes(key) ?? previous?.bytes ?? 0, "bytes" in result ? result.bytes : 0);
       this.ledger.set({key, bytes, source: "unit-walk", measuredAt, intervalMs, walkMs: result.durationMs,
         resolvedRoot: result.kind === "ok" ? this.queue.root : previous?.resolvedRoot, topLevelDirectory: !key.includes("/")});
       this.refold(key, bytes);
@@ -876,7 +815,7 @@ export class StorageUsageMonitor {
 
   private requestDue(key: string, force = false) {
     const entry = this.unsized.get(key) ?? this.ledger?.get(key);
-    if (force || !entry || this.now() - entry.measuredAt >= Math.min(this.intervalCap(), entry.intervalMs ?? 120_000 / storagePaceDivisor())) {
+    if (force || !entry || this.now() - entry.measuredAt >= Math.min(this.intervalCap(), entry.intervalMs ?? this.pacing.minimumIntervalMs)) {
       this.queue.request(key, "change");
     }
   }
@@ -893,30 +832,28 @@ export class StorageUsageMonitor {
   private refreshInventory(startup = false): Promise<void> | undefined {
     if (!this.ledger || this.awaitingWalkImport || this.inventory) return this.inventory;
     const ledger = this.ledger;
-    const revision = this.worktreeRevision;
-    this.worktreeInventoryKeys = undefined;
+    const retained = this.retained;
+    const rebuild = retained?.beginInventory();
     const root = this.queue.refreshRoot();
     this.inventory = refreshUnitInventory(root, ledger, startup, {
       current: () => !this.stopped && this.ledger === ledger && this.queue.root === root,
       book: (key, bytes, directory) => this.book(key, bytes, directory),
       remove: key => this.removeUnit(key),
-      worktreeInventory: this.last?.rebuildingWorktrees ? keys => {
-        if (revision !== this.worktreeRevision || !this.last?.rebuildingWorktrees) return;
-        this.worktreeInventoryKeys = keys;
-        this.finishWorktreeBaseline();
+      worktreeInventory: rebuild ? keys => {
+        if (this.retained === retained && rebuild.finish(keys)) this.unitDisplayChanged();
       } : undefined,
       changed: key => {
-        if (this.last?.rebuildingWorktrees && categoryOf(key) === "worktrees") {
-          if (this.retainedBytes(key) === undefined) this.requestDue(key, !this.unsized.has(key));
+        if (this.retained?.rebuilding(key)) {
+          if (this.retained?.bytes(key) === undefined) this.requestDue(key, !this.unsized.has(key));
           return;
         }
-        if (startup && this.showingRetainedWalk && this.last?.slotBytes.has(key)) return;
+        if (startup && this.retained?.measurement.slotBytes.has(key)) return;
         this.requestDue(key);
       },
     }).catch(error => console.warn("[mission-control] storage inventory failed", error))
       .finally(() => {
         this.inventory = undefined;
-        if (!this.stopped && this.ledger === ledger && this.last?.rebuildingWorktrees && revision !== this.worktreeRevision) {
+        if (!this.stopped && this.ledger === ledger && this.retained === retained && rebuild?.stale()) {
           return this.refreshInventory(true);
         }
       });
@@ -943,51 +880,18 @@ export class StorageUsageMonitor {
     this.slotPresent = deps.slotPresent ?? slotDirectoryPresent;
     this.now = deps.now ?? Date.now;
     this.monotonicNow = deps.monotonicNow ?? (() => performance.now());
-    this.queue = new StorageUnitQueue({resolveRoot: () => walkRoot(deps.root), now: this.now, measure: deps.measureUnit ?? measureUnit,
+    this.pacing = deps.pacing ?? defaultStoragePacing;
+    this.queue = new StorageUnitQueue({pacing: this.pacing, resolveRoot: () => walkRoot(deps.root), now: this.now, measure: deps.measureUnit ?? measureUnit,
       result: (key, result) => this.finishUnit(key, result), skipped: key => this.clearPoolSlotRetry(key),
       changed: () => this.publishSoon()});
-    try { this.inheritedBaseline = deps.store?.scheduleBaseline("previous") ?? null; }
-    catch (error) {
-      this.inheritedBaseline = null;
-      console.warn("[mission-control] could not read inherited storage schedule", error);
-    }
+    this.schedule = new StorageWalkSchedule({
+      root: deps.root, store: deps.store, newStateDatabase: deps.newStateDatabase,
+      now: this.now, monotonicNow: this.monotonicNow, ledgerEnabled: () => this.ledger !== null,
+      hasWalkBaseline: () => this.hasWalkBaseline, measure: trigger => { void this.measure(trigger); },
+    });
     if (deps.ledgerEnabled) this.restore();
     // A walk-only launch cannot publish a baseline until it stops accepting walks.
     // The ownership lock already advanced the generation, even with SQLite read-only.
-  }
-
-  // A walk-only start can be newer than SQLite when its history insert failed.
-  private rememberWalkStart(startedAt: number | undefined) {
-    if (startedAt !== undefined && (this.lastMeasureStartedAt === null || startedAt > this.lastMeasureStartedAt)) {
-      this.lastMeasureStartedAt = startedAt;
-    }
-  }
-
-  /** SQLite itself may be read-only. Save only the clock before launching a walk without a history row. */
-  private saveUnrecordedStart(startedAt: number) {
-    const path = join(this.root, UNRECORDED_WALK_START);
-    const temporary = `${path}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, String(startedAt), {flag: "wx", mode: 0o600, flush: true});
-      renameSync(temporary, path);
-    } finally {
-      rmSync(temporary, {force: true});
-    }
-  }
-
-  private restoreUnrecordedStart() {
-    const path = join(this.root, UNRECORDED_WALK_START);
-    try {
-      const stat = lstatSync(path, {throwIfNoEntry: false});
-      if (!stat) return;
-      if (!stat.isFile() || stat.size > 16) throw new Error("invalid timestamp file");
-      const value = readFileSync(path, "utf8");
-      const start = Number(value);
-      if (!/^\d+$/.test(value) || !Number.isSafeInteger(start)) throw new Error("invalid timestamp");
-      this.rememberWalkStart(start);
-    } catch (error) {
-      console.warn(`[mission-control] could not restore storage walk start: ${errorMessage(error)}`);
-    }
   }
 
   private restore() {
@@ -1000,38 +904,29 @@ export class StorageUsageMonitor {
     const unitUpdate = this.deps.store?.lastUnitUpdate() ?? null;
     const retained = this.pendingRetainedWrite ?? this.deps.store?.readRetainedWalk();
     this.hasWalkBaseline = Boolean(adopted || retained || this.record?.detail.adoptionError);
-    this.showingRetainedWalk = Boolean(retained);
     this.restored = Boolean(entries.length || retained || adopted || unitUpdate != null);
-    this.restoreUnrecordedStart();
-    this.rememberWalkStart(this.record?.startedAt);
-    this.rememberWalkStart(adopted?.startedAt);
+    this.schedule.restoreUnrecordedStart();
+    this.schedule.rememberStart(this.record?.startedAt);
+    this.schedule.rememberStart(adopted?.startedAt);
     if (retained) {
-      this.last = retained.measurement;
-      this.worktreeInventoryKeys = undefined;
-      if (this.last.rebuildingWorktrees && this.last.retainedUnitBytes) {
-        // Resume an interrupted upgrade with fresh observations of the current siblings.
-        for (const key of this.last.retainedUnitBytes.keys()) {
-          if (categoryOf(key) === "worktrees") this.last.retainedUnitBytes.delete(key);
-        }
-      }
+      this.view = RetainedStorageWalk.restore(retained.measurement);
       this.updatedAt = retained.updatedAt;
-      this.rememberWalkStart(measurementStart(this.last));
+      this.schedule.rememberStart(measurementStart(retained.measurement));
     } else if (this.restored) {
       this.updatedAt = unitUpdate ?? adopted?.finishedAt ?? entries.reduce((at, e) => Math.max(at, e.measuredAt), 0);
-      this.last = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
+      this.view = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
         adopted?.durationMs ?? 0, adopted?.partial);
     } else {
-      this.last = null;
+      this.view = null;
       this.updatedAt = null;
     }
   }
 
   private displayRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
-    this.last = measurement;
+    this.view = new RetainedStorageWalk(measurement);
     this.updatedAt = updatedAt;
     this.hasWalkBaseline = true;
-    this.showingRetainedWalk = true;
-    this.rememberWalkStart(measurementStart(measurement));
+    this.schedule.rememberStart(measurementStart(measurement));
   }
 
   private retainWalk(measurement: StorageMeasurement, updatedAt: number) {
@@ -1104,15 +999,11 @@ export class StorageUsageMonitor {
           this.last.resolvedRoot === inactive.measurement.resolvedRoot) this.restored = false;
       // Resume any unsaved slot removals. Clearing the old scheduling row is
       // only needed while walk-only mode can accept a walk without a history row.
-      this.pendingScheduleDeletion = false;
+      this.schedule.activateLedger();
       if (this.pendingUnitWrite) {
         const pending = this.pendingUnitWrite;
         if (pending.resolvedRoot) this.rememberRemovedSlots(pending.resolvedRoot, pending.removedKeys, pending.updatedAt!);
         this.pendingUnitWrite = null;
-      }
-      if (this.lastWalkStartTick !== null && this.lastMeasureStartedAt !== null) {
-        try { this.deps.store?.setScheduleBaseline(this.lastMeasureStartedAt); }
-        catch (error) { console.warn("[mission-control] could not save storage schedule", error); }
       }
       const ledger = this.ledger!;
       this.inactiveMeasurement = null;
@@ -1123,8 +1014,8 @@ export class StorageUsageMonitor {
         if (adjusted.measurement !== this.last) {
           this.restored = false;
           this.updatedAt = adjusted.updatedAt;
-          if (this.showingRetainedWalk) this.retainWalk(adjusted.measurement, adjusted.updatedAt);
-          else this.last = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
+          if (this.retained) this.retainWalk(adjusted.measurement, adjusted.updatedAt);
+          else this.view = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
         }
       }
       if (unitRemovals?.size) {
@@ -1140,32 +1031,32 @@ export class StorageUsageMonitor {
       }
     } else {
       this.inactiveMeasurement = this.last && {measurement: this.last, restored: this.restored};
-      if (this.retainedDirty && this.last && this.showingRetainedWalk) this.retainWalk(this.last, this.updatedAt ?? this.now());
-      this.retainedDirty = false;
+      if (this.retained?.dirty) this.retainWalk(this.retained.measurement, this.updatedAt ?? this.now());
       const changes = this.ledger!.changedSince();
       if (changes.changed.length || changes.removedKeys.length || this.retryPoolSlotsDirty) {
         this.pendingUnitWrite = {...changes, updatedAt: this.updatedAt, resolvedRoot: this.ledger!.resolvedRoot,
           poolSlotRetries: this.retryPoolSlotsDirty ? [...this.retryPoolSlots] : undefined};
       }
-      this.pendingScheduleDeletion = true;
+      this.schedule.deactivateLedger();
       this.queue.clear();
       this.unsized.clear();
       this.retryPoolSlots.clear();
       clearTimeout(this.publishTimer);
       this.publishTimer = undefined;
       this.ledger = null;
-      this.showingRetainedWalk = false;
-      this.last = this.walkMeasurement;
+      this.view = this.walkMeasurement;
       this.restored = false;
       try {
         this.finishDeactivation();
       } finally {
-        this.reschedule?.(true);
+        this.schedule.reset();
+        this.restartUnitTimers?.();
         this.changed();
       }
       return;
     }
-    this.reschedule?.(true, false, importing);
+    this.schedule.reset();
+    this.restartUnitTimers?.(importing);
     this.changed();
     return importing;
   }
@@ -1203,9 +1094,8 @@ export class StorageUsageMonitor {
     if (!retained) this.error = null;
     imported.markSaved();
     this.ledger = imported;
-    this.last = folded;
-    this.showingRetainedWalk = false;
-    this.reschedule?.(false);
+    this.view = folded;
+    this.schedule.reschedule();
     this.pendingListing = null;
     this.pendingSlotRemovals.clear();
   }
@@ -1216,19 +1106,16 @@ export class StorageUsageMonitor {
     try {
       this.flush();
     } finally {
-      if (this.pendingScheduleDeletion) {
-        this.deps.store?.setScheduleBaseline(null);
-        this.pendingScheduleDeletion = false;
-      }
+      this.schedule.flushDeactivation();
     }
   }
 
   private flush() {
     try {
       if (this.ledger && this.deps.store) {
-        if (this.retainedDirty && this.showingRetainedWalk && this.last) {
-          this.pendingRetainedWrite = {measurement: this.last, updatedAt: this.updatedAt ?? this.now(), error: this.pendingRetainedWrite?.error ?? null};
-          this.retainedDirty = false;
+        if (this.retained?.dirty) {
+          this.pendingRetainedWrite = {measurement: this.retained.measurement, updatedAt: this.updatedAt ?? this.now(), error: this.pendingRetainedWrite?.error ?? null};
+          this.retained.dirty = false;
         }
         const {changed, removedKeys} = this.ledger.changedSince();
         this.deps.store.writeUnits(changed, removedKeys, this.updatedAt, this.retryPoolSlotsDirty ? [...this.retryPoolSlots] : undefined);
@@ -1286,19 +1173,19 @@ export class StorageUsageMonitor {
     return {
       root: this.deps.root,
       updatedAt: this.ledger ? this.updatedAt : undefined,
-      nextDueAt: this.ledger ? this.nextDueAt : undefined,
+      nextDueAt: this.ledger ? this.schedule.nextDueAt : undefined,
       tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: "off", pendingUnits: this.ledger ? this.queue.count : 0, unconfirmedUnits: 0 },
       reconcile: this.record && {
         sequence: this.record.sequence,
         startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.record.durationMs,
         outcome: this.record.outcome, trigger: this.record.trigger,
         driftBytes: this.ledger ? this.record.driftBytes : null,
-        absDriftBytes: this.ledger ? this.record.absDriftBytes : null, nextDueAt: this.ledger ? this.nextDueAt : null,
+        absDriftBytes: this.ledger ? this.record.absDriftBytes : null, nextDueAt: this.ledger ? this.schedule.nextDueAt : null,
       },
       measuredAt: this.ledger && !this.hasWalkBaseline ? null : last?.measuredAt ?? null,
       durationMs: this.ledger && !this.hasWalkBaseline ? null : last?.durationMs ?? null,
       measuring: this.running !== null,
-      startedAt: this.lastMeasureStartedAt,
+      startedAt: this.schedule.startedAt,
       error: this.error ?? last?.partial ?? null,
       totalBytes: last?.totalBytes ?? null,
       categories: last?.categories ?? [],
@@ -1339,7 +1226,7 @@ export class StorageUsageMonitor {
     const elapsedMs = () => Math.round(this.monotonicNow() - startTick);
     const previouslyRemoved = new Map([...this.pendingSlotRemovals].map(([root, keys]) => [root, new Map(keys)]));
     this.running = (async () => {
-      const start = {startedAt: started, trigger, nextIntervalMs: this.interval};
+      const start = {startedAt: started, trigger, nextIntervalMs: this.schedule.interval};
       let row = unfinishedReconcile(start);
       if (this.ledger) {
         Object.assign(row.detail, this.counts);
@@ -1356,12 +1243,11 @@ export class StorageUsageMonitor {
         if (store) {
           attemptId = this.writeWalkHistory(() => store.appendReconcile(start, this.ledger !== null));
           row.sequence = attemptId;
-          if (attemptId === undefined) this.writeWalkHistory(() => this.saveUnrecordedStart(started));
+          if (attemptId === undefined) this.writeWalkHistory(() => this.schedule.saveUnrecordedStart(started));
         }
         // Every launched walk needs a finished live record, including one without a SQLite row.
         completionPending = true;
-        this.lastMeasureStartedAt = started;
-        this.lastWalkStartTick = startTick;
+        this.schedule.launched(started, startTick);
         launched = true;
         this.record = { ...row };
         const listing = await this.listDirectories(this.deps.root);
@@ -1384,7 +1270,7 @@ export class StorageUsageMonitor {
         // Decide against the live flag after async I/O. Only publish staged units
         // once both the history update and the adoption have committed.
         const baseline = this.ledger
-          ? {units: this.ledger.copy(), retainedBytes: this.showingRetainedWalk ? this.last?.totalBytes : null}
+          ? {units: this.ledger.copy(), retainedBytes: this.retained?.measurement.totalBytes ?? null}
           : (saved === undefined ? this.savedBaseline() : saved);
         const candidate = baseline?.units;
         const canPersist = !this.deps.store || attemptId !== undefined;
@@ -1476,12 +1362,12 @@ export class StorageUsageMonitor {
         // walk-only display may independently subtract slots before activation.
         this.pendingListing = !rootFilesFirst && retainable ? {listing, measurement: retainable} : null;
         if (!rootFilesFirst) this.walkMeasurement = observed;
-        if (!this.ledger) this.last = observed;
+        if (!this.ledger) this.view = observed;
         if (adoption) {
           adoption.markSaved();
           this.ledger = adoption;
           const folded = adoption.fold(finished, duration, listing.partial);
-          this.last = folded;
+          this.view = folded;
           this.pendingListing = null;
           this.pendingSlotRemovals.clear();
           if (this.walkMeasurement?.resolvedRoot === root) {
@@ -1491,7 +1377,6 @@ export class StorageUsageMonitor {
           this.updatedAt = finished;
           this.restored = false;
           this.hasWalkBaseline = true;
-          this.showingRetainedWalk = false;
         }
       } catch (error) {
         this.error = errorMessage(error);
@@ -1515,7 +1400,7 @@ export class StorageUsageMonitor {
       } finally {
         this.ledger?.endWalk();
         console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${row.durationMs ?? elapsedMs()} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
-        if (this.ledger) this.reschedule?.(false, !launched);
+        if (this.ledger) this.schedule.reschedule(!launched);
       }
     })().finally(() => {
       this.running = null;
@@ -1577,10 +1462,10 @@ export class StorageUsageMonitor {
       if (this.ledger.resolvedRoot === last.resolvedRoot) {
         for (const key of removed) this.ledger.removeUnchargedSlot(key, now);
       }
-      if (this.showingRetainedWalk) this.retainWalk(withoutSlots(last, removed, "ledger"), now);
-      else this.last = this.ledger.fold(last.measuredAt, last.durationMs, last.partial);
+      if (this.retained) this.retainWalk(withoutSlots(last, removed, "ledger"), now);
+      else this.view = this.ledger.fold(last.measuredAt, last.durationMs, last.partial);
     } else {
-      this.last = this.walkMeasurement;
+      this.view = this.walkMeasurement;
     }
     this.changed();
   }
@@ -1601,80 +1486,42 @@ export class StorageUsageMonitor {
     this.pendingSlotRemovals.set(root, removals);
   }
 
-  private schedulingBaseline(boot: number) {
-    if (this.lastWalkStartTick !== null) {
-      // Project the elapsed interval onto the wall clock the successor will read.
-      const elapsed = this.monotonicNow() - this.lastWalkStartTick;
-      return this.now() - Math.floor(elapsed);
-    }
-    if (this.inheritedBaseline !== null) return this.inheritedBaseline;
-    return this.deps.newStateDatabase ? this.lastMeasureStartedAt : Math.max(boot, this.lastMeasureStartedAt ?? boot);
-  }
-
   /** Begin the schedule. Returns the function that stops it. */
   start(schedule: { firstMeasureMs: number; measureEveryMs: number; volumeEveryMs: number }): () => void {
-    this.interval = schedule.measureEveryMs;
-    const boot = this.now();
-    let first: NodeJS.Timeout;
+    this.schedule.start(schedule.firstMeasureMs, schedule.measureEveryMs);
     let flushLoop: NodeJS.Timeout;
-    // Keep the legacy schedule anchored at startup across live flag changes.
-    const legacyFirst = setTimeout(() => { if (!this.ledger) void this.measure("first"); }, schedule.firstMeasureMs);
-    const measureLoop = setInterval(() => { if (!this.ledger) void this.measure("scheduled"); }, this.interval);
-    legacyFirst.unref?.();
-    measureLoop.unref?.();
-    let activatedTick = 0;
-    this.reschedule = (reset, rejectedStart, importing) => {
-      clearTimeout(first);
-      const tick = this.monotonicNow();
-      if (reset) {
-        activatedTick = tick;
-        clearInterval(this.rotation);
-        clearInterval(flushLoop);
-        if (this.ledger) {
-          this.awaitingWalkImport = Boolean(importing);
-          let firstRotation = true;
-          const rotation = this.rotation = setInterval(() => {
-            if (this.awaitingWalkImport) return;
-            this.rotate(firstRotation);
-            firstRotation = false;
-          }, Math.max(1, 60_000 / storagePaceDivisor()));
-          rotation.unref();
-          const initialize = () => {
-            if (this.stopped || !this.ledger || rotation !== this.rotation) return;
-            this.awaitingWalkImport = false;
-            this.backupsChanged();
-            // A restored release can still have the long interval from its last leased size.
-            for (const key of this.retryPoolSlots) this.queue.request(key, "change");
-            void this.refreshInventory(true);
-          };
-          // A pending walk import may already contain the idle slots. Inventory
-          // against the empty ledger would queue independent walks of shared blocks.
-          if (importing) void importing.then(initialize);
-          else initialize();
-          flushLoop = setInterval(() => {
-            try { this.flush(); }
-            catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }
-          }, 30_000);
-          flushLoop.unref?.();
-        }
-      }
+    this.restartUnitTimers = importing => {
+      clearInterval(this.rotation);
+      clearInterval(flushLoop);
       if (this.ledger) {
-        const now = this.now();
-        let remaining = schedule.firstMeasureMs - (tick - activatedTick);
-        if (this.lastWalkStartTick !== null) {
-          remaining = Math.max(remaining, this.interval - (tick - this.lastWalkStartTick));
-        } else {
-          // Only the restart baseline crosses daemon lifetimes, in wall-clock milliseconds.
-          const baseline = this.schedulingBaseline(boot);
-          if (baseline !== null) remaining = Math.max(remaining, baseline + this.interval - now);
-        }
-        const delay = rejectedStart && remaining <= 0 ? schedule.firstMeasureMs : Math.max(0, Math.ceil(remaining));
-        this.nextDueAt = now + delay;
-        first = setTimeout(() => void this.measure(this.hasWalkBaseline ? "scheduled" : "first"), delay);
-        first.unref?.();
+        this.awaitingWalkImport = Boolean(importing);
+        let firstRotation = true;
+        const rotation = this.rotation = setInterval(() => {
+          if (this.awaitingWalkImport) return;
+          this.rotate(firstRotation);
+          firstRotation = false;
+        }, this.pacing.rotationMs);
+        rotation.unref();
+        const initialize = () => {
+          if (this.stopped || !this.ledger || rotation !== this.rotation) return;
+          this.awaitingWalkImport = false;
+          this.backupsChanged();
+          // A restored release can still have the long interval from its last leased size.
+          for (const key of this.retryPoolSlots) this.queue.request(key, "change");
+          void this.refreshInventory(true);
+        };
+        // A pending walk import may already contain the idle slots. Inventory
+        // against the empty ledger would queue independent walks of shared blocks.
+        if (importing) void importing.then(initialize);
+        else initialize();
+        flushLoop = setInterval(() => {
+          try { this.flush(); }
+          catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }
+        }, 30_000);
+        flushLoop.unref?.();
       }
     };
-    this.reschedule(true);
+    this.restartUnitTimers();
     void this.checkVolume(false);
     const volumeLoop = setInterval(() => void this.checkVolume(), schedule.volumeEveryMs);
     volumeLoop.unref?.();
@@ -1684,11 +1531,8 @@ export class StorageUsageMonitor {
       this.queue.clear();
       clearTimeout(this.publishTimer);
       clearInterval(this.rotation);
-      this.reschedule = undefined;
-      clearTimeout(first);
-      clearInterval(measureLoop);
+      this.restartUnitTimers = undefined;
       clearInterval(flushLoop);
-      clearTimeout(legacyFirst);
       clearInterval(volumeLoop);
       try {
         this.flush();
@@ -1697,8 +1541,7 @@ export class StorageUsageMonitor {
       }
       // Only now is the last start final. A surviving active baseline may predate
       // a walk-only start whose history and timestamp writes both failed.
-      try { this.deps.store?.setScheduleBaseline(this.schedulingBaseline(boot), "handoff"); }
-      catch (error) { console.warn("[mission-control] could not hand off storage schedule", error); }
+      this.schedule.stop();
     };
   }
 

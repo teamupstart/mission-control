@@ -1119,7 +1119,9 @@ test("a forward wall-clock step during a ledger walk leaves six elapsed hours be
   let offset = 0;
   const monitor = new StorageUsageMonitor({
     root: ROOT, store, ledgerEnabled: true, newStateDatabase: true, onChange() {},
-    now: () => Date.now() + offset, monotonicNow: Date.now,
+    now: () => Date.now() + offset,
+    // performance.now() can start at a fractional millisecond.
+    monotonicNow: () => 11072.000002 + (Date.now() - 100_000),
     volume: async () => ({totalBytes: 100, freeBytes: 50}),
     rootFiles: async () => new Map([["", 10]]),
     listDirectories: async () => {

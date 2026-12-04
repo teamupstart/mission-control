@@ -1258,12 +1258,12 @@ export class StorageUsageMonitor {
     const measureLoop = setInterval(() => { if (!this.ledger) void this.measure("scheduled"); }, this.interval);
     legacyFirst.unref?.();
     measureLoop.unref?.();
-    let graceEndsTick = 0;
+    let activatedTick = 0;
     this.reschedule = (reset, rejectedStart) => {
       clearTimeout(first);
       const tick = this.monotonicNow();
       if (reset) {
-        graceEndsTick = tick + schedule.firstMeasureMs;
+        activatedTick = tick;
         clearInterval(flushLoop);
         if (this.ledger) {
           flushLoop = setInterval(() => {
@@ -1275,9 +1275,9 @@ export class StorageUsageMonitor {
       }
       if (this.ledger) {
         const now = this.now();
-        let remaining = graceEndsTick - tick;
+        let remaining = schedule.firstMeasureMs - (tick - activatedTick);
         if (this.lastWalkStartTick !== null) {
-          remaining = Math.max(remaining, this.lastWalkStartTick + this.interval - tick);
+          remaining = Math.max(remaining, this.interval - (tick - this.lastWalkStartTick));
         } else {
           // Only the restart baseline crosses daemon lifetimes, in wall-clock milliseconds.
           const baseline = this.schedulingBaseline(boot);

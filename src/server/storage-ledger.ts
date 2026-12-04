@@ -156,8 +156,10 @@ export class StorageLedger {
       const keepPartial = listing.partial && local && (adoptedBytes === undefined ||
         (listing.unreadable?.has(key) && adoptedBytes < local.bytes));
       const removal = this.removed.get(key);
-      const keepRemoval = removal && removal.at >= started && (!removal.unchargedOnly || canForgetLedgerSlot(adoptedBytes));
-      if (keepPartial || touched?.has(key) || (local && local.measuredAt > started) || keepRemoval) {
+      // beginWalk clears older removals. Only replayed removals outside a live walk need their timestamp.
+      const keepRemoval = removal && (touched !== null || removal.at >= started) &&
+        (!removal.unchargedOnly || canForgetLedgerSlot(adoptedBytes));
+      if (keepPartial || touched?.has(key) || keepRemoval) {
         if (!file) keptUnits++;
         if (inRootGroup) rootGroupComparable = false;
         continue;

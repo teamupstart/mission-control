@@ -2231,6 +2231,45 @@ test("Storage records monotonic walk duration after a backward clock correction,
   }
 });
 
+test("a full walk after clock rollback replaces the saved unit size and measurement time on SQLite reopen", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 5000;
+  let bytes = 80;
+  const deps = {root: ROOT, ledgerEnabled: true, now: () => now, onChange() {},
+    rootFiles: async () => new Map([["", 0]]),
+    listDirectories: async () => {
+      now += 20;
+      return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
+    }};
+  const monitor = new StorageUsageMonitor({...deps, store});
+  await monitor.measure();
+  assert.equal(monitor.usage().totalBytes, 80);
+  assert.equal(monitor.usage().measuredAt, 5020);
+
+  bytes = 36;
+  now = 4000;
+  await monitor.measure();
+  assert.equal(monitor.usage().totalBytes, 36);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    const archives = saved.readUnits().find(unit => unit.key === "archives");
+    assert.equal(archives?.bytes, 36);
+    assert.equal(archives?.measuredAt, 4020);
+    const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
+    assert.equal(restored.tracking?.restored, true);
+    assert.equal(restored.totalBytes, 36);
+    assert.equal(restored.measuredAt, 4020);
+    assert.equal(restored.updatedAt, 4020);
+    assert.equal(restored.reconcile?.driftBytes, -44);
+    assert.equal(restored.reconcile?.absDriftBytes, 44);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("successful walk history reports elapsed time and signed and absolute drift in both flag modes", async () => {
   const { StorageReconcilesSchema } = await import("../src/shared/storage-health.ts");
   const db = openDb();

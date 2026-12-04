@@ -63,8 +63,11 @@ test("a vanished zero-byte slot cannot suppress a nonzero charge observed during
 });
 
 test("drift counts new and vanished units while files, touched units and tombstones explain the gap", () => {
-  const ledger = new StorageLedger([unit("archives", 15), unit("worktrees/gone", 7), unit("recent", 20, 12), unit("harness.db", 10)]);
-  ledger.remove("removed", 11);
+  const ledger = new StorageLedger([unit("archives", 15), unit("worktrees/gone", 7), unit("harness.db", 10)]);
+  ledger.beginWalk();
+  // Both mutations happened during the walk, even though the wall clock moved back.
+  ledger.set(unit("recent", 20, 8));
+  ledger.remove("removed", 8);
   const result = ledger.adopt(adoptable(listing({"": 50, archives: 10, added: 5, recent: 10, removed: 10}),
     new Map([["", 0], ["harness.db", 19]]), {"harness.db": 15}), 10, 20);
   // du counted 15 root-file bytes against 10 saved. The later inventory
@@ -129,7 +132,9 @@ test("a walked directory replaced by a file contributes only its post-walk diffe
 });
 
 test("an ambiguous root-file comparison keeps a newer unit out of drift", () => {
-  const ledger = new StorageLedger([unit("harness.db", 20, 12)]);
+  const ledger = new StorageLedger();
+  ledger.beginWalk();
+  ledger.set(unit("harness.db", 20, 12));
   const result = ledger.adopt(adoptable(listing({"": 10}), new Map([["", 0], ["harness.db", 25]]), {"harness.db": 10}), 10, 30);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 0);

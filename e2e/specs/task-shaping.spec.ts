@@ -205,6 +205,42 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
 });
 
+test("a launch whose delivered text cannot be loaded still shows its card, saying so, until the route answers again", async ({ dashboard, daemon }) => {
+  await registerShaper(daemon, "acme-guidance", "Acme guidance", ["ok"]);
+  await useLayout(dashboard, daemon, "console");
+  // The card's one read fails, as it would across a daemon restart. The fetch resolves to no view
+  // rather than rejecting, so the card must leave loading and say the text is unavailable.
+  const shapingRoute = "**/api/tasks/*/shaping";
+  let refused = 0;
+  await dashboard.route(shapingRoute, async (route) => {
+    refused += 1;
+    await route.fulfill({ status: 500, contentType: "application/json", body: "{\"error\":\"unavailable\"}" });
+  });
+  const title = "Charge once";
+  await dispatch(dashboard, daemon, "Charge each key once.", title);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  await expect(detail.getByRole("button", { name: "Context: 2 entries", exact: true })).toBeVisible({ timeout: 60_000 });
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  await expect(yours.locator(".turn-text")).toHaveText("Charge each key once.");
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries/);
+  expect(refused, "the card asked for the delivered text").toBeGreaterThan(0);
+  await card.locator("summary").click();
+  await expect(card.getByRole("note")).toHaveText("The delivered text could not be loaded for this launch.");
+  await expect(card.getByRole("region", { name: "Task context as delivered" })).toHaveCount(0);
+
+  // Not stuck: once the route answers, the next read shows the text.
+  await dashboard.unroute(shapingRoute);
+  await dashboard.reload();
+  await sessionRail(dashboard, title).click();
+  const again = dashboard.locator(".console-detail").locator('.transcript-log article[aria-label="you"]').getByRole("group", { name: "Task context" });
+  await again.locator("summary").click();
+  await expect(again.getByRole("region", { name: "Task context as delivered" })).toContainText("### Acme guidance: Idempotent charges");
+});
+
 test("a slow shaper still launches and shows Context degraded, and a redispatch without it shows nothing", async ({ dashboard, daemon }) => {
   await registerShaper(daemon, "slow-guidance", "Slow guidance", ["slow", "20000"], 1500);
   await useLayout(dashboard, daemon, "board");

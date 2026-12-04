@@ -13,7 +13,7 @@ import type {
   WorktreeRepositoryView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
-import { worktreeRetryRequest } from "@shared/worktrees.ts";
+import { needsSetupPreservation, worktreeRetryRequest } from "@shared/worktrees.ts";
 import type { WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -398,6 +398,7 @@ function PoolRow({
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
+  const setupPreservationPending = needsSetupPreservation(repo.policy);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
   useEffect(() => setPaths(savedPaths), [savedPaths]);
@@ -471,17 +472,20 @@ function PoolRow({
               />
             </label>
           </div>
-          <Tooltip label="Remove this repository override so future acquisitions use global policy">
+          <Tooltip label="Reset provisioning to global defaults and keep existing preservation paths for review">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
           {sweepEnabled && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
+            {setupPreservationPending && <p className="settings-hint">
+              The sweep is paused for this pool. Save the paths existing slots need for setup tools, or save an empty list if none are needed.
+            </p>}
             <label>Preserved dependency paths (one glob per line)
-              <textarea value={paths} onChange={(event) => setPaths(event.target.value)} />
+              <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
             </label>
             {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
             <Tooltip label="Save the dependency paths to keep in this repository’s pooled worktrees">
-              <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
+              <button type="button" className="btn btn-secondary" disabled={!validPaths || (!setupPreservationPending && paths === savedPaths)}
                 onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
             </Tooltip>
           </fieldset>}

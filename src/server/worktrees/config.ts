@@ -6,7 +6,8 @@ import {
   type WorktreesConfigPatch,
 } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
-import { getAppConfig, setAppConfig } from "../db.ts";
+import { getAppConfig, inTransaction, openDb, setAppConfig } from "../db.ts";
+import { WorktreeStore } from "./store.ts";
 
 const CONFIG_ENTRY = APP_CONFIG_ENTRIES.worktrees;
 
@@ -15,6 +16,7 @@ export interface WorktreePolicy {
   enabled: boolean;
   maxSlots: number;
   preservePaths?: readonly string[];
+  setupPreservationPending?: true;
   setupArgv: readonly string[] | null;
   /**
    * The pool's dependency claim, or null when none is configured. Optional so a focused
@@ -41,25 +43,49 @@ export function setWorktreesConfig(patch: WorktreesConfigPatch): WorktreesConfig
   const current = getWorktreesConfig();
   const repositories: WorktreesConfig["repositories"] = { ...current.repositories };
   for (const [commonDirectory, repositoryPatch] of Object.entries(patch.repositories ?? {})) {
+    const prior = repositories[commonDirectory] ?? {};
     if (repositoryPatch === null) {
-      delete repositories[commonDirectory];
+      if (prior.setupArgv || prior.setupPreservationPending || prior.preservePaths !== undefined) {
+        // Reset future provisioning without discarding the protections for existing slots.
+        repositories[commonDirectory] = {
+          ...(prior.preservePaths !== undefined && { preservePaths: prior.preservePaths }),
+          setupPreservationPending: true,
+        };
+      } else {
+        delete repositories[commonDirectory];
+      }
       continue;
     }
-    const prior = repositories[commonDirectory] ?? {};
     const { setupArgv, claim, ...scalarPatch } = repositoryPatch;
     const next = { ...prior, ...scalarPatch };
     if (setupArgv === null) delete next.setupArgv;
     else if (setupArgv !== undefined) next.setupArgv = setupArgv;
+    if (scalarPatch.preservePaths !== undefined) {
+      delete next.setupPreservationPending;
+    } else if (setupArgv === null && prior.setupArgv && prior.preservePaths === undefined) {
+      // Removing setup only affects future slots. Existing slots still have unreviewed output.
+      next.setupPreservationPending = true;
+    } else if (setupArgv !== undefined && setupArgv !== null && next.preservePaths !== undefined &&
+        JSON.stringify(setupArgv) !== JSON.stringify(prior.setupArgv)) {
+      next.setupPreservationPending = true;
+    }
     if (claim === null) delete next.claim;
     else if (claim !== undefined) next.claim = claim;
-    repositories[commonDirectory] = next;
+    if (next.preservePaths?.length === 0 && Object.keys(next).length === 1) delete repositories[commonDirectory];
+    else repositories[commonDirectory] = next;
   }
   const resolved = WorktreesConfigSchema.parse({
     ...current,
     ...patch,
     repositories,
   });
-  setAppConfig(CONFIG_ENTRY, resolved);
+  inTransaction(() => {
+    setAppConfig(CONFIG_ENTRY, resolved);
+    const store = new WorktreeStore(openDb());
+    for (const [commonDirectory, repositoryPatch] of Object.entries(patch.repositories ?? {})) {
+      if (repositoryPatch?.preservePaths !== undefined) store.confirmSetupHistory(commonDirectory);
+    }
+  });
   return resolved;
 }
 
@@ -74,6 +100,7 @@ export function resolveWorktreePolicy(
     maxSlots: override?.maxSlots ?? config.maxSlots,
     setupArgv: override?.setupArgv ?? null,
     ...(override?.preservePaths && { preservePaths: override.preservePaths }),
+    ...(override?.setupPreservationPending && { setupPreservationPending: true }),
     claim: override?.claim ?? null,
   };
 }

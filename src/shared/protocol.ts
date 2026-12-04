@@ -3814,6 +3814,8 @@ const WorktreeRepositoryConfigSchema = z
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
     preservePaths: WorktreePreservePathsSchema.optional(),
+    /** Set by the daemon when a changed setup command needs its saved paths reviewed. */
+    setupPreservationPending: z.literal(true).optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })

@@ -42,6 +42,7 @@ import {
 } from "../residents/store.ts";
 import { restoreResidentMcpSecretsInTransaction } from "../residents/mcp-store.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { withWorktreeCleanupLock } from "../worktrees/cleanup-lock.ts";
 
 export interface SettingsBackupErrorStatus {
   at: string;
@@ -233,7 +234,7 @@ export class SettingsBackupService {
     if (this.restoreInProgress) return { status: "in_progress" };
     this.restoreInProgress = true;
     try {
-      return await this.guarded(() => this.restoreSerialized(id, expectedDigest));
+      return await this.guarded(() => withWorktreeCleanupLock(() => this.restoreSerialized(id, expectedDigest)));
     } catch (error) {
       return SettingsRestoreResultSchema.parse({
         status: "restore_failed",

@@ -14,6 +14,7 @@ import {
   OBSERVATION_RETRY_TIMEOUT_SCALE,
   pauseFor,
 } from "./observation-retry.ts";
+import { withWorktreeCleanupLock } from "./cleanup-lock.ts";
 import { trackOwnWorktreeProcess } from "./own-processes.ts";
 import {
   worktreeRepositoryIdentity,
@@ -48,6 +49,7 @@ export interface WorktreeInspection {
   path: string;
   head: string;
   dirty: boolean;
+  trackedDirty?: boolean;
   commonDirectory: string;
   /**
    * No branch is checked out here - HEAD names a commit directly.
@@ -83,6 +85,10 @@ export interface SelectiveReset {
   omittedPaths?: readonly string[];
   installedProof?: string | null;
   invalidateClaim?: () => void;
+  policyBlocker?: () => string | null;
+  recordCleanup?: (outgoingIgnored: readonly string[]) => void;
+  resumeCleanup?: readonly string[];
+  beforeResumedCleanup?: () => Promise<string | null>;
 }
 
 type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void };
@@ -459,7 +465,7 @@ export class NativeWorktreeGit implements WorktreeGit {
     if (!status.ok) return status;
     return {
       ok: true,
-      value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty,
+      value: { head: oid, detached: branch === "(detached)", dirty: status.value.dirty, trackedDirty: tracked,
         ...(hasUntrackedDependencies && { hasUntrackedDependencies }),
         ...(returnedInstallProof && { returnedInstallProof }) },
     };
@@ -523,8 +529,8 @@ export class NativeWorktreeGit implements WorktreeGit {
     // deletion nothing asked for and nothing recorded.
     const selective = options && "preservePaths" in options ? options : undefined;
     const legacy = options && "invalidateLegacyClaim" in options ? options : undefined;
-    let outgoingIgnored: string[] = [];
-    if (legacy || selective?.preserveBeforeClean) {
+    let outgoingIgnored = selective?.resumeCleanup ?? [];
+    if (!selective?.resumeCleanup && (legacy || selective?.preserveBeforeClean)) {
       try { outgoingIgnored = await outgoingIgnoredPaths(path); }
       catch (error) {
         if (!legacy) return inventoryFailure(String(error));
@@ -539,18 +545,25 @@ export class NativeWorktreeGit implements WorktreeGit {
         return inventoryFailure(String(error));
       }
     }
-    const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
-      timeoutMs: 60_000,
-    });
-    if (commandFailed(detach)) {
-      return {
-        ok: false,
-        reason: describeCommandFailure("git checkout --force --detach", detach),
-        // A checkout that died mid-flight may have moved HEAD, replaced working files, or
-        // done neither, and an overflowed one never reported which. Either way the slot is
-        // quarantined for reconciliation rather than reset again in place.
-        outcomeUnknown: detach.outcomeUnknown || detach.overflowed,
-      };
+    const policyBlocker = selective?.policyBlocker?.();
+    if (policyBlocker) {
+      const sweep = { ok: false, category: "capacity", reason: policyBlocker } as const;
+      return { ok: false, kind: "sweepRefused", sweep, reason: policyBlocker, outcomeUnknown: true };
+    }
+    if (!selective?.resumeCleanup) {
+      const detach = await this.execute("git", ["-C", path, "checkout", "--force", "--detach", commit], {
+        timeoutMs: 60_000,
+      });
+      if (commandFailed(detach)) {
+        return {
+          ok: false,
+          reason: describeCommandFailure("git checkout --force --detach", detach),
+          // A checkout that died mid-flight may have moved HEAD, replaced working files, or
+          // done neither, and an overflowed one never reported which. Either way the slot is
+          // quarantined for reconciliation rather than reset again in place.
+          outcomeUnknown: detach.outcomeUnknown || detach.overflowed,
+        };
+      }
     }
     try {
       if (legacy && outgoingIgnored.length) {
@@ -563,50 +576,16 @@ export class NativeWorktreeGit implements WorktreeGit {
         } catch { /* A partial inventory cannot establish a warm cache hit. */ }
         if (atRisk) legacy.invalidateLegacyClaim();
       }
-      // The shared helper is the one owner of reset --hard plus clean -fd and exact HEAD.
-      // Deliberately NOT taught to detach: `restoreSnapshotIntoWorktree` puts an ensemble
-      // artifact back into a live session's checkout, which is not pool lifecycle policy
-      // and must not have its branch yanked out from under it.
-      const cleanable = selective && (async () => {
-        const inventory = async () => {
-          const result = await untrackedDependencyInventory(path, commit, selective.preservePaths, true, selective.installedProof);
-          const paths = result.cleanable;
-          if (omittedPaths?.length && paths.length) {
-            // Git cleans whole directories. Check both a cleanable parent of an
-            // omitted file and a cleanable child of an omitted nested repository.
-            const removed = new Set(paths);
-            const kept = new Set(omittedPaths.map(entry => entry.replace(/\/$/, "")));
-            const overlaps = (entry: string, other: Set<string>) => {
-              for (let part = entry; part !== "."; part = dirname(part)) {
-                if (other.has(part)) return true;
-              }
-              return false;
-            };
-            const conflict = [...kept].find(entry => overlaps(entry, removed)) ?? paths.find(entry => overlaps(entry, kept));
-            if (conflict) throw new DependencyInventoryError(`Selective clean overlaps a dependency omitted from the archive: ${conflict}`);
-          }
-          return result;
-        };
-        let { cleanable: paths, displacesInstall } = await inventory();
-        if (selective.preserveBeforeClean && outgoingIgnored.length && paths.length) {
-          const stillAtRisk = (cleanable: string[]) =>
-            overlappingEntries(path, outgoingIgnored, cleanable).catch(error => { throw new DependencyInventoryError(String(error)); });
-          const previouslyIgnored = await stillAtRisk(paths);
-          if (previouslyIgnored.length) {
-            const sweep = await selective.preserveBeforeClean(previouslyIgnored);
-            if (!sweep.ok || "wouldSweep" in sweep) throw new ResetSweepRefusal(sweep);
-            // A rename can change Git's collapsed directory listing. Only clean
-            // the paths still eligible after preservation has completed.
-            ({ cleanable: paths, displacesInstall } = await inventory());
-            if ((await stillAtRisk(paths)).length) {
-              throw new DependencyInventoryError("Previously ignored output remains eligible for selective clean");
-            }
-          }
-        }
-        if (paths.length && displacesInstall) selective.invalidateClaim?.();
-        return paths;
-      });
-      await resetWorktreeToCommit(path, commit, cleanable);
+      // The shared reset also restores ensemble artifacts, where detaching would
+      // change the user's checkout. A returning slot that already reset only cleans.
+      if (selective?.resumeCleanup) {
+        await this.cleanSelectivePaths(path, commit, selective, outgoingIgnored);
+      } else {
+        await resetWorktreeToCommit(path, commit, selective && (async () => {
+          selective.recordCleanup?.(outgoingIgnored);
+          await this.cleanSelectivePaths(path, commit, selective, outgoingIgnored);
+        }));
+      }
       // Independent of the checkout above having reported success: the shared helper runs
       // its own Git mutations in between, and this slot is about to be leased on the
       // strength of this result.
@@ -631,6 +610,58 @@ export class NativeWorktreeGit implements WorktreeGit {
       // Classify the mutation conservatively: Git may have reset before a later clean or
       // verification failed, so callers must reconcile instead of double-acquiring.
       return { ok: false, reason: String(error), outcomeUnknown: true };
+    }
+  }
+
+  private async cleanSelectivePaths(path: string, commit: string, selective: SelectiveReset,
+    outgoingIgnored: readonly string[]): Promise<void> {
+    const omittedPaths = selective.omittedPaths;
+    const inventory = async () => {
+      const result = await untrackedDependencyInventory(path, commit, selective.preservePaths, true, selective.installedProof);
+      if (omittedPaths?.length && result.cleanable.length) {
+        // Check both a cleanable parent of an omitted file and a cleanable child
+        // of an omitted nested repository.
+        const removed = new Set(result.cleanable);
+        const kept = new Set(omittedPaths.map(entry => entry.replace(/\/$/, "")));
+        const overlaps = (entry: string, other: Set<string>) => {
+          for (let part = entry; part !== "."; part = dirname(part)) {
+            if (other.has(part)) return true;
+          }
+          return false;
+        };
+        const conflict = [...kept].find(entry => overlaps(entry, removed)) ?? result.cleanable.find(entry => overlaps(entry, kept));
+        if (conflict) throw new DependencyInventoryError(`Selective clean overlaps a dependency omitted from the archive: ${conflict}`);
+      }
+      return result;
+    };
+    let { cleanable: paths, displacesInstall } = await inventory();
+    if (selective.preserveBeforeClean && outgoingIgnored.length && paths.length) {
+      const stillAtRisk = (cleanable: string[]) =>
+        overlappingEntries(path, outgoingIgnored, cleanable).catch(error => { throw new DependencyInventoryError(String(error)); });
+      const previouslyIgnored = await stillAtRisk(paths);
+      if (previouslyIgnored.length) {
+        const sweep = await selective.preserveBeforeClean(previouslyIgnored);
+        if (!sweep.ok || "wouldSweep" in sweep) throw new ResetSweepRefusal(sweep);
+        ({ cleanable: paths, displacesInstall } = await inventory());
+        if ((await stillAtRisk(paths)).length) {
+          throw new DependencyInventoryError("Previously ignored output remains eligible for selective clean");
+        }
+      }
+    }
+    if (paths.length && displacesInstall) selective.invalidateClaim?.();
+    const env = isolatedGitEnvironment({
+      GIT_LITERAL_PATHSPECS: "1", GIT_GLOB_PATHSPECS: "0", GIT_NOGLOB_PATHSPECS: "0", GIT_ICASE_PATHSPECS: "0",
+    });
+    for (let i = 0; i < paths.length; i += 32) {
+      await withWorktreeCleanupLock(async () => {
+        const blocked = i === 0 ? await selective.beforeResumedCleanup?.() : undefined;
+        const blocker = blocked ?? selective.policyBlocker?.();
+        if (blocker) throw new ResetSweepRefusal({ ok: false, category: "capacity", reason: blocker });
+        const result = await this.execute("git", ["-C", path, "clean", "-fd", "--", ...paths.slice(i, i + 32)], {
+          timeoutMs: 60_000, env,
+        });
+        if (commandFailed(result)) throw new Error(describeCommandFailure("git clean -fd", result));
+      });
     }
   }
 

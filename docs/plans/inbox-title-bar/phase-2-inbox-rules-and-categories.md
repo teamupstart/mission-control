@@ -226,7 +226,8 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
 - **E2E, new `e2e/specs/inbox-rules.spec.ts`.** Enable the flag through Settings → Feature
   flags, then:
   - turn the **Pipelines** category off and see the pipeline row leave the list, and the
-    inbox's **To answer** tab count and the title-bar `to answer` count each drop by one.
+    inbox's **To answer** tab count and the title-bar `to answer` count each drop by one, while
+    the "to read" count is unchanged;
     Phase 3 moves the title-bar assertion to the mark's badge; the tab assertion survives both
     phases;
   - make an amber session that only the Waiting on you fallback claims, then post a report
@@ -239,7 +240,8 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     `attention-inbox-dismiss.spec.ts` checks), that no Parked on a menu row exists for it, and
     that its report is listed. Turn the **Reports** category off: the report row leaves and the
     Inbox header's "to read" count drops, while the same Waiting on you row stays and the **To
-    answer** tab count is unchanged. Turn Reports on again: the report returns;
+    answer** tab count and the title-bar `to answer` count are unchanged. Turn Reports on
+    again: the report returns;
   - snooze a Stuck row and see it on Snoozed;
   - with that snooze active, turn the **Stuck** category off: the entry leaves the Snoozed tab
     and the Snoozed tab count drops by one. Turn Stuck on again: the entry returns with the

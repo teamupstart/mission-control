@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 21. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 21 correct gaps that
+Status: revision 22. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 22 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -62,6 +62,8 @@ reviews found, without changing any decision:
   ask is a control request listed below another session's row is verified (sections 5, 8 and
   Tests).
 - Parity with today's `total` holds only over known dismissals (sections 3 and Tests).
+- An action category off lowers the amber count by the actions it removed; Reports off lowers
+  only the unread count (sections 3a and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -341,6 +343,8 @@ The operator chooses which kinds of row go into Inbox. The rules:
     unchanged. Turning Stuck back on before a reminder's time shows the entry on Snoozed again
     with the same return time. A reminder whose time passes while Stuck is off is cleared by the
     sweep as usual, and a persisting stall shows again once Stuck is on.
+  - For an action category, such as **Pipelines**, the amber count drops by the number of
+    counted actions it removed, and the unread count is unchanged.
   - For **Reports**, only the report rows and the unread-reports count go. Reports never claim
     a session (section 4), so an amber session with no row besides its reports keeps its
     Waiting on you row and its action.
@@ -808,12 +812,13 @@ flowchart LR
     event, the row leaves Snoozed and returns to the list, and the **To answer** tab count and
     the badge each rise by one. **Show now** does the same on demand.
   - Report Dismiss survives a `replaces`.
-  - Turning a category off in Settings removes its rows and lowers the badge.
+  - With one pipeline row listed, turning **Pipelines** off in Settings removes it and lowers
+    the **To answer** tab count and the amber badge by one each; the unread count is unchanged.
   - Reports and Waiting on you: an amber session that only the Waiting on you fallback claims
     (no question, parked menu, control request or other row of its own) posts a report. The
     Waiting on you row is listed for it before the toggle. Turning Reports off removes the
-    report row and lowers the unread count, while that Waiting on you row and the **To
-    answer** tab count stay.
+    report row and lowers the unread count, while that Waiting on you row, the **To answer**
+    tab count and the amber badge stay.
   - The mark's total, read from its accessible name, equals the **To answer** tab count.
   - Held dashboard, live daemon: with the browser's dismissals request failing, as
     `attention-inbox-dismiss.spec.ts` routes it, and a question pending, the mark shows the

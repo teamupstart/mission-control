@@ -117,10 +117,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
   // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
   // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`.
+  // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 524);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3574613c656cec4e6dab66dd57d0a14a1bd156e34d030db1d9bdd0640e198c9a");
+    "2337618a6dd82b5ab305229dd64a7727a6e5bf762c704b0fd7b30fd41b64ce20");
 });
 
 function sourceFiles(dir: string): string[] {

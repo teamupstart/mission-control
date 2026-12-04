@@ -2,16 +2,20 @@ import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeFo
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
-import type { GoalRecentPrompt } from "@shared/types.ts";
+import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
-import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { INBOX_TITLE_BAR_FLAG_ID, RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
 import { canonicalVoiceRoster, canonicalVoiceState, VOICE_FLAG, voiceStateOff, type VoiceState } from "@shared/voice.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import { voiceStateStore } from "./voice/state.ts";
-import { storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
+import { getUiConfig, onUiConfigChanged, storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
+import { computeInboxFigures, type DaemonInboxFigures, type InboxFiguresInputs } from "./inbox-figures.ts";
+import { listAttentionDismissals } from "./attention-dismissals.ts";
+import { listAttentionSnoozes } from "./attention-snoozes.ts";
+import type { Stall } from "@shared/stall.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
 import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
@@ -951,6 +955,56 @@ function recentPromptHistory(
  * the next discovery sweep. SDK sessions use the supervisor's durable `sdk:<uuid>` and
  * report directly through the handle that owns that entry.
  */
+/** The Inbox figures' inputs the registry does not hold itself. */
+export interface InboxFiguresSources {
+  /** The away watcher's current stalls. Unset until the daemon wires it: no Stuck rows. */
+  stalls?: () => readonly Stall[];
+  readDismissals: InboxFiguresInputs["readDismissals"];
+  readSnoozes: InboxFiguresInputs["readSnoozes"];
+  now: () => number;
+}
+
+/**
+ * Whether an event changes what `reportCountsNow` returns. The session, task and pipeline events
+ * move the fleet counts. Under the `inbox-title-bar` preview, every other input of the Inbox fold
+ * does too: reviews (a snoozed question the sweep wakes comes back as `review_upsert`), ensemble
+ * decisions and stuck finalizations, resident runs, workflow runs (which hold sessions in Idle),
+ * reports, dismissals and Stuck snoozes (an expired snooze the sweep clears comes back as
+ * `attention_dismissals_changed`), and the UI settings the fold and the Board order read. A
+ * session control request is a field of its session, so `session_upsert` carries it. The flag's
+ * own change always invalidates, so turning it off drops `inbox` at once.
+ */
+export function invalidatesReportCounts(event: ServerEvent): boolean {
+  switch (event.type) {
+    case "session_upsert":
+    case "session_remove":
+    case "task_upsert":
+    case "task_remove":
+    case "pipeline_commission_upsert":
+    case "pipeline_commission_remove":
+    case "pipeline_upsert":
+    case "pipeline_remove":
+    case "feature_flags":
+      return true;
+    case "review_upsert":
+    case "review_remove":
+    case "ensemble_upsert":
+    case "ensemble_remove":
+    case "resident_run_upsert":
+    case "resident_run_remove":
+    case "workflow_run_upsert":
+    case "workflow_run_remove":
+    case "report_upsert":
+    case "attention_dismissals_changed":
+    case "settings_restored":
+      return featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+    case "settings_config_changed":
+      return event.domain === "ui" && featureEnabled(INBOX_TITLE_BAR_FLAG_ID);
+    default:
+      return false;
+  }
+}
+
 export class Registry extends EventEmitter {
   private sessions = new Map<string, Session>();
   /** A successful partial lookup (null) is checked again when the wrapper home appears. */
@@ -1446,6 +1500,17 @@ export class Registry extends EventEmitter {
    */
   private lineRecomputeHandle: ReturnType<typeof setImmediate> | null = null;
 
+  /** The Inbox figures' inputs held outside the registry (`configureInboxFigures`). */
+  private inboxFiguresSources: InboxFiguresSources = {
+    readDismissals: listAttentionDismissals,
+    readSnoozes: listAttentionSnoozes,
+    now: () => Date.now(),
+  };
+  /** The last Inbox figures, until the next counts invalidation. */
+  private inboxFiguresMemo: { figures: DaemonInboxFigures | null } | null = null;
+  /** Counts readers woken by `invalidateReportCounts`. */
+  private readonly reportCountsListeners = new Set<() => void>();
+
   constructor() {
     super();
     this.latestRateLimits = loadClaudeRateLimits();
@@ -1519,30 +1584,96 @@ export class Registry extends EventEmitter {
     return [...this.sessions.values()].map(sessionShapingForReads);
   }
 
-  reportCountsNow() {
-    return reportCounts({
+  reportCountsNow(): MissionReport["counts"] {
+    const counts = reportCounts({
       sessions: [...this.sessions.values()],
       tasks: this.listTasks(),
       pipelineCommissions: this.listPipelineCommissions(),
       pipelineRuns: this.listPipelineRuns(),
     });
+    if (!featureEnabled(INBOX_TITLE_BAR_FLAG_ID)) return counts;
+    const inbox = this.inboxFiguresNow();
+    return inbox ? { ...counts, inbox } : counts;
   }
 
-  /** Invalidate the in-memory inputs to reportCountsNow. */
+  /**
+   * The Inbox figures (`computeInboxFigures`), computed at most once per invalidation however
+   * many counts readers ask. Null when the assembler fails, so the counts still go out and the
+   * tray falls back to `needsYou` rather than losing every count.
+   */
+  private inboxFiguresNow(): DaemonInboxFigures | null {
+    if (this.inboxFiguresMemo) return this.inboxFiguresMemo.figures;
+    let figures: DaemonInboxFigures | null = null;
+    try {
+      figures = computeInboxFigures(this.inboxFiguresInputs());
+    } catch (error) {
+      console.error("[inbox] computing the Inbox figures failed:", error);
+    }
+    this.inboxFiguresMemo = { figures };
+    return figures;
+  }
+
+  private inboxFiguresInputs(): InboxFiguresInputs {
+    const sources = this.inboxFiguresSources;
+    const stalls = sources.stalls?.();
+    return {
+      sessions: this.sessionList(),
+      tasks: this.taskListForReads(),
+      reviews: this.reviewList(),
+      ensembles: this.ensembleList(),
+      residentRuns: this.listResidentRuns(),
+      workflowRuns: this.workflowRunSummaries(),
+      pipelineRuns: this.listPipelineRuns(),
+      pipelineCommissions: this.listPipelineCommissions(),
+      reports: this.reportsToRead(),
+      ...(stalls ? { stalls } : {}),
+      ui: getUiConfig(false),
+      readDismissals: sources.readDismissals,
+      readSnoozes: sources.readSnoozes,
+      now: sources.now(),
+    };
+  }
+
+  /**
+   * Wire the Inbox figures' inputs the registry does not hold: the away watcher's stalls, and in
+   * tests a clock or a failing dismissals reader. Each call invalidates the counts.
+   */
+  configureInboxFigures(sources: Partial<InboxFiguresSources>): void {
+    this.inboxFiguresSources = { ...this.inboxFiguresSources, ...sources };
+    this.invalidateReportCounts();
+  }
+
+  /**
+   * Invalidate the counts on every saved UI config change. The Inbox figures read the Inbox
+   * categories and the Board placement settings, and `PUT /api/ui/config` broadcasts no registry
+   * event. Returns the unsubscribe.
+   */
+  followUiConfig(): () => void {
+    return onUiConfigChanged(() => this.invalidateReportCounts());
+  }
+
+  /**
+   * A counts input that travels on no registry event changed: the stalls the away watcher
+   * detected, or the UI config. Drops the memo and wakes every counts reader.
+   */
+  invalidateReportCounts(): void {
+    this.inboxFiguresMemo = null;
+    for (const invalidate of this.reportCountsListeners) invalidate();
+  }
+
+  /**
+   * Invalidate the in-memory inputs to reportCountsNow: on the registry events that change them,
+   * and on `invalidateReportCounts`.
+   */
   onReportCountsInvalidated(invalidate: () => void): () => void {
-    return this.subscribe(event => {
-      switch (event.type) {
-        case "session_upsert":
-        case "session_remove":
-        case "task_upsert":
-        case "task_remove":
-        case "pipeline_commission_upsert":
-        case "pipeline_commission_remove":
-        case "pipeline_upsert":
-        case "pipeline_remove":
-          invalidate();
-      }
+    const unsubscribe = this.subscribe(event => {
+      if (invalidatesReportCounts(event)) invalidate();
     });
+    this.reportCountsListeners.add(invalidate);
+    return () => {
+      unsubscribe();
+      this.reportCountsListeners.delete(invalidate);
+    };
   }
 
   /** Tasks projected for reads with only the current session's shaping record. */
@@ -2583,6 +2714,8 @@ export class Registry extends EventEmitter {
       : event.type === "session_upsert" && event.session.task?.shaping !== undefined
         ? { ...event, session: sessionShapingForReads(event.session) }
         : event;
+    // Drop the Inbox figures' memo before any counts reader hears the event that staled it.
+    if (invalidatesReportCounts(e)) this.inboxFiguresMemo = null;
     if (this.publishingCommittedReview) {
       for (const listener of this.rawListeners("event")) {
         try {

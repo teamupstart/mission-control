@@ -1030,6 +1030,27 @@ counting logic as the full report. When an older daemon lacks both counts transp
 tray displays **Session counts unavailable · Update daemon** and checks the health endpoint
 for counts support before reconnecting.
 
+### Inbox figure in the tray and the dock (preview)
+
+With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, the daemon computes the
+Inbox figures with the same fold the dashboard uses (`src/server/inbox-figures.ts`) and adds them
+to the counts as `inbox`: `asks`, `blocking`, `stillWorking`, `unreadReports`, `held`, and the
+Board's whole-fleet `needYou` and `working` column counts. The counts stream recomputes them when
+any fold input changes, including a stall, a snooze the daemon's sweep clears and a question it
+wakes, so the tray stays current with no dashboard window open. A daemon that understands the
+field advertises the `inbox-figures` capability on `/api/health`.
+
+While `inbox` is present, the tray title and the macOS dock badge show `asks`, the number of asks
+owed, in full: `100` stays `100`, where the title-bar mark shows `99+`. Both are empty at 0. The
+tooltip and the menu's summary row read "6 to answer · 3 need you · 5 working". If the daemon could
+not read its own Inbox dismissals or snoozes, `held` is true, the figure is the held fold's (session
+control requests only), and the tooltip begins **Inbox held**. A dashboard that cannot read them
+does not make the daemon held, so the two can differ until the dashboard's read succeeds.
+
+With the flag off, or with an older daemon that sends no `inbox`, the tray keeps its session
+counts and its need-you title, and the dock shows no badge. The dock badge is also cleared when
+counts become unavailable and when the app quits.
+
 ## Desktop voice
 
 On macOS, Electron main follows the daemon's voice events across dashboard minimize, hide and

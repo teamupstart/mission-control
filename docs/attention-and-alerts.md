@@ -456,6 +456,10 @@ when the session is evicted.
 **Dismiss on a report** takes that report out of the inbox for good, together with every later
 version that replaces it. The report is not marked read, and its conversation entry is unchanged.
 
+**Tray and dock.** Under the preview, the desktop tray title and the macOS dock badge show the
+badge figure, the number of asks the Inbox counts, computed by the daemon even with no dashboard
+window open. See [Inbox figure in the tray and the dock](desktop-and-packaging.md#inbox-figure-in-the-tray-and-the-dock-preview).
+
 **Mutes silence notifications only.** Under the preview, muting an agent in Settings > Reports, or
 from its report card, stops its notifications. Its reports stay listed in the inbox and counted in
 **to read**; use the Reports category or a report's **Dismiss** to take them out.

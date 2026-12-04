@@ -785,7 +785,13 @@ const away = startAwayWatcher(registry, undefined, {
   // `reports` is constructed further down; this runs only when an away window closes.
   reportsCountedInDigest: (ids) => reports.countedInDigest(ids),
   reportsDigestClaimed: () => reports.digestClaimed(),
+  // A stall is no registry event, so a new or cleared one reaches the tray's Inbox figure here.
+  stallsChanged: () => registry.invalidateReportCounts(),
 });
+// The Inbox figures fold the watcher's stalls into Stuck rows, and read the UI config, whose
+// writes broadcast no registry event (`followUiConfig`).
+registry.configureInboxFigures({ stalls: () => away.stalls() });
+registry.followUiConfig();
 const stopHeadlessPruner = startHeadlessPruner();
 // Check-domain crash recovery rides the native manager's cadence. It still runs when no
 // native pool exists because persisted legacy check rows remain domain-owned resources.

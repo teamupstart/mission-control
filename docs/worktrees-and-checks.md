@@ -1051,8 +1051,10 @@ gone. A registration is identified by its administrative directory's device, ino
 time, because a filesystem such as ext4 gives a removed directory's inode to the next one at
 once. A different registration at the path,
 with the original administrative registration provably gone, also settles once and the
-replacement is never touched. Where the filesystem reports no birth time, an equal identity
-proves nothing, so replay holds the checkout instead of resuming the removal. Files that remain at an unregistered path are kept, and the path
+replacement is never touched. Where the filesystem reports no birth time, or reports its change
+time in its place, the birth time is not trusted: an equal identity proves nothing and a
+same-inode directory is not proof of replacement, so replay holds the checkout instead of
+resuming or settling the removal. Files that remain at an unregistered path are kept, and the path
 stays reserved, until someone identifies them. When Git still registers the original checkout,
 the removal resumes only if its fingerprint still matches the one the intent recorded. Any change
 since authorization, including files a partial removal deleted or contents written before Git

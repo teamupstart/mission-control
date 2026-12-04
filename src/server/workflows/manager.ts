@@ -3075,8 +3075,7 @@ export class WorkflowManager {
     const run = this.store.getRun(runId);
     const binding = run ? this.store.getBinding(run.bindingId) : null;
     if (!run || !binding) return { ok: false, reason: "not_found", message: "No such workflow run" };
-    if (!this.store.hasPendingDeferredCriterion(runId, submissionId)
-        && this.continueExhaustedEvidenceReadiness(runId, submissionId, binding, now)) {
+    if (this.continueExhaustedEvidenceReadiness(runId, submissionId, binding, now)) {
       return { ok: true, value: {
         run: this.store.getRun(runId)!, submission: this.store.getSubmission(submissionId)!,
       } };
@@ -3100,8 +3099,7 @@ export class WorkflowManager {
             : reserved.reason === "no_change"
               ? "Stage new evidence before retrying evidence preflight"
               : reserved.reason === "refinement_exhausted"
-                ? `This round has spent its ${reserved.limit} evidence`
-                  + " preflight refinements; review will continue once evidence delivery settles"
+                ? `This round has spent its ${reserved.limit} evidence preflight refinements`
                 : "The submission is no longer waiting for evidence readiness",
       };
     }

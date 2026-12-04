@@ -3459,6 +3459,8 @@ deployment, not for implementation tests, substantive review, or Pull Request pu
 Use the local operator API to make the decision. Create or select two distinct existing tasks:
 the named proof producer (for example, **Deploy monitor and verify alert delivery**) and the
 unstarted backlog task that consumes proof (for example, **Post-deployment rollout sign-off**).
+The proof gate and existing task dependencies must permit the producer to run before the consumer.
+If the implementation is held for evidence readiness, the run needs another refinement available.
 Choose the exact criterion ID from the implementation run's frozen criteria. Send the following
 as JSON to `POST /api/workflow-runs/:id/deferred-criterion`:
 

@@ -14,6 +14,7 @@ import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
 import { activeWorkflowOwnsSession } from "./foreman/review-followup.ts";
 import { WorkflowStore } from "./workflows/store.ts";
+import { pendingDeploymentProofPrerequisites } from "./workflows/deferred-criterion.ts";
 import { questionsAwaitingOperator } from "@shared/async-input.ts";
 import { taskDefaultWorkflowId } from "@shared/task.ts";
 import type { PauseRelease } from "./pause/release.ts";
@@ -3283,6 +3284,10 @@ export class TaskManager {
     return !!task && taskAllowsBacklog(task) && !this.assigningTasks.has(taskId) && !this.stackDispatching.has(taskId);
   }
 
+  deferredProofWouldCreateCycle(downstream: Task, followUpTaskId: string): boolean {
+    return this.createsDependencyCycle(downstream.id, downstream.dependencies, downstream.source ?? undefined, followUpTaskId);
+  }
+
   private observedPrFor(session: Session, taskId?: string): string | null {
     const observation = this.registry.prObservationFor(session.id);
     const episode = this.registry.workEpisodeForSession(session.id);
@@ -3543,8 +3548,11 @@ export class TaskManager {
     return out;
   }
 
-  private createsDependencyCycle(taskId: string, proposed: TaskDependency[], selfSource?: TaskSourceRef): boolean {
+  private createsDependencyCycle(
+    taskId: string, proposed: TaskDependency[], selfSource?: TaskSourceRef, proposedProofPrerequisite?: string,
+  ): boolean {
     const tasks = new Map(this.registry.listTasks().map((task) => [task.id, task]));
+    const proofPrerequisites = pendingDeploymentProofPrerequisites();
     // A source edge waits on its item closing, which happens when the task filed for that
     // item finishes, so for the cycle check it leads to that task.
     const itemKey = (sourceId: string, externalId: string): string => JSON.stringify([sourceId, externalId]);
@@ -3561,20 +3569,22 @@ export class TaskManager {
       if (id === taskId) return true;
       if (visiting.has(id)) return false;
       visiting.add(id);
-      const dependencies = id === taskId ? proposed : tasks.get(id)?.dependencies ?? [];
+      const dependencies = tasks.get(id)?.dependencies ?? [];
       for (const dependency of dependencies) {
         if (dependency.satisfiedAt !== null) continue;
         const target = targetOf(dependency);
         if (target && reachesTask(target)) return true;
       }
-      return false;
+      return (proofPrerequisites.get(id) ?? []).some(reachesTask);
     };
-    return proposed.some((dependency) => {
-      if (dependency.satisfiedAt !== null) return false;
-      const target = targetOf(dependency);
-      if (dependency.type === "source" && target === taskId) return false;
-      return target !== null && reachesTask(target);
-    });
+    return (proofPrerequisites.get(taskId) ?? []).some(reachesTask)
+      || (proposedProofPrerequisite !== undefined && reachesTask(proposedProofPrerequisite))
+      || proposed.some((dependency) => {
+        if (dependency.satisfiedAt !== null) return false;
+        const target = targetOf(dependency);
+        if (dependency.type === "source" && target === taskId) return false;
+        return target !== null && reachesTask(target);
+      });
   }
 
   /** Resolve once so pre-creation route checks and the persisted task use the same pair. */
@@ -4757,6 +4767,10 @@ export class TaskManager {
         return { ok: false, error: `task is ${current.status}, not in the backlog` };
       }
       if (current === prepared.base) {
+        if (prepared.task.dependencies !== current.dependencies
+            && this.createsDependencyCycle(id, prepared.task.dependencies, current.source ?? undefined)) {
+          return { ok: false, error: "task dependencies cannot form a cycle" };
+        }
         if (!patch.previewOnly) this.registry.upsertTask(prepared.task);
         return { ok: true, task: prepared.task, ...(patch.previewOnly ? { before: prepared.base } : {}) };
       }
@@ -5154,6 +5168,10 @@ export class TaskManager {
           error: `"${base.title}" changed while this edit was being checked - apply it again`,
           taskId: task.id,
         };
+      }
+      if (task.dependencies !== base.dependencies
+          && this.createsDependencyCycle(task.id, task.dependencies, task.source ?? undefined)) {
+        return { ok: false, error: `"${base.title}": task dependencies cannot form a cycle`, taskId: task.id };
       }
     }
     const tasks = prepared.map(({ task }) => task);

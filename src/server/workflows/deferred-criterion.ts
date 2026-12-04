@@ -59,6 +59,18 @@ export function deferredCriteriaForTask(taskId: string): DeferredCriterion[] {
     WHERE downstream_task_id = ? OR follow_up_task_id = ? ORDER BY run_id`).all(taskId, taskId) as Row[]).map(decode);
 }
 
+export function pendingDeploymentProofPrerequisites(): Map<string, string[]> {
+  const rows = openDb().prepare(`SELECT downstream_task_id, follow_up_task_id FROM workflow_deferred_criteria
+    WHERE proof_json IS NULL`).all() as { downstream_task_id: string; follow_up_task_id: string }[];
+  const prerequisites = new Map<string, string[]>();
+  for (const row of rows) {
+    const followUps = prerequisites.get(row.downstream_task_id) ?? [];
+    followUps.push(row.follow_up_task_id);
+    prerequisites.set(row.downstream_task_id, followUps);
+  }
+  return prerequisites;
+}
+
 export function pendingDeploymentProofs(): Map<string, string[]> {
   const rows = openDb().prepare(`SELECT decision_json, proof_json FROM workflow_deferred_criteria
     WHERE proof_json IS NULL ORDER BY run_id`).all() as Row[];

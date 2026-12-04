@@ -348,6 +348,8 @@ test("a Codex SDK launch with an explicit input allowlist preserves developer in
   );
   assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
   assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
+  assert.match(String(start.developerInstructions), /Schedule the first check near the expected finish/);
+  assert.match(String(start.developerInstructions), /back off between checks/);
 });
 
 test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {

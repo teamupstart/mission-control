@@ -2713,6 +2713,27 @@ kind, reason, time since the blocker started (`sinceMs`) and whether it followed
 (`checked`). `session_blocker_reply_flagged` records `sinceMs`. `session_blocker_cleared` records
 how long the blocker stood (`durationMs`) and any one-line `resolution`.
 
+### Waiting for long-running local commands
+
+Mission Control's dispatch instructions for Claude Code, Codex, and Pi favor a completion
+notification or a wait that returns when the command exits. If a running command needs polling,
+the agent should do independent work first, check near the expected finish, and space out
+subsequent checks within the harness's limits. A command waiting for input or reporting an
+error can need attention sooner.
+
+Codex exposes separate controls for the code cell, the subprocess, and the turn.
+
+- Code-mode `functions.wait` observes an existing cell. It accepts a `yield_time_ms` of
+  `600000` (ten minutes). Codex 0.173.0 applies a host-supplied maximum when configured.
+  Mission Control sets no limit on that wait.
+  [Codex cell runtime](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/code-mode-runtime/src/service.rs)
+- An empty `write_stdin` polls the command itself and can return when the command exits. In
+  Codex 0.173.0, `background_terminal_max_timeout` caps each poll at five minutes by default.
+  [Codex configuration schema](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/config.schema.json)
+- When available, `clock.sleep` accepts up to 12 hours and can end early on new input.
+  Use the command's wait or completion notification when you need to react as soon as it exits.
+  [Codex sleep handler](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/tools/handlers/sleep.rs)
+
 ### Sessions awaiting a background process
 
 A session that has handed work to a background process and will resume on its own when it
@@ -2722,8 +2743,8 @@ it set for itself. The declaration carries `what` it waits for (one line), its `
 (`command`, `monitor`, `wakeup` or `other`), a required `expectedBy` (when the process should be
 done, as an ISO 8601 date-time with a time zone, which must be in the future and no more than 240
 minutes after the daemon receives it), an optional http(s) `referenceUrl` and optional Markdown
-`details`. It is not a blocker kind: nobody is asked to do
-anything.
+`details`. The declaration relies on the harness or another wake source to resume the session
+when the work finishes.
 
 `report_awaiting` is refused while the session has a `request_input` question pending, while it
 stands on a blocker, and once its task has finished. A question for you never hides behind a

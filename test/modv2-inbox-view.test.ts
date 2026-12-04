@@ -20,6 +20,7 @@ const actions: InboxActions = {
   setChangesDraft: (plan, text) => void answers.push({ draft: plan, text }),
   requestChanges: (plan, text) => void answers.push({ changes: plan, text }),
   residentAction: (run, action) => void answers.push({ resident: run, action }),
+  toggleSheet: () => void answers.push({ sheet: true }),
 };
 
 /** The pane as a person reads it: a card as its heading in brackets and its lines, every other node as one line. */
@@ -77,6 +78,7 @@ function snapshot(overrides: Partial<InboxSnapshot> = {}): InboxSnapshot {
     changing: null,
     changeDrafts: new Map(),
     acting: null,
+    shortcuts: null,
     ...overrides,
   };
 }

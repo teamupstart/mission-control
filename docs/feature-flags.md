@@ -5,7 +5,7 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Bug Fix Inspector](residents.md#built-in-residents),
 [Resident active hours](residents.md#active-hours),
 [Automatic PR branch updates](inspector-and-shipping.md#automatic-pr-branch-updates-preview),
-**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md#the-v2-mods-launcher-preview) (`modv2-launcher`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
+**Headless mode** (`headless-mode`), [Claude Code launcher](headless-mode.md#the-v2-mods-launcher-preview) (`modv2-launcher`), [Claude Code keyboard shortcuts](headless-mode.md#keyboard-shortcuts-preview) (`modv2-keys`), **Hibernate tasks** (below), [Task shaping](task-shaping.md),
 [Shaper sign-in](task-shaping.md#a-shaper-that-signs-in) (`shaper-sign-in`),
 [Session control requests](sessions.md#when-a-session-asks-for-control),
 [Fold the drawer's Profiles](residents.md#the-residents-drawer),
@@ -101,6 +101,13 @@ it at registration: it offers the menu to a client that sends `launcherMenu: tru
 flag is on, and answers `launcherMenu` with the flag's state, so the mod registers the tool only
 then. Turning it off takes effect at the next session start; a tool already registered in a running
 session stays until that session ends. v1's dialog launcher is not affected.
+
+**Claude Code keyboard shortcuts** (`modv2-keys`) adds the v2 mod's `ctrl+x` shortcuts, which open
+the inbox pane, the launcher, and a numbered session or resident. It needs Headless mode. The daemon
+answers `keyboardShortcuts` with the flag's state at registration. While it is off the mod's
+shortcut commands say so and run nothing, and the pane draws no keycaps and keeps Running in its
+most recently changed order. `mctl setup` turns it on and binds the chords. A command reads the
+flag again when it runs, so a toggle applies to the next keypress.
 
 **Hibernate tasks** adds [Hibernate](sessions.md#hibernate-a-task-and-resume-it-later) to a
 task session's pause menu. Turning it off hides Hibernate. Tasks already hibernated stay in the
@@ -267,6 +274,7 @@ authority require an operator. Each new feature flag declares its session policy
 | `session-settings-mcp` | preview | Let registered sessions find, read and change supported settings | [Discover and edit typed settings](skills-and-settings.md#discover-and-edit-typed-settings) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
 | `modv2-launcher` | preview | The v2 mod's first menu (`offerLauncher` for a `launcherMenu` client), the registration answer's `launcherMenu`, and with it the mod's `start_dispatch` tool | [The v2 mod's launcher](headless-mode.md#the-v2-mods-launcher-preview) |
+| `modv2-keys` | preview | The v2 mod's `ctrl+x` shortcut commands, the pane's keycaps and launch order, and the registration answer's `keyboardShortcuts` | [Keyboard shortcuts](headless-mode.md#keyboard-shortcuts-preview) |
 | `task-shaping` | preview | `/api/shaping` and `/api/shaping/test`, the shaping engine, the Settings > Task shaping category, and the `shaping_config` event and snapshot field | [Task shaping](task-shaping.md) |
 | `shaper-sign-in` | preview | Whether a remote shaper whose server carries the `auth` marker may be called, the sign-in routes (`/api/shaping/sign-in`, its callback and `/api/shaping/sign-out`), `signIns` in `GET /api/shaping`, and the `shaping_sign_ins` event and snapshot field. While it is off such a shaper is `unavailable` and is not called; while it is on it is still `unavailable` until calls use the sign-in in a later release. The schema accepts the marker either way, so a marked shaper is always a known shaper | [A shaper that signs in](task-shaping.md#a-shaper-that-signs-in) |
 | `resident-card-names` | preview | The Resident name with call sign checkboxes in Settings > Display and the profile name they add to a resident's Board card beside its call sign. Off, the card shows the call sign alone and the stored styles are kept | [Residents](residents.md#finding-a-resident) |

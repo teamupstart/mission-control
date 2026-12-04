@@ -342,6 +342,19 @@ export async function summonLauncher($: EngineInterface, request: { kind?: TaskK
 }
 
 /**
+ * The `ctrl+x d` shortcut: the menu while it is not up, and closed again while it is up untouched,
+ * as typing closes it for Just chat. A chip already holds the person's choices, so it is left for
+ * Esc, and `summonLauncher` says the launcher is busy.
+ */
+export async function toggleLauncher($: EngineInterface): Promise<string | null> {
+  if (state.phase === "menu") {
+    await launcherEvent($, { type: "typed" });
+    return null;
+  }
+  return summonLauncher($, {});
+}
+
+/**
  * A prompt the person submitted. Their own message after a proposal is their reply to it, which a
  * confirm needs; whether they approved or asked for a change is Claude's to read.
  */

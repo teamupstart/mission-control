@@ -101,6 +101,7 @@ const CHECK_LABELS: Record<string, string> = {
   "mod-calls": "Mods can load: the staged mod is valid",
   "mod-enabled": "Mod installed and enabled",
   "mod-current": "Mod is the current build",
+  keys: "Keyboard shortcuts bound in Claude Code",
 };
 
 /** Doctor checks the app answers by being the daemon, so readiness never shows them as rows. */
@@ -112,9 +113,10 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.
   const blocked = check.message.startsWith("cannot be checked");
-  const stepFixed = check.name.startsWith("mod-");
-  const fix: HeadlessReadinessRow["fix"] = stepFixed && !blocked
-    ? { kind: "step", step: "mod" }
+  // The step that fixes the check, when running one would: the mod step for the `mod-` checks, the keys step for `keys`.
+  const step = check.name.startsWith("mod-") ? "mod" as const : check.name === "keys" ? "keys" as const : null;
+  const fix: HeadlessReadinessRow["fix"] = step && !blocked
+    ? { kind: "step", step }
     : check.fix ? { kind: "manual", text: check.fix } : { kind: "none" };
   return { id: check.name, label, state, detail: oneLine(check.message), fix };
 }

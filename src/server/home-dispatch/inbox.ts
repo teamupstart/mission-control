@@ -404,9 +404,8 @@ export function buildInbox(
     if (state === null) continue;
 
     const started = task.dispatchedAt ?? task.createdAt;
-    const elapsedMs = state === "queued" || state === "shelved"
-      ? undefined
-      : Math.max(0, (task.completedAt ?? now) - started);
+    const inBacklog = state === "queued" || state === "shelved";
+    const elapsedMs = inBacklog ? undefined : Math.max(0, (task.completedAt ?? now) - started);
     const costUsd = session?.cost?.costUsd ?? undefined;
     const subagents = subagentCountsFor(session);
     const model = session ? sessionModelLabel(session) : null;
@@ -427,6 +426,7 @@ export function buildInbox(
         startedBySession: origin.originSessionId,
       })),
       changedAt: Math.max(task.updatedAt, pending?.createdAt ?? 0),
+      ...(inBacklog ? {} : { startedAt: started }),
       ...(positions.has(task.id) ? { queuePosition: positions.get(task.id)! } : {}),
       ...(elapsedMs !== undefined ? { elapsedMs } : {}),
       ...(costUsd !== undefined ? { costUsd } : {}),

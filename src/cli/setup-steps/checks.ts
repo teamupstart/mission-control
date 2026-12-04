@@ -9,6 +9,7 @@ import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
+import { checkKeys } from "./keys.ts";
 import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -383,7 +384,9 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   }
   // mod-calls judges the same mod the listing selected: setup's choice, or the one installed.
   const listed = listing ? await listing : null;
-  checks.push(await checkModCalls(claude, deps, listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD)));
+  const judged = listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD);
+  checks.push(await checkModCalls(claude, deps, judged));
+  checks.push(await checkKeys(deps, judged));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
 }
@@ -396,5 +399,5 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
-  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps)];
+  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps, deps.mod ?? DEFAULT_MOD), checkForemanLaunchAgent(deps)];
 }

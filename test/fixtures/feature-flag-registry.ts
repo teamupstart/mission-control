@@ -10,6 +10,7 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 export const AGENT_ENVIRONMENT_FLAG = "agent-environment" as const;
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
+export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
 export const PINNED_PLAN_CHANGE_FLAG_ID = "pinned-plan-change" as const;
 export const WORK_UNIT_ID_FLAG_ID = "work-unit-id" as const;
 export const SESSION_SETTINGS_FLAG_ID = "session-settings-mcp" as const;

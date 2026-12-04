@@ -217,6 +217,18 @@ function heading(glyph: PaneSpan, name: string, columns: number): PaneSpan[] {
   return [glyph, span(" "), span(clip(plain(name), columns - 2), "strong")];
 }
 
+/**
+ * The card with the chord that opens it drawn dim after its title (`● fix-auth-bug  ⌃x 2`), the
+ * title cut to make room so the keycap always shows. The heading's first span stays the glyph, so
+ * the working glyph still turns.
+ */
+export function withKeycap(card: InboxCard, cap: string, paneColumns: number): InboxCard {
+  const columns = cardColumns(paneColumns);
+  const glyph = card.heading[0] ?? span(" ");
+  const room = Math.max(4, columns - 2 - cap.length - 2);
+  return { ...card, heading: [glyph, span(" "), span(clip(card.label, room), "strong"), span(`  ${cap}`, "meta")] };
+}
+
 /** The repository, named only when it is not the calling session's own. */
 const elsewhere = (row: { inThisRepo?: boolean; repoName?: string | null }): string | null =>
   row.inThisRepo === false && row.repoName ? plain(row.repoName) : null;

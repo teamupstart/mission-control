@@ -105,6 +105,11 @@ export const HomeSessionRegistrationAnswerSchema = z.object({
    * Optional so an older daemon's answer still parses; absent means off.
    */
   launcherMenu: z.boolean().optional(),
+  /**
+   * Whether the `modv2-keys` flag is on: the modv2 plugin's keyboard shortcuts answer, and the pane
+   * numbers its cards, only then. Optional so an older daemon's answer still parses; absent means off.
+   */
+  keyboardShortcuts: z.boolean().optional(),
   /** The start-up banner as plain lines (7.21), present only for a `startup` registration. Additive. */
   banner: z.array(z.string()).optional(),
   /** The repository's workflow trust (`src/server/home-dispatch/trust.ts`); absent outside a repository or from an older daemon. */
@@ -211,6 +216,12 @@ export const HomeDispatchInboxItemSchema = z.object({
   repoName: z.string().nullable().optional(),
   inThisRepo: z.boolean().optional(),
   changedAt: z.number(),
+  /**
+   * When the task was dispatched (its creation time when it never was), present for every item that
+   * has left the backlog. The plugin numbers sessions in this order, so a number holds while the
+   * session works. Optional and additive.
+   */
+  startedAt: z.number().optional(),
   queuePosition: Count.optional(),
   elapsedMs: z.number().nonnegative().optional(),
   costUsd: z.number().nonnegative().optional(),

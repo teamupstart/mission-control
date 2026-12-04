@@ -19,6 +19,43 @@ export interface InboxSections {
   residents: HomeDispatchResident[];
   /** Every item the inbox listed, for looking one up by task (a followed session that left Running). */
   items: HomeDispatchInboxItem[];
+  /** What the keyboard shortcuts number, slot 1 first (`numberedSessions`, `numberedResidents`). */
+  numbered: { sessions: HomeDispatchInboxItem[]; residents: HomeDispatchResident[] };
+}
+
+/** How Running is ordered: by launch while the keyboard shortcuts number it, else most recently changed first. */
+export interface GroupOptions {
+  launchOrder?: boolean;
+}
+
+/**
+ * Oldest launch first, so a session's number holds while it works and moves only when one launched
+ * before it ends. An item from a daemon too old to send `startedAt` goes last; ties fall to the title
+ * and then the task, so two reads of one inbox always number it alike.
+ */
+export function byLaunch(a: Pick<HomeDispatchInboxItem, "startedAt" | "title" | "taskId">, b: Pick<HomeDispatchInboxItem, "startedAt" | "title" | "taskId">): number {
+  return (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity) || a.title.localeCompare(b.title) || a.taskId.localeCompare(b.taskId);
+}
+
+/**
+ * The sessions `ctrl+x 1` to `9` open, in launch order: every live session that is not a resident's,
+ * whether it is at work or waiting on the person. A session that needs you keeps its number, because
+ * that is when it is wanted most; leaving the numbering then would also move every number after it.
+ */
+export function numberedSessions(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">): HomeDispatchInboxItem[] {
+  const needing = new Set(inbox.needsYou);
+  return inbox.items
+    .filter((item) => !item.resident && item.runtime !== null && (isActiveSession(item) || needing.has(item.taskId)))
+    .sort(byLaunch);
+}
+
+/**
+ * The residents `ctrl+x r 1` to `9` open: every resident still looping, in the daemon's order (oldest
+ * launch first), which is how the dashboard's drawer and its ⌥1 to ⌥9 number them. One that needs you
+ * keeps its number, as a session does.
+ */
+export function numberedResidents(residents: readonly HomeDispatchResident[]): HomeDispatchResident[] {
+  return residents.filter((run) => run.loopState !== "ended");
 }
 
 /**
@@ -59,13 +96,14 @@ export function autopilotOn(item: Pick<HomeDispatchInboxItem, "state">): boolean
  *   whose session is gone is still owed an answer, so it stays. The banner's count is deliberately
  *   narrower (`waiting` only), so the two numbers can differ.
  * - **Running** sessions are the remaining non-resident active sessions (`isActiveSession`), most recently
- *   changed first. Backlog, finished, failed and orphaned tasks are left out.
+ *   changed first, or oldest launch first while the keyboard shortcuts number them (`launchOrder`).
+ *   Backlog, finished, failed and orphaned tasks are left out.
  * - **Backlog** is the remaining non-resident tasks that have not started (`isBacklog`): autopilot on
  *   first, in the queue's order, then autopilot off, most recently changed first.
  * - **Residents** are the resident runs still looping and not already in Needs you, in the daemon's
  *   order (oldest launch first, as the dashboard's drawer and its keyboard shortcuts number them).
  */
-export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">, residents: readonly HomeDispatchResident[]): InboxSections {
+export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">, residents: readonly HomeDispatchResident[], options: GroupOptions = {}): InboxSections {
   const byId = new Map(inbox.items.map((item) => [item.taskId, item]));
   const needing = new Set(inbox.needsYou);
 
@@ -76,7 +114,7 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
 
   const sessions = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isActiveSession(item))
-    .sort((a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
+    .sort(options.launchOrder ? byLaunch : (a, b) => b.changedAt - a.changedAt || a.title.localeCompare(b.title));
 
   const backlog = inbox.items
     .filter((item) => !needing.has(item.taskId) && !item.resident && isBacklog(item))
@@ -91,7 +129,8 @@ export function groupInbox(inbox: Pick<HomeDispatchInbox, "items" | "needsYou">,
   const residentsNeeding = new Set(needsYou.flatMap((item) => (item.resident ? [item.resident.runId] : [])));
   const looping = residents.filter((run) => run.loopState !== "ended" && !run.needsYou && !residentsNeeding.has(run.runId));
 
-  return { needsYou, sessions, backlog, residents: looping, items: [...inbox.items] };
+  const numbered = { sessions: numberedSessions(inbox), residents: numberedResidents(residents) };
+  return { needsYou, sessions, backlog, residents: looping, items: [...inbox.items], numbered };
 }
 
 export function tabCount(sections: InboxSections, tab: InboxTab): number {

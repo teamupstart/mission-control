@@ -156,7 +156,7 @@ test("the inbox pane says the daemon needs a newer mod and how to fix it", () =>
   const noop = () => undefined;
   const actions: InboxActions = {
     selectTab: noop, follow: noop, back: noop, setDraft: noop, send: noop, setAnswerDraft: noop, answer: noop,
-    approve: noop, toggleChanges: noop, setChangesDraft: noop, requestChanges: noop, residentAction: noop,
+    approve: noop, toggleChanges: noop, setChangesDraft: noop, requestChanges: noop, residentAction: noop, toggleSheet: noop,
   };
   const nodes: InboxNode[] = inboxNodes({
     health: "outdated",
@@ -171,6 +171,7 @@ test("the inbox pane says the daemon needs a newer mod and how to fix it", () =>
     changing: null,
     changeDrafts: new Map(),
     acting: null,
+    shortcuts: null,
   }, 80, actions);
   const lines = nodes.flatMap((node) => (node.kind === "text" ? [spansText(node.line.spans)] : []));
   assert.ok(lines.includes("Mission Control needs a newer mod. Run `mctl setup`, then restart Claude Code."), lines.join("\n"));

@@ -31,6 +31,7 @@ export interface StorageState {
   saving: boolean;
   savingLimits: boolean;
   backingUp: boolean;
+  requestingMeasurement: boolean;
   /** Why the last write failed, or null. Cleared by the next one that succeeds. */
   error: string | null;
   /** What the last write did, or null. */
@@ -100,6 +101,7 @@ export function useStorage(
   const [saving, setSaving] = useState(false);
   const [savingLimits, setSavingLimits] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [requestingMeasurement, setRequestingMeasurement] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -198,14 +200,20 @@ export function useStorage(
   }, [reload]);
 
   const measure = useCallback(async (): Promise<void> => {
-    const result = await api.measureStorage();
-    if (!result.ok) {
-      setError(`Measuring could not start: ${failure(result)}`);
-      return;
+    if (requestingMeasurement) return;
+    setRequestingMeasurement(true);
+    try {
+      const result = await api.measureStorage();
+      if (!result.ok) {
+        setError(`Measuring could not start: ${failure(result)}`);
+        return;
+      }
+      setError(null);
+      await reload();
+    } finally {
+      setRequestingMeasurement(false);
     }
-    setError(null);
-    await reload();
-  }, [reload]);
+  }, [reload, requestingMeasurement]);
 
   return {
     view,
@@ -214,6 +222,7 @@ export function useStorage(
     saving,
     savingLimits,
     backingUp,
+    requestingMeasurement,
     error,
     notice,
     save,

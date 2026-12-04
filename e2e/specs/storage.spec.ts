@@ -322,6 +322,42 @@ test("a slow first read that lands after Back up now's re-read never replaces th
 
 const MIB = 1024 ** 2;
 
+test("Overview acknowledges Measure now before the daemon answers and keeps the result by the button", async ({
+  dashboard,
+  daemon,
+}) => {
+  await dashboard.goto(`${daemon.baseURL}/#/settings/storage`);
+  const diskUse = dashboard.getByRole("region", { name: "Disk use" });
+  const measure = diskUse.getByRole("button", { name: "Measure now" });
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await dashboard.route("**/api/storage/usage/measure", async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+
+  try {
+    await measure.click();
+    await requested.promise;
+    await expect(diskUse.getByText("Requesting a storage measurement.")).toBeVisible({ timeout: 3000 });
+    await expect(diskUse.getByRole("button", { name: "Starting…" })).toBeDisabled();
+    await shoot(dashboard, "measure-starting");
+  } finally {
+    release.resolve();
+  }
+
+  await expect(diskUse.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const again = diskUse.getByRole("button", { name: "Measure again" });
+  await expect(again).toBeEnabled();
+  await expect(again).toBeInViewport();
+  const categories = diskUse.getByRole("table", { name: "What is in the state directory" });
+  const buttonBox = await again.boundingBox();
+  const tableBox = await categories.boundingBox();
+  expect(buttonBox!.y + buttonBox!.height).toBeLessThan(tableBox!.y);
+  await shoot(dashboard, "measure-result");
+});
+
 test("Measure now fills Overview by category, and a free-space floor warns on the rail and the fleet until cleared", async ({
   dashboard,
   daemon,
@@ -1418,6 +1454,8 @@ test("disabling the preview during a hard-linked walk keeps the walk-only figure
   try {
     await dashboard.getByRole("button", {name: "Measure again"}).click();
     await expect.poll(() => existsSync(join(bin, "started"))).toBe(true);
+    await expect(dashboard.getByText(/^Measuring the state directory\./)).toBeVisible();
+    await expect(dashboard.getByRole("button", {name: "Measuring…"})).toBeDisabled();
     await flag(false);
   } finally { rmSync(gate, {force: true}); }
   await expect(dashboard.getByText(/^Measured 1h ago, in \d+s\./)).toBeVisible();

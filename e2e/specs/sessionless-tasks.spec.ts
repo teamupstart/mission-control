@@ -197,3 +197,58 @@ test("restart settles lost ship and scout sessions and shows the reason in Sitre
     await sitrep.screenshot({ path: join(dir, "settled-sessionless-tasks.png") });
   }
 });
+
+test("Sitrep finds and deletes a sessionless failure outside the recent outcomes window", async ({ dashboard, daemon }) => {
+  const task = await createTask(daemon, "Archived sessionless failure");
+  await daemon.shutdown();
+  const oldest = Date.now() - 60 * 86400_000;
+  withDaemonDb(daemon, (db) => {
+    db.prepare(`UPDATE tasks SET status='failed', error='The session did not survive a restart',
+      created_at=?, updated_at=?, enabled=1 WHERE id=?`).run(oldest, oldest, task.id);
+    const insert = db.prepare(`INSERT INTO tasks (repo_root, id, title, intent, kind, agent, status, created_at, updated_at, session_id)
+      VALUES (?, ?, ?, 'Fixture task', 'ship', 'codex', ?, ?, ?, ?)`);
+    for (let index = 2; index <= 52; index++) {
+      const time = oldest + index * 86400_000;
+      insert.run(daemon.repo, `newer-${index}`, `Newer outcome ${index}`, index <= 22 ? "failed" : "done", time, time, null);
+    }
+    const newest = oldest + 53 * 86400_000;
+    insert.run(daemon.repo, "bound-failure", "Failed task with a session", "failed", newest, newest, "other-session");
+  });
+  await daemon.restart();
+  expect((await tasks(daemon)).some((entry) => entry.id === task.id)).toBe(false);
+  await dashboard.reload();
+  await expect(dashboard.getByRole("button", { name: /^Dispatch$/ })).toBeVisible();
+  await dashboard.keyboard.press("Shift+P");
+  const sitrep = dashboard.getByRole("dialog", { name: "Sitrep" });
+  await expect(sitrep).toBeVisible();
+  await expect(sitrep.getByText("Failed task with a session", { exact: true })).toBeVisible();
+  await sitrep.getByRole("button", { name: "Failed tasks without a session" }).click({ timeout: 5_000 });
+  await expect(sitrep.getByText("Newer outcome 22", { exact: true })).toBeVisible();
+  await expect(sitrep.getByText("Failed task with a session", { exact: true })).toHaveCount(0);
+  const row = sitrep.getByRole("group", { name: task.title });
+  await expect(row).toHaveCount(0);
+  await sitrep.getByRole("button", { name: "Load more failed tasks" }).click();
+  await expect(row).toContainText("The session did not survive a restart");
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("sessionless-tasks");
+    mkdirSync(dir, { recursive: true });
+    await row.scrollIntoViewIfNeeded();
+    await dashboard.mouse.move(0, 0);
+    await sitrep.screenshot({ path: join(dir, "older-sessionless-failure.png") });
+  }
+
+  await row.getByRole("button", { name: /^Delete/ }).click();
+  await dashboard.route(`**/api/tasks/${task.id}`, (route) => route.fulfill({
+    status: 409, contentType: "application/json", body: JSON.stringify({ ok: false, error: "archive is not ready" }),
+  }), { times: 1 });
+  await row.getByRole("button", { name: "Confirm delete" }).click();
+  await expect(row.getByRole("alert")).toHaveText("archive is not ready");
+
+  await row.getByRole("button", { name: /^Delete/ }).click();
+  const deleted = dashboard.waitForResponse((response) =>
+    response.request().method() === "DELETE" && response.url().endsWith(`/api/tasks/${task.id}`));
+  await row.getByRole("button", { name: "Confirm delete" }).click();
+  expect((await deleted).status()).toBe(200);
+  await expect(row).toHaveCount(0);
+  expect(withDaemonDb(daemon, (db) => db.prepare("SELECT id FROM tasks WHERE id=?").get(task.id))).toBeUndefined();
+});

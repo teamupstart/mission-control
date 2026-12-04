@@ -419,7 +419,11 @@ clicking its name, or drop it right from the panel, and **Mark
 done** a running task with its outcome (e.g. "opened PR #123") to close the loop. A cancelled
 or failed row in recent outcomes offers **Reschedule**, which puts the task
 [back in the backlog](dispatch-and-backlog.md#send-a-dispatched-task-back-to-the-backlog) at
-its old position after a confirming click. **Copy as
+its old position after a confirming click. Under **Recent outcomes**, select
+**Failed tasks without a session** to find failed records even after they leave the recent
+window. **Delete** asks for confirmation and removes the record through the usual cleanup
+and archive checks. If cleanup is refused, the row shows the reason and remains available.
+**Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).
 

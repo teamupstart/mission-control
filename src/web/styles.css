@@ -15059,6 +15059,10 @@ select:not([multiple]) option:focus-visible {
   color: var(--danger);
   white-space: normal;
 }
+.report-sub.report-failure-detail {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .report-task-notice.is-trust {
   color: var(--attention);
   white-space: normal;

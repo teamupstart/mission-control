@@ -12,6 +12,11 @@ import { CodeRabbitRecordSchema, type CodeRabbitRecord } from "./inspector/code-
 import type { CodeRabbitFinding, CodeRabbitSummary } from "@shared/code-rabbit.ts";
 import { TaskPlanInputsSchema, ManagedPlanPolicySchema, PlanIdentitySchema } from "@shared/managed-plans.ts";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
+import type {
+  SessionlessFailedTask,
+  SessionlessFailedTaskCursor,
+  SessionlessFailedTaskPage,
+} from "@shared/sessionless-failed-tasks.ts";
 import { ACTIVE_TASK_STATUSES } from "@shared/task-status.ts";
 import { bindTaskLeaseDispatch } from "./worktrees/owners.ts";
 import { taskHasWorktrees, taskRepoRefs } from "@shared/task-repos.ts";
@@ -10444,6 +10449,23 @@ export function listTasks(): Task[] {
     .prepare(`SELECT * FROM tasks ORDER BY created_at DESC`)
     .all() as unknown as TaskRow[];
   return rowsToTasks(rows);
+}
+
+/** Sitrep history is paged from SQLite so finished tasks can age out of SSE snapshots. */
+export function sessionlessFailedTaskPage(before: SessionlessFailedTaskCursor | null): SessionlessFailedTaskPage {
+  const limit = 20;
+  const rows = openDb().prepare(`
+    SELECT id, title, error, created_at AS createdAt FROM tasks
+    WHERE status = 'failed' AND session_id IS NULL
+      AND (? IS NULL OR (created_at, id) < (?, ?))
+    ORDER BY created_at DESC, id DESC LIMIT ?
+  `).all(before?.createdAt ?? null, before?.createdAt ?? null, before?.id ?? null, limit + 1) as unknown as SessionlessFailedTask[];
+  const tasks = rows.slice(0, limit);
+  const last = tasks.at(-1);
+  return {
+    tasks,
+    nextCursor: rows.length > limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 /** Source-linked backlog tasks with no recorded execution, including legacy imports. */

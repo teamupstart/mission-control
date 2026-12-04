@@ -1,4 +1,5 @@
 import { SessionTransfers } from "./SessionTransfers.tsx";
+import { SessionlessFailedTasks } from "./SessionlessFailedTasks.tsx";
 import { hasOpenAsks } from "../lib/async-questions.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
 import { featureAction } from "../lib/experience.ts";
@@ -271,6 +272,7 @@ export function ReportPanel({
   // and Reschedule side by side, and arming one must not arm the other.
   const [confirmReschedule, setConfirmReschedule] = useState<string | null>(null);
   const [rescheduleError, setRescheduleError] = useState<{ id: string; text: string } | null>(null);
+  const [showFailedTasks, setShowFailedTasks] = useState(false);
 
   // Escape is handled by the Overlay this panel renders into, NOT by App - App
   // suppresses the app's global session keys while any overlay is up, so the overlay layer
@@ -631,8 +633,18 @@ export function ReportPanel({
           ))}
         </Section>
 
-        <Section title="Recent outcomes" tone="neutral" count={recent.length} empty="No finished tasks yet.">
-          {recent.map((t) => (
+        <Section
+          title="Recent outcomes"
+          tone="neutral"
+          count={showFailedTasks ? undefined : recent.length}
+          empty="No finished tasks yet."
+          action={
+            <button className="btn" aria-pressed={showFailedTasks} onClick={() => setShowFailedTasks((show) => !show)}>
+              Failed tasks without a session
+            </button>
+          }
+        >
+          {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (
             <div className="report-row" key={t.id}>
               <div className="report-row-main">
                 <span className="report-name">{t.title}</span>
@@ -788,7 +800,7 @@ function Section({
 }: {
   title: string;
   tone: string;
-  count: number;
+  count?: number;
   empty: string;
   className?: string;
   /** A control for the whole section, pinned to the heading's trailing edge. */
@@ -801,7 +813,7 @@ function Section({
           the heading's accessible name. */}
       <div className="report-section-head">
         <h3 className={`report-section-title tone-${tone}`}>
-          {title} <span className="report-count">{count}</span>
+          {title}{count !== undefined && <> <span className="report-count">{count}</span></>}
         </h3>
         {action}
       </div>

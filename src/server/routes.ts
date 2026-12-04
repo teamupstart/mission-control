@@ -32,6 +32,7 @@ import { HibernationManager } from "./hibernation/manager.ts";
 import { registerHibernationRoutes } from "./hibernation/routes.ts";
 import { getAvailableResidentProfile as stateProfile } from "./residents/store.ts";
 import { InvalidTaskCursorError, readTaskPage, taskReadSnapshot } from "./mcp-task-reads.ts";
+import { SessionlessFailedTaskCursorSchema } from "@shared/sessionless-failed-tasks.ts";
 import {
   CreateResidentMcpServerSchema,
   DeleteResidentMcpServerSchema,
@@ -49,7 +50,7 @@ import { UpdateResidentSkillSourcesSchema, RescanResidentSkillsSchema } from "@s
 import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldownError, ResidentSkillSourcesConflictError, saveResidentSkillSources } from "./residents/skill-index.ts";
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
-import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
+import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, sessionlessFailedTaskPage, setStackAwaitReplacement } from "./db.ts";
 import { recheckStackParent, stackParentDiffers, stackPromptCandidate, stackStandingFor } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
@@ -4701,6 +4702,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Every task read applies the one shaping reader rule: a record left by an earlier launch
   // describes another session and is not returned.
   app.get("/api/tasks", (c) => c.json(tasks.list().map(taskShapingForReads)));
+  app.get("/api/tasks/sessionless-failures", (c) => {
+    const query = c.req.query();
+    if (Object.keys(query).length === 0) return c.json(sessionlessFailedTaskPage(null));
+    const cursor = SessionlessFailedTaskCursorSchema.safeParse(query);
+    if (!cursor.success) return c.json({ error: "Invalid failed task cursor" }, 400);
+    return c.json(sessionlessFailedTaskPage(cursor.data));
+  });
   app.get("/api/tasks/:id/plan-dependencies", (c) => {
     const task = tasks.get(c.req.param("id"));
     return task ? c.json(taskPlanDependencyRequirements(task)) : c.json({ error: "no such task" }, 404);

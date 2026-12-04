@@ -221,6 +221,15 @@ export function validateEpisodeResume(e: ManagedEpisode): void {
   if (!ownedGenerationsMatch(e)) throw new Error("The task binding or reserved checkout generation changed");
 }
 
+/** Recovery capture rechecks that this exact owned generation is still the episode's, at this path. */
+export function ownedCheckoutCurrent(episodeId: string, repoRoot: string, path: string, generation: string): boolean {
+  const e = managedEpisode(episodeId);
+  if (!e?.taskId || !ownedGenerationsMatch(e)) return false;
+  const task = getTask(e.taskId)!;
+  const ref = taskRepoRefs(task).find(r => r.repoRoot === repoRoot && r.worktreePath === path);
+  return !!ref && checkoutGenerations(task)[ref.position] === generation;
+}
+
 function ownedGenerationsMatch(e: ManagedEpisode): boolean {
   if (!e.taskId) return e.checkouts.length === 0;
   const task = getTask(e.taskId);

@@ -31,10 +31,13 @@ test("root attribution requires separate walk evidence when the closing allocati
   const files = new Map([["", 0], ["harness.db", 24]]);
   const plain = accountRoot(walk, files);
   assert.equal(plain.kind, "total-only");
-  assert.deepEqual(plain.fallback.directories, walk.directories);
+  assert.equal(plain.fallback.totalBytes, 30);
+  assert.equal(plain.fallback.categories.find(c => c.id === "archives")?.bytes, 10);
+  assert.equal(plain.fallback.categories.find(c => c.id === "database")?.bytes, 0);
   const explicit = accountRoot({...walk, measuredRootFiles: new Map([["harness.db", 24]])}, files);
   assert.equal(explicit.kind, "total-only");
-  assert.deepEqual(explicit.fallback.directories, new Map([["", 30]]));
+  assert.equal(explicit.fallback.totalBytes, 30);
+  assert.equal(explicit.fallback.categories.find(c => c.id === "other")?.bytes, 30);
   assert.equal(adoptable(walk, files, {"harness.db": 20}).comparison, "root-group");
 });
 

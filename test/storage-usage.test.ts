@@ -31,7 +31,7 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { StorageHealthService } = await import("../src/server/storage-health.ts");
 const { getStorageLimitsConfig, setStorageLimitsConfig } = await import("../src/server/storage-limits.ts");
-const { accountRoot, measurementFrom, parseDiskUsage, settleListing, StorageUsageMonitor, throttledDuCommand } = await import("../src/server/storage-usage.ts");
+const { accountRoot, totalOnly, measurementFrom, parseDiskUsage, settleListing, StorageUsageMonitor, throttledDuCommand } = await import("../src/server/storage-usage.ts");
 
 const { StorageLedgerStore: SqliteStorageLedgerStore } = await import("../src/server/storage-ledger-store.ts");
 class StorageLedgerStore extends SqliteStorageLedgerStore {
@@ -44,7 +44,7 @@ class StorageLedgerStore extends SqliteStorageLedgerStore {
 // uses a real inventory with shared inodes can only compare the aggregate.
 function fixtureListing(listing: DiskUsageListing): WalkListing {
   return {...listing, kind: "pending", resolve: closing =>
-    closing.externalLinks.size ? {kind: "total-only", fallback: listing} : accountRoot(listing, closing.files)};
+    closing.externalLinks.size ? totalOnly(listing) : accountRoot(listing, closing.files)};
 }
 
 const GIB = 1024 ** 3;
@@ -1254,13 +1254,13 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
   });
 }
 
-for (const seeded of [true, false]) {
-  test(`a temporary directory operand swap cannot persist an undercount with ${seeded ? "a saved" : "an empty"} ledger`, async t => {
+for (const [seeded, plain] of [[true, false], [false, false], [true, true], [false, true]]) {
+  test(`a temporary directory operand swap during ${plain ? "plain" : "root-files-first"} du cannot persist an undercount with ${seeded ? "a saved" : "an empty"} ledger`, async t => {
     const root = tempDir("ledger-directory-swap-");
     const archives = join(root, "archives");
     mkdirSync(archives);
     writeFileSync(join(root, "shared"), Buffer.alloc(64 * 1024, 1));
-    linkSync(join(root, "shared"), join(archives, "alias"));
+    if (!plain) linkSync(join(root, "shared"), join(archives, "alias"));
     writeFileSync(join(archives, "payload"), Buffer.alloc(256 * 1024, 1));
     const db = openDb();
     db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
@@ -1279,7 +1279,7 @@ for (const seeded of [true, false]) {
     t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
       resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
     writeFileSync(join(bin, "du"), [
-      "#!/bin/sh", "set -eu", "for dir do :; done", 'test "${dir##*/}" = archives',
+      "#!/bin/sh", "set -eu", "for dir do :; done", plain ? 'dir="$dir/archives"' : 'test "${dir##*/}" = archives',
       'original="${0%/*}/original"', 'mv "$dir" "$original"', 'mkdir "$dir"',
       '/usr/bin/du "$@"', 'rmdir "$dir"', 'mv "$original" "$dir"',
     ].join("\n"), {mode: 0o755});
@@ -1316,7 +1316,7 @@ test("only a walk with verified attribution can replace units, even when the roo
     rootFiles: async () => { throw new Error("this walker already decided attribution"); },
     listDirectories: async () => {
       const listing = {directories: new Map([["", now], ["archives", now - 10]]), partial: null};
-      const attribution = now === 1000 ? accountRoot(listing, new Map([["", 10]])) : {kind: "total-only", fallback: listing} as const;
+      const attribution = now === 1000 ? accountRoot(listing, new Map([["", 10]])) : totalOnly(listing);
       return {...listing, ...attribution};
     },
   });
@@ -1492,10 +1492,11 @@ for (const timing of ["before", "after", "after the first"]) {
   });
 }
 
-for (const scenario of ["first", "rejection", "refresh"]) {
+for (const scenario of ["first", "rejection", "refresh", "shrink"]) {
   const reject = scenario === "rejection";
-  const refresh = scenario === "refresh";
-  test(`ambiguous ${refresh ? "newer" : "first"} plain walk ${reject ? "rolls back a rejected retained write" : "retains its walked total and age"} after root-file growth`, async t => {
+  const shrink = scenario === "shrink";
+  const refresh = shrink || scenario === "refresh";
+  test(`ambiguous ${refresh ? "newer" : "first"} plain walk ${reject ? "rolls back a rejected retained write" : "retains its walked total and age"} after root-file ${shrink ? "shrinkage" : "growth"}`, async t => {
     const root = tempDir("ledger-first-growth-");
     const file = join(root, "harness.db");
     writeFileSync(file, Buffer.alloc(8192, 1));
@@ -1505,8 +1506,9 @@ for (const scenario of ["first", "rejection", "refresh"]) {
     const resolve = executableLocator.resolveCommand.bind(executableLocator);
 
     writeFileSync(join(bin, "du"), [
-      "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
-      'dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null',
+      "#!/bin/sh", "set -eu", "for root do :; done",
+      ...(shrink ? [': > "$root/harness.db"'] : []), '/usr/bin/du "$@"',
+      ...(shrink ? [] : ['dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null']),
     ].join("\n"), {mode: 0o755});
     const db = openDb();
     db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_update");
@@ -1517,12 +1519,12 @@ for (const scenario of ["first", "rejection", "refresh"]) {
     if (refresh) {
       await monitor.measure();
       assert.equal(monitor.usage().totalBytes, initial);
-      writeFileSync(join(root, "new-data"), Buffer.alloc(16 * 1024, 1));
+      if (!shrink) writeFileSync(join(root, "new-data"), Buffer.alloc(16 * 1024, 1));
       now = 2000;
     }
     const units = store.readUnits();
     const adoption = store.lastAdoption();
-    const expected = (lstatSync(root).blocks + lstatSync(file).blocks + (refresh ? lstatSync(join(root, "new-data")).blocks : 0)) * 512;
+    const expected = (lstatSync(root).blocks + (shrink ? 0 : lstatSync(file).blocks) + (refresh && !shrink ? lstatSync(join(root, "new-data")).blocks : 0)) * 512;
     t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
       resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
     const reader = new DatabaseSync(join(stateHome, "harness.db"), {readOnly: true});
@@ -1541,7 +1543,8 @@ for (const scenario of ["first", "rejection", "refresh"]) {
       if (reject) db.exec("DROP TRIGGER reject_retained");
     }
     assert.deepEqual(visibleFinishes, [null]);
-    assert.ok(lstatSync(file).blocks * 512 > expected);
+    if (shrink) assert.ok(expected < initial);
+    else assert.ok(lstatSync(file).blocks * 512 > expected);
     const row = store.latestReconcile()!;
     assert.equal(row.outcome, reject ? "failed" : "complete");
     assert.equal(row.walkedBytes, expected);
@@ -1927,17 +1930,19 @@ test("the history adoption marker follows the unit write committed with the atte
   assert.equal(unfinished.detail.adopted, false);
   assert.equal(store.scheduleBaseline(), 2000);
   const completion = {...row, startedAt: 1990, detail: {...row.detail, adopted: false}};
-  store.finishReconcile(id, completion, {
+  const committed = store.finishReconcile(id, completion, {
     kind: "adopt", changed: [{...archives, bytes: 20, measuredAt: 2010}], removedKeys: [],
     partial: null,
   });
-  assert.equal(store.latestReconcile()?.detail.adopted, true);
+  assert.deepEqual(committed, store.latestReconcile());
+  assert.equal(committed.detail.adopted, true);
   assert.equal(store.readUnits().find(unit => unit.key === "archives")?.bytes, 20);
   const adopted = store.lastAdoption();
   assert.deepEqual(adopted, {startedAt: 2000, finishedAt: 2010});
 
   const next = store.appendReconcile({...start, startedAt: 3000});
-  store.finishReconcile(next, {...row, finishedAt: 3010, detail: {...row.detail, adopted: true}});
+  const historyOnly = store.finishReconcile(next, {...row, finishedAt: 3010, detail: {...row.detail, adopted: true}});
+  assert.deepEqual(historyOnly, store.latestReconcile());
   assert.equal(store.latestReconcile()?.detail.adopted, false);
   assert.equal(store.latestReconcile()?.detail.adoptedUnits, 0);
   assert.deepEqual(store.lastAdoption(), adopted);
@@ -2872,7 +2877,7 @@ test("a newer retained plain walk includes a slot reallocated after an in-flight
       const listing = {directories: new Map([["", bytes + 10], ["worktree-pools", bytes], ["worktree-pools/p", bytes], [key, bytes]]), partial: null};
       if (walk === 1) return {...listing, ...accountRoot(listing, new Map([["", 10]]))};
       if (walk === 2) await release.promise;
-      return {...listing, kind: "total-only" as const, fallback: listing, refresh: true};
+      return {...listing, ...totalOnly(listing, true)};
     },
   });
   await monitor.measure();

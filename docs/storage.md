@@ -177,13 +177,17 @@ and Settings keeps its previous figures and age. A plain walk also compares each
 with its closing value. This detects a shrinking file that offsets a hard link's
 change of attribution. If the same root files only grew and the plain walk's
 root allocation falls between the opening and closing sums, Settings saves the
-walked total and its measurement time even with an existing ledger. Unit sizes
-keep their last verified values. When explicit operands omit a newly visible
-directory on the same filesystem, history records a failed check and Settings
-keeps its saved figures. For explicit file and directory operands, the daemon
-compares inode identity and change times across the walk. If an operand may
-have been swapped at its path, Settings keeps the prior figures and age. If this was the first
-walk, its reported bytes remain in history and Settings stays unmeasured.
+walked total and its measurement time even with an existing ledger. A plain
+walk can also refresh the total after a root file shrinks if the walked root
+remainder matches the closing allocation and unchanged-size files show no
+evidence of a temporary alias. Unit sizes keep their last verified values.
+When explicit operands omit a newly visible directory on the same filesystem,
+history records a failed check and Settings keeps its saved figures. The daemon
+compares inode identity and change times across the walk for top-level
+directories in either traversal and for explicit file operands. If an operand
+may have been swapped at its path, Settings keeps the prior figures and age.
+If this was the first walk, its reported bytes remain in history and Settings
+stays unmeasured.
 
 When the first usable walk has ambiguous attribution,
 the daemon commits its retained total and measurement time together with walk

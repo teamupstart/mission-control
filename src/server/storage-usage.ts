@@ -1,5 +1,5 @@
 import { StorageLedger } from "./storage-ledger.ts";
-import { unfinishedReconcile, type LedgerStore, type ReconcileResult, type UnitChanges } from "./storage-ledger-store.ts";
+import { completedReconcile, unfinishedReconcile, type LedgerStore, type ReconcileResult, type UnitChanges } from "./storage-ledger-store.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -90,7 +90,7 @@ export interface DiskUsageListing {
   partial: string | null;
 }
 
-type AggregateAttribution = {kind: "unverified-total"} | {kind: "total-only"; fallback: DiskUsageListing; refresh?: boolean} | {kind: "incomplete"; directory: string};
+type AggregateAttribution = {kind: "unverified-total"} | {kind: "total-only"; fallback: Omit<StorageMeasurement, "measuredAt" | "durationMs">; refresh?: boolean} | {kind: "incomplete"; directory: string};
 type RootAttribution = AccountedListing | AggregateAttribution;
 
 /** A directory listing alone is insufficient to attribute shared blocks to units. */
@@ -200,12 +200,12 @@ function rootRemainder(listing: DiskUsageListing) {
   return walkedRootBytes;
 }
 
-function totalOnly(listing: DiskUsageListing, refresh = false) {
+export function totalOnly(listing: DiskUsageListing, refresh = false) {
   // Plain du identifies directory lines. Explicit operands may be files or
   // directories, so only their grand total can survive uncertain attribution.
   const fallback = listing.traversal === "root-files-first" || listing.measuredRootFiles
     ? {...listing, directories: new Map([["", listing.directories.get("")!]])} : listing;
-  return {kind: "total-only", fallback, refresh} as const;
+  return {kind: "total-only", fallback: measuredSizes(fallback), refresh} as const;
 }
 
 export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
@@ -236,16 +236,34 @@ function classifyDirectories(
 ): RootAttribution {
   if (!opening) return totalOnly(listing);
   const lines = listing.directories;
+  for (const name of closing.directories.keys()) {
+    if (listing.traversal === "root-files-first" && !opening.directories.has(name) && !opening.files.has(name)) return {kind: "incomplete", directory: name};
+  }
+  // A rename away and back leaves the endpoint inode unchanged, but changes
+  // both the operand ctime and its parent's ctime.
+  const possiblyReplaced = (name: string) => opening.rootChangedAt !== closing.rootChangedAt &&
+    opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name);
+  for (const [name, inode] of opening.directories) {
+    if (closing.directories.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
+  }
   if (listing.traversal !== "root-files-first") {
     if (opening.externalLinks.size || closing.externalLinks.size || opening.files.size !== closing.files.size) return totalOnly(listing);
+    let shrank = false;
+    let unchangedFileTouched = false;
     let openingBytes = 0;
     let closingBytes = 0;
     for (const [name, bytes] of opening.files) {
       const after = closing.files.get(name);
       if (after === undefined || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return totalOnly(listing);
-      if (after < bytes) return totalOnly(listing);
+      if (after < bytes) shrank = true;
+      if (after === bytes && opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name)) unchangedFileTouched = true;
       closingBytes += after;
       openingBytes += bytes;
+    }
+    if (shrank) {
+      // A transient hard link changes the source inode's ctime even if the
+      // closing inventory sees the original link count and allocated bytes.
+      return totalOnly(listing, !listing.partial && !unchangedFileTouched && rootRemainder(listing) === closingBytes);
     }
     // Plain du covered the whole tree. If only allocations grew, and its root
     // remainder includes their opening blocks, the walked total can be refreshed.
@@ -254,16 +272,6 @@ function classifyDirectories(
       return totalOnly(listing, !listing.partial && walked >= openingBytes && walked <= closingBytes);
     }
     return accountRoot(listing, closing.files);
-  }
-  for (const name of closing.directories.keys()) {
-    if (!opening.directories.has(name) && !opening.files.has(name)) return {kind: "incomplete", directory: name};
-  }
-  // A rename away and back leaves the endpoint inode unchanged, but changes
-  // both the operand ctime and its parent's ctime.
-  const possiblyReplaced = (name: string) => opening.rootChangedAt !== closing.rootChangedAt &&
-    opening.operandChangedAt.get(name) !== closing.operandChangedAt.get(name);
-  for (const [name, inode] of opening.directories) {
-    if (closing.directories.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
   }
   const directories = new Map(lines);
   const measuredRootFiles = new Map([["", opening.files.get("")!]]);
@@ -487,7 +495,11 @@ export function measurementFrom(input: {
   measuredAt: number;
   durationMs: number;
 }): StorageMeasurement {
-  const { root, listing, fileBytes } = input;
+  return {...measuredSizes(input.listing, entry => input.fileBytes(join(input.root, entry))),
+    measuredAt: input.measuredAt, durationMs: input.durationMs};
+}
+
+function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string) => number | null) {
   const total = listing.directories.get("") ?? 0;
   const categories: Array<{ id: StorageCategoryId; bytes: number }> = [];
   let claimed = 0;
@@ -496,7 +508,7 @@ export function measurementFrom(input: {
     let bytes = 0;
     for (const entry of category.roots) {
       const listed = listing.directories.get(entry);
-      bytes += listed ?? (entry.includes("/") ? 0 : fileBytes(join(root, entry)) ?? 0);
+      bytes += listed ?? (entry.includes("/") ? 0 : rootFileBytes?.(entry) ?? 0);
     }
     claimed += bytes;
     categories.push({ id: category.id, bytes });
@@ -513,8 +525,6 @@ export function measurementFrom(input: {
   }
   pools.sort((left, right) => right.bytes - left.bytes || left.name.localeCompare(right.name));
   return {
-    measuredAt: input.measuredAt,
-    durationMs: input.durationMs,
     totalBytes: total,
     categories,
     pools,
@@ -932,8 +942,10 @@ export class StorageUsageMonitor {
 
   private finishWalkHistory(id: number | undefined, row: StorageReconcile, result?: ReconcileResult) {
     if (id !== undefined) {
-      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, result));
+      const committed = this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, result));
+      if (committed) return committed;
     }
+    return completedReconcile(row, result);
   }
 
   /** Start a measurement, or join the one already running. Never rejects. */
@@ -944,7 +956,7 @@ export class StorageUsageMonitor {
     const previouslyRemoved = new Map(this.pendingSlotRemovals);
     this.running = (async () => {
       const start = {startedAt: started, trigger, nextIntervalMs: this.interval};
-      const row = unfinishedReconcile(start);
+      let row = unfinishedReconcile(start);
       let attemptId: number | undefined;
       let launched = false;
       let result: ReconcileResult | undefined;
@@ -994,7 +1006,7 @@ export class StorageUsageMonitor {
         if (candidate && accounted) {
           // Keep history relative to du, but settle backup allocation alongside the live copy list.
           const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(accounted, started, finished, adoption ? settled?.allocations : undefined);
-          row.detail = { ...row.detail, ...detail, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
+          row.detail = { ...row.detail, ...detail };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
             row.absDriftBytes = absDriftBytes;
@@ -1030,16 +1042,14 @@ export class StorageUsageMonitor {
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), partial: listing.partial};
         } else if (fallback) {
-          const walked = measurementFrom({root, listing: fallback, fileBytes: () => null,
-            measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)});
+          const walked = {...fallback, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)};
           result = {kind: "retain", measurement: withoutSlots(walked, removed)};
         } else if (this.ledger && !ambiguousLedgerWalk && observed) {
           // The flag can turn on while an ordinary walk is in flight.
           result = {kind: "retain", measurement: observed};
         }
         row.outcome = listing.partial ? "partial" : "complete";
-        this.finishWalkHistory(attemptId, row, result);
-        row.detail.adopted = result?.kind === "adopt";
+        row = this.finishWalkHistory(attemptId, row, result);
         this.record = row;
         // A committed adoption or retained result supersedes any older pending snapshot.
         if (result && attemptId !== undefined) this.pendingRetainedWrite = null;
@@ -1089,10 +1099,10 @@ export class StorageUsageMonitor {
           // in history, recording a retention failure if its total could not be saved.
           if (result?.kind === "retain") row.outcome = "failed";
           if (result) {
-            row.detail = {...row.detail, adopted: false, adoptedUnits: 0, adoptionError: this.error};
+            row.detail = {...row.detail, adoptionError: this.error};
           }
           try {
-            this.finishWalkHistory(attemptId, row);
+            row = this.finishWalkHistory(attemptId, row);
             this.record = row;
           } catch (writeError) {
             console.warn(`[mission-control] storage walk history write failed: ${errorMessage(writeError)}`);

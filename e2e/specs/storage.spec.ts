@@ -823,23 +823,25 @@ test("storage ledger restores the measured total and check schedule across resta
   await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
 });
 
-for (const change of ["root-file growth", "growth on a later walk", "replacement of a measured file operand"]) {
+for (const change of ["root-file growth", "growth on a later walk", "shrinkage before du", "replacement of a measured file operand"]) {
   const rootFirst = change === "replacement of a measured file operand";
-  const refresh = change === "growth on a later walk";
+  const shrink = change === "shrinkage before du";
+  const refresh = shrink || change === "growth on a later walk";
   test(`Storage retains its ${refresh ? "newer" : "first"} walked total and age after ${change}`, async ({dashboard, daemon}) => {
     const bin = tempDir("storage-first-walk-growth-");
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", "for root do :; done",
+      ...(shrink ? ['if [ -f "${0%/*}/truncate" ]; then : > "$root/growing-file"; fi'] : []),
       '/usr/bin/du "$@"',
       ...(rootFirst ? [
         'test "$root" != "$STORAGE_WALK_ROOT"',
         'mv "$STORAGE_WALK_ROOT/operand" "${0%/*}/original"',
         'mkdir "$STORAGE_WALK_ROOT/operand"',
         'dd if=/dev/zero of="$STORAGE_WALK_ROOT/operand/payload" bs=1024 count=64 2>/dev/null',
-      ] : ['dd if=/dev/zero bs=1024 count=256 >> "$root/growing-file" 2>/dev/null']),
+      ] : shrink ? [] : ['dd if=/dev/zero bs=1024 count=256 >> "$root/growing-file" 2>/dev/null']),
     ].join("\n"), {mode: 0o755});
     await daemon.shutdown();
-    writeFileSync(join(daemon.home, "growing-file"), Buffer.alloc(4096, 1));
+    writeFileSync(join(daemon.home, "growing-file"), Buffer.alloc(shrink ? 16 * MIB : 4096, 1));
     if (rootFirst) {
       mkdirSync(join(daemon.home, "archives"), {recursive: true});
       linkSync(join(daemon.home, "growing-file"), join(daemon.home, "archives", "alias"));
@@ -855,9 +857,12 @@ for (const change of ["root-file growth", "growth on a later walk", "replacement
     if (refresh) {
       await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
       const previous = await usage();
-      writeFileSync(join(daemon.home, "new-payload"), Buffer.alloc(previous.totalBytes! + 1024 * 1024, 1));
+      if (shrink) writeFileSync(join(bin, "truncate"), "");
+      else writeFileSync(join(daemon.home, "new-payload"), Buffer.alloc(previous.totalBytes! + 1024 * 1024, 1));
       await dashboard.getByRole("button", {name: "Measure again"}).click();
-      await expect.poll(async () => (await usage()).totalBytes ?? 0).toBeGreaterThan(previous.totalBytes!);
+      const total = expect.poll(async () => (await usage()).totalBytes ?? 0);
+      if (shrink) await total.toBeLessThan(previous.totalBytes!);
+      else await total.toBeGreaterThan(previous.totalBytes!);
       expect((await usage()).updatedAt).toBeGreaterThan(previous.updatedAt!);
     }
     await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
@@ -876,26 +881,26 @@ for (const change of ["root-file growth", "growth on a later walk", "replacement
     expect(await usage()).toMatchObject({totalBytes: measured.totalBytes, measuredAt: measured.measuredAt,
       updatedAt: measured.updatedAt, categories: measured.categories, measuring: false});
     await age.scrollIntoViewIfNeeded();
-    await shoot(dashboard, refresh ? "ledger-newer-aggregate-restored" : rootFirst ? "ledger-first-root-operand-restored" : "ledger-first-ambiguous-restored");
+    await shoot(dashboard, shrink ? "ledger-root-shrink-restored" : refresh ? "ledger-newer-aggregate-restored" : rootFirst ? "ledger-first-root-operand-restored" : "ledger-first-ambiguous-restored");
   });
 }
 
-for (const operand of ["file", "directory"] as const) {
+for (const operand of ["file", "directory", "plain directory"] as const) {
   test(`Storage keeps an unverified first walk in history after a temporary ${operand} swap without restoring its total`, async ({dashboard, daemon}) => {
     await daemon.shutdown();
     const bin = tempDir("storage-swapped-operand-");
     mkdirSync(join(daemon.home, "links"), {recursive: true});
     const file = join(daemon.home, "swapped-file");
     writeFileSync(file, Buffer.alloc(MIB, 1));
-    linkSync(file, join(daemon.home, "links", "alias"));
+    if (operand !== "plain directory") linkSync(file, join(daemon.home, "links", "alias"));
     const directory = join(daemon.home, "archives");
-    if (operand === "directory") {
+    if (operand !== "file") {
       mkdirSync(directory, {recursive: true});
       writeFileSync(join(directory, "payload"), Buffer.alloc(16 * MIB, 1));
     }
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", 'file="$STORAGE_WALK_ROOT/swapped-file"', 'original="${0%/*}/original"',
-      ...(operand === "directory" ? [
+      ...(operand !== "file" ? [
         'dir="$STORAGE_WALK_ROOT/archives"', 'mv "$dir" "$original"', 'mkdir "$dir"',
         '/usr/bin/du "$@"', 'rmdir "$dir"', 'mv "$original" "$dir"',
       ] : [

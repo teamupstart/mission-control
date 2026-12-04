@@ -1837,13 +1837,13 @@ async function setupDirectCountdown(t: TestContext, captureSeconds?: 300) {
   const poll = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
   const { localHold } = await poll.json();
   assert.ok(localHold?.grant);
-  const submit = async (press: number, text: string, release?: number) => {
+  const submit = async (press: number, text: string, release?: number, id?: string) => {
     const res = await app.request(utterancePath(`${localHold.grant}:${press}`), { method: "POST",
       headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
         "x-voice-capture-start-host-us": String(press), "x-voice-speech-start-host-us": String(press),
         "x-voice-capture-end-host-ms": String(Math.floor(voiceStateStore.hostNowUs() / 1000)),
         ...(release !== undefined && { "x-voice-local-release-us": String(release) }) },
-      body: JSON.stringify(capture(text)) });
+      body: JSON.stringify(capture(text, id)) });
     return res.json();
   };
   return { submit, localHold };
@@ -1946,11 +1946,48 @@ test("missing desktop onset confirmation fails visibly and a late acknowledgemen
   });
   const id = directive.headers.get("x-voice-onset-check");
   assert.ok(id);
-  t.mock.timers.tick(5_000);
-  assert.deepEqual(await (await post("/voice/listener/onset-check", { id, reported: true }, token)).json(), { accepted: false });
+  t.mock.timers.tick(4_999);
+  await Promise.resolve(); // Let a prematurely resolved check update its card.
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(queued("Will"), []);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
   assert.equal(cards.at(-1)?.state, "failed");
   assert.match(cards.at(-1)?.detail ?? "", /Recently heard/);
   assert.deepEqual(queued("Will"), []);
+  assert.deepEqual(await (await post("/voice/listener/onset-check", { id, reported: true }, token)).json(), { accepted: false });
+});
+
+test("missing desktop onset confirmation fails the message part and preserves the immediate Stop receipt", async t => {
+  const { submit } = await setupDirectCountdown(t);
+  t.mock.method(model, "decide", () => ({ rung: "job", answers: [{ choice: "split", confidence: 1 }], detail: "scripted" }));
+  const id = randomUUID();
+  const before = interrupts.length;
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(press, "Steve, stop, and Will, inspect the build", voiceStateStore.hostNowUs(), id), { accepted: true });
+  await resolved(id);
+  const pending = cards.at(-1)!;
+  assert.equal(pending.id, id);
+  assert.equal(pending.state, "pending");
+  assert.deepEqual(pending.parts.map(part => part.outcome), ["sent", undefined]);
+  assert.deepEqual(interrupts.slice(before), ["sdk:Steve"]);
+
+  t.mock.timers.tick(2_500);
+  const directive = await app.request("/voice/listener/directive", {
+    headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+  });
+  assert.ok(directive.headers.get("x-voice-onset-check"));
+  t.mock.timers.tick(5_000);
+  await Promise.resolve();
+  const receipt = cards.at(-1)!;
+  assert.equal(receipt.id, id);
+  assert.equal(receipt.state, "failed");
+  assert.deepEqual(receipt.parts[0], pending.parts[0]);
+  assert.equal(receipt.parts[1]?.outcome, "failed");
+  assert.match(receipt.parts[1]?.detail ?? "", /Recently heard/);
+  assert.deepEqual(queued("Will"), []);
+  assert.deepEqual(interrupts.slice(before), ["sdk:Steve"]);
 });
 
 for (const ageUs of [330_000_000, 330_000_001]) {

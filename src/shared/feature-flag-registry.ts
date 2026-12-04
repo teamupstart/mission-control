@@ -70,7 +70,7 @@ export const FEATURE_FLAGS = [
     id: POOLED_SWEEP_FLAG_ID,
     label: "Sweep ignored worktree files",
     description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },

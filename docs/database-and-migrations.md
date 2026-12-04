@@ -17,22 +17,22 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
-`workflow_decision_recording_order` (schema 102) gives human input answers and direct run
+`workflow_decision_recording_order` (schema 104) gives human input answers and direct run
 decisions a shared sequence within their recording transactions. Each sequence entry is
 removed with its source row. See
 [decision ordering and the freeze cutoff](workflows.md#operator-decision-cutoff).
 
-`workflow_run_retained_review_answers` (schema 103) links a departing session's eligible
+`workflow_run_retained_review_answers` (schema 105) links a departing session's eligible
 answers to its active run before the attachment changes. The original review stores the
 answer and attribution. Deleting a run or a review removes its links.
-`workflow_run_review_attachment_boundaries` (schema 104) records the start time and
+`workflow_run_review_attachment_boundaries` (schema 106) records the start time and
 recording order of the current attachment. The live history and the links saved at
 detachment use that same boundary, so returning to a session does not admit answers
 recorded during the gap.
 For a run reattached before the boundary was stored, the reader uses the latest
 `binding_reattached` event time. Answers at that timestamp lack proof they followed the move.
 
-`reviews.workflow_decision_verified` (schema 105) records whether the desktop verified
+`reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers
 have no verified attribution under this mechanism.
 

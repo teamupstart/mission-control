@@ -389,11 +389,13 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-// 101: retain explicit workflow decision provenance independently of review snoozability.
-// 102: order review answers and direct workflow decisions recorded in the same millisecond.
-// 103: keep eligible review answers linked to their run across session reattachment.
-// 104: record the start of the current attachment for review-answer eligibility.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 105;
+// 101–102: persist pool setup history and ignored-file return handling.
+// 103: retain explicit workflow decision provenance independently of review snoozability.
+// 104: order review answers and direct workflow decisions recorded in the same millisecond.
+// 105: keep eligible review answers linked to their run across session reattachment.
+// 106: record the start of the current attachment for review-answer eligibility.
+// 107: retain desktop verification of operator review answers.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 107;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1321,6 +1323,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       main_checkout_root     TEXT    NOT NULL,
       pool_path              TEXT    NOT NULL,
       ordinal_high_water     INTEGER NOT NULL DEFAULT 0,
+      setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
       created_at             INTEGER NOT NULL,
@@ -1347,6 +1350,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       state                     TEXT    NOT NULL,
       version                   INTEGER NOT NULL,
       requested_head_sha        TEXT,
+      return_cleanup_ignored    TEXT,
       current_head_sha          TEXT,
       active_lease_id           TEXT,
       active_owner_kind         TEXT,
@@ -4443,6 +4447,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
   if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {

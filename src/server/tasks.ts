@@ -190,7 +190,7 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, ignoredSweepMode, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -7656,8 +7656,8 @@ export class TaskManager {
     const retainedUnder = new Map<string, NativeReturnRetention>();
     for (const ref of taskRepoRefs(task)) {
       if (ref.provider !== "mission" || !ref.worktreePath) continue;
-      const returnTarget = ignoredSweepMode() === "enforce" ? () => this.worktrees.retentionReturnTarget(ref.repoRoot) : undefined;
-      const work = await collectNativeLocalWork(ref.worktreePath, returnTarget);
+      const lease = ref.worktreeLeaseId ? { path: ref.worktreePath, leaseId: ref.worktreeLeaseId } : undefined;
+      const work = await collectNativeLocalWork(ref.worktreePath, () => this.worktrees.retentionReturnTarget(ref.repoRoot, lease));
       if (work.kind === "held") return { ok: false, error: work.reason };
       if (work.retainedUnder) retainedUnder.set(ref.worktreePath, work.retainedUnder);
       if (work.files.length === 0) continue;

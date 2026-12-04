@@ -210,6 +210,14 @@ history cannot be read or changes during verification. The daemon also checks th
 digest when accepting the completion claim. The completion boundary, evidence requirements, and
 workflow gates still apply.
 
+For checkout verification, the daemon retains the first 1,200,000 bytes of patch text and marks
+the diff as truncated when it omits content. File and line totals cover the tracked comparison
+and up to 100 untracked files. During a staged merge, the comparison still starts at the
+branch's merge base. A failed or timed-out Git patch read holds verification even if Git
+already produced a usable-looking prefix. For a failed checkout read, look for
+`[checkout diff]` in `daemon.log`. It records the Git exit code, signal, timeout or read
+error with up to 4 KiB of diagnostic text.
+
 **A workflow-bound `plan` task has a planning handoff.** Its approved Markdown/HTML, requested
 phase files and scheduling, verification, and applicable plan evidence must be ready. Its PR,
 review follow-through, CI waiting, merge, and the bound workflow's own validation or review

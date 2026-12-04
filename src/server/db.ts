@@ -7125,10 +7125,11 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
  * Every review still awaiting a human, reloaded into the registry on start: the pending ones,
  * and the snoozed ones, which are just as unanswered and must come back on time after a restart.
  */
-export function loadPendingReviews(): ReviewItem[] {
+export function loadPendingReviews(sessionId?: string): ReviewItem[] {
+  const sessionFilter = sessionId === undefined ? "" : "AND session_id = ?";
   const rows = openDb()
-    .prepare(`SELECT * FROM reviews WHERE status IN ('pending', 'snoozed') ORDER BY created_at ASC`)
-    .all() as unknown as ReviewRow[];
+    .prepare(`SELECT * FROM reviews WHERE status IN ('pending', 'snoozed') ${sessionFilter} ORDER BY created_at ASC`)
+    .all(...(sessionId === undefined ? [] : [sessionId])) as unknown as ReviewRow[];
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 

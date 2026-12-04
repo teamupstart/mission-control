@@ -7112,9 +7112,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       try {
         if (!("submitVerified" in r && r.submitVerified) || !amendmentDeliveryCurrent(registry, amendment))
           return c.json({ ...r, amendmentError: "Submission or target revision could not be verified. No confirmation was filed." });
-        return c.json({ ...r, amendmentReviewId: fileAmendment(reviews, amendment.proposal, delegatedTurn).id });
+        return c.json({ ...r, amendmentReviewId: fileAmendment(reviews, amendment.proposal, delegatedTurn) });
       } catch (error) {
-        return c.json({ ...r, amendmentError: String(error) });
+        console.warn("[goal] could not file amendment confirmation", error);
+        return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
       }
     }
     return c.json(r, r.ok ? 200 : 500);

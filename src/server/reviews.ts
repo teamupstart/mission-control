@@ -39,6 +39,7 @@ import {
   inTransaction,
   insertReview,
   loadReview,
+  loadPendingReviews,
   reviewRevisedBy,
   transferPendingReviews,
   loadReviewContinuationCandidates,
@@ -1100,7 +1101,8 @@ export class ReviewManager {
     return {
       persist: () => {
         noteKeys.clear();
-        closing = this.registry.outstandingReviews(sessionId).filter((review) => questionHoldsCompletion(review));
+        // A committed answer can publish a session event before the review cache sees it.
+        closing = loadPendingReviews(sessionId).filter(questionHoldsCompletion);
         if (closing.length === 0) return;
         // Mid runtime transfer the questions are moving to the successor session, so they cannot
         // be closed here. A skipped close is not a success: throw, and the merge settle keeps the

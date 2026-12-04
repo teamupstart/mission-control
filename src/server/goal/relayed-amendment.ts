@@ -74,14 +74,23 @@ export function fileAmendment(reviews: ReviewManager, p: GoalAmendmentProposal, 
     `Proposed Goal\n${p.objective}`,
     `Delivery ${deliveryId}`,
   ].join("\n\n");
-  return reviews.create(p.sessionId, "input", "Amend this session's Goal?", body, [{
-    id: GOAL_AMENDMENT_DECISION, question: "Use the proposed Goal for completion and workflow review?",
-    options: [{ id: "confirm", label: "Confirm amendment" }, { id: "decline", label: "Keep current Goal" }],
-  }], { persistWith(review) {
-    const { noteKey, ...fields } = p;
-    openDb().prepare("INSERT INTO goal_amendment_proposals (review_id, note_key, proposal) VALUES (?, ?, ?)")
-      .run(review.id, noteKey, JSON.stringify({ ...fields, deliveryId }));
-  } });
+  let insertedReviewId: string | undefined;
+  try {
+    return reviews.create(p.sessionId, "input", "Amend this session's Goal?", body, [{
+      id: GOAL_AMENDMENT_DECISION, question: "Use the proposed Goal for completion and workflow review?",
+      options: [{ id: "confirm", label: "Confirm amendment" }, { id: "decline", label: "Keep current Goal" }],
+    }], { persistWith(review) {
+      const { noteKey, ...fields } = p;
+      openDb().prepare("INSERT INTO goal_amendment_proposals (review_id, note_key, proposal) VALUES (?, ?, ?)")
+        .run(review.id, noteKey, JSON.stringify({ ...fields, deliveryId }));
+      insertedReviewId = review.id;
+    } }).id;
+  } catch (error) {
+    // create rolls back before propagating a write failure. Only a committed row earns a receipt.
+    if (!insertedReviewId || !loadAmendmentProposal(openDb(), insertedReviewId)) throw error;
+    console.warn(`[goal] publication failed for filed amendment ${insertedReviewId}`, error);
+    return insertedReviewId;
+  }
 }
 
 /** Project the hold from the recorded work episode. Reading a review must never start or rotate an episode. */

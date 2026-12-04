@@ -2166,15 +2166,59 @@ test("relayed Goal rechecks eligibility inside SDK delivery and after acceptance
   assert.deepEqual(f.registry.getGoal(f.target.id), f.original);
 });
 
+test("a relayed Goal filing returns the committed review ID when a publication listener throws", async t => {
+  const { loadReview } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  t.after(f.registry.subscribe(event => {
+    if (event.type === "review_upsert" && event.review.goalAmendment) throw new Error("fixture subscriber failed");
+  }));
+  const logged = t.mock.method(console, "warn", () => {});
+  const receipt = await (await f.propose()).json();
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.amendmentError, undefined);
+  assert.equal(typeof receipt.amendmentReviewId, "string");
+  assert.equal(loadReview(receipt.amendmentReviewId)?.status, "pending");
+  assert.deepEqual(f.registry.pendingReviews(f.target.id).map(r => r.id), [receipt.amendmentReviewId]);
+  assert.equal(f.registry.getSession(f.target.id)?.pendingReviews, 1);
+  assert.equal(f.registry.completionHeldByQuestion(f.target), true);
+  assert.deepEqual(f.registry.getGoal(f.target.id), f.original);
+  assert.equal(f.messages.length, 1);
+  assert.ok(logged.mock.calls.some(call => call.arguments.some(arg => String(arg).includes("fixture subscriber failed"))));
+});
+
+test("a merge closure during relayed Goal publication preserves the committed human confirmation", async t => {
+  const { loadReview } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  const id = await f.file();
+  const question = f.reviews.create(f.target.id, "input", "Which mode?", "Choose a mode.", null, { snoozable: true });
+  let closed: string[] | undefined;
+  t.after(f.registry.subscribe(event => {
+    if (closed || event.type !== "session_upsert" || event.session.id !== f.target.id || f.registry.getGoal(f.target.id)?.promptRevision !== 2) return;
+    closed = f.reviews.closeQuestionsForMerge(f.target.id).map(review => review.id);
+  }));
+  assert.equal((await f.answer(id, ["confirm"], f.click(id))).status, 200);
+  assert.deepEqual(closed, [question.id]);
+  assert.equal(loadReview(question.id)?.closedReason, "merged");
+  const answered = loadReview(id);
+  assert.equal(answered?.status, "answered");
+  assert.equal(answered.resolvedBy, "human");
+  assert.deepEqual(answered.selections?.[0]?.selected, ["confirm"]);
+  assert.equal(f.registry.getReview(id)?.status, "answered");
+  assert.equal(f.registry.getGoal(f.target.id)?.objective, "Limit voice to five minutes.");
+});
+
 test("relayed Goal persistence failures roll back filing and confirmation, and a fresh click commits once", async t => {
   const { openDb, loadReview, getSessionGoal } = await import("../src/server/db.ts");
   const f = await amendmentFixture(t);
   const db = openDb();
   db.exec("CREATE TEMP TRIGGER fail_filing BEFORE INSERT ON goal_amendment_proposals BEGIN SELECT RAISE(ABORT, 'fixture filing failure'); END");
   try {
+    const logged = t.mock.method(console, "warn", () => {});
     const receipt = await (await f.propose()).json();
+    logged.mock.restore();
+    assert.ok(logged.mock.calls.some(call => call.arguments.some(arg => String(arg).includes("fixture filing failure"))));
     assert.equal(receipt.ok, true);
-    assert.match(receipt.amendmentError, /fixture filing failure/);
+    assert.equal(receipt.amendmentError, "Could not file the Goal amendment confirmation.");
     assert.equal(receipt.amendmentReviewId, undefined);
     assert.equal(f.messages.length, 1);
     assert.deepEqual(f.registry.pendingReviews(f.target.id), []);

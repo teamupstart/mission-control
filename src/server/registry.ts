@@ -8189,8 +8189,11 @@ export class Registry extends EventEmitter {
 
   private publishReview(review: ReviewItem): void {
     if (review.status !== "pending") this.voiceRouter?.reviewSettled(review.id);
-    this.emitEvent({ type: "review_upsert", review });
-    this.refreshPendingCount(review.sessionId);
+    try {
+      this.emitEvent({ type: "review_upsert", review });
+    } finally {
+      this.refreshPendingCount(review.sessionId);
+    }
     // A pending question for the operator must never sit behind a declared wait: the session
     // is asking now, so the wait ends and the question reads as what it is.
     // Never able to stop the question being published: a failed clear is logged, and the wait is

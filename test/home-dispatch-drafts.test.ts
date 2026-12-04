@@ -634,3 +634,19 @@ test("the draft summary names only published workflows, as the options page does
   mock.method(workflows, "list", () => [{ ...live, currentVersionId: null }] as never);
   assert.equal((await createDraft({ kind: "ship", words: "x" })).body.afterWork, "Unavailable workflow", "unpublished");
 });
+
+test("a draft names the agent it will run on, follows a picked one, and files the task on it", async () => {
+  await register("s1", repo);
+  const options = shared.HomeDispatchOptionsResponseSchema.parse(await (await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command", kind: "ship" })).json());
+  assert.equal(options.agents?.default, "claude", "the kind's default agent");
+  assert.deepEqual(options.agents?.options.map((o) => o.value), ["claude", "codex", "pi"]);
+  const noKind = shared.HomeDispatchOptionsResponseSchema.parse(await (await post("/dispatch/dispatch-options", { sessionId: "s1", cwd: repo, entry: "command" })).json());
+  assert.equal(noKind.agents, undefined, "no kind, no agent to name");
+
+  const draft = (await createDraft({ kind: "ship", words: "add retries", workflowId: "none" })).body;
+  assert.equal(shared.HomeDispatchDraftSummarySchema.parse(draft).agent, "claude");
+  const picked = await post(`/dispatch/drafts/${draft.draftId}`, { sessionId: "s1", agent: "pi" });
+  assert.equal(shared.HomeDispatchDraftSummarySchema.parse(await picked.json()).agent, "pi");
+  const result = shared.HomeDispatchConfirmResultSchema.parse(await (await confirm(draft.draftId, "backlog")).json());
+  assert.equal(taskRow(result.taskId!).agent, "pi");
+});

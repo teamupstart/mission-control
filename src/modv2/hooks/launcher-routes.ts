@@ -1,6 +1,6 @@
 import type { HomeDispatchDraftSummary, HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
 import { launcherKindLabel } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import type { AgentType, TaskKind } from "@shared/types.ts";
 import { filedButNotStarted, isNoSuchDraft, isRepoSelectorRefusal, unreachableLine } from "../../mod/flows/dispatch.ts";
 import { confirmDraft, createDraft, fetchOptions, updateDraft, type FlowSession, type Outcome } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
@@ -23,9 +23,12 @@ export interface ChipFacts {
   afterWork: PickOption[];
   /** Repositories to choose from; empty when the session is inside one (the daemon resolves it). */
   repos: PickOption[];
+  /** The agents the task may run on, and the one it gets unless another is picked; empty from an older daemon. */
+  agents: PickOption[];
+  defaultAgent: AgentType | null;
 }
 
-export const NO_FACTS: ChipFacts = { afterWork: [], repos: [] };
+export const NO_FACTS: ChipFacts = { afterWork: [], repos: [], agents: [], defaultAgent: null };
 
 /** The options for every field after a question's pages, flattened by id in the daemon's order. */
 export function chipFactsFrom(response: HomeDispatchOptionsResponse): ChipFacts {
@@ -35,7 +38,12 @@ export function chipFactsFrom(response: HomeDispatchOptionsResponse): ChipFacts 
       .flatMap((question) => question.options)
       .filter((option) => option.value !== "more" && option.value !== "other")
       .map((option) => ({ value: option.value, label: option.label }));
-  return { afterWork: optionsOf("after-work"), repos: optionsOf("repo") };
+  return {
+    afterWork: optionsOf("after-work"),
+    repos: optionsOf("repo"),
+    agents: response.agents?.options.map((option) => ({ value: option.value, label: option.label })) ?? [],
+    defaultAgent: response.agents?.default ?? null,
+  };
 }
 
 export async function loadChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts> {
@@ -90,6 +98,7 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
     words,
     ...(task.context === undefined ? {} : { context: task.context }),
     ...(task.repo === null ? {} : { repo: task.repo }),
+    ...(task.agent ? { agent: task.agent } : {}),
     ...(task.afterWork === null ? {} : { workflowId: task.afterWork }),
   };
   if (draftId !== undefined) {

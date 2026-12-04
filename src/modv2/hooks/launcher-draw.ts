@@ -93,11 +93,19 @@ export function afterWorkLabel(task: TaskProposal, facts: ChipFacts): string | n
   return chosen && chosen.value !== "none" ? chosen.label : null;
 }
 
-/** The chip's first line: kind, repo, After work, and the backlog when it is chosen. */
+/** The label of the agent the task will run on: the one picked, else the kind's default, else none known yet. */
+export function agentLabel(task: TaskProposal, facts: ChipFacts): string | null {
+  const agent = task.agent ?? facts.defaultAgent;
+  if (!agent) return null;
+  return facts.agents.find((option) => option.value === agent)?.label ?? null;
+}
+
+/** The chip's first line: kind, repo, the agent that will do the work, and After work. */
 export function chipSummary(task: TaskProposal, facts: ChipFacts, repoName: string | null): string {
   const repo = task.repo === null ? repoName : (facts.repos.find((option) => option.value === task.repo)?.label ?? task.repo);
+  const agent = agentLabel(task, facts);
   const then = afterWorkLabel(task, facts);
-  return [launcherKindLabel(task.kind), repo ?? "choose a repo", ...(then ? [`then ${then}`] : [])].join(" · ");
+  return [launcherKindLabel(task.kind), repo ?? "choose a repo", ...(agent ? [agent] : []), ...(then ? [`then ${then}`] : [])].join(" · ");
 }
 
 export function drawChip(ui: LauncherElements, state: Extract<LauncherState, { phase: "chip" | "filing" }>, facts: ChipFacts, repoName: string | null): unknown {
@@ -146,7 +154,7 @@ function drawProgress(ui: LauncherElements, text: string): unknown {
 
 /** A field of the picker: what it is called, its choices, and which one stands. */
 export interface PickerField {
-  key: "kind" | "repo" | "afterWork" | "when";
+  key: "kind" | "repo" | "agent" | "afterWork" | "when";
   label: string;
   options: PickOption[];
   value: string;
@@ -161,6 +169,7 @@ export const WHEN_OPTIONS: PickOption[] = [
 export function pickerFields(task: TaskProposal, facts: ChipFacts, kinds: readonly PickOption[]): PickerField[] {
   const fields: PickerField[] = [{ key: "kind", label: "Kind", options: [...kinds], value: task.kind }];
   if (facts.repos.length > 0) fields.push({ key: "repo", label: "Repo", options: facts.repos, value: task.repo ?? facts.repos[0]!.value });
+  if (facts.agents.length > 0) fields.push({ key: "agent", label: "Agent", options: facts.agents, value: task.agent ?? facts.defaultAgent ?? facts.agents[0]!.value });
   if (facts.afterWork.length > 1) fields.push({ key: "afterWork", label: "After work", options: facts.afterWork, value: task.afterWork ?? facts.afterWork[0]!.value });
   fields.push({ key: "when", label: "When", options: WHEN_OPTIONS, value: task.when });
   return fields;

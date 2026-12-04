@@ -38,6 +38,8 @@ const texts = (node: unknown): string[] => walk(node).flatMap((el) => (el.type =
 const FACTS: ChipFacts = {
   afterWork: [{ value: "wf-bug", label: "Bug Fix Review" }, { value: "none", label: "None" }, { value: "wf-x", label: "Extra" }],
   repos: [],
+  agents: [],
+  defaultAgent: null,
 };
 const TASK: TaskProposal = { kind: "bugfix", repo: null, afterWork: null, when: "now" };
 
@@ -110,7 +112,7 @@ test("the picker lists only fields with a choice, and When always", () => {
   assert.deepEqual(inRepo.map((f) => f.key), ["kind", "afterWork", "when"]);
   assert.equal(inRepo.find((f) => f.key === "afterWork")?.value, "wf-bug", "the default stands until changed");
   assert.deepEqual(inRepo.at(-1)?.options, WHEN_OPTIONS);
-  const outside = pickerFields(TASK, { afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }] }, kinds);
+  const outside = pickerFields(TASK, { afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }], agents: [], defaultAgent: null }, kinds);
   assert.deepEqual(outside.map((f) => f.key), ["kind", "repo", "when"], "one After work choice is no choice");
   const tree = drawPicker(UI, inRepo, "poller.ts", () => undefined);
   const selects = walk(tree).filter((el) => el.type === "Select");
@@ -134,7 +136,10 @@ test("the daemon's question pages flatten into one list per field, without More 
       { id: "repo", header: "Repo", question: "?", options: [{ value: "/x/web", label: "web" }, { value: "other", label: "Other" }] },
     ],
   });
-  assert.deepEqual(facts, { afterWork: [{ value: "a", label: "A" }, { value: "b", label: "B" }], repos: [{ value: "/x/web", label: "web" }] });
+  assert.deepEqual(facts, { afterWork: [{ value: "a", label: "A" }, { value: "b", label: "B" }], repos: [{ value: "/x/web", label: "web" }], agents: [], defaultAgent: null });
+  const withAgents = chipFactsFrom({ questions: [], agents: { default: "codex", options: [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }] } });
+  assert.equal(withAgents.defaultAgent, "codex");
+  assert.deepEqual(withAgents.agents.map((a) => a.value), ["claude", "codex"]);
 });
 
 test("the receipt names the task by what it is, never by its id", () => {
@@ -170,4 +175,15 @@ test("outside a repository the picker offers a typed repo, and hands its text ba
   const input = walk(tree).find((el) => el.props.key === "picker:repo-text")!;
   (input.props.onSubmit as (v: string) => void)("  billing ");
   assert.deepEqual(picked, ["repo=billing"]);
+});
+
+test("the chip names the agent the task will run on, and Task details lets the person pick another", () => {
+  const agents = [{ value: "claude", label: "Claude Code" }, { value: "codex", label: "Codex" }, { value: "pi", label: "Pi" }];
+  const facts: ChipFacts = { ...FACTS, agents, defaultAgent: "claude" };
+  assert.equal(chipSummary(TASK, facts, "mission-control"), "Fix a bug · mission-control · Claude Code · then Bug Fix Review");
+  assert.equal(chipSummary({ ...TASK, agent: "pi" }, facts, "mission-control"), "Fix a bug · mission-control · Pi · then Bug Fix Review");
+  assert.equal(chipSummary(TASK, FACTS, "mission-control"), "Fix a bug · mission-control · then Bug Fix Review", "an older daemon names no agent");
+  const fields = pickerFields(TASK, facts, [{ value: "bugfix", label: "Fix a bug" }]);
+  assert.deepEqual(fields.map((f) => f.key), ["kind", "agent", "afterWork", "when"]);
+  assert.equal(fields.find((f) => f.key === "agent")?.value, "claude", "the kind's default until another is picked");
 });

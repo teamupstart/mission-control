@@ -10,7 +10,7 @@ import { hookBody, PI_EVENTS, statusBody } from "./event-map.ts";
 import { McpClient } from "./mcp-client.ts";
 import { adaptTool } from "./tool-adapter.ts";
 import { holdPiGeneration } from "./generation-lease.ts";
-import { startHeadless } from "./headless/index.ts";
+import { startHeadless, type HeadlessControl } from "./headless/index.ts";
 import { OwnedRuntimeContextSchema } from "@shared/owned-runtime.ts";
 
 declare const __MISSION_PI_PACKAGED__: boolean;
@@ -46,13 +46,14 @@ export function managedMissionExtension(
 }
 
 export default function missionControl(pi: PiApi): void {
-  configure(pi);
   // Only a session Pi loaded from the operator's extension directory can be the person's own; a
   // managed SDK session is bound through `managedMissionExtension` and never draws headless mode.
-  startHeadless(pi);
+  // Registered first, so the launcher answers a prompt it takes before the lifecycle report sees it.
+  const headless = startHeadless(pi);
+  configure(pi, undefined, headless);
 }
 
-function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv): void {
+function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv, headless?: HeadlessControl): void {
   let client: McpClient | null = null;
   // Registrations belong to the extension, while adapters resolve the current session's
   // client. Pi's registerTool replaces a definition by name and refreshes its tool list;
@@ -82,6 +83,8 @@ function configure(pi: PiApi, mcpEnv?: NodeJS.ProcessEnv): void {
         event.toolCallId && event.args?.command) {
       commands.set(event.toolCallId, event.args.command);
     }
+    // A prompt the launcher took is a task's description, not a prompt to this session.
+    if (event.type === "input" && headless?.tookInput(event.text ?? "")) return { action: "handled" };
     const body = hookBody(event, ctx, event.toolCallId ? commands.get(event.toolCallId) : undefined);
     if (event.type === "tool_execution_end" && event.toolCallId) commands.delete(event.toolCallId);
     const decision = body ? await postHookEvent(body) : null;

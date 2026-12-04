@@ -2,7 +2,7 @@ import { atom, read, update } from "claude-code";
 import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import { AGENT_TYPES, type TaskKind } from "@shared/types.ts";
 import type { DaemonResult } from "../../mod/client.ts";
 import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
@@ -238,6 +238,11 @@ async function launcherEdit($: EngineInterface, field: PickerField["key"], value
     case "repo":
       // An emptied typed field gives the repository back to the daemon to resolve.
       return launcherEvent($, { type: "edit", change: { repo: value === "" ? null : value } });
+    case "agent": {
+      const agent = AGENT_TYPES.find((type) => type === value);
+      if (agent) await launcherEvent($, { type: "edit", change: { agent } });
+      return;
+    }
     case "afterWork":
       return launcherEvent($, { type: "edit", change: { afterWork: value } });
     case "when":

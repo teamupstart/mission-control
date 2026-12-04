@@ -1,6 +1,9 @@
 import type { Handler } from "hono";
 import { buildDispatchQuestions } from "@shared/dispatch-options.ts";
-import { HomeDispatchOptionsRequestSchema, type HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { HomeDispatchOptionsRequestSchema, type HomeDispatchAgentChoice, type HomeDispatchOptionsResponse } from "@shared/home-dispatch.ts";
+import { AGENT_TYPES, type TaskKind } from "@shared/types.ts";
+import { resolveTaskAgent } from "../harnesses.ts";
 import { parseBody } from "../http-body.ts";
 import { newPlanPolicy, PlanStoreError } from "../plans/store.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
@@ -38,6 +41,11 @@ export function defaultPlanStorage(): "repository" | "local" {
   }
 }
 
+/** The agents a launcher offers for `kind`, its default first in the answer's `default`. */
+export function agentChoice(kind: TaskKind): HomeDispatchAgentChoice {
+  return { default: resolveTaskAgent(kind), options: AGENT_TYPES.map((agent) => ({ value: agent, label: AGENT_IDENTITY[agent].label })) };
+}
+
 export const dispatchOptionsHandler: HomeDispatchHandler = (deps): Handler => async (c) => {
   const parsed = await parseBody(c, HomeDispatchOptionsRequestSchema);
   if (!parsed.ok) return parsed.res;
@@ -57,6 +65,7 @@ export const dispatchOptionsHandler: HomeDispatchHandler = (deps): Handler => as
       configured: getWorkflowPolicy().kindWorkflowDefaults,
       planStorage: defaultPlanStorage(),
     }),
+    ...(body.kind === undefined ? {} : { agents: agentChoice(body.kind) }),
   };
   return c.json(response);
 };

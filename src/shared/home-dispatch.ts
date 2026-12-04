@@ -371,12 +371,29 @@ export const HomeDispatchQuestionSchema = z.object({
   question: z.string(),
   options: z.array(z.object({ value: Text, label: z.string(), description: z.string().optional() })),
 });
-export const HomeDispatchOptionsResponseSchema = z.object({ questions: z.array(HomeDispatchQuestionSchema) });
+/**
+ * The agents a launcher may pick for the task, and the one the daemon gives it when none is picked
+ * (the kind's default, `resolveTaskAgent`). Not a question, so a dialog client that walks the
+ * questions never asks it. Optional so an older daemon's answer still parses; it is sent only when
+ * the request names a kind.
+ */
+export const HomeDispatchAgentChoiceSchema = z.object({
+  default: z.enum(AGENT_TYPES),
+  options: z.array(z.object({ value: z.enum(AGENT_TYPES), label: z.string() })),
+});
+export type HomeDispatchAgentChoice = z.infer<typeof HomeDispatchAgentChoiceSchema>;
+
+export const HomeDispatchOptionsResponseSchema = z.object({
+  questions: z.array(HomeDispatchQuestionSchema),
+  agents: HomeDispatchAgentChoiceSchema.optional(),
+});
 export type HomeDispatchOptionsResponse = z.infer<typeof HomeDispatchOptionsResponseSchema>;
 
 export const HomeDispatchDraftCreateSchema = z.object({
   ...HomeDispatchCallerSchema.shape,
   kind: z.enum(TASK_KINDS),
+  /** The agent to run the task; absent follows the kind's default when the task is filed. */
+  agent: z.enum(AGENT_TYPES).optional(),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
   words: z.string().optional(),
@@ -388,6 +405,7 @@ export type HomeDispatchDraftCreate = z.infer<typeof HomeDispatchDraftCreateSche
 export const HomeDispatchDraftUpdateSchema = z.object({
   ...HomeDispatchCallerSchema.shape,
   kind: z.enum(TASK_KINDS).optional(),
+  agent: z.enum(AGENT_TYPES).optional(),
   workflowId: z.string().optional(),
   repo: z.string().optional(),
   words: z.string().optional(),
@@ -407,6 +425,8 @@ export const HomeDispatchDraftSummarySchema = z.object({
   repoRoot: z.string(),
   kind: z.enum(TASK_KINDS),
   kindLabel: z.string(),
+  /** The agent the task gets when it is filed. Optional so an older daemon's summary still parses. */
+  agent: z.enum(AGENT_TYPES).optional(),
   afterWork: z.string(),
   afterWorkApplies: z.boolean(),
   words: z.string(),

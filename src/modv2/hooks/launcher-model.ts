@@ -1,6 +1,6 @@
 import type { DispatchIntent } from "@shared/home-dispatch.ts";
 import type { LauncherMenuRow } from "@shared/launcher-menu.ts";
-import type { TaskKind } from "@shared/types.ts";
+import type { AgentType, TaskKind } from "@shared/types.ts";
 
 /**
  * The launcher's state machine: the first menu, the task chip, and the picker card, as plain data.
@@ -19,6 +19,8 @@ export interface TaskProposal {
   kind: TaskKind;
   /** A repository path or name; `null` lets the daemon resolve the session's own. */
   repo: string | null;
+  /** The agent picked in Task details, or null (absent) to follow the kind's default. */
+  agent?: AgentType | null;
   /** An After work workflow id, `"none"`, or `null` for the kind's default. */
   afterWork: string | null;
   when: DispatchIntent;
@@ -74,7 +76,7 @@ export type LauncherEvent =
    */
   | { type: "summon"; kind?: TaskKind; words?: string }
   /** A field changed in the picker card. */
-  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "afterWork" | "when">> }
+  | { type: "edit"; change: Partial<Pick<TaskProposal, "kind" | "repo" | "agent" | "afterWork" | "when">> }
   | { type: "openPicker" }
   /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
   | { type: "cancel" }

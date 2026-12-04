@@ -16,7 +16,8 @@ import {
   type HomeDispatchDraftSummary,
 } from "@shared/home-dispatch.ts";
 import { TASK_KIND_INFO, hasReviewableDiff, taskKindAllowsBacklog, taskKindBacklogRefusal } from "@shared/task.ts";
-import type { Task, TaskKind } from "@shared/types.ts";
+import type { AgentType, Task, TaskKind } from "@shared/types.ts";
+import { resolveTaskAgent } from "../harnesses.ts";
 import { grillFirstDispatchBlock } from "../grill-first.ts";
 import { parseBody } from "../http-body.ts";
 import { openDb } from "../db.ts";
@@ -45,6 +46,8 @@ interface Draft {
   /** The repository the task runs in, or null until one is chosen. */
   repoRoot: string | null;
   kind: TaskKind;
+  /** The agent picked for the task, or null to follow the kind's default when it is filed. */
+  agent: AgentType | null;
   /** `undefined` follows the kind's default after work, `null` is None. */
   workflowId: string | null | undefined;
   words: string;
@@ -164,6 +167,7 @@ function summarize(deps: HomeDispatchDeps, draft: Draft): HomeDispatchDraftSumma
     repoRoot,
     kind: draft.kind,
     kindLabel,
+    agent: resolveTaskAgent(draft.kind, draft.agent),
     afterWork,
     afterWorkApplies: applies,
     words: draft.words,
@@ -208,6 +212,7 @@ export const createDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     sessionId: body.sessionId,
     repoRoot,
     kind: body.kind,
+    agent: body.agent ?? null,
     workflowId,
     words: body.words ?? "",
     context: body.context?.trim() || null,
@@ -250,6 +255,7 @@ export const updateDraftHandler: HomeDispatchHandler = (deps): Handler => async 
     draft.workflowId = undefined;
   }
   if (workflowId !== undefined) draft.workflowId = workflowId;
+  if (body.agent !== undefined) draft.agent = body.agent;
   draft.repoRoot = repoRoot;
   if (body.words !== undefined) draft.words = body.words;
   if (body.context !== undefined) draft.context = body.context.trim() || null;
@@ -272,6 +278,7 @@ async function fileTask(
     primary: draft.repoRoot!,
     extras: [],
     kind: draft.kind,
+    agent: draft.agent,
     shortNameSelectors: "none",
   });
   if (!prepared.ok) return fail(prepared.status, prepared.error);

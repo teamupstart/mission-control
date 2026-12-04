@@ -167,11 +167,16 @@ export function fakeFetcher(routes: Record<string, (body: unknown) => { status: 
   const calls: { method: string; path: string; body: unknown }[] = [];
   return {
     calls,
+    /** The calls made to `path` (an exact path, or a prefix ending in `/`). */
+    callsTo: (path: string) => calls.filter((call) => (path.endsWith("/") ? call.path.startsWith(path) : call.path.split("?")[0] === path)),
     fetcher: {
       baseUrl: "http://127.0.0.1:7417",
       fetch: async (path: string, init?: { method?: string; body?: unknown }) => {
         calls.push({ method: init?.method ?? "GET", path, body: init?.body });
-        const key = Object.keys(routes).find((route) => path.split("?")[0] === route);
+        const bare = path.split("?")[0]!;
+        // An exact route wins; a route ending in `/*` answers every path under it.
+        const key = Object.keys(routes).find((route) => bare === route)
+          ?? Object.keys(routes).find((route) => route.endsWith("/*") && bare.startsWith(route.slice(0, -1)));
         if (!key) return { status: 404, text: "{}" };
         const answer = routes[key]!(init?.body);
         return { status: answer.status, text: JSON.stringify(answer.body) };

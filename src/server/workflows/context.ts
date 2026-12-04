@@ -168,8 +168,6 @@ export interface WorkflowCaptureRead {
     transcriptPath: string | null;
     transcriptSize: number | null;
     transcriptSeal?: WorkflowContextSnapshot["evidence"]["transcriptSeal"];
-    /** Attempt-local file revision whose frozen prefix the worker verified. */
-    verifiedTranscriptVersion?: string | null;
     checkout?: string | null;
     localArtifactFingerprint?: string;
     reservedTextBudget?: readonly { bytes: number }[];
@@ -545,12 +543,13 @@ export function attributeWorkflowContextTranscript(
 
 /** An old offset has no filename. Verify the harness's native conversation file still
  * exists and predates confirmation before interpreting any bytes at that offset. */
-function legacyConversationFileBirth(session: Session, path: string): number | null {
+function legacyConversationFileBirth(session: Session, path: string, source: TranscriptSource): number | null {
   const { agentSessionId, cwd } = session;
   if (!agentSessionId || !cwd) return null;
   try {
     const nativePath = transcriptFor(session)?.locateByConversation?.({ ...session, agentSessionId, cwd });
-    return nativePath === path ? statSync(path).birthtimeMs || null : null;
+    if (nativePath !== path) return null;
+    return (typeof source === "string" ? statSync(path).birthtimeMs : source.birthtimeMs) || null;
   } catch {
     return null;
   }
@@ -570,13 +569,16 @@ function deliveredWorkflowTurnIdentities(
     if (delivery.transcriptPath === undefined) {
       if (!delivery.legacySend || delivery.turn) continue;
       if (legacyFileBirth === undefined) {
-        legacyFileBirth = legacyConversationFileBirth(session, located.path);
+        legacyFileBirth = legacyConversationFileBirth(session, located.path, bytesPath);
       }
       if (!legacyFileBirth || Math.floor(legacyFileBirth) > delivery.legacySend.end) continue;
     }
     const payloadFingerprint = injectionFingerprint(delivery.payload);
     if (delivery.turn) {
-      if (delivery.turn.fileId && located.read.snapshot?.(located.path)?.fileId !== delivery.turn.fileId) continue;
+      if (delivery.turn.fileId) {
+        const identity = typeof bytesPath === "string" ? located.read.snapshot?.(located.path)?.fileId : bytesPath.fileId;
+        if (identity !== delivery.turn.fileId) continue;
+      }
       identities.push({ ...delivery.turn, payloadFingerprint });
       continue;
     }
@@ -2003,10 +2005,10 @@ function observeTranscriptFile(session: Session, boundary: WorkflowCaptureRead["
   return { version: snapshot.version, observedSize: snapshot.size };
 }
 
-export function captureTranscriptFileChanged(session: Session, boundary: WorkflowCaptureRead["boundary"]): false | string | typeof verifyPrefix {
+export function captureTranscriptFileChanged(session: Session, boundary: WorkflowCaptureRead["boundary"], verifiedVersion: string | null): false | string | typeof verifyPrefix {
   const live = observeTranscriptFile(session, boundary);
   if (live.changed) return live.changed;
-  return live.version === null || live.version === boundary.verifiedTranscriptVersion ? false : verifyPrefix;
+  return live.version === null || live.version === verifiedVersion ? false : verifyPrefix;
 }
 
 /** Only observe ownership and file metadata on the daemon. The checkout worker
@@ -2031,38 +2033,37 @@ export function terminalCaptureObservation(binding: WorkflowBinding | null, sess
   return live;
 }
 
-/** Remember which file revision was proved before the final repository comparison. */
-export async function captureTranscriptBoundaryChanged(
+/** Return the file revision proved before the final repository comparison. */
+export async function verifyCaptureTranscript(
   registry: Registry,
   boundary: WorkflowCaptureRead["boundary"],
-): Promise<string | false> {
+): Promise<{ version: string | null } | { changed: string }> {
   const session = registry.getSession(boundary.sessionId);
-  if (!session) return "session identity";
+  if (!session) return { changed: "session identity" };
   const located = sessionMessages(session);
-  if ((located?.path ?? null) !== boundary.transcriptPath) return "transcript path";
+  if ((located?.path ?? null) !== boundary.transcriptPath) return { changed: "transcript path" };
   if (located) {
     const offset = boundary.transcriptSize;
-    if (offset === null || !boundary.transcriptSeal) return "transcript prefix proof";
+    if (offset === null || !boundary.transcriptSeal) return { changed: "transcript prefix proof" };
     const current = await located.read.prepareHandoffBoundaries?.(located.path, [offset], false);
     if (!current?.fileId) {
       // A whole-file revision may be impossible to name while the writer is appending.
       // Take an independent fixed byte view. Delivery receipts keep their stricter
       // revision contract, and this capture must still confirm its material cut.
       const snapshot = located.read.snapshot?.(located.path);
-      if (!snapshot?.fileId) return "unverifiable transcript prefix";
-      if (transcriptFileIdentity(located.path, snapshot.fileId) !== boundary.transcriptSeal.file) return "transcript file identity";
+      if (!snapshot?.fileId) return { changed: "unverifiable transcript prefix" };
+      if (transcriptFileIdentity(located.path, snapshot.fileId) !== boundary.transcriptSeal.file) return { changed: "transcript file identity" };
       const observed = await readFrozenTranscriptPrefix(located.path, offset, snapshot.fileId, () => undefined);
-      if ("changed" in observed) return observed.changed ?? "unverifiable transcript prefix";
-      if (observed.proof !== boundary.transcriptSeal.prefix) return "transcript prefix contents";
-      boundary.verifiedTranscriptVersion = snapshot.version;
-      return false;
+      if ("changed" in observed) return { changed: observed.changed ?? "unverifiable transcript prefix" };
+      if (observed.proof !== boundary.transcriptSeal.prefix) return { changed: "transcript prefix contents" };
+      return { version: snapshot.version };
     }
-    if (transcriptFileIdentity(located.path, current.fileId) !== boundary.transcriptSeal.file) return "transcript file identity";
-    if (current.size !== undefined && current.size < offset) return "transcript truncation";
-    if (current.proofs.get(offset)?.proof !== boundary.transcriptSeal.prefix) return "transcript prefix contents";
-    boundary.verifiedTranscriptVersion = current.version;
+    if (transcriptFileIdentity(located.path, current.fileId) !== boundary.transcriptSeal.file) return { changed: "transcript file identity" };
+    if (current.size !== undefined && current.size < offset) return { changed: "transcript truncation" };
+    if (current.proofs.get(offset)?.proof !== boundary.transcriptSeal.prefix) return { changed: "transcript prefix contents" };
+    return { version: current.version };
   }
-  return false;
+  return { version: null };
 }
 
 export async function captureBoundaryChanged(
@@ -2071,7 +2072,8 @@ export async function captureBoundaryChanged(
   boundary: WorkflowCaptureRead["boundary"],
 ): Promise<boolean | string> {
   const session = registry.getSession(boundary.sessionId);
-  return captureSessionBoundaryChanged(binding, session, boundary)
-    || await captureTranscriptBoundaryChanged(registry, boundary)
-    || captureRepositoryBoundaryChanged(registry, binding, boundary);
+  const ownership = captureSessionBoundaryChanged(binding, session, boundary);
+  if (ownership) return ownership;
+  const transcript = await verifyCaptureTranscript(registry, boundary);
+  return "changed" in transcript ? transcript.changed : captureRepositoryBoundaryChanged(registry, binding, boundary);
 }

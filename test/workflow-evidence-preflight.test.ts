@@ -415,9 +415,9 @@ for (const activity of [
         return result;
       },
       captureCheckoutRevision: unavailableRevision ? async (...args) => {
-        if (!refining) return captureCheckoutRevision(...args);
+        if (!refining || !args[3] || !args[4] || !args[5]) return captureCheckoutRevision(...args);
         revisionReads++;
-        return { revision: null };
+        return { revision: null, changed: "unverifiable checkout revision" };
       }
         : staleReceipt || afterReceipt || refMove || newFile || ignoredRotation || limited || largeCheckout ? async (checkout, evidence, signal, path, handoff, accept, ...rest) => {
           let offered: string | undefined;

@@ -1,5 +1,9 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { CaptureCheckoutGuard, WorkflowCaptureRead } from "./context.ts";
 import { Worker } from "node:worker_threads";
-import type { TranscriptHandoff } from "../transcript-boundary.ts";
+import { confirmReceivedTranscript, type TranscriptHandoff } from "../transcript-boundary.ts";
 import type { WorkflowContextSnapshot } from "@shared/workflow.ts";
 import { openCheckoutWatch } from "./checkout-watch.ts";
 import { readCheckoutRevision } from "./checkout-revision.ts";
@@ -44,7 +48,10 @@ export async function captureCheckoutRevision(checkout: string | null | undefine
   signal.throwIfAborted();
   const needsWatch = watchId === undefined && checkout && transcriptPath;
   let ownedWatch = needsWatch ? openCheckoutWatch() : undefined;
+  // The parent owns the scratch view so terminating a worker cannot strand a transcript.
+  let scratch: string | undefined;
   try {
+    if (transcriptPath) scratch = mkdtempSync(join(tmpdir(), "mission-transcript-cut-"));
     let receipt = await runCaptureWorker();
     if (ownedWatch && receipt.partialWatch && !receipt.revision) {
       ownedWatch.close();
@@ -52,17 +59,21 @@ export async function captureCheckoutRevision(checkout: string | null | undefine
       receipt = await runCaptureWorker();
     }
     if (needsWatch && (!ownedWatch || receipt.partialWatch || ownedWatch.needsComparison()) && !receipt.changed) {
+      ownedWatch?.beginComparison();
       const closing = await captureCheckoutRevision(checkout, evidence, signal, null);
       if (!closing.revision || closing.revision !== receipt.revision) return { ...receipt, changed: "checkout revision during transcript verification" };
     }
-    return ownedWatch?.changed() ? { revision: receipt.revision, changed: "checkout revision during transcript verification" } : receipt;
-  } finally { ownedWatch?.close(); }
+    return ownedWatch?.changed() || ownedWatch?.needsComparison() ? { revision: receipt.revision, changed: "checkout revision during transcript verification" } : receipt;
+  } finally {
+    ownedWatch?.close();
+    if (scratch) rmSync(scratch, { recursive: true, force: true });
+  }
 
   async function runCaptureWorker(): Promise<CaptureRevision> {
     const worker = new Worker(new URL("./checkout-revision-worker.mjs", import.meta.url), {
       execArgv: [],
       workerData: {
-        checkout, ...inputs, watchId: watchId ?? ownedWatch?.id, handoff: Boolean(handoff), accept: Boolean(accept),
+        checkout, scratch, ...inputs, watchId: watchId ?? ownedWatch?.id, handoff: Boolean(handoff), accept: Boolean(accept),
         transcript: transcriptPath ? { path: transcriptPath, offset: evidence.transcriptAnchor, seal: evidence.transcriptSeal } : null,
       },
     });
@@ -70,15 +81,68 @@ export async function captureCheckoutRevision(checkout: string | null | undefine
     signal.addEventListener("abort", abort, { once: true });
     try {
       return await new Promise<CaptureRevision>((resolve, reject) => {
+        let receipt: CaptureRevision | undefined;
+        let failure: Error | undefined;
         worker.on("message", (message: CaptureRevision | { handoff: string; accepting: boolean }) => {
+          if (signal.aborted) return;
           if ("handoff" in message) {
             try { worker.postMessage((message.accepting ? accept! : handoff!)(message.handoff)); }
-            catch (error) { abort(); reject(error); }
-          } else resolve(message);
+            catch (error) { failure = error instanceof Error ? error : new Error(String(error)); abort(); }
+          } else receipt = message;
         });
-        worker.once("error", reject);
-        worker.once("exit", () => resolve({ revision: null, changed: "unverifiable terminal capture" }));
+        worker.once("error", error => { failure = error; });
+        // Worker exit releases any open clone before the parent removes the scratch directory.
+        worker.once("exit", code => {
+          if (failure) reject(failure);
+          else if (!signal.aborted && code === 0 && receipt) resolve(receipt);
+          else resolve({ revision: null, changed: "unverifiable terminal capture" });
+        });
       });
     } finally { signal.removeEventListener("abort", abort); }
   }
+}
+
+/** Select and verify the daemon's terminal cut while the checkout guard is held. */
+export async function confirmCaptureHandoff(boundary: WorkflowCaptureRead["boundary"], evidence: CaptureEvidence,
+  signal: AbortSignal, guard: CaptureCheckoutGuard | undefined,
+  observe: (previous?: { version: string; observedSize: number }) => TranscriptHandoff,
+  readRevision: typeof captureCheckoutRevision): Promise<string | false> {
+  let accepted: { version: string; observedSize: number } | undefined;
+  const receipt = await readRevision(boundary.checkout, evidence, signal, boundary.transcriptPath, () => observe(), () => {
+    const cut = observe();
+    if ("version" in cut && cut.observedSize !== undefined) accepted = { version: cut.version, observedSize: cut.observedSize };
+    return cut;
+  }, null);
+  if (receipt.changed) return receipt.changed;
+  const checkoutDrift = "checkout revision during transcript verification";
+  const checkoutChange = await guard?.check();
+  if (checkoutChange) return checkoutChange;
+  if (receipt.revision !== (guard?.revision ?? null)) return checkoutDrift;
+  if (!accepted || !receipt.version) return "unverifiable terminal transcript";
+  if (receipt.version !== accepted.version) return "transcript revision at acceptance";
+  const live = observe(accepted);
+  if ("changed" in live) return live.changed;
+  if (live.version === accepted.version) return guard?.changed() ? checkoutDrift : false;
+
+  // Receipt consumption saw another revision. Admit one explicit cut,
+  // with actual prefix evidence on both sides and the checkout watch
+  // held until confirmation. Later EOFs never replace the selected cut.
+  if (!boundary.transcriptPath || boundary.transcriptSize === null || !boundary.transcriptSeal
+    || live.observedSize === undefined) return "unverifiable terminal transcript";
+  const received = { version: live.version, observedSize: live.observedSize };
+  let selected: { version: string; observedSize: number; materialVersion: string } | undefined;
+  const proof = await confirmReceivedTranscript(boundary.transcriptPath, boundary.transcriptSize, boundary.transcriptSeal, async materialVersion => {
+    // Select the transcript revision on the far side of the last checkout
+    // scan. The clone or the worker's closing prefix read certifies this cut.
+    const lateCheckout = await guard?.check();
+    if (lateCheckout) return { changed: lateCheckout };
+    const cut = observe(received);
+    if ("version" in cut && cut.observedSize !== undefined) selected = { version: cut.version, observedSize: cut.observedSize, materialVersion };
+    return cut;
+  }, signal);
+  if ("changed" in proof) return proof.changed;
+  if (!selected || proof.version !== selected.version || proof.materialVersion !== selected.materialVersion) return "transcript revision at acceptance";
+  const owner = observe(selected);
+  if ("changed" in owner) return owner.changed;
+  return guard?.changed() ? checkoutDrift : false;
 }

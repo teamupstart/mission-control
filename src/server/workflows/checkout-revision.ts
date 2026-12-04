@@ -7,13 +7,17 @@ import { dirname, join } from "node:path";
 export function readCheckoutRevision(checkout: string, retained: readonly { path: string }[], deadline: number,
   gitPath: string, env: NodeJS.ProcessEnv, purpose: "capture" | "publication", expectedHead?: string,
   watch?: (path: string, directory: boolean) => boolean,
-  observed?: (head: string | null, inventory: string) => void): string | null {
+  observed?: (head: string | null, inventory: string) => void, failed?: (reason: string) => void): string | null {
   const capture = purpose === "capture";
+  const timedOut = () => {
+    failed?.("checkout revision deadline exceeded");
+    return null;
+  };
   try {
-    if (performance.now() >= deadline) return null;
+    if (performance.now() >= deadline) return timedOut();
     const git = (cwd: string, args: string[]) => {
       const timeout = Math.ceil(deadline - performance.now());
-      if (timeout <= 0) throw new Error("Publication revision timed out");
+      if (timeout <= 0) throw Object.assign(new Error("Checkout revision timed out"), { code: "ETIMEDOUT" });
       return execFileSync(gitPath, ["-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false", "-C", cwd, ...args], {
         env, stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL", maxBuffer: (capture ? 64 : 4) * 1024 * 1024,
       });
@@ -78,7 +82,7 @@ export function readCheckoutRevision(checkout: string, retained: readonly { path
       }
     }
     for (const path of paths) {
-      if (performance.now() >= deadline) return null;
+      if (performance.now() >= deadline) return timedOut();
       const file = join(root, path);
       for (let parent = dirname(file); !metadata.has(parent); parent = dirname(parent)) {
         if (dirname(parent) === parent) return null;
@@ -93,7 +97,7 @@ export function readCheckoutRevision(checkout: string, retained: readonly { path
           return null;
         }
         if (capture) {
-          const nested = readCheckoutRevision(file, [], deadline, gitPath, env, "capture", undefined, watch);
+          const nested = readCheckoutRevision(file, [], deadline, gitPath, env, "capture", undefined, watch, undefined, failed);
           if (!nested) return null;
           digest.update(nested);
         } else {
@@ -103,7 +107,7 @@ export function readCheckoutRevision(checkout: string, retained: readonly { path
       }
     }
     for (const file of metadata) {
-      if (performance.now() >= deadline) return null;
+      if (performance.now() >= deadline) return timedOut();
       recordStat(file);
     }
     if (watch) {
@@ -123,8 +127,14 @@ export function readCheckoutRevision(checkout: string, retained: readonly { path
         for (let i = 0; i < children.length; i += 128) pending.push(...dirs(children.slice(i, i + 128)));
       }
     }
-    return checkoutFacts().equals(facts) && performance.now() < deadline ? digest.digest("hex") : null;
-  } catch {
+    if (!checkoutFacts().equals(facts)) return null;
+    return performance.now() < deadline ? digest.digest("hex") : timedOut();
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { status?: number };
+    if (failure.code !== "EWATCH") {
+      const cause = failure.code ?? (typeof failure.status === "number" ? "Git exit " + failure.status : failure.name);
+      failed?.("unverifiable checkout revision (" + cause + ")");
+    }
     return null;
   }
 }

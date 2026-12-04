@@ -20,6 +20,8 @@ const NL = 0x0a; // "\n"
 
 /** A fixed-length byte source for parsers reading a verified workflow transcript. */
 export interface TranscriptByteView {
+  fileId: string;
+  birthtimeMs: number;
   size: number;
   read(start: number, end: number): Buffer;
 }

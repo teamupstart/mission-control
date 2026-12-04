@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import threads, { type WorkerOptions } from "node:worker_threads";
 import { join } from "node:path";
 import { after } from "node:test";
@@ -191,6 +191,33 @@ test("terminal checkout confirmation returns a revision and a transcript proof f
   assert.equal(receipt.version, version);
 });
 
+test("aborting terminal checkout verification removes the worker's scratch view", async t => {
+  const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const { transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const path = join(tempDir("abort-terminal-"), "session.jsonl");
+  writeFileSync(path, "original\n");
+  const { fileId, size } = transcriptSnapshot(path)!;
+  const seal = { file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof };
+  let scratch: string | undefined;
+  const worker = t.mock.method(threads, "Worker", class extends threads.Worker {
+    constructor(file: URL, options: WorkerOptions) {
+      super(file, options);
+      scratch = options.workerData.scratch;
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { worker.mock.restore(); syncBuiltinESMExports(); });
+  const cancel = new AbortController();
+  const receipt = await captureCheckoutRevision(null, { standards: [], transcriptAnchor: size, transcriptSeal: seal },
+    cancel.signal, path, version => {
+      assert.ok(scratch && existsSync(scratch));
+      cancel.abort();
+      return { version };
+    });
+  assert.equal(receipt.changed, "unverifiable terminal capture");
+  assert.ok(scratch && !existsSync(scratch));
+});
+
 test("the initial transcript proof rejects a FIFO replacement with no writer", () => {
   const dir = tempDir("fifo-transcript-");
   const path = join(dir, "session.jsonl");
@@ -249,6 +276,11 @@ test("terminal checkout confirmation verifies the cloned bytes at post-receipt a
   appendFileSync(path, "progress\n");
   const { version } = transcriptSnapshot(path)!;
   assert.deepEqual(await confirm(), { version, materialVersion: version });
+  const controller = new AbortController();
+  await assert.rejects(confirmReceivedTranscript(path, size, seal, async offered => {
+    controller.abort();
+    return { version: offered, observedSize: transcriptSnapshot(path)!.size };
+  }, controller.signal), { name: "AbortError" });
   let selections = 0;
   const advanced = await confirmReceivedTranscript(path, size, seal, offered => {
     if (++selections === 1) {
@@ -268,9 +300,9 @@ test("terminal checkout confirmation verifies the cloned bytes at post-receipt a
   appendFileSync(path, "later progress\n");
   assert.equal(transcriptSnapshot(path)!.fileId, fileId);
   assert.deepEqual(await confirm(), { changed: "transcript prefix contents" });
-  assert.equal(clone.mock.callCount(), 3);
-  assert.deepEqual(operations, ["copyProof", "copyProof", "admission", "copyProof"]);
-  t.diagnostic(simulated ? "Verified the successful clone response on a non-reflink volume." : "The worker hashed all three filesystem clones.");
+  assert.equal(clone.mock.callCount(), 4);
+  assert.deepEqual(operations, ["copyProof", "copyProof", "copyProof", "admission", "copyProof"]);
+  t.diagnostic(simulated ? "Verified the successful clone response on a non-reflink volume." : "The worker hashed all four filesystem clones.");
 });
 
 test("long transcript capture verifies the window and delivery anchor with no temporary copy", async t => {
@@ -630,7 +662,7 @@ test("workflow context preserves raw goal and excludes every attributed non-huma
   assert.deepEqual(context.acceptanceCriteria, []);
 });
 
-for (const beforeSend of [false, true]) test(`workflow context excludes the delivered packet and keeps a human repeat, pre-send anchor=${beforeSend}`, async () => {
+for (const beforeSend of [false, true]) test(`workflow context excludes the delivered packet and keeps a human repeat, pre-send anchor=${beforeSend}`, async t => {
   const transcriptPath = join(home, "workflow-attribution.jsonl");
   const humanDecision = "Keep the public API stable";
   const workflowPacket = "# Evidence preflight needs repair\n\nCapture the rendered result.";
@@ -711,6 +743,23 @@ for (const beforeSend of [false, true]) test(`workflow context excludes the deli
     }]);
     assert.deepEqual(ambiguous.raw.humanDecisions.map(d => d.source.id),
       ["human-decision", "workflow-repair", "human-repetition"], "an ambiguous legacy end offset cannot remove the human copy");
+
+    const { sessionMessages } = await import("../src/server/harness/index.ts");
+    const { read } = sessionMessages(session)!;
+    const identity = read.snapshot!(transcriptPath)!.fileId!;
+    const window = read.window.bind(read);
+    t.mock.method(read, "window", (...args: Parameters<typeof window>) => {
+      renameSync(transcriptPath, transcriptPath + ".held");
+      writeFileSync(transcriptPath, records.join(""));
+      return window(...args);
+    });
+    try {
+      const held = await readWorkflowContextRaw(registry, binding, [], [{
+        payload: workflowPacket, transcriptPath, transcriptAnchor: deliveryAnchor,
+        turn: { fileId: identity, id: "workflow-repair", ts: Date.parse("2026-09-06T13:01:00.000Z") },
+      }]);
+      assert.deepEqual(held.raw.humanDecisions.map(d => d.source.id), ["human-decision", "human-repetition"]);
+    } finally { renameSync(transcriptPath + ".held", transcriptPath); }
   }
 });
 

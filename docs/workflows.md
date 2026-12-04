@@ -1245,9 +1245,9 @@ transcript and compares it again afterward. Capture guards the closing checkout
 comparison even when the transcript is quiet. It watches material paths, the refs
 that supply HEAD, and directories where a new untracked file would change the
 inventory. Directory notifications trigger a material inventory comparison so rotating
-an ignored log can leave the capture valid. A directory change during the final
-comparison triggers one confirming scan. If the directory changes again during
-that scan, the candidate fails with an unverifiable inventory diagnostic.
+an ignored log can leave the capture valid. Directory changes during the closing
+comparison can trigger up to two additional scans. If the directory changes during
+the last of those scans, the candidate fails with an unverifiable inventory diagnostic.
 Each guard watches up to 128 paths. If the checkout exceeds that budget
 or the host runs out of watches, a worker compares the complete checkout revision
 again at handoff. If appends continue, the worker also checks the frozen transcript

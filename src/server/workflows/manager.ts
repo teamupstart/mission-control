@@ -1,8 +1,7 @@
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { openCheckoutWatch } from "./checkout-watch.ts";
-import { confirmReceivedTranscript } from "../transcript-boundary.ts";
-import { captureCheckoutRevision, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
+import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readUnchangedRepository } from "./unchanged-repository.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -196,7 +195,7 @@ import {
   captureRepositoryBoundaryChanged,
   changedRepositoryInput,
   type RepositoryInputs,
-  captureTranscriptBoundaryChanged,
+  verifyCaptureTranscript,
   captureTranscriptFileChanged,
   terminalCaptureObservation,
   captureStableWorkflowContext,
@@ -8867,13 +8866,22 @@ export class WorkflowManager {
         frozenTranscript = { ...frozenTranscript, transcriptAnchor, transcriptSeal };
         return captured;
       };
-      const checkBoundary = this.options.boundaryChanged
-        ?? (needsRepository ? captureRepositoryBoundaryChanged : captureBoundaryChanged);
-      const changed = (candidate: WorkflowRawCaptureRead) => {
+      let verifiedTranscriptVersion: string | null = null;
+      const transcriptChanged = async ({ boundary }: WorkflowRawCaptureRead) => {
+        const proof = await verifyCaptureTranscript(this.registry, boundary);
+        if ("changed" in proof) return proof.changed;
+        verifiedTranscriptVersion = proof.version;
+        return false as const;
+      };
+      const checkBoundary = this.options.boundaryChanged ?? captureRepositoryBoundaryChanged;
+      const changed = async (candidate: WorkflowRawCaptureRead) => {
         const currentBinding = this.store.getBinding(binding.id);
-        return currentBinding
-          ? checkBoundary(this.registry, currentBinding, candidate.boundary)
-          : Promise.resolve("session binding");
+        if (!currentBinding) return "session binding";
+        if (!needsRepository && candidate.boundary.transcriptSeal !== undefined) {
+          const change = await transcriptChanged(candidate);
+          if (change) return change;
+        }
+        return checkBoundary(this.registry, currentBinding, candidate.boundary);
       };
       const changes: string[] = [];
       const rejected = (input: string) => {
@@ -8885,7 +8893,7 @@ export class WorkflowManager {
       const finalChange = ({ boundary }: WorkflowRawCaptureRead) => {
         const session = this.registry.getSession(boundary.sessionId);
         return captureSessionBoundaryChanged(this.store.getBinding(binding.id), session, boundary)
-          || (session && boundary.transcriptSeal !== undefined ? captureTranscriptFileChanged(session, boundary) : false);
+          || (session && boundary.transcriptSeal !== undefined ? captureTranscriptFileChanged(session, boundary, verifiedTranscriptVersion) : false);
       };
       const readRevision = this.options.captureCheckoutRevision ?? captureCheckoutRevision;
       const checks = {
@@ -8900,13 +8908,13 @@ export class WorkflowManager {
               watch = undefined;
               first = await readRevision(boundary.checkout, raw.evidence, signal, null);
             }
-            if (!first.revision) throw new CaptureInputChanged("unverifiable checkout revision");
+            if (!first.revision) throw new CaptureInputChanged(first.changed ?? "unverifiable checkout revision");
             const changed = () => watch?.changed() ?? false;
             const needsComparison = () => watch?.needsComparison() ?? false;
             const compare = async () => {
               watch?.beginComparison();
               const last = await readRevision(boundary.checkout, raw.evidence, signal, null);
-              if (!last.revision) return "unverifiable checkout revision";
+              if (!last.revision) return last.changed ?? "unverifiable checkout revision";
               if (first.head !== last.head) return "repository HEAD";
               if (first.inventory !== last.inventory) return "checkout file inventory";
               return last.revision !== first.revision || changed() ? "checkout revision during transcript verification" : false;
@@ -8915,50 +8923,13 @@ export class WorkflowManager {
               check: () => !watch || first.partialWatch || needsComparison() ? compare() : false };
           } catch (error) { watch?.close(); throw error; }
         },
-        transcriptChanged: ({ boundary }: WorkflowRawCaptureRead) => captureTranscriptBoundaryChanged(this.registry, boundary),
+        transcriptChanged,
         confirmCut: async (captured: WorkflowRawCaptureRead, guard?: CaptureCheckoutGuard) => {
           const { boundary, raw } = captured;
           const observe = (previous?: { version: string; observedSize: number }) => terminalCaptureObservation(
             this.store.getBinding(binding.id), this.registry.getSession(boundary.sessionId), boundary, previous,
           );
-          let accepted: { version: string; observedSize: number } | undefined;
-          const receipt = await readRevision(boundary.checkout, raw.evidence, signal, boundary.transcriptPath, () => observe(), () => {
-            const cut = observe();
-            if ("version" in cut && cut.observedSize !== undefined) accepted = { version: cut.version, observedSize: cut.observedSize };
-            return cut;
-          }, null);
-          if (receipt.changed) return receipt.changed;
-          const checkoutDrift = "checkout revision during transcript verification";
-          const checkoutChange = await guard?.check();
-          if (checkoutChange) return checkoutChange;
-          if (receipt.revision !== (guard?.revision ?? null)) return checkoutDrift;
-          if (!accepted || !receipt.version) return "unverifiable terminal transcript";
-          if (receipt.version !== accepted.version) return "transcript revision at acceptance";
-          const live = observe(accepted);
-          if ("changed" in live) return live.changed;
-          if (live.version === accepted.version) return guard?.changed() ? checkoutDrift : false;
-
-          // Receipt consumption saw another revision. Admit one explicit cut,
-          // with actual prefix evidence on both sides and the checkout watch
-          // held until confirmation. Later EOFs never replace the selected cut.
-          if (!boundary.transcriptPath || boundary.transcriptSize === null || !boundary.transcriptSeal
-            || live.observedSize === undefined) return "unverifiable terminal transcript";
-          const received = { version: live.version, observedSize: live.observedSize };
-          let selected: { version: string; observedSize: number; materialVersion: string } | undefined;
-          const proof = await confirmReceivedTranscript(boundary.transcriptPath, boundary.transcriptSize, boundary.transcriptSeal, async materialVersion => {
-            // Select the transcript revision on the far side of the last checkout
-            // scan. The clone or the worker's closing prefix read certifies this cut.
-            const lateCheckout = await guard?.check();
-            if (lateCheckout) return { changed: lateCheckout };
-            const cut = observe(received);
-            if ("version" in cut && cut.observedSize !== undefined) selected = { version: cut.version, observedSize: cut.observedSize, materialVersion };
-            return cut;
-          }, signal);
-          if ("changed" in proof) return proof.changed;
-          if (!selected || proof.version !== selected.version || proof.materialVersion !== selected.materialVersion) return "transcript revision at acceptance";
-          const owner = observe(selected);
-          if ("changed" in owner) return owner.changed;
-          return guard?.changed() ? checkoutDrift : false;
+          return confirmCaptureHandoff(boundary, raw.evidence, signal, guard, observe, readRevision);
         },
       };
       const staleReason = () => changes.map((input, i) => `Attempt ${i + 1} changed input: ${input}.`).join(" ");

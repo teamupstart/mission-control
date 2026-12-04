@@ -109,15 +109,16 @@ export async function readFrozenTranscriptPrefix<T>(
       if (!bytesRead) return { changed: "transcript truncation" } as const;
       pos += bytesRead;
     }
+    const metadata = { size: offset, fileId: expectedFile, birthtimeMs: Number(stat.birthtimeNs) / 1e6 };
     if (first.length === offset) {
       return { proof: prefixHash(expectedFile, offset).update(first).digest("hex"),
-        value: parse({ size: offset, read: (start, end) => first.subarray(start, end) }) };
+        value: parse({ ...metadata, read: (start, end) => first.subarray(start, end) }) };
     }
 
     const scratch = Buffer.allocUnsafe(chunkBytes);
     const parsed = new Map<number, string>();
     let changed: string | undefined;
-    const value = parse({ size: offset, read(start, end) {
+    const value = parse({ ...metadata, read(start, end) {
       const limit = Math.min(end, offset);
       const result = Buffer.allocUnsafe(Math.max(0, limit - start));
       for (let at = start; at < limit;) {
@@ -203,7 +204,7 @@ export function copiedPrefixProof(copy: string, offset: number, identity: string
   try { return readPrefixDigest(fd, identity, offset); } finally { closeSync(fd); }
 }
 
-type InitialTranscriptCut = { fileId: string; offset: number; proof: string } | { changed: string };
+type InitialTranscriptCut = { fileId: string; offset: number; proof: string; version: string } | { changed: string };
 
 const cloneUnsupported = (error: unknown) =>
   ["ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "ENOTTY", "EINVAL"].includes((error as NodeJS.ErrnoException).code ?? "");
@@ -263,7 +264,7 @@ export function initialTranscriptCut(path: string, through?: number): InitialTra
       if (after.version !== live.version
         && (after.size <= live.size || readPrefixDigest(fd, identity, offset) !== proof)) return changed;
     }
-    return { fileId: identity, offset, proof };
+    return { fileId: identity, offset, proof, version: fileVersion(start) };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { changed: "transcript path" };
     throw error;
@@ -302,6 +303,7 @@ export function verifyLiveTranscriptPrefix(path: string, offset: number, seal: T
       if ("changed" in confirmation) return confirmation;
       if (confirmation.fileId !== identity) return { changed: "transcript file identity" };
       if (confirmation.proof !== proof) return { changed: "transcript prefix contents" };
+      return { version: confirmation.version };
     }
     return { version: end.version };
   } catch (error) {
@@ -318,8 +320,8 @@ export function verifyLiveTranscriptPrefix(path: string, offset: number, seal: T
  */
 export async function confirmTranscriptCut(path: string, offset: number, seal: TranscriptSeal,
   confirmCheckout: () => boolean, handoff?: (version: string) => Promise<TranscriptHandoff>,
-  accept?: (version: string) => Promise<TranscriptHandoff>): Promise<TranscriptCut> {
-  const directory = mkdtempSync(join(tmpdir(), "mission-transcript-cut-"));
+  accept?: (version: string) => Promise<TranscriptHandoff>, scratch?: string): Promise<TranscriptCut> {
+  const directory = scratch ?? mkdtempSync(join(tmpdir(), "mission-transcript-cut-"));
   try {
     const capture = async (name: string) => {
       const opened = openTranscript(path);
@@ -384,7 +386,7 @@ export async function confirmTranscriptCut(path: string, offset: number, seal: T
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return { changed: "transcript path" };
     throw error;
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally { if (!scratch) rmSync(directory, { recursive: true, force: true }); }
 }
 
 /** Verify all fixed offsets on one descriptor. Later appends do not move a page's end. */
@@ -456,6 +458,7 @@ function runTranscriptWorker<T>(data: object, select?: SelectTranscript, signal?
     const stop = () => { void worker.terminate(); };
     signal?.addEventListener("abort", stop, { once: true });
     worker.on("message", async (message: T | { offer: string }) => {
+      if (signal?.aborted) { reject(signal.reason); return; }
       if (select && message && typeof message === "object" && "offer" in message) {
         try { worker.postMessage(await select(message.offer)); }
         catch (error) { stop(); reject(error); }
@@ -491,6 +494,7 @@ export async function confirmReceivedTranscript(path: string, offset: number, se
         const proof = await runTranscriptWorker<string | null>({ operation: "copyProof", path: copy, offset, identity }, undefined, signal);
         if (proof !== seal.prefix) return { changed: "transcript prefix contents" };
         const cut = await select(materialVersion);
+        signal.throwIfAborted();
         if ("changed" in cut) return cut;
         if (cut.version === materialVersion) return { version: cut.version, materialVersion };
       }

@@ -126,7 +126,10 @@ napi_value CheckoutWatchRevision(napi_env env, napi_callback_info info) {
   // Latch material events. Darwin can emit NOTE_ATTRIB when Git merely
   // reads the index and advances atime, which is outside the checkout revision.
   std::lock_guard<std::mutex> lock(watch->vnode_mutex);
+  // Bound synchronous polling even if a writer continually refills the queue.
+  unsigned polls = 0;
   while (!watch->dirty) {
+    if (++polls > 256) { watch->dirty = true; break; }
 #if defined(__APPLE__)
     struct kevent event;
     struct timespec now{};

@@ -269,6 +269,18 @@ test("a clean checkout at its published base records a metadata-only empty proof
   assert.equal(recoveryEvidenceMatches(evidence, await readSourceState(repo.checkout, scratch, "b")), false);
 });
 
+test("a second read under the same label replaces a read-only copy of the index", async () => {
+  isolate();
+  const repo = recoveryRepo("reread-readonly-index");
+  const scratch = tempDir("recovery-reread-");
+  const first = await readSourceState(repo.checkout, scratch, "recheck");
+  // A read grant leaves the source index read-only, and Git keeps a copy whose cache-tree is
+  // already complete without rewriting it, so the copy can stay read-only between rechecks.
+  chmodSync(join(scratch, "recheck.index"), 0o444);
+  const second = await readSourceState(repo.checkout, scratch, "recheck");
+  assert.equal(second.fingerprint, first.fingerprint);
+});
+
 test("without an upstream the base comes from origin's default branch; unrelated and ambiguous histories hold", async () => {
   isolate();
   const plain = recoveryRepo("no-upstream", { upstream: false });

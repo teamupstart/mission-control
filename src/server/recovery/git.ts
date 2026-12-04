@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
@@ -232,7 +232,11 @@ export async function readSourceState(source: string, scratch: string, label = "
   const off = await filtersOff(source);
   const staged = join(scratch, `${label}.index`);
   guard();
+  // The copy takes the source's mode, read-only under a read grant, and Git rewrites it only when
+  // its cache-tree is stale: replace any earlier read under this label and make the copy writable.
+  rmSync(staged, { force: true });
   try { copyFileSync(indexPath, staged); } catch { throw new RecoveryHold("The checkout's index is unreadable."); }
+  chmodSync(staged, 0o600);
   // An intent-to-add entry (`git add -N`) is a flag on an index entry. A tree cannot carry it, so
   // `write-tree` would drop it and Restore would leave the file untracked. diff-files reports
   // exactly those entries as added: every other index entry is compared, never added.

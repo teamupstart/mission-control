@@ -26,6 +26,8 @@ import type { ServerEvent, Session, Task } from "../../src/shared/types.ts";
  * - A Stuck row's **Dismiss** holds for its rule whatever the stall later finds, and a second
  *   rule's Dismiss leaves the first in force.
  * - A report's **Dismiss** holds through a `replaces` post.
+ * - A report's **Mute** silences notifications only: the muted author's reports, old and new,
+ *   stay listed and counted in `to read`, and the card and Settings > Reports say so.
  *
  * Real daemon, real routes, real SSE. The browser's copy of `/api/away/stalls` is served by the
  * spec, as `inbox-stuck-actions.spec.ts` does, so a stall persists for as long as a step needs.
@@ -409,5 +411,45 @@ test.describe("A report dismissed", () => {
     // Not marked read: the daemon still holds it unread.
     const reports = await api<{ reports: ReportItem[] }>(daemon, `/api/sessions/${encodeURIComponent(session.id)}/reports`);
     expect(reports.reports.find((r) => r.id === second.id)?.readAt ?? null).toBeNull();
+  });
+});
+
+test.describe("A report's author muted", () => {
+  test("silences notifications only: the author's reports stay listed and counted", async ({ dashboard: page, daemon }) => {
+    test.setTimeout(150_000);
+    const title = "Audit the Lint Rules";
+    const session = await startSession(daemon, title);
+    await enablePreview(page, daemon);
+    const first = await postReport(daemon, session.cwd!, { title: "Lint rules audited", body: "Two rules overlap." });
+    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    const inbox = await openInbox(page);
+    const card = inbox.getByRole("article", { name: `Report: ${first.title}` });
+    await expect(card.getByRole("button", { name: first.title, exact: true })).toHaveAttribute("aria-expanded", "true");
+    await card.getByRole("button", { name: `Mute ${title}'s reports` }).click();
+
+    // The daemon holds the mute, and the card says what it does under the preview.
+    await expect.poll(async () => (await api<{ mutes: Array<{ authorKey: string }> }>(daemon, "/api/reports/mutes")).mutes
+      .map((m) => m.authorKey)).toEqual([first.author.key]);
+    await expect(card.getByText(`${title}'s reports are muted, so they raise no notification. Unmute in Settings > Reports.`, { exact: true }))
+      .toBeVisible();
+    await expect(card.getByRole("button", { name: `Mute ${title}'s reports` })).toHaveCount(0);
+    await capture(card, "09-report-muted-still-listed", page);
+
+    // Still listed and still counted, and a new report from the muted author joins it.
+    await expect(listOption(inbox, first.title)).toBeVisible();
+    await expect(tabCount(inbox, "To read")).toHaveText("1");
+    expect(await pulse(page, "to read")).toBe(1);
+    const second = await postReport(daemon, session.cwd!, { title: "Overlap removed", body: "Dropped the duplicate rule." });
+    await expect(listOption(inbox, second.title)).toBeVisible();
+    await expect(tabCount(inbox, "To read")).toHaveText("2");
+    await expect.poll(() => pulse(page, "to read")).toBe(2);
+    await closeInbox(page);
+
+    // Settings > Reports describes a mute as notification-only and lists the muted agent.
+    await page.evaluate(() => { window.location.hash = "#/settings/reports"; });
+    const reports = page.getByRole("region", { name: "Reports" });
+    await expect(reports.getByText("its reports raise no notification, and they stay listed in the inbox and in its conversation.", { exact: false }))
+      .toBeVisible();
+    await expect(page.getByRole("list", { name: "Muted agents" }).getByText(title, { exact: false })).toBeVisible();
   });
 });

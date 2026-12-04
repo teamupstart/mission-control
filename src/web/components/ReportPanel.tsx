@@ -639,9 +639,11 @@ export function ReportPanel({
           count={showFailedTasks ? undefined : recent.length}
           empty="No finished tasks yet."
           action={
-            <button className="btn" aria-pressed={showFailedTasks} onClick={() => setShowFailedTasks((show) => !show)}>
-              Failed tasks without a session
-            </button>
+            <Tooltip label="Browse failed tasks without an attached session">
+              <button className="btn" aria-pressed={showFailedTasks} onClick={() => setShowFailedTasks((show) => !show)}>
+                Failed tasks without a session
+              </button>
+            </Tooltip>
           }
         >
           {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (

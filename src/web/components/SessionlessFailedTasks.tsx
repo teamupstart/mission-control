@@ -7,6 +7,7 @@ import type {
 import { api } from "../lib/api.ts";
 import { relativeTime } from "../lib/format.ts";
 import { DeleteButton } from "./DeleteButton.tsx";
+import { Tooltip } from "./Tooltip.tsx";
 
 function FailedTaskRow({ task, onDeleted }: {
   task: SessionlessFailedTask;
@@ -44,8 +45,12 @@ function FailedTaskRow({ task, onDeleted }: {
       <div className="report-row-actions">
         {confirming ? (
           <>
-            <button className="btn btn-danger" disabled={deleting} onClick={() => void remove()}>Confirm delete</button>
-            <button className="btn btn-ghost" disabled={deleting} onClick={() => setConfirming(false)}>Keep</button>
+            <Tooltip label="Delete this task and reclaim any retained worktrees">
+              <button className="btn btn-danger" disabled={deleting} onClick={() => void remove()}>Confirm delete</button>
+            </Tooltip>
+            <Tooltip label="Keep this task and its worktrees">
+              <button className="btn btn-ghost" disabled={deleting} onClick={() => setConfirming(false)}>Keep</button>
+            </Tooltip>
           </>
         ) : (
           <DeleteButton className="btn btn-danger-ghost" tooltip="Delete this failed task" onClick={() => setConfirming(true)}>
@@ -97,9 +102,11 @@ export function SessionlessFailedTasks(): React.JSX.Element {
         <p className="report-empty">No failed tasks without a session.</p>
       )}
       {(page.nextCursor || error) && (
-        <button className="btn" disabled={loading} onClick={() => void load(page.nextCursor)}>
-          {error ? "Retry loading failed tasks" : "Load more failed tasks"}
-        </button>
+        <Tooltip label={error ? "Retry reading failed tasks" : "Load the next page of failed tasks"}>
+          <button className="btn" disabled={loading} onClick={() => void load(page.nextCursor)}>
+            {error ? "Retry loading failed tasks" : "Load more failed tasks"}
+          </button>
+        </Tooltip>
       )}
     </div>
   );

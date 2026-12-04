@@ -222,12 +222,17 @@ test("Sitrep finds and deletes a sessionless failure outside the recent outcomes
   const sitrep = dashboard.getByRole("dialog", { name: "Sitrep" });
   await expect(sitrep).toBeVisible();
   await expect(sitrep.getByText("Failed task with a session", { exact: true })).toBeVisible();
-  await sitrep.getByRole("button", { name: "Failed tasks without a session" }).click({ timeout: 5_000 });
+  const failedTasks = sitrep.getByRole("button", { name: "Failed tasks without a session" });
+  await failedTasks.hover({ timeout: 5_000 });
+  await expect(dashboard.locator(".tooltip", { hasText: "Browse failed tasks without an attached session" })).toBeVisible();
+  await failedTasks.click();
   await expect(sitrep.getByText("Newer outcome 22", { exact: true })).toBeVisible();
   await expect(sitrep.getByText("Failed task with a session", { exact: true })).toHaveCount(0);
   const row = sitrep.getByRole("group", { name: task.title });
   await expect(row).toHaveCount(0);
-  await sitrep.getByRole("button", { name: "Load more failed tasks" }).click();
+  const loadMore = sitrep.getByRole("button", { name: "Load more failed tasks" });
+  await expect(loadMore).toHaveAccessibleDescription("Load the next page of failed tasks");
+  await loadMore.click();
   await expect(row).toContainText("The session did not survive a restart");
   if (process.env.MC_E2E_EVIDENCE) {
     const dir = artifactsDir("sessionless-tasks");
@@ -241,7 +246,10 @@ test("Sitrep finds and deletes a sessionless failure outside the recent outcomes
   await dashboard.route(`**/api/tasks/${task.id}`, (route) => route.fulfill({
     status: 409, contentType: "application/json", body: JSON.stringify({ ok: false, error: "archive is not ready" }),
   }), { times: 1 });
-  await row.getByRole("button", { name: "Confirm delete" }).click();
+  const confirmDelete = row.getByRole("button", { name: "Confirm delete" });
+  await expect(confirmDelete).toHaveAccessibleDescription("Delete this task and reclaim any retained worktrees");
+  await expect(row.getByRole("button", { name: "Keep" })).toHaveAccessibleDescription("Keep this task and its worktrees");
+  await confirmDelete.click();
   await expect(row.getByRole("alert")).toHaveText("archive is not ready");
 
   await row.getByRole("button", { name: /^Delete/ }).click();

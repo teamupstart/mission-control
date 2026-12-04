@@ -59,6 +59,7 @@ export class StorageUnitQueue {
   constructor(private deps: {
     pacing?: StoragePacing;
     resolveRoot: () => string; now: () => number; measure: UnitMeasurer;
+    rootChanged?(): void;
     rank?(key: string, kind: Kind): number;
     result(key: string, result: UnitResult, started: number): void; skipped?(key: string): void; changed(): void;
   }) { this.resolvedRoot = deps.resolveRoot(); }
@@ -76,6 +77,7 @@ export class StorageUnitQueue {
       if (!this.waiting.has(active.key)) this.waiting.set(active.key, active.kind);
       active.controller.abort();
     }
+    this.deps.rootChanged?.();
     return root;
   }
 

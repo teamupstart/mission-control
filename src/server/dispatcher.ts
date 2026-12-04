@@ -30,7 +30,7 @@ import { RESUME_START_MS } from "./terminal/resume-lease.ts";
 import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import type {
@@ -172,7 +172,7 @@ import type {
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
+import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
@@ -3752,9 +3752,12 @@ async function teardownOneWorktree(
     const repo = await run("git", ["-C", task.repoRoot, "rev-parse", "--is-inside-work-tree"], {
       timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS,
     });
-    if (repo.code !== 0 || existsSync(task.worktreePath)) {
+    if (repo.code !== 0) {
       throw new Error(`git worktree remove failed: ${removed.stderr.trim() || `exit ${removed.code}`}`);
     }
+  }
+  if (!(await pathAbsent(worktreePath))) {
+    throw new Error(`git worktree remove failed: ${removed.stderr.trim() || "checkout absence could not be verified"}`);
   }
   manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a

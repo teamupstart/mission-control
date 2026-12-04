@@ -65,7 +65,9 @@ export async function refreshUnitInventory(root: string, ledger: StorageLedger, 
         } else if (key !== "backups/database" && unchanged(key)) {
           const unit = ledger.get(key);
           // Git can leave an empty ordinal after removing the actual checkout.
-          if (!unit && isPoolSlotKey(key) && !(await readdir(join(root, key))).length) continue;
+          if (!unit && isPoolSlotKey(key)) {
+            if (!(await readdir(join(root, key))).length || !unchanged(key)) continue;
+          }
           if (rebuilding || !unit || ((!parent || parent === "backups") && entry.mtimeMs > unit.measuredAt)) hooks.changed(key);
         }
       } catch (error) {

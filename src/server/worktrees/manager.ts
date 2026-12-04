@@ -441,7 +441,7 @@ export const ORPHANED_SLOT_REASON =
 
 const ORPHAN_NOT_PHYSICAL = "orphaned slot path is not its exact physical directory";
 
-async function pathAbsent(path: string): Promise<boolean> {
+export async function pathAbsent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return false;
@@ -2618,16 +2618,16 @@ export class WorktreeManager {
           continue;
         }
         const registration = registrationFor(listed.value, slot.path);
-        if (slot.state === "pruning" && !existsSync(slot.path) && !registration) {
+        if (slot.state === "pruning" && !registration) {
+          if (!(await pathAbsent(slot.path))) {
+            reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
+            continue;
+          }
           if (!this.store.removePruned(slot.id, slot.version)) errors.push(`slot ${slot.ordinal}: prune completion raced`);
           else {
             this.reportCheckoutChange(dirname(slot.path), "removed");
             this.publish();
           }
-          continue;
-        }
-        if (slot.state === "pruning" && existsSync(slot.path) && !registration) {
-          reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
           continue;
         }
         if (!existsSync(slot.path) || !registration) {
@@ -3161,7 +3161,7 @@ export class WorktreeManager {
       if (!after.ok) {
         return { outcome: "outcomeUnknown", reason: after.reason };
       }
-      if (existsSync(slot.path) || registrationFor(after.value, slot.path)) {
+      if (registrationFor(after.value, slot.path) || !(await pathAbsent(slot.path))) {
         this.quarantine(pruning, "transition", "worktree removal could not be verified");
         return { outcome: "outcomeUnknown", reason: "worktree removal could not be verified" };
       }

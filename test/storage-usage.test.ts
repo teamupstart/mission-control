@@ -5,6 +5,7 @@ import { chmodSync, readFileSync, realpathSync, linkSync, lstatSync, mkdirSync, 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test, type TestContext } from "node:test";
+import { RetainedStorageWalk } from "../src/server/retained-storage-walk.ts";
 import type { DiskUsageListing, StorageUsageDeps, WalkListing } from "../src/server/storage-usage.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
@@ -4459,6 +4460,66 @@ for (const [event, before, after] of [["capture", 1, 3], ["prune", 3, 1]] as con
     }
   });
 }
+
+test("a total-only retained walk attributes an existing slot once and charges a newly created slot", () => {
+  const initial = {measuredAt: 1, durationMs: 1, totalBytes: 300,
+    categories: [{id: "pools" as const, bytes: 0}, {id: "other" as const, bytes: 300}],
+    pools: [], slotBytes: new Map<string, number>(), retainedUnitBytes: new Map<string, number>(), partial: null};
+  const view = new RetainedStorageWalk(initial);
+  const slot = "worktree-pools/repo/1";
+  assert.equal(view.bytes(slot), undefined);
+  view.update(slot, 270);
+  assert.equal(view.measurement.totalBytes, 300);
+  assert.deepEqual(view.measurement.categories.map(c => c.bytes), [270, 30]);
+  assert.deepEqual(view.measurement.pools, [{name: "repo", bytes: 270}]);
+  assert.equal(initial.retainedUnitBytes.has(slot), false, "the pending listing still has its original baseline");
+  const saved = view.measurement;
+  view.update(slot, 280);
+  assert.equal(view.measurement.totalBytes, 310);
+  assert.equal(saved.retainedUnitBytes?.get(slot), 270, "a previous snapshot can still be reimported");
+  const created = "worktree-pools/repo/2";
+  view.update(created, 0);
+  view.update(created, 15);
+  assert.equal(view.measurement.totalBytes, 325);
+  view.update(slot, null);
+  assert.equal(view.measurement.totalBytes, 45);
+  assert.deepEqual(view.measurement.categories.map(c => c.bytes), [15, 30]);
+});
+
+test("retargeting the home during a Phase 1 inventory rebuild only publishes the new target", async t => {
+  t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});
+  const fixture = tempDir("storage-inventory-retarget-");
+  const root = join(fixture, "home");
+  const oldRoot = join(fixture, "old");
+  const newRoot = join(fixture, "new");
+  mkdirSync(join(oldRoot, "worktrees"), {recursive: true});
+  const key = "worktrees/new-task";
+  mkdirSync(join(newRoot, key), {recursive: true});
+  symlinkSync(oldRoot, root, "dir");
+  const db = openDb();
+  db.exec("DELETE FROM storage_units");
+  const store = new StorageLedgerStore(db);
+  const original = {totalBytes: 500, measuredAt: 20, durationMs: 1, partial: null,
+    categories: [{id: "worktrees", bytes: 300}, {id: "other", bytes: 200}], pools: [], slotBytes: []};
+  db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(20, JSON.stringify(original));
+  const walks: string[][] = [];
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+    listDirectories: async () => assert.fail("unexpected full walk"),
+    measureUnit: async (path, key) => { walks.push([path, key]); return {kind: "ok", bytes: 77, durationMs: 0}; }});
+  const stop = monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000});
+  t.after(stop);
+  const inventory = monitor.checkVolume();
+  symlinkSync(newRoot, root + "-new", "dir");
+  renameSync(root + "-new", root);
+  await inventory;
+  assert.equal(monitor.usage().totalBytes, original.totalBytes, "discard the old empty inventory");
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(walks, [[realpathSync(newRoot), key]]);
+  const expected = 77 + lstatSync(join(newRoot, "worktrees")).blocks * 512;
+  assert.equal(monitor.usage().categories.find(c => c.id === "worktrees")?.bytes, expected);
+  assert.equal(monitor.usage().totalBytes, 200 + expected);
+});
 
 test("Phase 1 worktree upgrade replaces the old aggregate after early removal and first reset, preserving other categories", async t => {
   t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});

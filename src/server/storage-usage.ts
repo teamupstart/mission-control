@@ -724,8 +724,9 @@ export class StorageUsageMonitor {
     const ledger = this.ledger;
     if (!ledger || this.stopped) return;
     for (const container of report.containers) {
-      void refreshUnitInventory(this.queue.root, ledger, false, {
-        current: () => this.ledger === ledger && !this.stopped,
+      const root = this.queue.root;
+      void refreshUnitInventory(root, ledger, false, {
+        current: () => this.ledger === ledger && !this.stopped && this.queue.refreshRoot() === root,
         book: (key, bytes, directory) => this.book(key, bytes, directory),
         remove: key => this.removeUnit(key), changed: () => {},
       }, container).catch(() => {});
@@ -1025,10 +1026,10 @@ export class StorageUsageMonitor {
     if (!this.ledger || this.awaitingWalkImport || this.inventory) return this.inventory;
     const ledger = this.ledger;
     const retained = this.retained;
-    const rebuild = retained?.beginInventory();
     const root = this.queue.refreshRoot();
+    const rebuild = retained?.beginInventory();
     this.inventory = refreshUnitInventory(root, ledger, startup, {
-      current: () => !this.stopped && this.ledger === ledger && this.queue.root === root,
+      current: () => !this.stopped && this.ledger === ledger && this.queue.refreshRoot() === root,
       book: (key, bytes, directory) => this.book(key, bytes, directory),
       remove: key => this.removeUnit(key),
       worktreeInventory: rebuild ? keys => {
@@ -1076,6 +1077,13 @@ export class StorageUsageMonitor {
     this.monotonicNow = deps.monotonicNow ?? (() => performance.now());
     this.pacing = deps.pacing ?? defaultStoragePacing;
     this.queue = new StorageUnitQueue({pacing: this.pacing, resolveRoot: () => walkRoot(deps.root), now: this.now, measure: deps.measureUnit ?? measureUnit,
+      rootChanged: () => {
+        if (!this.retained?.invalidateWorktreeInventory()) return;
+        // An in-flight inventory retries on its invalidated revision.
+        if (!this.inventory) queueMicrotask(() => {
+          if (!this.stopped && this.retained?.measurement.rebuildingWorktrees) void this.refreshInventory(true);
+        });
+      },
       rank: (key, kind) => {
         const unit = this.dirty.get(key);
         if (unit?.burst || (unit?.unsized || unit?.catchUp) && kind === "deadline") return Number.MAX_SAFE_INTEGER;

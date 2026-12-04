@@ -529,6 +529,20 @@ test("concurrent acquires receive different exact slots and respect capacity", a
   }
 });
 
+test("Git teardown reports a missing checkout only after its directory entry is absent", async () => {
+  const {clone} = repository("mission-git-teardown-absence-");
+  const path = join(clone, "unregistered");
+  const events: string[][] = [];
+  const m = manager({storageUnitSink: {touched(key, reason) { events.push([key, reason]); }}});
+  const task = {repoRoot: clone, worktreePath: path, branch: null, provider: "git" as const, homeName: null};
+  symlinkSync(join(clone, "missing"), path, "dir");
+  await assert.rejects(teardownWorktree(task, undefined, undefined, m), /git worktree remove failed/);
+  assert.deepEqual(events, []);
+  unlinkSync(path);
+  await teardownWorktree(task, undefined, undefined, m);
+  assert.deepEqual(events, [[path, "removed"]]);
+});
+
 test("task acquisition uses native identity, degrades at capacity, and reuses a released slot", async () => {
   const { clone, sha } = repository("mission-native-task-consumer-");
   const events: Array<[string, string]> = [];

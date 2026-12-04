@@ -431,7 +431,12 @@ export class ManagedReturnCoordinator {
     }, async () => {
       await this.crashPoint("git:started", intentId);
       // Evidence can expire while the checkpoint waits: check once more before the gate opens.
-      return this.guard(row, evidence, exclusion, intentId) === null;
+      // A check that throws closes the gate too, so the live daemon never leaves its own worker
+      // waiting (replay would hold on that group until a restart).
+      try { return this.guard(row, evidence, exclusion, intentId) === null; } catch (error) {
+        console.error(`[managed-return] the final removal check failed for ${intentId}:`, error);
+        return false;
+      }
     });
     await this.crashPoint("git:removed", intentId);
     // Only `lstat` proves the path vacant: a dangling symlink left at the path is still an entry.
@@ -463,6 +468,10 @@ export class ManagedReturnCoordinator {
    * Null when proven; otherwise the hold reason.
    */
   private vacatedUnproven(row: ObligationRow, registration: string | null, registered: Map<string, { locked: boolean }>): string | null {
+    // Checked again after the listing: an entry that appeared while Git listed is in neither it
+    // nor the registration check, and settling would give its path away.
+    if (pathVacancy(row.path) !== "vacant")
+      return "An entry appeared at the checkout's path after removal, or the path could not be read. The path stays reserved for inspection.";
     if (registered.has(canonical(row.path)))
       return "Git reported removal and the checkout's files are gone, but Git still registers it. The path stays reserved for inspection.";
     if (registration && !originalRegistrationGone(registration))

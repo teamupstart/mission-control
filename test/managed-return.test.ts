@@ -19,6 +19,7 @@ const refusedHold = (reason: string, kind: "saved" | "clean" = "clean") =>
   `${reason} ${heldCheckoutNextSteps({ kind: kind === "saved" ? "published" : "empty" })}`;
 import { recoveryEvidence, recoveryViews, RecoveryDiffWorker, type HeldRecoveryEvidence } from "../src/server/recovery/worker.ts";
 import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
+import { run } from "../src/server/util/exec.ts";
 import { WorktreeManager } from "../src/server/worktrees/manager.ts";
 import { ORDINARY_FILESYSTEM_HOLD, type AcquireWriteExclusion } from "../src/server/worktrees/write-exclusion.ts";
 import { supportsGuardedEpisodeReturn } from "../src/server/worktrees/episode-admission.ts";
@@ -57,6 +58,20 @@ function testExclusion() {
   };
   return { acquire, calls, revoke: () => { revoked = true; } };
 }
+
+/**
+ * Whether this host's temp filesystem reports a trusted directory birth time. Replay tells a
+ * replacement registered at the original's path apart from the original only by one, because the
+ * filesystem may give the replacement the original's freed inode. Tests whose outcome rests on
+ * that proof run only where it exists; the untrusted case has its own deterministic test.
+ */
+const BIRTH_TIME_UNTRUSTED = (() => {
+  const admin = join(tempDir("birth-time-probe-"), "admin");
+  mkdirSync(admin);
+  writeFileSync(join(admin, "gitdir"), "probe\n");
+  return registrationBirthKnown(`${admin}\0${registrationIdentity(admin)}`)
+    ? undefined : "this filesystem reports no trusted directory birth time";
+})();
 
 /** Run capture so Phase 2 evidence exists for the episode, and return the worker that holds it. */
 async function captured(repoRoot: string, checkout: string, episode: { episodeId: string; generation: string }) {
@@ -349,7 +364,7 @@ test("a dangling symlink left at the checkout path is not a vacant path: neither
   assert.equal(recoveryViews(replayEpisode.episodeId)[0]!.returnState, "held");
 });
 
-test("an interrupted removal settles once after restart, never removes again, and leaves a replacement untouched", async () => {
+test("an interrupted removal settles once after restart, never removes again, and leaves a replacement untouched", { skip: BIRTH_TIME_UNTRUSTED }, async () => {
   for (const after of ["absent", "replacement", "unidentified"] as const) {
     isolate();
     const repo = recoveryRepo(`interrupted-${after}`);
@@ -435,7 +450,7 @@ test("replay holds when a replacement is registered at the path while the origin
   assert.equal(view.returnReason, "A different checkout now occupies this path and cannot be told apart from the original. It is kept.");
 });
 
-test("replay holds when Git cannot list the worktree registrations, then proceeds once they can be read", async () => {
+test("replay holds when Git cannot list the worktree registrations, then proceeds once they can be read", { skip: BIRTH_TIME_UNTRUSTED }, async () => {
   // "removed": the worker ran Git and exited, so the path is absent and a replay that skipped the
   // listing would settle. "authorized": the worker never ran, so such a replay would remove.
   for (const stop of ["removed", "authorized"] as const) {
@@ -639,7 +654,7 @@ test("Git removal that relocates the checkout is held by the same proof rule rig
   assert.equal(removal.calls().length, 1);
 });
 
-test("settlement keeps a replacement checkout's task binding at the same path", async () => {
+test("settlement keeps a replacement checkout's task binding at the same path", { skip: BIRTH_TIME_UNTRUSTED }, async () => {
   isolate();
   const repo = recoveryRepo("replacement-binding");
   const episode = endedEpisode(repo.repo, repo.checkout);
@@ -663,7 +678,7 @@ test("settlement keeps a replacement checkout's task binding at the same path", 
   assert.deepEqual(snapshot(repo.checkout), replacement, "the replacement is untouched");
 });
 
-test("a paused removal worker blocks replay, settlement and same-path allocation until its process group exits", async () => {
+test("a paused removal worker blocks replay, settlement and same-path allocation until its process group exits", { skip: BIRTH_TIME_UNTRUSTED }, async () => {
   isolate();
   const repo = recoveryRepo("paused-worker");
   dirtyRecoverable(repo.checkout);
@@ -1078,6 +1093,122 @@ test("a registration marker tells a directory that reused the original's inode a
 
   rmSync(admin, { recursive: true });
   assert.equal(originalRegistrationGone(recorded), true, "an absent directory is gone");
+});
+
+test("replay holds an interrupted removal whose recorded registration has no trusted birth time, instead of resuming it", async () => {
+  isolate();
+  const repo = recoveryRepo("untrusted-birth");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const worker = await captured(repo.repo, repo.checkout, episode);
+  const first = coordinator(worker, { exclusion: testExclusion().acquire,
+    checkpoint: name => { if (name === "git:authorized") throw new Error("daemon stopped"); } });
+  await first.c.tick();
+  assert.deepEqual(first.steps, ["exclusion", "intent"]);
+  // The marker a filesystem without birth times records: the same directory, birth time 0. A
+  // replacement that reused the original's inode would carry exactly this marker too.
+  const intent = intents(episode.episodeId)[0]!;
+  const [admin, identity] = String(intent.registration).split("\0");
+  const [dev, ino] = identity!.split(":");
+  const untrusted = `${admin}\0${dev}:${ino}:0`;
+  openDb().prepare("UPDATE managed_return_intents SET registration=? WHERE id=?").run(untrusted, String(intent.id));
+  const before = snapshot(repo.checkout);
+  const removal = observedRemoval();
+  const restarted = coordinator(worker, { exclusion: testExclusion().acquire, removeWorktree: removal.removeWorktree });
+  await restarted.c.retry(episode.episodeId);
+  assert.deepEqual(restarted.steps, [], "no exclusion, removal or settlement");
+  assert.deepEqual(removal.calls(), [], "Git never ran");
+  assert.deepEqual(snapshot(repo.checkout), before, "the checkout kept every byte");
+  assert.equal(intents(episode.episodeId)[0]!.state, "authorized", "the intent stays pending");
+  assert.equal(managedRemovalPendingAt(repo.checkout), true, "the path stays reserved");
+  // On a host without birth times the current marker equals the zero-birth record; here it
+  // carries a trusted birth the record lacks. Either way the same-inode directory is not proof.
+  assert.match(recoveryViews(episode.episodeId)[0]!.returnReason!, /cannot be told apart from the original/);
+});
+
+test("an entry that appears at the path while Git lists the registrations after removal keeps the path reserved", async () => {
+  isolate();
+  const repo = recoveryRepo("entry-during-listing");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const worker = await captured(repo.repo, repo.checkout, episode);
+  // Git as the daemon locates it: the first registration listing that finds the checkout's path
+  // gone (the one right after removal) puts an unidentified file there while it lists.
+  const dir = tempDir("git-listing-entry-");
+  const done = join(dir, "done");
+  const wrapper = join(dir, "git");
+  writeFileSync(wrapper, `#!/bin/sh
+case " $* " in
+  *" worktree list "*) if [ ! -e '${repo.checkout}' ] && [ ! -e '${done}' ]; then mkdir -p '${repo.checkout}'; echo 'operator bytes' > '${join(repo.checkout, "sentinel")}'; : > '${done}'; fi ;;
+esac
+exec '${realGit}' "$@"
+`, { mode: 0o755 });
+  const removal = observedRemoval();
+  const previous = process.env.MISSION_GIT_BIN;
+  process.env.MISSION_GIT_BIN = wrapper;
+  try {
+    const { c, steps } = coordinator(worker, { exclusion: testExclusion().acquire, mode: () => "enforce", removeWorktree: removal.removeWorktree });
+    await c.tick();
+    assert.ok(existsSync(done), "the entry appeared during the post-removal listing");
+    assert.deepEqual(steps, ["exclusion", "intent", "remove"], "never settled");
+  } finally {
+    if (previous === undefined) delete process.env.MISSION_GIT_BIN; else process.env.MISSION_GIT_BIN = previous;
+  }
+  assert.equal(readFileSync(join(repo.checkout, "sentinel"), "utf8"), "operator bytes\n", "the entry is kept");
+  assert.equal(obligation(episode.episodeId).return_state, null, "the obligation stays pending");
+  assert.equal(managedRemovalPendingAt(repo.checkout), true, "the path stays reserved");
+  assert.equal(recoveryViews(episode.episodeId)[0]!.returnReason,
+    "An entry appeared at the checkout's path after removal, or the path could not be read. The path stays reserved for inspection.");
+});
+
+test("a final removal check that throws closes the Git start gate: the worker exits and Git never starts", async () => {
+  isolate();
+  const repo = recoveryRepo("throwing-final-check");
+  dirtyRecoverable(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const worker = await captured(repo.repo, repo.checkout, episode);
+  const before = snapshot(repo.checkout);
+  let failing = false;
+  const acquire: AcquireWriteExclusion = async () => ({ ok: true, exclusion: {
+    valid: () => { if (failing) throw new Error("revalidation failed"); return true; }, release: () => {} } });
+  const removal = observedRemoval();
+  const { c, steps } = coordinator(worker, { exclusion: acquire, mode: () => "enforce", removeWorktree: removal.removeWorktree,
+    // The group is recorded under a passing check; the check made just before the gate opens throws.
+    checkpoint: name => { if (name === "git:started") failing = true; } });
+  await c.tick();
+  assert.deepEqual(steps, ["exclusion", "intent", "remove"]);
+  assert.deepEqual(removal.calls(), [], "Git never started");
+  const pid = Number(intents(episode.episodeId)[0]!.worker_pid);
+  assert.ok(pid > 0, "the worker's group was recorded");
+  assert.equal(processGroupAlive(pid), false, "the worker exited instead of waiting on its gate");
+  assert.deepEqual(snapshot(repo.checkout), before);
+  assert.equal(recoveryViews(episode.episodeId)[0]!.returnReason, "Git kept the checkout: the removal was not authorized to start");
+});
+
+test("native observation reads never start the repository's fsmonitor hook", async () => {
+  isolate();
+  const repo = recoveryRepo("observation-fsmonitor");
+  const dir = tempDir("observation-fsmonitor-");
+  const marker = join(dir, "ran.log");
+  const hook = join(dir, "fsmonitor-hook");
+  writeFileSync(hook, `#!/bin/sh\necho "$*" >> '${marker}'\nexit 1\n`, { mode: 0o755 });
+  git(repo.repo, "config", "core.fsmonitor", hook);
+  const envs: NodeJS.ProcessEnv[] = [];
+  try {
+    const observer = new NativeWorktreeGit(async (bin, args, options) => { envs.push(options?.env ?? {}); return run(bin, args, options); });
+    const inspected = await observer.inspect(repo.checkout);
+    assert.ok(inspected.ok, inspected.ok ? "" : inspected.reason);
+    assert.equal(existsSync(marker), false, "the hook never ran");
+    assert.ok(envs.length > 0);
+    for (const env of envs) {
+      const count = Number(env.GIT_CONFIG_COUNT);
+      const overrides = Array.from({ length: count }, (_, i) => `${env[`GIT_CONFIG_KEY_${i}`]}=${env[`GIT_CONFIG_VALUE_${i}`]}`);
+      assert.ok(overrides.includes("core.fsmonitor=false"), JSON.stringify(overrides));
+    }
+    // Control: the same status read without the override does run the hook.
+    spawnSync(realGit, ["-C", repo.checkout, "status", "--porcelain"], { env: { ...process.env, GIT_CONFIG_COUNT: "0" } });
+    assert.equal(existsSync(marker), true, "the hook runs when nothing turns it off");
+  } finally {
+    git(repo.repo, "config", "--unset", "core.fsmonitor");
+  }
 });
 
 test("a revoked exclusion before Git starts keeps the checkout and the intent", async () => {
@@ -2005,7 +2136,7 @@ test("both replay paths ask one binding question: an intent whose recorded evide
   assert.match(recoveryViews(n.episode.episodeId)[0]!.returnReason!, /cannot be matched to its original recovery evidence/);
 });
 
-test("a sibling checkout still returns after settlement kept a replacement's binding at the other checkout's path", async () => {
+test("a sibling checkout still returns after settlement kept a replacement's binding at the other checkout's path", { skip: BIRTH_TIME_UNTRUSTED }, async () => {
   isolate();
   const a = recoveryRepo("sibling-replacement-a");
   const b = recoveryRepo("sibling-replacement-b");

@@ -201,6 +201,16 @@ async function headFile(path: string): Promise<string | null> {
 }
 
 /** Production Git operations for the native allocator. */
+/**
+ * Add one configuration override through Git's environment, after any the process already
+ * passes, so the argument vector each caller and test matches on stays as it is.
+ */
+export function withConfig(env: NodeJS.ProcessEnv, key: string, value: string): NodeJS.ProcessEnv {
+  const inherited = Number(env.GIT_CONFIG_COUNT);
+  const index = Number.isSafeInteger(inherited) && inherited > 0 ? inherited : 0;
+  return { ...env, GIT_CONFIG_COUNT: String(index + 1), [`GIT_CONFIG_KEY_${index}`]: key, [`GIT_CONFIG_VALUE_${index}`]: value };
+}
+
 export class NativeWorktreeGit implements WorktreeGit {
   private readonly execute: typeof run;
   private readonly prepare?: typeof prepareRun;
@@ -235,8 +245,10 @@ export class NativeWorktreeGit implements WorktreeGit {
     interpret: (result: RunResult) => GitResult<T> | Promise<GitResult<T>>,
   ): Promise<GitResult<T>> {
     // -C does not override inherited repository selectors. Every observation must read
-    // the checkout named by the allocator, including both attempts of a retry.
-    const env = isolatedGitEnvironment();
+    // the checkout named by the allocator, including both attempts of a retry. A read never
+    // starts the repository's fsmonitor hook: guarded return reads a slot after verification,
+    // when nothing the repository configures may run.
+    const env = withConfig(isolatedGitEnvironment(), "core.fsmonitor", "false");
     const first = await interpret(await this.execute("git", args, { timeoutMs, env }));
     if (first.ok || !first.outcomeUnknown) return first;
     await this.pause(OBSERVATION_RETRY_DELAY_MS);

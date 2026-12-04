@@ -437,6 +437,8 @@ Schema version 112 adds `managed_return_intents`, one write-ahead row per destru
 attempt on an ended managed episode's checkout, and `managed_release_receipts`, the
 immutable record of a native pool release written with the slot's availability. It also
 adds `return_state`, `return_hold`, `returned_at` and `released_path` to
-`managed_episode_checkouts`. Existing rows upgrade with no return state, which is a pending
-obligation. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
+`managed_episode_checkouts`. Existing rows upgrade with no return state, which means the checkout
+has not been returned. Only a checkout row that also records an end request
+(`end_requested_at`) is a pending return obligation; a legacy row without one is never selected
+for return. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
 

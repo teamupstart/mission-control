@@ -328,11 +328,11 @@ test.describe("managed terminal", () => {
       await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
       await page.goto(daemon.baseURL + "/#/fleet");
       const history = page.getByRole("region", { name: "Managed session history" });
-      await expect(history.getByRole("article")).toHaveCount(52);
+      await expect(history.getByRole("article")).toHaveCount(2);
       const pending = history.getByRole("article").filter({hasText: "Earlier pending shutdown"});
-      await expect(history.getByText("Retained closure 0", {exact: true})).toHaveCount(0);
-      await expect(history.getByText("Retained closure 1", {exact: true})).toBeVisible();
-      await expect(history.getByText("Retained closure 50", {exact: true})).toBeVisible();
+      const retained: ManagedEpisodeView[] = await api(daemon, "/api/managed-episodes");
+      expect(retained.filter(row => row.name.startsWith("Retained closure"))).toHaveLength(50);
+      await expect(history.getByText(/Retained closure/)).toHaveCount(0);
       const retried = page.waitForResponse(r => r.url().endsWith(`/api/managed-episodes/${waitingId}/end`) && r.request().method() === "POST");
       await pending.getByRole("button", {name: "Retry shutdown"}).click();
       expect((await retried).ok()).toBe(true);
@@ -350,7 +350,7 @@ test.describe("managed terminal", () => {
         await history.screenshot({ path: join(dir, "history.png") });
       }
       await history.getByRole("button", { name: "End without shipping", exact: true }).click();
-      await expect(history.getByRole("article").filter({hasText: task.title})).toContainText("Ended without shipping · Closed");
+      await expect(confirmation).toHaveCount(0);
       expect((await api(daemon, "/api/tasks") as Task[]).find(t => t.id === task.id)?.outcome).toBe("Ended without shipping");
     } finally { pane.cleanup(); }
   });
@@ -852,12 +852,13 @@ test.describe("child-process SDK recovery", () => {
           await history.getByRole("button", {name: "Complete", exact: true}).click();
           await history.getByRole("button", {name: "End without shipping", exact: true}).click();
         }
-        await expect(history.getByText(/Ended without shipping.*Closed/)).toBeVisible({timeout: 30000});
+        if (legacy) await expect(history.getByText(/Ended without shipping.*Closed/)).toBeVisible({timeout: 30000});
+        else await expect(history).toHaveCount(0, {timeout: 30000});
         expect(withDaemonDb(daemon, db => db.prepare("SELECT shutdown_session_id FROM managed_episodes WHERE id=?")
           .get(episodeId)?.shutdown_session_id)).toBe(id);
         if (process.env.MC_E2E_EVIDENCE) {
           mkdirSync(artifactsDir("managed-episodes"), {recursive: true});
-          await history.screenshot({path: join(artifactsDir("managed-episodes"), (legacy ? "legacy-" : "") + agent + "-child-after-crash.png")});
+          await page.screenshot({path: join(artifactsDir("managed-episodes"), (legacy ? "legacy-" : "") + agent + "-child-after-crash.png")});
         }
         if (launcher) expect(processBirth(servicePid)).toBe(serviceBirth);
       } finally {

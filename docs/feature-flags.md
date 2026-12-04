@@ -294,7 +294,8 @@ removing read access. [Workflow instructions](workflows.md#give-a-persona-read-a
 
 **Managed session completion** (`managed-session-completion`) preserves eligible work
 episodes across unexpected exits. The Board's Session history offers Resume or Complete.
-History includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
 History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
 Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,

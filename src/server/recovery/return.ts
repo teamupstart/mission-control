@@ -621,14 +621,18 @@ function exclusionRefusedHold(reason: string, evidence: RecoveryEvidence): strin
  * `<dev>:<ino>:<birth ns>` of a registration directory. The inode alone is not a generation: a
  * filesystem may hand a removed directory's inode to the next one created (ext4 does at once), so
  * a replacement registered at the same path would carry the original's marker. The birth time
- * tells them apart; it is 0 where the filesystem does not report one.
+ * tells them apart. Where the filesystem keeps none, Node reports 0 or the change time instead,
+ * and the change time moves with every metadata update; so a birth time equal to the change time
+ * is not trusted either, and the marker records 0. A real registration's change time moves past
+ * its birth as soon as Git writes its files into it.
  */
 export function registrationIdentity(admin: string): string {
   const s = lstatSync(admin, { bigint: true });
-  return `${s.dev}:${s.ino}:${s.birthtimeNs}`;
+  const birth = s.birthtimeNs > 0n && s.birthtimeNs !== s.ctimeNs ? s.birthtimeNs : 0n;
+  return `${s.dev}:${s.ino}:${birth}`;
 }
 
-/** Whether a recorded registration carries a birth time, so an equal marker proves the same directory. */
+/** Whether a recorded registration carries a trusted birth time, so an equal marker proves the same directory. */
 export function registrationBirthKnown(registration: string): boolean {
   const birth = registration.split("\0")[1]?.split(":")[2];
   return !!birth && birth !== "0";
@@ -636,14 +640,21 @@ export function registrationBirthKnown(registration: string): boolean {
 
 /**
  * Whether an intent's recorded administrative registration (`<admin dir>\0<identity>`) is provably
- * gone: absent, or replaced by a directory with a different identity. Any other read failure is
- * not proof.
+ * gone: absent, or replaced by a directory on a different device or inode, or on the same inode
+ * with a different birth time when both birth times are trusted. Any other read failure, and a
+ * same-inode directory whose birth time either side lacks, is not proof.
  */
 export function originalRegistrationGone(registration: string): boolean {
-  const [admin, identity] = registration.split("\0");
-  try { return registrationIdentity(admin!) !== identity; } catch (error) {
+  const [admin, recorded] = registration.split("\0");
+  let current: string;
+  try { current = registrationIdentity(admin!); } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
+  if (current === recorded) return false;
+  const [dev, ino, birth] = recorded!.split(":");
+  const [currentDev, currentIno, currentBirth] = current.split(":");
+  if (dev !== currentDev || ino !== currentIno) return true;
+  return birth !== "0" && currentBirth !== "0";
 }
 
 /**

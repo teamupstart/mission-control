@@ -1053,18 +1053,29 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pgid, unexpected: "the
   assert.ok(registeredPaths(repo.repo).some(path => path.endsWith("/slot")), "its registration is intact");
 });
 
-test("a registration marker tells a directory that reused the original's inode apart by its birth time", () => {
+test("a registration marker tells a directory that reused the original's inode apart only by a trusted birth time", () => {
   const root = tempDir("registration-identity-");
   const admin = join(root, "slot");
   mkdirSync(admin);
-  const recorded = `${admin}\0${registrationIdentity(admin)}`;
-  assert.equal(registrationBirthKnown(recorded), true, "this filesystem reports birth times");
+  // Git writes its files into a new registration, which moves the directory's change time past its birth.
+  writeFileSync(join(admin, "gitdir"), "pointer\n");
+  const identity = registrationIdentity(admin);
+  const [dev, ino, birth] = identity.split(":");
+  const recorded = `${admin}\0${identity}`;
   assert.equal(originalRegistrationGone(recorded), false, "the same directory is not gone");
-  // A replacement with the original's device and inode (as ext4 hands out at once) but its own birth.
-  const [dev, ino, birth] = registrationIdentity(admin).split(":");
-  assert.equal(originalRegistrationGone(`${admin}\0${dev}:${ino}:${BigInt(birth!) - 1n}`), true, "a different birth is a different directory");
-  // Without a birth time an equal marker proves nothing; replay holds instead of resuming removal.
+
+  // Every filesystem: an untrusted birth time never proves a same-inode directory is a different one.
   assert.equal(registrationBirthKnown(`${admin}\0${dev}:${ino}:0`), false);
+  assert.equal(originalRegistrationGone(`${admin}\0${dev}:${ino}:0`), false, "no recorded birth time: not proof");
+  assert.equal(originalRegistrationGone(`${admin}\0${dev}:${BigInt(ino!) + 1n}:0`), true, "a different inode is a different directory");
+  assert.equal(originalRegistrationGone(`${admin}\0${BigInt(dev!) + 1n}:${ino}:0`), true, "a different device is a different directory");
+
+  // A replacement on the original's device and inode (as ext4 hands out at once) with its own birth
+  // time is a different directory only where this filesystem reports a trusted birth time.
+  assert.equal(registrationBirthKnown(recorded), birth !== "0");
+  assert.equal(originalRegistrationGone(`${admin}\0${dev}:${ino}:12345`), birth !== "0",
+    birth !== "0" ? "two trusted birth times that differ are different directories" : "no current birth time: not proof");
+
   rmSync(admin, { recursive: true });
   assert.equal(originalRegistrationGone(recorded), true, "an absent directory is gone");
 });

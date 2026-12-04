@@ -993,9 +993,9 @@ export class StorageUsageMonitor {
       clearInterval(volumeLoop);
       if (this.pendingDeactivation) this.flush(this.pendingDeactivation.ledger, this.pendingDeactivation.updatedAt);
       else this.flush();
-      // No later walk can start in this daemon. A crash before this handoff
-      // leaves walk-only mode's baseline absent and recovery waits from boot.
-      try { this.deps.store?.setScheduleBaseline(this.schedulingBaseline(boot)); }
+      // Only now is the last start final. A surviving active baseline may predate
+      // a walk-only start whose history and timestamp writes both failed.
+      try { this.deps.store?.setScheduleBaseline(this.schedulingBaseline(boot), "handoff"); }
       catch (error) { console.warn("[mission-control] could not hand off storage schedule", error); }
     };
   }

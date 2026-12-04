@@ -79,21 +79,20 @@ folder, such as a capture's temporary file, stays counted.
 ### Saved usage and walk history
 
 With the Storage usage ledger preview enabled, Settings shows the saved allocated
-size immediately after restart, its age, and the next full check. The daemon waits
+size immediately after restart, its age, and the next full check. After an orderly handoff, the daemon waits
 until six hours after the most recent walk started, with at least two minutes of
 startup grace. The ledger remembers its last adoption even after 200 newer attempts
 have replaced that walk in history. A newly created database gets its first check after
 two minutes. SQLite saves the scheduling baseline together with each ledger walk's
 start. The state-directory lock identifies each daemon launch. Only a baseline
-saved by the immediately preceding owner can set the inherited deadline. Starting
+handed off by the immediately preceding owner can set the inherited deadline. Starting
 in walk-only mode requires no SQLite write. Disabling the preview switches
 measurement to walk-only immediately. The daemon flushes pending ledger updates
 and attempts to clear its scheduling baseline. If SQLite rejects either write,
 the daemon logs the error and Measure again still runs. At orderly shutdown, the daemon stops accepting walks and
-saves the baseline for its successor. After an abrupt exit from walk-only mode,
-a newer unrecorded attempt is possible even when older timestamps agree. An
-existing database without a scheduling baseline therefore waits six hours from
-startup. Settings still shows the last saved size with its original age.
+marks its final baseline for its successor in the same write. If the daemon exits
+before that handoff, a surviving baseline could predate an unrecorded walk.
+The next daemon waits six hours from startup and shows the last saved size with its original age.
 If SQLite rejects a walk-only history insert, the daemon also attempts to save
 the observed start in `.storage-walk-start` in the state directory. This timestamp
 can restore the last observed start independently of the scheduling baseline.

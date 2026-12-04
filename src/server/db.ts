@@ -4305,6 +4305,7 @@ function createStorageLedgerTables(d: DatabaseSync): void {
       ORDER BY id DESC LIMIT 1;
   `);
   addColumn(d, "storage_schedule", "owner_generation", "TEXT");
+  addColumn(d, "storage_schedule", "handed_off", "INTEGER NOT NULL DEFAULT 0");
 }
 
 function migrate(d: DatabaseSync): void {

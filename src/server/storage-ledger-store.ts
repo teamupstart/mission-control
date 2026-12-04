@@ -23,7 +23,7 @@ export interface LedgerStore {
   lastUnitUpdate(): number | null;
   writeUnits(changed: StorageUnit[], removedKeys: string[], write?: UnitWrite): void;
   scheduleBaseline(owner?: "current" | "previous"): number | null;
-  setScheduleBaseline(start: number | null): void;
+  setScheduleBaseline(start: number | null, state?: "active" | "handoff"): void;
   appendReconcile(record: StorageReconcile, ledgerEnabled?: boolean): number;
   finishReconcile(id: number, record: StorageReconcile, changes?: Changes): void;
   latestReconcile(): StorageReconcile | null;
@@ -102,13 +102,15 @@ export class StorageLedgerStore implements LedgerStore {
 
   scheduleBaseline(owner: "current" | "previous" = "current") {
     const generation = this.generations[owner];
-    const row = this.db.prepare("SELECT baseline FROM storage_schedule WHERE singleton=1 AND owner_generation=?").get(generation);
+    const row = this.db.prepare(`SELECT baseline FROM storage_schedule WHERE singleton=1 AND owner_generation=?
+      AND (? = 'current' OR handed_off = 1)`).get(generation, owner);
     return row ? Number(row.baseline) : null;
   }
 
-  setScheduleBaseline(start: number | null) {
+  setScheduleBaseline(start: number | null, state: "active" | "handoff" = "active") {
     if (start === null) this.db.exec("DELETE FROM storage_schedule");
-    else this.db.prepare("INSERT OR REPLACE INTO storage_schedule (singleton, baseline, owner_generation) VALUES (1, ?, ?)").run(start, this.generations.current);
+    else this.db.prepare(`INSERT OR REPLACE INTO storage_schedule (singleton, baseline, owner_generation, handed_off)
+      VALUES (1, ?, ?, ?)`).run(start, this.generations.current, Number(state === "handoff"));
   }
 
   appendReconcile(r: StorageReconcile, ledgerEnabled = false) {

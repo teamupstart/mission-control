@@ -1835,6 +1835,62 @@ for (const history of ["empty SQLite history", "older SQLite history", "older SQ
   });
 }
 
+test("abrupt restart ignores the same owner's stale baseline after live deactivation lost all start writes", async t => {
+  const older = 100_000;
+  const interval = 6 * 3600_000;
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: older});
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const root = tempDir("abrupt-deactivation-");
+  let walks = 0;
+  const deps = {root, ledgerEnabled: true, onChange() {}, rootFiles: async () => new Map([["", 0]]),
+    volume: async () => ({totalBytes: 1000, freeBytes: 500}),
+    listDirectories: async () => {
+      const bytes = ++walks * 24;
+      return {directories: new Map([["", bytes], ["archives", bytes]]), partial: null};
+    }};
+  const store = new StorageLedgerStore(db, {previous: "first", current: "departed"});
+  const first = new StorageUsageMonitor({...deps, store});
+  await first.measure();
+  assert.equal(store.scheduleBaseline(), older);
+  t.mock.timers.tick(5 * 3600_000);
+  mkdirSync(join(root, ".storage-walk-start")); // The fallback rename cannot replace a directory.
+  db.exec("PRAGMA query_only = ON");
+  try {
+    assert.throws(() => first.setLedgerEnabled(false), /readonly/);
+    await first.measure();
+    assert.equal(first.usage().tracking?.mode, "walk-only");
+    assert.equal(first.usage().measuredAt, Date.now());
+    assert.equal(first.usage().totalBytes, 48);
+    assert.equal(first.usage().error, null);
+    assert.equal(store.latestReconcile()?.startedAt, older);
+    assert.equal(store.scheduleBaseline(), older);
+  } finally { db.exec("PRAGMA query_only = OFF"); }
+
+  // Abrupt exit skips the shutdown handoff. Reopen with the departed daemon as predecessor.
+  t.mock.timers.tick(60_000);
+  const boot = Date.now();
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  const successor = new StorageLedgerStore(reopened, {previous: "departed", current: "successor"});
+  const restarted = new StorageUsageMonitor({...deps, store: successor});
+  const stop = restarted.start({firstMeasureMs: 120_000, measureEveryMs: interval, volumeEveryMs: 60_000});
+  try {
+    assert.equal(restarted.usage().totalBytes, 24);
+    assert.equal(restarted.usage().updatedAt, older);
+    t.mock.timers.tick(older + interval - Date.now());
+    assert.equal(walks, 2, "the surviving ledger start is too old to schedule this walk");
+    t.mock.timers.tick(boot + interval - Date.now() - 1);
+    assert.equal(walks, 2);
+    t.mock.timers.tick(1);
+    assert.equal(walks, 3);
+    await restarted.measure();
+    assert.equal(successor.latestReconcile()?.startedAt, boot + interval);
+  } finally {
+    stop();
+    reopened.close();
+  }
+});
+
 test("native owner recovery rejects a grandparent's scheduling baseline after an abrupt exit", async () => {
   const {ensureNativeStateLockAddon} = await import("./helpers/native-state-lock.ts");
   ensureNativeStateLockAddon();
@@ -1843,7 +1899,7 @@ test("native owner recovery rejects a grandparent's scheduling baseline after an
   const db = openDb();
   const first = acquireStateOwnership({stateDir: root});
   try {
-    new SqliteStorageLedgerStore(db, first.generations).setScheduleBaseline(1000);
+    new SqliteStorageLedgerStore(db, first.generations).setScheduleBaseline(1000, "handoff");
   } finally { first.release(); }
 
   // Terminate the child while its native handle is live, bypassing clean release.
@@ -1890,7 +1946,10 @@ for (const failure of ["baseline deletion at startup", "baseline handoff at shut
     const seed = new SqliteStorageLedgerStore(db, first.generations);
     const olderStart = Date.now();
     try {
-      await new StorageUsageMonitor({...deps, store: seed, ledgerEnabled: true}).measure();
+      const monitor = new StorageUsageMonitor({...deps, store: seed, ledgerEnabled: true});
+      const stop = monitor.start(schedule);
+      await monitor.measure();
+      stop();
       assert.equal(seed.scheduleBaseline(), olderStart);
     } finally { first.release(); }
     t.mock.timers.tick(5 * 3600_000);
@@ -2577,6 +2636,8 @@ test("rejected activation import restores the retained walk and its schedule on 
     },
   };
   const monitor = new StorageUsageMonitor({...deps, store});
+  const schedule = {firstMeasureMs: 120_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 60_000};
+  const stopFirst = monitor.start(schedule);
   const startedAt = Date.now();
   const walking = monitor.measure();
   t.mock.timers.tick(1250);
@@ -2593,11 +2654,11 @@ test("rejected activation import restores the retained walk and its schedule on 
   } finally {
     db.exec("DROP TRIGGER reject_import");
   }
+  stopFirst();
 
   const reopened = new DatabaseSync(join(stateHome, "harness.db"));
   const persisted = new StorageLedgerStore(reopened);
   const restarted = new StorageUsageMonitor({...deps, store: persisted, ledgerEnabled: true});
-  const schedule = {firstMeasureMs: 120_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 60_000};
   const stop = restarted.start(schedule);
   try {
     assert.deepEqual(persisted.readUnits(), []);

@@ -394,11 +394,11 @@ figures when hard-link ownership is unresolved or a later inventory would
 change the displayed sizes. Adoption clears that singleton
 in the same transaction that saves the unit sizes.
 The singleton in `storage_schedule` stores the baseline for automatic checks.
-A ledger walk updates it and its owner generation in the transaction that
-records the start. The state-directory lock supplies the immediate predecessor's
-generation across clean exits and crashes. A walk-only launch can leave an
-older row untouched, even with read-only SQLite. It can save a baseline under
-its own generation at orderly shutdown. An absent or mismatched generation
-tells recovery to allow for an unrecorded attempt.
+A ledger walk records its start and sets `handed_off` to zero in one transaction.
+Once shutdown stops walk admission, the daemon writes the final baseline with
+`handed_off` set to one. Recovery checks both this marker and the immediately
+preceding generation from the state-directory lock. A live baseline may
+survive failed writes after deactivation. Such a row, including one from a
+preview database that predates the marker, requires a full interval from boot.
 A walk first commits a history row with its start time.
 Completion updates that same row and commits adopted units in one transaction. Other dirty units are flushed every 30 seconds and on shutdown.

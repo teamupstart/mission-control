@@ -895,6 +895,7 @@ test("Measure again works with the preview off after SQLite rejects deactivation
   await dashboard.getByRole("button", {name: "Measure now"}).click();
   await expect(dashboard.getByText(/^Updated .*Last checked/)).toBeVisible();
   const before = await usage();
+  mkdirSync(join(daemon.home, ".storage-walk-start")); // Reject the fallback timestamp rename as well.
   withDaemonDb(daemon, db => db.exec(`
     CREATE TRIGGER reject_schedule_clear BEFORE DELETE ON storage_schedule
       BEGIN SELECT RAISE(ABORT, 'schedule deletion rejected'); END;
@@ -911,6 +912,21 @@ test("Measure again works with the preview off after SQLite rejects deactivation
     expect(after.totalBytes).toBeGreaterThan(before.totalBytes);
     expect(after.error).toBeNull();
     await shoot(dashboard, "ledger-deactivation-write-rejected");
+    await daemon.crash();
+    const earliestBoot = Date.now();
+    await daemon.restart();
+    expect((await flag(true)).ok()).toBeTruthy();
+    await dashboard.reload();
+    const status = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
+    await expect(status).toBeVisible();
+    const restored = await usage();
+    expect(restored).toMatchObject({totalBytes: before.totalBytes, updatedAt: before.updatedAt,
+      measuredAt: before.measuredAt, measuring: false});
+    const interval = 6 * 3600_000;
+    expect(restored.reconcile.nextDueAt).toBeGreaterThanOrEqual(earliestBoot + interval);
+    expect(restored.reconcile.nextDueAt).toBeLessThanOrEqual(Date.now() + interval);
+    await status.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "ledger-abrupt-deactivation-restored");
   } finally {
     withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_schedule_clear; DROP TRIGGER reject_history"));
   }

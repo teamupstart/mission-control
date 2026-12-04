@@ -357,6 +357,7 @@ identifies a survivor, the episode continues waiting for verified departure.
 
 `storage-ledger` is a preview controlled by the operator and readable by sessions.
 Off, Storage measures on the existing schedule and writes a history row for each
-walk. On, it restores saved unit sizes and schedules checks from the latest walk
-start once a walk has been adopted. See [Storage](storage.md).
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
 Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

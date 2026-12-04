@@ -337,3 +337,17 @@ test("an existing ledger recovers its latest adopted walk when the adoption tabl
     d.close();
   }
 });
+
+test("a scheduling baseline from before the handoff marker stays untrusted on upgrade", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE storage_schedule DROP COLUMN handed_off;
+      INSERT INTO storage_schedule (singleton, baseline, owner_generation) VALUES (1, 1000, 'departed')`);
+    upgradeDatabaseToCurrentSchema(d);
+    const row = d.prepare("SELECT baseline, owner_generation, handed_off FROM storage_schedule").get()!;
+    assert.equal(row.baseline, 1000);
+    assert.equal(row.owner_generation, "departed");
+    assert.equal(row.handed_off, 0);
+  } finally { d.close(); }
+});

@@ -993,6 +993,7 @@ export class Registry extends EventEmitter {
   /** Re-entrancy state for `emitEvent`: a change announced from inside another's delivery. */
   private emitting = false;
   private emitQueue: ServerEvent[] = [];
+  private publishingCommittedReview: string | null = null;
   private reviews = new Map<string, ReviewItem>();
   /**
    * Agent reports waiting to be read, by id: a cache and a notifier for `ReportManager`, which
@@ -2314,6 +2315,17 @@ export class Registry extends EventEmitter {
     return () => this.off("event", fn);
   }
 
+  /** A failed observer cannot interrupt publication of a review and Goal that committed together. */
+  publishCommittedReview(id: string, publish: () => ReviewItem): ReviewItem {
+    const previous = this.publishingCommittedReview;
+    this.publishingCommittedReview = id;
+    try {
+      return publish();
+    } finally {
+      this.publishingCommittedReview = previous;
+    }
+  }
+
   /** Publish one driverless startup view after its durable row has been classified. */
   upsertRestoringSession(session: RestoringSession): void {
     this.restoringSessions.set(session.id, session);
@@ -2571,7 +2583,17 @@ export class Registry extends EventEmitter {
       : event.type === "session_upsert" && event.session.task?.shaping !== undefined
         ? { ...event, session: sessionShapingForReads(event.session) }
         : event;
-    this.emit("event", e);
+    if (this.publishingCommittedReview) {
+      for (const listener of this.rawListeners("event")) {
+        try {
+          listener.call(this, e);
+        } catch (error) {
+          console.warn(`[registry] listener failed during publication of committed review ${this.publishingCommittedReview}`, error);
+        }
+      }
+    } else {
+      this.emit("event", e);
+    }
     // The Line's one hook into the stores it folds over.
     //
     // Here rather than in each of the ten `upsert*`/`remove*` methods, and that is the whole

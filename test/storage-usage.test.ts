@@ -1559,6 +1559,56 @@ test("walk-only du publishes the measurement and aggregate drift when the openin
   assert.deepEqual(store.readUnits(), units);
 });
 
+test("ledger opening inventory failure finishes history without launching du or refreshing the saved measurement", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const fixture = tempDir("ledger-opening-inventory-");
+  const root = join(fixture, "state");
+  mkdirSync(root);
+  writeFileSync(join(root, "payload"), Buffer.alloc(64 * 1024, 1));
+
+  // Record actual launches outside the measured directory, including the seed walk.
+  writeFileSync(join(fixture, "du"), [
+    "#!/bin/sh", 'echo walk >> "${0%/*}/launches"', 'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  const { executableLocator } = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (command: string) =>
+    resolve(command, {env: {...process.env, PATH: fixture + ":" + process.env.PATH}}));
+  const launches = () => readFileSync(join(fixture, "launches"), "utf8");
+  let now = 1000;
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, now: () => now, onChange() {}});
+  await monitor.measure();
+  const saved = monitor.usage();
+  assert.ok(saved.totalBytes && saved.totalBytes > 0);
+  assert.equal(saved.updatedAt, 1000);
+  assert.equal(store.latestReconcile()?.detail.adopted, true);
+  assert.equal(launches(), "walk\n");
+
+  renameSync(root, join(fixture, "moved-state"));
+  now = 2000;
+  const checking = monitor.measure();
+  now += 37;
+  await checking;
+  assert.equal(launches(), "walk\n");
+  const usage = monitor.usage();
+  assert.equal(usage.measuring, false);
+  assert.match(usage.error ?? "", /ENOENT.*lstat/);
+  assert.equal(usage.totalBytes, saved.totalBytes);
+  assert.equal(usage.measuredAt, 1000);
+  assert.equal(usage.updatedAt, 1000);
+  assert.deepEqual(store.lastAdoption(), {startedAt: 1000, finishedAt: 1000});
+  const [failed, seed] = store.listReconciles(2);
+  assert.equal(seed?.outcome, "complete");
+  assert.equal(failed?.outcome, "failed");
+  assert.equal(failed.startedAt, 2000);
+  assert.equal(failed.finishedAt, 2037);
+  assert.equal(failed.walkedBytes, null);
+  assert.equal(failed.driftBytes, null);
+  assert.equal(failed.detail.adopted, false);
+});
+
 test("production du partial listing keeps only the shrinking unit named by stderr", async t => {
   const { executableLocator } = await import("../src/server/executables/locator.ts");
   const db = openDb();

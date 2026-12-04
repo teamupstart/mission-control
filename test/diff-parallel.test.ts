@@ -3,6 +3,7 @@ import childProcess, { execFileSync, type SpawnOptions } from "node:child_proces
 import { syncBuiltinESMExports } from "node:module";
 import { chmodSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Transform } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { computeSessionDiff } from "../src/server/diff.ts";
 import { parsePatch } from "../src/web/lib/diff.ts";
@@ -283,6 +284,35 @@ test("checkout discards statistics promptly when only the patch subprocess fails
   assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [0, 0, 0]);
 });
 
+test("tracked numstat totals survive counts and tab delimiters delivered in separate stdout chunks", async (t) => {
+  const root = realpathSync(tempDir("mission-split-numstat-"));
+  seedGitRepo(root, { branch: "main", files: { "tracked.txt": "old\n".repeat(34) } });
+  writeFileSync(join(root, "tracked.txt"), "new\n".repeat(12));
+  const spawn = childProcess.spawn;
+  const delivered: string[] = [];
+  const splitStats = t.mock.method(childProcess, "spawn", (bin: string, args: string[], opts: SpawnOptions) => {
+    const child = spawn(bin, args, opts);
+    if (args[1] === root && args[2] === "diff" && args[3] === "--numstat") {
+      // Split real Git output at the consumer's pipe, independent of OS write coalescing.
+      child.stdout = child.stdout!.pipe(new Transform({
+        transform(chunk: Buffer, _encoding, done) {
+          for (let i = 0; i < chunk.length; i++) this.push(chunk.subarray(i, i + 1));
+          done();
+        },
+      }));
+      child.stdout.on("data", (chunk: Buffer) => delivered.push(chunk.toString()));
+    }
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { splitStats.mock.restore(); syncBuiltinESMExports(); });
+
+  const result = await computeSessionDiff(root);
+  assert.deepEqual(delivered, Array.from("12\t34\ttracked.txt\n"));
+  assert.equal(result.ok, true, result.error ?? "");
+  assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [1, 12, 34]);
+});
+
 test("checkout streams more than 8 MiB of numstat and untracked names and rejects late metadata failures", async (t) => {
   const root = realpathSync(tempDir("mission-large-diff-metadata-"));
   seedGitRepo(root, { branch: "main", files: { "tracked.txt": "before\n" } });
@@ -355,11 +385,12 @@ exec "${realGit}" "$@"
   assert.deepEqual(await computeSessionDiff(root), expected);
 });
 
-test("stdout error after patch bytes discards evidence and kills the producer", { timeout: 10_000 }, async (t) => {
-  const root = realpathSync(tempDir("mission-diff-stdout-error-"));
+for (const pipe of ["stdout", "stderr"] as const) test(`${pipe} error after patch bytes discards evidence and kills the producer`, { timeout: 10_000 }, async (t) => {
+  const root = realpathSync(tempDir(`mission-diff-${pipe}-error-`));
   const base = seedGitRepo(root, { branch: "main", files: { "tracked": "old\n" } });
   writeFileSync(join(root, "tracked"), "new\n");
   const spawn = childProcess.spawn;
+  const warnings = t.mock.method(console, "warn", () => {});
   let delivered = 0;
   let closed: Promise<NodeJS.Signals | null> | undefined;
   const fault = t.mock.method(childProcess, "spawn", (bin: string, args: string[], opts: SpawnOptions) => {
@@ -370,7 +401,7 @@ test("stdout error after patch bytes discards evidence and kills the producer", 
     child.stdout!.once("data", (chunk: Buffer) => {
       delivered += chunk.length;
       // Deliver data to the reader's listener before raising the separate pipe error.
-      setImmediate(() => child.stdout!.destroy(new Error("fixture stdout read error")));
+      setImmediate(() => child[pipe]!.destroy(new Error("fixture pipe failure")));
     });
     return child;
   });
@@ -384,6 +415,8 @@ test("stdout error after patch bytes discards evidence and kills the producer", 
   assert.equal(result.truncated, false);
   assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [0, 0, 0]);
   assert.equal(await closed, "SIGKILL");
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.equal(warnings.mock.calls[0]!.arguments[0], `[checkout diff] git diff ${pipe} read failed: fixture pipe failure`);
 });
 
 function assertEnumerationError(result: Awaited<ReturnType<typeof computeSessionDiff>>) {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { nativePlanFiles } from "../plans/native.ts";
 
@@ -46,6 +46,13 @@ export function contentManifest(root: string, skip?: string): string | null {
 }
 
 export const linePath = (line: string) => line.split("\0")[1]!;
+
+export type EntryKind = "d" | "f" | "l" | "o";
+
+/** Each recorded entry's path and kind: directory, file, symbolic link or other. */
+export function manifestEntries(lines: string[]): { path: string; kind: EntryKind }[] {
+  return lines.map(line => ({ path: linePath(line), kind: line.slice(0, 1) as EntryKind }));
+}
 
 /** The lines under top-level entry `name`, relative to it: what `manifestLines(join(root, name))` reads. */
 export function linesUnder(lines: string[], name: string): string[] {
@@ -147,19 +154,35 @@ export function removeEmptyDirectory(parent: number, name: string, identity: str
 function removeEntry(parent: number, dir: string, name: string, line: string, onEntry: (path: string) => void): boolean {
   const native = nativePlanFiles();
   const path = linePath(line);
+  // The content proof: read between two checks of every recorded field, change time included, so
+  // it is the content of the proven entry. The rename sets the change time, so after it only the
+  // other fields can be compared; the content read again must still equal the proof, so a same-size
+  // rewrite whose modification time was put back in between is caught.
+  let proof: string | null;
   try {
     if (!heldAt(parent, dir) || !sameEntry(entryLine(join(dir, name), path), line, false)) return false;
+    proof = contentOf(join(dir, name), line);
+    if (proof === null || !sameEntry(entryLine(join(dir, name), path), line, false)) return false;
   } catch { return false; }
   onEntry(path);
   const aside = `.mission-control-removing-${randomUUID()}`;
   try { native.renamePlanEntry(parent, name, aside, false); } catch { return false; }
   let moved: string | null = null;
   try { if (heldAt(parent, dir)) moved = entryLine(join(dir, aside), path); } catch { /* not provable */ }
-  if (moved !== null && sameEntry(moved, line, true)) {
+  if (moved !== null && sameEntry(moved, line, true) && contentOf(join(dir, aside), line) === proof) {
     try { native.unlinkPlanEntry(parent, aside, line.startsWith("d\0")); return true; } catch { /* a directory that gained an entry */ }
   }
   try { native.renamePlanEntry(parent, aside, name, false); } catch { /* kept under its private name */ }
   return false;
+}
+
+/** A digest of a file's bytes or a link's target; empty for a directory. Null when unreadable. */
+function contentOf(target: string, line: string): string | null {
+  try {
+    if (line.startsWith("f\0")) return createHash("sha256").update(readFileSync(target)).digest("hex");
+    if (line.startsWith("l\0")) return createHash("sha256").update(readlinkSync(target, { encoding: "buffer" })).digest("hex");
+    return "";
+  } catch { return null; }
 }
 
 /**
@@ -168,12 +191,16 @@ function removeEntry(parent: number, dir: string, name: string, line: string, on
  * one (same inode), so a path swapped for a link never redirects a removal. A file or link goes
  * only while every recorded field still matches (inode, mode, size, modification and change time),
  * so one rewritten in place after the proof stays; a directory goes only while it is the same
- * inode and empty. The first mismatch stops the removal. True when `root` is gone.
+ * inode and empty. The first mismatch stops the removal. `root` itself must be the directory
+ * journaled as `rootIdentity` (`dev:ino`) when it is opened and when it is removed. True when the
+ * proven root is gone.
  */
-export function removeListed(root: string, lines: string[], onEntry: (path: string) => void = () => {}): boolean {
+export function removeListed(root: string, lines: string[], rootIdentity: string, onEntry: (path: string) => void = () => {}): boolean {
   const native = nativePlanFiles();
   const top = holdDirectory(root);
   if (top === null) return !existsSync(root);
+  // The root is the directory whose ownership was proven, never one that took its path since.
+  if (heldIdentity(top) !== rootIdentity) { closeSync(top); return false; }
   const recorded = new Map(lines.map(line => [linePath(line), line]));
   const held = new Map<string, number>([["", top]]);
   // The directory at `rel`, opened from its held parent, and only while it is the recorded one.
@@ -200,12 +227,7 @@ export function removeListed(root: string, lines: string[], onEntry: (path: stri
     }
     const up = holdDirectory(dirname(root));
     if (up === null) return false;
-    try {
-      const self = entryLine(root, "");
-      if (!heldAt(top, root)) return false;
-      removeEntry(up, dirname(root), basename(root), self, () => {});
-    } catch { /* reported by the absence check */ } finally { closeSync(up); }
-    return !existsSync(root);
+    try { return removeEmptyDirectory(up, basename(root), rootIdentity); } finally { closeSync(up); }
   } finally { for (const fd of held.values()) closeSync(fd); }
 }
 

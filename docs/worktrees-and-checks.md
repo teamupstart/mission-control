@@ -849,7 +849,10 @@ directory beside the destination, readable only by the operator. An exchange can
 filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
 daemon checks again that the destination's parent still resolves to itself and is outside
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
-exclusively and records its identity. Replay initializes the repository with no template and
+exclusively and records its identity. Replay's checkout is created exclusively in that directory,
+held open: it is made under a random private name and renamed to `checkout` without replacing
+anything, so replay never initializes or writes into a directory it did not create, and every Git
+command in it runs only while both paths still name those directories. Replay initializes the repository with no template and
 writes no reflogs, so every entry it creates is known: the captured working files and their
 directories and the Git metadata its own commands write. Its private indexes go to scratch under
 the state home, never into that directory, so the directory holds the replayed checkout and
@@ -860,9 +863,12 @@ entry replay recorded, every file is proven to hold what replay wrote, and a sec
 the first. The proof is read-only: the commit, index and working bytes verify, every object
 hashes to its name (`git fsck --strict`), the object store holds exactly the item's objects, each
 stored once, and HEAD, the branch, the shallow list and `.git/config` hold their exact bytes. The configuration is compared with one written by the same commands into a
-probe beside the checkout before the checkout exists. The probe is created exclusively under a
-random name and removed only while it holds exactly what those commands create, so a directory
-the operator puts in the workspace is never initialized or removed. A note added in `.git`, an added object
+probe on the checkout's filesystem before the checkout is written: the daemon's scratch when it
+shares that filesystem, otherwise the workspace. Two probes are written, each created exclusively
+under a random name; each must hold exactly what those commands create, unchanged while it is
+read, and the two configurations must be identical. Only then is each removed, while it is the
+directory created for it and under the per-entry removal proof. An edited probe is kept, and a
+directory the operator puts in the workspace is never initialized or removed. A note added in `.git`, an added object
 (even a valid one, or a second copy of one), an empty directory, an edited working file or
 configuration, a file swapped for an identical copy, or any change while the proof runs keeps the
 workspace unrecorded, so cleanup leaves it. Every later manifest is derived from one proven
@@ -883,7 +889,9 @@ When the undo cannot prove the two entries the exchange swapped are still there,
 neither and the restore is blocked with both paths to review. The reservation is then inside the
 workspace. That state is journaled only from a read that shows the same reservation, still empty,
 beside a workspace that is otherwise as journaled; a file put in it while the writer pauses keeps
-the workspace unrecorded and blocks the restore. The reservation stops being named before it is removed,
+the workspace unrecorded and blocks the restore. It is then removed through the workspace held
+open, only while it is that reservation and empty; a directory that took its place is kept and
+nothing is handed off. The reservation stops being named before it is removed,
 so its inode is never freed while the journal names it, and a restart after a crash in between
 recognizes it. Restart, expiry and handoff use or remove the directory only while its identity
 and manifest still match. Removal deletes only the entries that read proved: a file or link while
@@ -892,7 +900,10 @@ it is the same inode and mode and empty. Each entry is removed from its own dire
 which must be the recorded one. It is checked where it is, moved in one rename to a random private
 name in the same directory, checked again there, and only then unlinked, so a file that replaces
 it between the check and the removal is never unlinked: whatever the rename took is given its
-name back. An entry rewritten in place, replaced or added meanwhile stops the removal and stays. A replaced directory, one whose identity was never
+name back. A file's bytes (a link's target) are read between two checks of every recorded field
+and must still be the same after the rename, so a same-size rewrite whose times were put back in
+between stays too. The removal root itself must be the directory whose ownership was proven, by
+identity, both when it is opened and when it is removed. An entry rewritten in place, replaced or added meanwhile stops the removal and stays. A replaced directory, one whose identity was never
 recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
 beside it, is kept whole. So is one left by a crash in the middle of a write. The restore is then
 marked blocked, with the path to review. Only a durable handoff before expiry

@@ -2597,7 +2597,7 @@ test("a file the operator adds inside the replayed checkout during replay is nev
         kept = statManifest(workspace);
       } });
       const result = await w.restore(item.itemId!, destination);
-      assert.deepEqual(seen, ["restore:workspace-ready", "restore:replay-written"]);
+      assert.deepEqual(seen.filter(name => name !== "restore:replaying"), ["restore:workspace-ready", "restore:replay-written"]);
       const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
       assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
       assert.equal(attempt.state, "blocked");
@@ -3003,6 +3003,7 @@ test("replay keeps its private indexes out of the workspace, and an object added
     const expected = expectationOf(row);
     const replay = async () => {
       const dest = join(tempDir("recovery-replay-"), "checkout");
+      mkdirSync(dest);
       const record = await replayRecoveryItem(String(row.item_path), dest, tempDir("recovery-replay-tmp-"), expected, "proof");
       await proveReplay(String(row.item_path), dest, tempDir("recovery-prove-"), expected, "proof", record);
       return { dest, record };
@@ -3208,4 +3209,159 @@ test("replay's configuration probe never takes over or removes a directory the o
   assert.deepEqual(treeBytes(join(workspace, "config-probe")), kept);
   assert.equal(existsSync(join(workspace, "config-probe", ".git")), false, "Git never initialized the operator's directory");
   assert.deepEqual(readdirSync(workspace).filter(entry => entry.startsWith(".config-probe-")), [], "the attempt's own probe was removed");
+});
+
+/** Swap the directory at `path` for a new empty one, keeping the old one beside it; returns the new one's identity. */
+function swapForEmpty(path: string): string {
+  renameSync(path, `${path}-ours`);
+  mkdirSync(path);
+  const s = statSync(path);
+  return `${s.dev}:${s.ino}`;
+}
+
+test("cleanup removes only the directory whose ownership it proved, never one that took its path", async t => {
+  await t.test("a reservation swapped after the post-exchange check is kept and nothing is handed off", async () => {
+    const { root, item } = await savedItem("displaced-swapped");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "displaced-swapped");
+    let workspace = "";
+    let replacement = "";
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:releasing-reservation") return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      replacement = swapForEmpty(join(workspace, "checkout"));
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.equal(attempt.completed_at, null);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+    const s = statSync(join(workspace, "checkout"));
+    assert.equal(`${s.dev}:${s.ino}`, replacement);
+  });
+  await t.test("a workspace swapped for an empty directory after its proof is kept at release", async () => {
+    const { root, item } = await savedItem("workspace-swapped-release");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "workspace-swapped");
+    let workspace = "";
+    let replacement = "";
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:releasing" || replacement) return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      replacement = swapForEmpty(workspace);
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    assert.equal(result.ok, true);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.equal(attempt.state, "completed");
+    assert.ok(String(attempt.error).includes(`The restore workspace at ${workspace} holds files this attempt cannot prove it created`), String(attempt.error));
+    const s = statSync(workspace);
+    assert.equal(`${s.dev}:${s.ino}`, replacement);
+  });
+});
+
+test("expiry removal keeps a same-size in-place rewrite whose modification time was put back before the move aside", async () => {
+  isolate();
+  const repo = recoveryRepo("removal-reset-mtime");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  let now = Date.now();
+  await worker({ root, now: () => now, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "reset-mtime");
+  let edited = "";
+  const { w } = worker({ root, now: () => now,
+    checkpoint: name => { if (name === "restore:verified") now = Number(item.expiresAt); },
+    hook: (name, _id, path) => {
+      if (name !== "restore:removing-entry" || path !== "tracked.txt") return;
+      const file = join(destination, "tracked.txt");
+      // Keep the exact (nanosecond) times aside, rewrite the same inode at the same size, and put the
+      // times back, so inode, mode, size and modification time all still match.
+      const times = join(tempDir("recovery-times-"), "reference");
+      writeFileSync(times, "");
+      execFileSync("touch", ["-r", file, times]);
+      edited = "x".repeat(statSync(file).size);
+      writeFileSync(file, edited);
+      execFileSync("touch", ["-r", times, file]);
+    } });
+  const result = await w.restore(item.itemId!, destination);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.ok(edited);
+  assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), edited);
+  now = Number(item.expiresAt) + 1;
+  await w.tick();
+  closeDb();
+  await worker({ root, now: () => now }).w.tick();
+  assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), edited);
+});
+
+test("replay writes only into the checkout it created in the proven workspace", async t => {
+  await t.test("a checkout the operator creates before replay is never initialized or written", async () => {
+    const { root, item } = await savedItem("replay-preexisting-checkout");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "preexisting");
+    let workspace = "";
+    let kept: Record<string, string> = {};
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:workspace-ready") return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      mkdirSync(join(workspace, "checkout"));
+      writeFileSync(join(workspace, "checkout", "tracked.txt"), "operator bytes\n");
+      kept = treeBytes(join(workspace, "checkout"));
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.deepEqual(treeBytes(join(workspace, "checkout")), kept);
+    assert.equal(existsSync(join(workspace, "checkout", ".git")), false);
+    assert.deepEqual(readdirSync(workspace).filter(entry => entry.startsWith(".mission-control-")), []);
+  });
+  await t.test("a checkout swapped for the operator's directory during replay stops the next Git command", async () => {
+    const { root, item } = await savedItem("replay-swapped-checkout");
+    const destination = join(realpathSync(tempDir("recovery-dest-")), "swapped-checkout");
+    let workspace = "";
+    let calls = 0;
+    let kept: Record<string, string> = {};
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:replaying" || ++calls !== 3) return;
+      workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+      renameSync(join(workspace, "checkout"), join(workspace, "replayed"));
+      // The operator's own repository takes the path: an unguarded command would write into it.
+      mkdirSync(join(workspace, "checkout"));
+      execFileSync("git", ["init", "-q", join(workspace, "checkout")]);
+      writeFileSync(join(workspace, "checkout", "tracked.txt"), "operator bytes\n");
+      kept = treeBytes(join(workspace, "checkout"));
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.equal(attempt.state, "blocked");
+    assert.equal(calls, 3);
+    assert.deepEqual(treeBytes(join(workspace, "checkout")), kept);
+  });
+});
+
+test("replay's configuration probes are removed only while two independent probes agree, and an edited probe is kept", async () => {
+  const { row } = await savedItem("probe-edited");
+  const expected = expectationOf(row);
+  const probeRoot = tempDir("recovery-probe-root-");
+  const dest = join(tempDir("recovery-replay-"), "checkout");
+  mkdirSync(dest);
+  let edited = "";
+  await assert.rejects(replayRecoveryItem(String(row.item_path), dest, tempDir("recovery-replay-tmp-"), expected, "probe", {
+    probeRoot,
+    onProbe: probe => {
+      if (edited) return;
+      edited = probe;
+      appendFileSync(join(probe, ".git", "config"), "[operator]\n\tnote = kept\n");
+    },
+  }), /configuration probes .* hold files replay did not write/);
+  assert.ok(readFileSync(join(edited, ".git", "config"), "utf8").includes("note = kept"));
+  assert.deepEqual(readdirSync(dest), [], "nothing was written to the checkout");
+  // Unedited, the probes go to the given root and are removed.
+  const clean = join(tempDir("recovery-replay-"), "checkout");
+  mkdirSync(clean);
+  await replayRecoveryItem(String(row.item_path), clean, tempDir("recovery-replay-tmp-"), expected, "probe", { probeRoot: tempDir("recovery-probe-root-") });
 });

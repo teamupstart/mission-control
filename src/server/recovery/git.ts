@@ -3,7 +3,7 @@ import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileS
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { linePath, manifestLines, removeListed } from "./manifest.ts";
+import { manifestEntries, manifestLines, removeListed, type EntryKind } from "./manifest.ts";
 
 /**
  * Git mechanics for recovery diffs. Nothing here writes to the source checkout or its
@@ -106,7 +106,9 @@ async function workingBytes(dir: string, tree: string, env: NodeJS.ProcessEnv = 
 }
 
 /** Write `tree`'s files into `dest`'s work tree the way Restore does, using a private index. */
-async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}, run: typeof git = git): Promise<void> {
+async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}, run: typeof git = git,
+  guard: SourceGuard = () => {}): Promise<void> {
+  guard();
   const off = await filtersOff(dest);
   await run(["-C", dest, ...off, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
   await run(["-C", dest, ...off, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
@@ -405,40 +407,82 @@ export interface ReplayExpectation {
   originUrl: string | null;
 }
 
+export interface ReplayOptions {
+  /**
+   * Where the configuration probes go: a directory on `dest`'s filesystem (so Git probes the same
+   * settings), the daemon's own scratch whenever that is on it. Defaults to `dest`'s parent.
+   */
+  probeRoot?: string;
+  /** Runs before every Git command in `dest` and throws once `dest` is no longer the replay's own. */
+  guard?: SourceGuard;
+  /** Test seam: called with each probe once its Git commands are done, before it is read. */
+  onProbe?: (probe: string) => void;
+}
+
+/**
+ * The configuration `git init --template=` and `git remote add` write on `root`'s filesystem. Two
+ * probes are written, each in a directory created exclusively under a random name, and each must
+ * hold exactly the entries those commands create, unchanged while its configuration is read; the
+ * two configurations must be identical. The probes are then removed, each only while it is the
+ * directory created for it, entry by entry under the removal proof. Anything else keeps every
+ * probe left in place and holds the replay.
+ */
+async function probeConfig(root: string, originUrl: string | null, onProbe: (probe: string) => void): Promise<string> {
+  const probes: { path: string; identity: string; lines: string[] | null; config: string }[] = [];
+  const kept = () => new RecoveryHold(`The configuration probes under ${root} hold files replay did not write and were left in place; review or remove them.`);
+  for (let i = 0; i < 2; i++) {
+    const path = mkdtempSync(join(root, ".config-probe-"));
+    const s = lstatSync(path);
+    await git(["init", "-q", "--template=", path]);
+    if (originUrl) await git(["-C", path, "remote", "add", "origin", originUrl]);
+    onProbe(path);
+    const lines = manifestLines(path);
+    let config = "";
+    try { config = readFileSync(join(path, ".git", "config"), "utf8"); } catch { /* not provable */ }
+    const reread = manifestLines(path);
+    probes.push({ path, identity: `${s.dev}:${s.ino}`, lines: lines && reread && lines.join("") === reread.join("") ? lines : null, config });
+  }
+  if (probes.some(p => !p.lines || !manifestEntries(p.lines).every(e => PROBE_ENTRIES.get(e.path) === e.kind) || p.config !== probes[0]!.config))
+    throw kept();
+  for (const probe of probes) if (!removeListed(probe.path, probe.lines!, probe.identity)) throw kept();
+  return probes[0]!.config;
+}
+
 /**
  * Replay a recovery item into a fresh independent repository at `dest`: a recovery commit
  * with the captured HEAD content on top of the exact base, the saved index, and the working
- * files left unstaged. `tmp` holds the private indexes and stays outside the checkout and its
- * parent. The record lists every entry `dest` holds once replay is done, read where the operator
- * never sees it.
+ * files left unstaged. `dest` must be the empty directory the caller just created exclusively;
+ * every Git command in it runs only after `options.guard` passes. `tmp` holds the private indexes
+ * and stays outside the checkout and its parent. The record lists every entry `dest` holds once
+ * replay is done, read where the operator never sees it.
  */
-export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string): Promise<ReplayRecord> {
+export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string,
+  options: ReplayOptions = {}): Promise<ReplayRecord> {
+  const guard = options.guard ?? (() => {});
+  const dgit = guarded(guard);
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
-  // The configuration replay will leave, written by the same commands into a probe beside `dest`
-  // (same filesystem, so the same probed settings) and read back before `dest` exists. The probe
-  // is created exclusively under a random name, and removed only while it holds exactly what those
-  // commands create, each entry bound to the read that proved it; anything else keeps it in place.
-  const probe = mkdtempSync(join(dirname(dest), ".config-probe-"));
-  await git(["init", "-q", "--template=", probe]);
-  if (expected.originUrl) await git(["-C", probe, "remote", "add", "origin", expected.originUrl]);
-  const config = readFileSync(join(probe, ".git", "config"), "utf8");
-  const created = manifestLines(probe);
-  if (!created || !created.every(line => PROBE_ENTRIES.get(linePath(line)) === line.slice(0, 1)) || !removeListed(probe, created))
-    throw new RecoveryHold(`The configuration probe at ${probe} holds files replay did not create and was left in place; review or remove it.`);
+  // The configuration replay will leave, written by the same commands before `dest` is touched.
+  const config = await probeConfig(options.probeRoot ?? dirname(dest), expected.originUrl, options.onProbe ?? (() => {}));
+  guard();
+  let empty = false;
+  try { empty = readdirSync(dest).length === 0; } catch { /* reported below */ }
+  if (!empty) throw new RecoveryHold("The replay destination is not the empty directory created for it.");
   // No template: the repository holds only what the commands below write (see `replayedEntries`).
-  await git(["init", "-q", "--template=", dest]);
-  await git(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
+  await dgit(["init", "-q", "--template=", dest]);
+  await dgit(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
   const branch = replayBranch(expected, label);
-  await git(["-C", dest, "update-ref", `refs/heads/${branch}`, "refs/recovery/head"]);
-  await git(["-C", dest, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
+  await dgit(["-C", dest, "update-ref", `refs/heads/${branch}`, "refs/recovery/head"]);
+  await dgit(["-C", dest, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
   const working = join(tmp, "checkout.index");
-  await checkoutWorkingFiles(dest, expected.workTree, working);
+  await checkoutWorkingFiles(dest, expected.workTree, working, {}, dgit, guard);
+  guard();
   const off = await filtersOff(dest);
-  await git(["-C", dest, ...off, "read-tree", expected.indexTree]);
+  await dgit(["-C", dest, ...off, "read-tree", expected.indexTree]);
+  guard();
   await run("git", [...SAFE, "-C", dest, ...off, "update-index", "-q", "--refresh"], { env: isolatedGitEnvironment(), timeoutMs: GIT_TIMEOUT_MS });
-  for (const name of ["base", "head", "index", "work"]) await git(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
-  if (expected.originUrl) await git(["-C", dest, "remote", "add", "origin", expected.originUrl]);
-  await verifyReplay(dest, tmp, expected);
+  for (const name of ["base", "head", "index", "work"]) await dgit(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
+  if (expected.originUrl) await dgit(["-C", dest, "remote", "add", "origin", expected.originUrl]);
+  await verifyReplay(dest, tmp, expected, guard);
   const entries = manifestLines(dest);
   if (!entries) throw new RecoveryHold("The replayed checkout could not be read back.");
   return { config, entries };
@@ -485,7 +529,6 @@ function replayBranch(expected: ReplayExpectation, label: string): string {
   return `recovery/${(expected.branch ?? "detached").replace(/[^A-Za-z0-9._/-]/g, "-")}-${label}`;
 }
 
-type EntryKind = "d" | "f" | "l" | "o";
 /** Every entry `git init --template=` and `git remote add` create in the configuration probe. */
 const PROBE_ENTRIES = new Map<string, EntryKind>([[".git", "d"], [".git/HEAD", "f"], [".git/config", "f"], [".git/objects", "d"],
   [".git/objects/info", "d"], [".git/objects/pack", "d"], [".git/refs", "d"], [".git/refs/heads", "d"], [".git/refs/tags", "d"]]);
@@ -533,16 +576,19 @@ async function gitSame(args: string[], env: NodeJS.ProcessEnv): Promise<boolean>
  * object is written or freshened there, so a verified destination still holds exactly what was
  * promoted and the ownership proof journaled at promotion still describes it.
  */
-export async function verifyReplay(dest: string, tmp: string, expected: ReplayExpectation): Promise<void> {
+export async function verifyReplay(dest: string, tmp: string, expected: ReplayExpectation, guard: SourceGuard = () => {}): Promise<void> {
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  const git = guarded(guard);
   // The exact original commit, which fixes its whole unpublished history, on top of the base.
   const [headOid, headTree] = (await git(["-C", dest, "rev-parse", "HEAD", "HEAD^{tree}"])).trim().split("\n");
   const onBase = await git(["-C", dest, "merge-base", "--is-ancestor", expected.baseOid, "HEAD"]).then(() => true, () => false);
   if (headOid !== expected.headOid || headTree !== expected.headTree || !onBase) throw new RecoveryHold("The restored commit content did not verify.");
   // The saved index, read from a private copy and compared entry by entry with the captured tree.
+  guard();
   const off = await filtersOff(dest);
   const staged = join(tmp, "verify-staged.index");
   try { copyFileSync(join(dest, ".git", "index"), staged); } catch { throw new RecoveryHold("The restored index did not verify."); }
+  guard();
   if (!(await gitSame(["-C", dest, ...off, "diff-index", "--cached", "--quiet", expected.indexTree, "--"], { GIT_INDEX_FILE: staged })))
     throw new RecoveryHold("The restored index did not verify.");
   // The working files the way `add -A` sees them: every captured path matches on disk, in
@@ -550,11 +596,13 @@ export async function verifyReplay(dest: string, tmp: string, expected: ReplayEx
   const index = join(tmp, "verify.index");
   rmSync(index, { force: true });
   await git(["-C", dest, ...off, "read-tree", expected.workTree], { GIT_INDEX_FILE: index });
+  guard();
   await run("git", [...SAFE, "-C", dest, ...off, "update-index", "-q", "--refresh"],
     { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_INDEX_FILE: index }), timeoutMs: GIT_TIMEOUT_MS });
   const others = await git(["-C", dest, "ls-files", "-z", "--others", "--exclude-standard"], { GIT_INDEX_FILE: index });
+  guard();
   if (others || !(await gitSame(["-C", dest, ...off, "diff-files", "--quiet"], { GIT_INDEX_FILE: index })))
     throw new RecoveryHold("The restored working files did not verify.");
   // The tree check goes through Git's conversion; the bytes on disk must match exactly too.
-  if (await workingBytes(dest, expected.workTree) !== expected.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
+  if (await workingBytes(dest, expected.workTree, {}, guard) !== expected.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
 }

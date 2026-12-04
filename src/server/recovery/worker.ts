@@ -10,12 +10,12 @@ import { ownedCheckoutCurrent } from "../managed-episodes.ts";
 import { getWorktreesConfig } from "../worktrees/config.ts";
 import {
   buildRecoveryItem, cleanAtBase, digestTree, proveReplay, readSourceState, RecoveryHold, recoveryFingerprint, replayedEntries, replayRecoveryItem,
-  requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation,
+  requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation, type ReplayRecord,
 } from "./git.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 import { nativePlanFiles } from "../plans/native.ts";
 import {
-  contentManifest, digestLines, directoryIdentityAt, emptyDirectoryAt, heldAt, heldIdentity, holdDirectory, linesUnder, linesWithout, manifestLines,
+  contentManifest, digestLines, directoryIdentityAt, emptyDirectoryAt, heldAt, heldIdentity, holdDirectory, linesUnder, linesWithout, manifestEntries, manifestLines,
   onlyRemovedFrom, recordsDirectory, removeEmptyDirectory, removeListed,
 } from "./manifest.ts";
 
@@ -288,6 +288,7 @@ export class RecoveryDiffWorker {
       await buildRecoveryItem(grant.path, staging, built, state, base.baseOid, stillPermitted);
       await this.crashPoint("capture:built", id);
       this.onStep("payload", id);
+      mkdirSync(join(staging, "verify"));
       await replayRecoveryItem(built, join(staging, "verify"), join(staging, "verify-tmp"), {
         baseOid: base.baseOid, headOid: state.headOid, headTree: state.headTree, indexTree: state.indexTree, workTree: state.workTree,
         workBytes: state.workBytes, branch: state.branch, originUrl: base.originUrl,
@@ -499,10 +500,61 @@ export class RecoveryDiffWorker {
     if (!identity(row.private_path)) return null;
     const owned = this.ownedWorkspace(row);
     if (typeof owned === "string") return owned;
-    // Only the proven entries are removed: one added since the proof stops removal and stays.
-    return removeListed(row.private_path, owned) ? null : workspaceUnproven(row.private_path);
+    // Only the proven entries of the proven directory are removed: one added since the proof stops
+    // removal and stays, and a directory that took the workspace's path is never removed.
+    this.hook("restore:releasing", row.id);
+    const proven = (this.restore_(row.id) ?? row).workspace_identity;
+    return proven && removeListed(row.private_path, owned, proven) ? null : workspaceUnproven(row.private_path);
   }
 
+
+  /**
+   * Replay into a checkout created exclusively in the workspace held open: the directory is made
+   * under a random private name and renamed to `checkout` without replacing anything, so replay
+   * never writes into a directory it did not create. Every Git command in it runs only while the
+   * workspace path still names the journaled workspace and `checkout` still names that directory.
+   * The configuration probes go to the daemon's scratch when it shares the workspace's filesystem.
+   */
+  private async replayInto(row: RestoreRow, scratch: string, capture: CaptureRow, label: string): Promise<ReplayRecord> {
+    const native = nativePlanFiles();
+    const checkout = join(row.private_path, "checkout");
+    const workspace = holdDirectory(row.private_path);
+    let held: number | null = null;
+    try {
+      if (workspace === null || heldIdentity(workspace) !== (this.restore_(row.id) ?? row).workspace_identity)
+        throw new RecoveryHold(workspaceNotOwned(row.private_path));
+      const making = `.mission-control-checkout-${randomUUID()}`;
+      let created: string | null = null;
+      try { native.makePlanDirectory(workspace, making); created = directoryIdentityAt(workspace, making); } catch { /* reported below */ }
+      if (!created || !emptyDirectoryAt(workspace, making)) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      try { native.renamePlanEntry(workspace, making, "checkout", false); } catch {
+        removeEmptyDirectory(workspace, making, created);
+        throw new RecoveryHold(workspaceUnproven(row.private_path));
+      }
+      try { held = native.openPlanDirectory(workspace, Buffer.from("checkout")); } catch { /* reported below */ }
+      if (held === null || heldIdentity(held) !== created) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      const checkoutFd = held;
+      const guard = () => {
+        this.hook("restore:replaying", row.id);
+        if (!heldAt(workspace, row.private_path) || !heldAt(checkoutFd, checkout)) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      };
+      const probeRoot = statSync(scratch).dev === statSync(row.private_path).dev ? scratch : row.private_path;
+      return await replayRecoveryItem(capture.item_path, checkout, join(scratch, "replay"), expectation(capture, label), label, { probeRoot, guard });
+    } finally {
+      if (held !== null) closeSync(held);
+      if (workspace !== null) closeSync(workspace);
+    }
+  }
+
+  /** Remove the reservation the exchange put at the workspace's `checkout`, only while it is that empty directory. */
+  private removeDisplaced(row: RestoreRow, reserved: string): boolean {
+    const workspace = holdDirectory(row.private_path);
+    if (workspace === null) return false;
+    try {
+      return heldIdentity(workspace) === (this.restore_(row.id) ?? row).workspace_identity
+        && removeEmptyDirectory(workspace, "checkout", reserved);
+    } finally { closeSync(workspace); }
+  }
 
   /**
    * Reserve the destination exclusively and return the reservation's identity. The directory is
@@ -623,7 +675,7 @@ export class RecoveryDiffWorker {
         // directory that gained an entry is not removed. The path is checked again just before.
         this.hook("restore:removing", row.id);
         if (!capture || !this.destinationResolves(row, capture.path, true)) blocked = "The destination path changed during restore and was left untouched.";
-        else if (!removeListed(row.destination, before, path => this.hook("restore:removing-entry", row.id, path))) {
+        else if (!removeListed(row.destination, before, row.promoted_identity!, path => this.hook("restore:removing-entry", row.id, path))) {
           this.hook("restore:removal-failed", row.id);
           // Never record an abort over files still at the destination. The remains are journaled as
           // the attempt's only when the failed removal explains them: each one was among the proven
@@ -802,7 +854,7 @@ export class RecoveryDiffWorker {
       // workspace holds the replayed checkout and nothing else.
       rmSync(scratch, { recursive: true, force: true });
       mkdirSync(scratch, { recursive: true, mode: 0o700 });
-      const record = await replayRecoveryItem(capture.item_path, checkout, join(scratch, "replay"), expectation(capture, label), label);
+      const record = await this.replayInto(row, scratch, capture, label);
       this.hook("restore:replay-written", row.id);
       // The workspace becomes the attempt's only when one read of it is provably the replay's own
       // work, by path, by identity and by content. Every entry is one replay writes (the captured
@@ -814,11 +866,9 @@ export class RecoveryDiffWorker {
       // is journaled, so cleanup keeps the workspace and reports it.
       const isReplayed = await replayedEntries(capture.item_path, expectation(capture, label), label);
       const written = manifestLines(row.private_path);
-      if (!written || !written.every(line => {
-        const [kind, path] = line.split("\0") as [string, string];
-        return path === "checkout" ? kind === "d"
-          : path.startsWith("checkout/") && isReplayed(path.slice("checkout/".length), kind as "d" | "f" | "l" | "o");
-      }) || digestLines(linesUnder(written, "checkout")) !== digestLines(record.entries)) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      if (!written || !manifestEntries(written).every(({ path, kind }) => path === "checkout" ? kind === "d"
+          : path.startsWith("checkout/") && isReplayed(path.slice("checkout/".length), kind))
+        || digestLines(linesUnder(written, "checkout")) !== digestLines(record.entries)) throw new RecoveryHold(workspaceUnproven(row.private_path));
       try {
         this.hook("restore:proving", row.id);
         await proveReplay(capture.item_path, checkout, join(scratch, "prove"), expectation(capture, label), label, record);
@@ -861,7 +911,10 @@ export class RecoveryDiffWorker {
         || !recordsDirectory(swapped, "checkout", reserved, { empty: true })) throw new RecoveryHold(workspaceUnproven(row.private_path));
       this.db().prepare("UPDATE managed_recovery_restores SET reserved_identity=NULL WHERE id=? AND writer=?").run(row.id, this.writer);
       this.journalWorkspace(row, [kept, digestLines(swapped)]);
-      removeListed(checkout, []);
+      // The displaced reservation is removed through the workspace held open, only while it is the
+      // reservation this attempt made, still empty. Anything else is kept and nothing is handed off.
+      this.hook("restore:releasing-reservation", row.id);
+      if (!this.removeDisplaced(row, reserved)) throw new RecoveryHold(workspaceUnproven(row.private_path));
       const moved = { ...journaled, reserved_identity: null };
       await this.crashPoint("restore:promoted", row.id);
       await this.handoff(moved, capture);

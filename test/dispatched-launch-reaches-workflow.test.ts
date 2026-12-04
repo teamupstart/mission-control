@@ -1,4 +1,4 @@
-import { after, test, type TestContext } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -40,7 +40,7 @@ process.env.MISSION_GOAL_POLL_MS = "10";
 process.env.MISSION_GOAL_REFRESH_MS = "0";
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { openDb, getSessionGoal } = await import("../src/server/db.ts");
+const { openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
@@ -351,10 +351,10 @@ async function claim(d: Dispatched, generation: number, expectedContinuationPack
 }
 
 setForemanConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
+before(() => seedVersion(openDb()));
 
 test("a dispatched ship session's launch echo settles, and Foreman's completion starts its bound workflow run", async () => {
   const db = openDb();
-  seedVersion(db);
   const d = dispatch("green");
 
   // 1. The operator's request is prompt revision one, and the refiner resolved it.
@@ -452,7 +452,7 @@ test("the regression: an unrecognized launch echo strands the same session short
 function planWrapupFixture(t: TestContext, slug: string, hooks: {
   duringVerify?: (d: Dispatched) => void;
   beforeRequest?: (path: string, d: Dispatched) => void;
-  afterRequest?: (path: string, d: Dispatched) => void;
+  afterRequest?: (path: string, d: Dispatched, response: Response) => void;
 } = {}) {
   const d = dispatch(slug, {
     kind: "plan", workflowId: "w",
@@ -470,7 +470,7 @@ function planWrapupFixture(t: TestContext, slug: string, hooks: {
     hooks.beforeRequest?.(path, d);
     request.headers.set("host", "127.0.0.1:7317");
     const response = await d.app.request(request);
-    hooks.afterRequest?.(path, d);
+    hooks.afterRequest?.(path, d, response);
     return response;
   });
   t.mock.method(client, "diff", async () => ({
@@ -678,6 +678,73 @@ for (const scenario of ["unavailable", "during verification", "before completion
     assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision, null, "no consumed generation or direct PR fallback");
   });
 }
+
+test("Foreman rejects a decision change after the final read at the completion transaction", async (t) => {
+  const reads: Array<Promise<unknown>> = [];
+  const responses: Response[] = [];
+  const { d, tick, writes, prompts } = planWrapupFixture(t, "decision-claim-race", {
+    afterRequest: (path, _d, response) => {
+      if (path.endsWith("/workflow-input-decisions")) reads.push(response.clone().json());
+      if (path.endsWith("/workflow-completion")) responses.push(response.clone());
+    },
+  });
+  const store = d.workflows.store;
+  const now = Date.now() - 1_000;
+  const triggerKey = "decision-claim-race-initial";
+  const { run, submission } = store.createInitialSubmission({
+    id: "decision-claim-race-run", binding: store.getBinding(d.bindingId)!,
+    intent: { ...FIXTURE_RUN_INTENT, frozenAt: now }, triggerSource: "manual", triggerKey, now,
+  }, {
+    id: "decision-claim-race-submission", triggerSource: "manual", triggerKey, context: {}, evidence: {}, now,
+  });
+  const reviewId = "review-answered-at-claim";
+  const question = "How should hand-back recover remnants?";
+  const answer = "Allow manual recovery only for pre-upgrade non-empty remnants.";
+  const claim = store.claimForemanCompletions.bind(store);
+  const claims = t.mock.method(store, "claimForemanCompletions", (...args: Parameters<typeof claim>) => {
+    assert.equal(reads.length, 2, "the worker already checked the decision history again after verifying");
+    // Settle the operator's review at the last boundary before the daemon takes the write lock.
+    insertReview({
+      id: reviewId, sessionId: d.sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
+      status: "pending", response: null, createdAt: now + 1, resolvedAt: null,
+    });
+    updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human", null, true);
+    return claim(...args);
+  });
+
+  assert.equal(await tick(), false);
+  assert.equal(prompts.length, 1);
+  assert.ok(!prompts[0]!.includes(answer));
+  assert.deepEqual(await Promise.all(reads), [[], []]);
+  assert.equal(claims.mock.callCount(), 1);
+  assert.deepEqual(writes, [`/api/sessions/${encodeURIComponent(d.sessionId)}/workflow-completion`]);
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0]!.status, 409);
+  assert.deepEqual(await responses[0]!.json(), {
+    error: "Foreman workflow input decisions changed before completion claim",
+    code: "workflow_completion_not_claimed",
+  });
+  assert.deepEqual(d.workflows.completionOperatorAnswers(d.sessionId), {
+    ok: true, value: [{ reviewId, answeredAt: now + 2, answer, question }],
+  });
+  assert.deepEqual(store.listSubmissions(run.id).map(row => row.id), [submission.id]);
+  assert.deepEqual([...store.runEventsOfKind(run.id, "workflow_completion_claimed")], []);
+  assert.equal(d.registry.getQueue(d.sessionId)?.promptedConsumedGeneration, null);
+
+  claims.mock.restore();
+  const accepted = t.mock.method(store, "claimForemanCompletions", claim);
+  assert.equal(await tick(), true, "a fresh verdict can claim completion with the recorded answer");
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1]!.includes(answer));
+  assert.equal(responses[1]?.status, 200);
+  assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision?.outcome, "workflow_claimed");
+  const [inputs, budget] = accepted.mock.calls[0]!.arguments;
+  accepted.mock.restore();
+  const replay = store.claimForemanCompletions(inputs, budget,
+    () => { throw new Error("A later decision changed the digest"); });
+  assert.equal(replay[0]?.result.claimed && replay[0].result.state, "already_claimed");
+  assert.equal([...store.runEventsOfKind(run.id, "workflow_completion_claimed")].length, 1);
+});
 
 for (const boundary of ["HTTP claim", "store transaction"] as const) {
   for (const change of ["binding", "version", "trigger mode"] as const) {

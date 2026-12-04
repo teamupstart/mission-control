@@ -1,9 +1,10 @@
+import { isUtf8 } from "node:buffer";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { run } from "./util/exec.ts";
 import { isolatedGitEnvironment } from "./git/worktree-tree.ts";
-import { readPatchPrefix } from "./git/patch-prefix.ts";
+import { readPatchPrefix, streamGit } from "./git/patch-prefix.ts";
 import { clipUtf8Bytes, decodeUtf8Whole, utf8Bytes } from "./util/utf8.ts";
 import type { SessionDiff } from "@shared/types.ts";
 
@@ -21,6 +22,8 @@ import type { SessionDiff } from "@shared/types.ts";
 const MAX_PATCH_BYTES = 1_200_000;
 /** Don't generate new-file diffs for an unbounded pile of untracked files. */
 const MAX_UNTRACKED = 100;
+/** Per-name byte ceiling, with headroom over filesystem path limits on macOS and Linux. */
+const MAX_UNTRACKED_PATH_BYTES = 64 * 1024;
 /** Bound subprocess pressure while avoiding one round trip per new file. */
 const UNTRACKED_CONCURRENCY = 8;
 /** git's empty tree, so a root commit (no parent) still diffs as "all added". */
@@ -309,6 +312,65 @@ export async function mergeBaseWithSource(
     : { ok: false, reason: `${headSha.slice(0, 12)} has no merge base with ${ref}` };
 }
 
+/** Git quotes embedded newlines in plain numstat. Only the two counts before the
+ * second tab matter, so carry just their prefix across chunks, even for long paths. */
+async function trackedTotals(cwd: string, base: string) {
+  let filesChanged = 0;
+  let insertions = 0;
+  let deletions = 0;
+  let prefix = "";
+  const code = await streamGit(cwd, ["diff", "--numstat", base], (chunk) => {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf(10, offset);
+      const end = newline < 0 ? chunk.length : newline;
+      // Two 64-bit decimal counts and their tabs fit in 42 ASCII bytes.
+      prefix += chunk.toString("latin1", offset, Math.min(end, offset + 42 - prefix.length));
+      if (newline < 0) break;
+      const counts = /^(\d+|-)\t(\d+|-)\t/.exec(prefix);
+      if (counts) {
+        filesChanged++;
+        if (counts[1] !== "-") insertions += Number(counts[1]);
+        if (counts[2] !== "-") deletions += Number(counts[2]);
+      }
+      prefix = "";
+      offset = newline + 1;
+    }
+  });
+  return code === 0 ? { filesChanged, insertions, deletions } : null;
+}
+
+/** Collect included paths in order. Omitted names need only a final NUL and successful ls-files exit. */
+async function untrackedPaths(cwd: string) {
+  const paths: string[] = [];
+  const pending = Buffer.allocUnsafe(MAX_UNTRACKED_PATH_BYTES);
+  let used = 0;
+  let omitted = false;
+  let endsAtBoundary = true;
+  const code = await streamGit(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], (chunk) => {
+    endsAtBoundary = chunk[chunk.length - 1] === 0;
+    let offset = 0;
+    while (offset < chunk.length) {
+      if (paths.length === MAX_UNTRACKED) {
+        omitted = true;
+        break;
+      }
+      const nul = chunk.indexOf(0, offset);
+      const end = nul < 0 ? chunk.length : nul;
+      if (end - offset > pending.length - used) return false;
+      used += chunk.copy(pending, used, offset, end);
+      if (nul < 0) break;
+      const name = pending.subarray(0, used);
+      // Git's next argv must identify the same file, even when a literal U+FFFD name exists.
+      if (!isUtf8(name)) return false;
+      paths.push(name.toString("utf8"));
+      used = 0;
+      offset = nul + 1;
+    }
+  });
+  return code === 0 && endsAtBoundary ? { paths, omitted } : null;
+}
+
 /** Read one untracked file, including its full line count when only a prefix fits. */
 async function readUntracked(cwd: string, path: string, limit: number) {
   const args = ["--no-index", "--no-color", "--output-indicator-new=+", "--", "/dev/null", path];
@@ -455,22 +517,16 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
   const unborn =
     headSha === null && (await git(cwd, ["symbolic-ref", "-q", "HEAD"])).code === 0;
   const untrackedCwd = repoRoot ?? cwd;
-  const [numstat, patchRes, untrackedRes] = await Promise.all([
-    unborn ? null : git(cwd, ["diff", "--numstat", diffBase]),
+  const [totals, patchRes, untrackedRes] = await Promise.all([
+    unborn ? null : trackedTotals(cwd, diffBase),
     unborn ? null : readPatchPrefix(cwd, [diffBase], remaining),
-    git(untrackedCwd, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    untrackedPaths(untrackedCwd),
   ]);
   if (!unborn) {
-    if (!numstat || numstat.code !== 0) {
+    if (!totals) {
       return { ...base0, branch, headSha, repoRoot, base: base ?? null, baseSha, error: "could not read the diff stats" };
     }
-    for (const line of numstat.stdout.split("\n")) {
-      const m = line.match(/^(\d+|-)\t(\d+|-)\t/);
-      if (!m) continue;
-      filesChanged++;
-      if (m[1] !== "-") insertions += Number(m[1]);
-      if (m[2] !== "-") deletions += Number(m[2]);
-    }
+    ({ filesChanged, insertions, deletions } = totals);
     if (!patchRes || patchRes.code !== 0) {
       return { ...base0, branch, headSha, repoRoot, base: base ?? null, baseSha, error: "could not read the diff" };
     }
@@ -491,7 +547,7 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
   // paths at all: for a session cwd'd in a monorepo package, `src/x.ts` resolved
   // against the toplevel is a directory that doesn't exist, so that package's own
   // CLAUDE.md never loaded.
-  if (untrackedRes.code !== 0) {
+  if (!untrackedRes) {
     return {
       ...base0,
       branch,
@@ -502,10 +558,9 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
       error: "could not enumerate untracked files",
     };
   }
-  const untracked = untrackedRes.stdout.split("\0").filter(Boolean);
   // Batch read-only commands, then consume in Git's original order. Completion order
   // must not change file navigation, truncation, or which failed path we report.
-  const included = untracked.slice(0, MAX_UNTRACKED);
+  const included = untrackedRes.paths;
   for (let offset = 0; offset < included.length; offset += UNTRACKED_CONCURRENCY) {
     const paths = included.slice(offset, offset + UNTRACKED_CONCURRENCY);
     const results = await Promise.all(paths.map((path) =>
@@ -533,7 +588,7 @@ export async function computeSessionDiff(cwd: string | null, source?: string): P
     }
   }
 
-  truncated ||= untracked.length > MAX_UNTRACKED;
+  truncated ||= untrackedRes.omitted;
   const bytes = Buffer.concat(prefixes);
   const text = remaining === 0 && truncated ? decodeUtf8Whole(bytes) : bytes.toString("utf8");
   // Malformed input can expand to three-byte replacement characters when decoded.

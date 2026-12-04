@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { computePinnedRefDiff, computeSessionDiff, sourceRef } from "../src/server/diff.ts";
 import { parsePatch } from "../src/web/lib/diff.ts";
@@ -338,17 +339,22 @@ test("computeSessionDiff reports untracked paths relative to the TOPLEVEL, not t
   );
 });
 
-test("computeSessionDiff marks omitted untracked files as truncated", async () => {
+test("untracked enumeration includes 99 and 100 paths in full and marks the 101st as omitted", async () => {
   const repo = mkRepo();
-  for (let index = 0; index < 101; index++) {
-    writeFileSync(join(repo, `untracked-${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+  const names: string[] = [];
+  for (const count of [99, 100, 101]) {
+    while (names.length < count) {
+      const name = `untracked-${String(names.length).padStart(3, "0")}.txt`;
+      names.push(name);
+      writeFileSync(join(repo, name), "new line\n");
+    }
+    const result = await computeSessionDiff(repo);
+    const included = names.slice(0, 100);
+    assert.equal(result.ok, true, result.error ?? "");
+    assert.equal(result.truncated, count > 100);
+    assert.deepEqual(parsePatch(result.patch).map(file => file.path), included);
+    assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [included.length, included.length, 0]);
   }
-
-  const result = await computeSessionDiff(repo);
-
-  assert.equal(result.ok, true);
-  assert.equal(result.truncated, true);
-  assert.equal(result.filesChanged, 100);
 });
 
 test("computeSessionDiff fails closed when the diff command itself fails", async () => {
@@ -514,4 +520,33 @@ test("untracked enumeration preserves a newline and trailing whitespace in one f
   assert.equal(diff.patch, git.stdout);
   assert.equal(diff.truncated, false);
   assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 2, 0]);
+});
+
+test("a binary untracked patch counts one changed file and no added lines", async () => {
+  const repo = mkRepo();
+  writeFileSync(join(repo, "new.bin"), Buffer.from([0, 10, 43, 65]));
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.match(diff.patch, /Binary files \/dev\/null and b\/new\.bin differ/);
+  assert.equal(diff.truncated, false);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 0, 0]);
+});
+
+test("forced Git color preserves exact untracked insertion counts and an uncolored checkout patch", async () => {
+  const repo = mkRepo();
+  execFileSync("git", ["-C", repo, "config", "color.diff", "always"]);
+  execFileSync("git", ["-C", repo, "config", "color.diff.new", "green"]);
+  const path = "new.txt";
+  writeFileSync(join(repo, path), "first\n\nlast\n");
+
+  const colored = spawnSync("git", ["-C", repo, "diff", "--no-index", "--", "/dev/null", path], { encoding: "utf8" });
+  assert.equal(colored.status, 1, colored.stderr);
+  const firstAddition = colored.stdout.split("\n").find(line => stripVTControlCharacters(line) === "+first");
+  assert.ok(firstAddition?.startsWith("\x1b["), "Git must emit an ANSI escape before the addition marker");
+
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 3, 0]);
+  assert.equal(diff.patch, stripVTControlCharacters(colored.stdout));
+  assert.equal(diff.truncated, false);
 });

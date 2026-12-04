@@ -883,7 +883,7 @@ test("the upgrade from schema 110 preserves old wrap-up answers without inventin
   assert.equal(db.openDb().prepare("PRAGMA user_version").get()?.user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
 });
 
-for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "direct-before-answer", "stale", "stale-generation", "bound"] as const) {
+for (const wrapup of ["asked", "answered", "answered-on-enable", "direct", "direct-after-old-ask", "direct-before-answer", "stale", "stale-generation", "bound"] as const) {
   test(`lost first no-workflow after-work prompt on restart: ${wrapup} wrap-up`, async (t) => {
     const { Registry, noteKeyFor } = await import("../src/server/registry.ts");
     const { QueueManager } = await import("../src/server/queue.ts");
@@ -897,13 +897,15 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
     const answer = "Wrap up without opening a pull request.";
     const oldAsk = wrapup === "direct-after-old-ask" || wrapup === "direct-before-answer";
     const direct = wrapup === "direct" || wrapup === "stale-generation" || oldAsk;
-    const answered = wrapup === "answered" || (direct && wrapup !== "direct-before-answer");
+    const enableAfterRestore = wrapup === "answered-on-enable";
+    const answered = wrapup === "answered" || enableAfterRestore || (direct && wrapup !== "direct-before-answer");
     const expectedTurnId = afterWorkTurnId(taskId, sessionId, launchAt);
     const scheduled: Array<{ cancelled: boolean }> = [];
-    function daemon() {
+    function daemon(enabled = true) {
       const registry = new Registry();
       const queues = new QueueManager(registry);
       const submitted: PendingTurn[] = [];
+      let flagsChanged: (() => void) | undefined;
       const prompts: InstanceType<typeof AfterWorkSkills> = new AfterWorkSkills({
         registry,
         outbox: {
@@ -915,8 +917,11 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
             return { ok: true, pasted: false, submitVerified: false, delivery: "pending", ...(turn ? { pendingTurn: turn } : {}) };
           },
         },
-        enabled: () => true,
-        onFlagsChanged: () => () => {},
+        enabled: () => enabled,
+        onFlagsChanged: (listener) => {
+          flagsChanged = listener;
+          return () => { flagsChanged = undefined; };
+        },
         now: () => 300,
         catalogId: () => null,
         workflowSkills: (id): ReadonlySet<string> => workflows.sessionActionSkills(id),
@@ -944,7 +949,8 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
         assert.equal(session.task?.id, taskId);
         return session;
       };
-      return { registry, queues, prompts, workflows, submitted, stop, restore };
+      const setEnabled = (on: boolean) => { enabled = on; flagsChanged?.(); };
+      return { registry, queues, prompts, workflows, submitted, stop, restore, setEnabled };
     }
     const rows = () => db.openDb().prepare("SELECT session_id FROM task_skill_prompts WHERE task_id = ?").all(taskId).map((row) => row.session_id);
     const turns = () => db.openDb().prepare("SELECT id FROM pending_turns WHERE note_key = ?").all(noteKey).map((row) => row.id);
@@ -1006,7 +1012,7 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
     }
     db.closeDb();
 
-    const restarted = daemon();
+    const restarted = daemon(!enableAfterRestore);
     const queue = restarted.registry.getQueueByKey(noteKey);
     assert.equal(queue?.wrapupAskedAt, oldAsk ? launchAt - 10 : direct ? null : askedAt);
     assert.equal(queue?.wrapupAnswer, answered ? answer : oldAsk ? "Earlier wrap-up" : null);
@@ -1015,6 +1021,11 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
     restarted.prompts.start();
     assert.deepEqual(rows(), [], "startup must wait for the session to be restored");
     const restoredSession = restarted.restore();
+    if (enableAfterRestore) {
+      assert.deepEqual(rows(), [], "restoring the session with shaping disabled leaves the prompt missing");
+      assert.deepEqual(turns(), []);
+      restarted.setEnabled(true);
+    }
     if (wrapup === "stale" || wrapup === "stale-generation" || wrapup === "bound" || wrapup === "direct-before-answer") {
       assert.deepEqual(rows(), [], "stale wrap-up, unrecorded answers and workflow-bound sessions are ineligible");
       assert.deepEqual(turns(), []);
@@ -1022,11 +1033,18 @@ for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "di
     }
     const state = answered ? "queued" : "held";
     const recovered = db.getTaskSkillPrompt(taskId, sessionId);
-    assert.equal(recovered?.state, state, "startup restores the missing prompt for the current launch");
+    assert.equal(recovered?.state, state, "recovery restores the missing prompt for the current launch");
     assert.deepEqual(rows(), [sessionId]);
     assert.deepEqual(recovered?.skills, ["retro"]);
     assert.deepEqual(turns(), answered ? [expectedTurnId] : []);
     assert.deepEqual(restarted.submitted.map((turn) => turn.id), turns());
+    if (enableAfterRestore) {
+      restarted.setEnabled(false);
+      restarted.setEnabled(true);
+      assert.deepEqual(rows(), [sessionId]);
+      assert.deepEqual(turns(), [expectedTurnId]);
+      assert.deepEqual(restarted.submitted.map((turn) => turn.id), [expectedTurnId]);
+    }
     if (answered) {
       const turn = restarted.submitted[0]!;
       assert.equal(turn.deliveryMode, "after-turn");

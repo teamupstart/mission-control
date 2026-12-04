@@ -225,12 +225,10 @@ export class AfterWorkSkills {
         else if (event.type === "task_upsert") this.follow(event.task);
         else if (event.type === "task_remove") this.shapingSessions.delete(event.id);
       }),
-      // Prompts owed while task shaping was off - answered held ones, waiting ones - are
-      // recovered when it is turned on again, without waiting for a restart.
+      // Recover prompts owed while task shaping was off as soon as it is enabled again.
       this.deps.onFlagsChanged(() => { if (this.deps.enabled()) this.recover(); }),
     ];
     this.recover();
-    this.recoverWrapups();
   }
 
   /** Release or retry what a session that changed is owed. Memory only until it names one. */
@@ -275,7 +273,8 @@ export class AfterWorkSkills {
   /**
    * Find and send what is owed: held prompts whose wrap-up was answered (the answer marked them
    * in its own transaction, so a daemon that stopped, or a flag that was off, before the release
-   * still releases them, whatever the answer said), and prompts waiting on the outbox.
+   * still releases them, whatever the answer said), prompts waiting on the outbox, and missing
+   * prompts owed for durable wrap-ups.
    */
   private recover(): void {
     // A first prompt a durable signal says is owed, which a restart may have lost before it
@@ -302,6 +301,7 @@ export class AfterWorkSkills {
       console.warn("[shaping] could not read the after-work prompts that are waiting:", error);
     }
     for (const sessionId of Array.from(this.waiting)) this.retry(sessionId);
+    this.recoverWrapups();
   }
 
   /** Prompt a session a durable signal says is owed, when its current launch predates the signal. */

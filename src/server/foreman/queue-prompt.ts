@@ -3,13 +3,7 @@ import type { WorkflowOperatorAnswer } from "@shared/workflow.ts";
 import { operatorAnswersSection } from "../review/prompt.ts";
 import type { StandardsDoc } from "../standards.ts";
 import { PREFS_END, fromChild, instructionsSection } from "./prefs.ts";
-// The SHARED transcript renderer. This module used to keep a private copy, and it had rotted
-// into a real bug: `TranscriptMessage.tools` is `ToolCall[]`, so its `m.tools.join(", ")`
-// printed `(tools: [object Object])` and the verifier judged "was this actually finished" -
-// a question entirely about what the agent DID - against a transcript with every tool name
-// and command erased. A second renderer of the same data is how that drift happened, so the
-// copy is gone; the empty-window wording each surface needs is a parameter instead.
-import { formatTranscript } from "./prompt.ts";
+import { verifierTranscript } from "./verifier-transcript.ts";
 import { workflowEvidenceRequirement, type TaskCompletionContract } from "@shared/task-completion.ts";
 
 // The verify prompt: "did the agent actually finish THIS item, to this repo's
@@ -18,12 +12,6 @@ import { workflowEvidenceRequirement, type TaskCompletionContract } from "@share
 
 /** Cap on the diff we embed - the stats stay honest past it. */
 const DIFF_CAP = 120_000;
-/**
- * Cap on the rendered transcript. Smaller than the diff's, deliberately: the diff IS the work
- * being judged, while the transcript is corroboration for how it got there, and the diff cap
- * was already sized against a whole item's changes.
- */
-const TRANSCRIPT_CAP = 60_000;
 /** Child-authored text from one registered item cannot dominate the verifier prompt. */
 const REGISTERED_EVIDENCE_ITEM_CAP = 600;
 /** Aggregate cap for the registered-evidence contents inside the untrusted fence. */
@@ -354,20 +342,12 @@ export function buildVerifyPrompt(input: VerifyInput): string {
   }
   lines.push("", input.diff.trim() ? capped(input.diff, DIFF_CAP) : "(no changes were made)", "");
 
-  // Capped like the diff and the standards beside it, and it needs to be for a reason this
-  // change created: the deleted private renderer printed every tool call as `[object Object]`,
-  // about fifteen characters, so the transcript block could not grow no matter what ran.
-  // Rendering them properly restores up to TOOL_INPUT_CAP (1800) per call. Even the default
-  // 60-turn head+tail window can therefore exceed the prompt budget when those turns carry
-  // several tools. The header says so when it bites, exactly as the diff's does, because a
-  // verifier silently judging a truncated record is the failure this whole file guards
-  // against.
-  const transcript = formatTranscript(input.transcript, "(no transcript turns for this item)");
+  const transcript = verifierTranscript(input.transcript);
   lines.push(
-    input.transcriptTruncated || transcript.length > TRANSCRIPT_CAP
+    input.transcriptTruncated || transcript.truncated
       ? "## What the agent did (transcript since this item was delivered; truncated for length)"
       : "## What the agent did (transcript since this item was delivered)",
-    capped(transcript, TRANSCRIPT_CAP),
+    transcript.text,
     "",
   );
 

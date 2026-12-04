@@ -14,6 +14,7 @@ import {
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
   type ActiveSetupDependencyId,
+  setupReadingFlags,
 } from "../src/shared/setup-catalog.ts";
 import { SETUP_PROBES, setupChecksView, setupProbeResult } from "../src/server/setup/index.ts";
 import { VOICE_MODEL_STATE_NONE, type VoiceModelState } from "../src/shared/voice.ts";

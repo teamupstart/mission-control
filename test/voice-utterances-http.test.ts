@@ -1850,7 +1850,7 @@ async function setupDirectCountdown(t: TestContext, captureSeconds?: 300) {
 }
 
 for (const replaceGrant of [false, true]) {
-  test(`withdrawing the direct grant during an armed countdown cancels delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
+  test(`withdrawing the direct grant during an armed countdown fails delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
     const { submit, localHold } = await setupDirectCountdown(t);
     const press = voiceStateStore.hostNowUs();
     t.mock.timers.tick(100);
@@ -1873,7 +1873,7 @@ for (const replaceGrant of [false, true]) {
     t.mock.timers.tick(2_500);
     const afterDeadline = await readDirective();
     assert.equal(afterDeadline.headers.get("x-voice-onset-check"), null);
-    assert.equal(cards.at(-1)?.state, "cancelled");
+    assert.equal(cards.at(-1)?.state, "failed");
     assert.deepEqual(queued("Will"), []);
   });
 }
@@ -1932,7 +1932,25 @@ test("direct countdown reconciles a stalled spoken Cancel before sending, even w
   assert.deepEqual(await submit(last, "Will check the logs", voiceStateStore.hostNowUs()), { accepted: true });
   t.mock.timers.tick(2_500);
   assert.deepEqual(await acknowledge(await check(), false), { accepted: true });
-  assert.equal(cards.at(-1)?.state, "cancelled");
+  assert.equal(cards.at(-1)?.state, "failed");
+});
+
+test("missing desktop onset confirmation fails visibly and a late acknowledgement cannot send", async t => {
+  const { submit } = await setupDirectCountdown(t, 300);
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(press, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  const directive = await app.request("/voice/listener/directive", {
+    headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+  });
+  const id = directive.headers.get("x-voice-onset-check");
+  assert.ok(id);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(await (await post("/voice/listener/onset-check", { id, reported: true }, token)).json(), { accepted: false });
+  assert.equal(cards.at(-1)?.state, "failed");
+  assert.match(cards.at(-1)?.detail ?? "", /Recently heard/);
+  assert.deepEqual(queued("Will"), []);
 });
 
 for (const ageUs of [330_000_000, 330_000_001]) {

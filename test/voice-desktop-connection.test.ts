@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, globSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer } from "node:https";
 import test from "node:test";
 import { generate } from "selfsigned";
@@ -8,6 +8,32 @@ import { desktopVoiceEndpointPath, HOST } from "../src/shared/harness-runtime.mj
 import { ensureToken } from "../src/server/auth.ts";
 import { DESKTOP_VOICE_DAEMON_STOPPING, serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { desktopVoiceConnection } from "../src/main/voice-connection.ts";
+
+test("the private desktop endpoint forwards every request path used by the native listener", async t => {
+  ensureToken();
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  await serveDesktopVoice((_req, res) => res.end("forwarded"), desktopVoiceEndpointPath(), controller.signal);
+  const connection = desktopVoiceConnection();
+  assert.ok(connection);
+  t.after(() => connection.close());
+
+  const paths = new Set<string>();
+  for (const file of globSync("native/voice-listener/Sources/**/*.swift")) {
+    const source = readFileSync(file, "utf8");
+    for (const call of source.matchAll(/(?<!func\s)\brequest\s*\(\s*/gu)) {
+      const literal = source.slice(call.index + call[0].length).match(/^"([^"]+)"\s*[,)]/u);
+      assert.ok(literal, `Unrecognized listener route in ${file}. Exercise its concrete path here.`);
+      paths.add("/" + literal[1]!.replace("\\(id)", "45b14da4-cd96-4aa9-adf2-f772459788d8"));
+    }
+  }
+  assert.ok(paths.has("/voice/listener/hello"), "must discover the native request sites");
+  for (const path of paths) {
+    const response = await connection.request(path);
+    assert.equal(await response.text(), "forwarded", `${path} returned ${response.status}`);
+  }
+  assert.equal((await connection.request("/voice/listener/unknown")).status, 404);
+});
 
 test("the voice endpoint closes when shutdown cannot replace the descriptor with a reconnect marker", async t => {
   const file = desktopVoiceEndpointPath();

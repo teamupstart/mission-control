@@ -18,8 +18,9 @@ import type { ServerEvent, Session, Task } from "../../src/shared/types.ts";
  * inbox and can set a row aside without resolving it, and every figure follows.
  *
  * - **Settings > Inbox** turns a category off: its rows leave the list, the To answer tab and the
- *   title bar's `to answer` count drop by one, and nothing else moves. Reports off takes the
- *   report and the `to read` figure out while a Waiting on you row stays.
+ *   title-bar Inbox mark's action total drop by one, and nothing else moves. Reports off takes
+ *   the report and the mark's unread-reports figure out while a Waiting on you row stays. The
+ *   mark's figures are read from its accessible name, which gives the full total.
  * - A Stuck row's **Remind me later** moves it to Snoozed. Turning Stuck off and on keeps its
  *   return time. The daemon's sweep brings it back on its own, and **Show now** brings it back
  *   early, each with no other event.
@@ -110,12 +111,37 @@ async function enablePreview(page: Page, daemon: DaemonHandle): Promise<void> {
     .config.overrides["inbox-title-bar"]).toBe(true);
 }
 
-/** A title-bar pulse figure, or 0 when its segment is hidden at zero. */
-async function pulse(page: Page, label: string): Promise<number> {
-  const seg = page.locator(".pulse-seg", { hasText: label });
+/**
+ * The title bar's Inbox mark, which under the preview carries the figures the `to answer`,
+ * `to read` and `snoozed` segments carry with the flag off: its accessible name always spells the
+ * action total in full ("N to answer"), and names unread reports and snoozed asks while there are
+ * any.
+ */
+const inboxMark = (page: Page) => page.getByRole("button", { name: /^Inbox, / });
+const MARK_FIGURES = {
+  "to answer": /(\d+) to answer/,
+  "to read": /(\d+) unread reports?/,
+  snoozed: /(\d+) snoozed/,
+} as const;
+
+/**
+ * One of the title bar's inbox figures. Under the preview it is read from the mark's accessible
+ * name, 0 when the name leaves it out; with the flag off, from its segment, 0 when the segment is
+ * hidden at zero.
+ */
+async function markFigure(page: Page, figure: keyof typeof MARK_FIGURES): Promise<number> {
+  if ((await inboxMark(page).count()) > 0) {
+    const name = await inboxMark(page).getAttribute("aria-label");
+    return Number(MARK_FIGURES[figure].exec(name ?? "")?.[1] ?? 0);
+  }
+  const seg = page.locator(".pulse-seg", { hasText: figure });
   if ((await seg.count()) === 0) return 0;
   return Number(await seg.locator(".pulse-n").innerText());
 }
+
+/** What opens the Inbox: the mark under the preview, an inbox segment with the flag off. */
+const inboxOpener = (page: Page) =>
+  inboxMark(page).or(page.locator("button.pulse-seg").filter({ hasText: /to answer|to read|snoozed/ })).first();
 
 const inboxDialog = (page: Page) => page.getByRole("dialog", { name: "Attention inbox" });
 const tabCount = (inbox: Locator, name: "All" | "To answer" | "To read" | "Snoozed") =>
@@ -125,7 +151,7 @@ const listOption = (inbox: Locator, text: string) =>
 
 async function openInbox(page: Page): Promise<Locator> {
   const inbox = inboxDialog(page);
-  const button = page.locator("button.pulse-seg").filter({ hasText: /to answer|to read|snoozed/ }).first();
+  const button = inboxOpener(page);
   await expect(async () => {
     if (!(await inbox.isVisible())) await button.click({ timeout: 3000 });
     await expect(inbox).toBeVisible({ timeout: 3000 });
@@ -195,8 +221,8 @@ test.describe("Inbox categories", () => {
       (window as StreamWindow).inboxRulesStream!.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(event) }));
     }, { type: "pipeline_upsert", run } as ServerEvent);
 
-    await expect.poll(() => pulse(page, "to answer")).toBe(2);
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(2);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     let inbox = await openInbox(page);
     await expect(tabCount(inbox, "To answer")).toHaveText("2");
     await expect(tabCount(inbox, "To read")).toHaveText("1");
@@ -214,8 +240,8 @@ test.describe("Inbox categories", () => {
     await expect(pipelines).toBeChecked();
     await capture(page.locator(".settings-section", { has: page.getByRole("heading", { name: "Inbox categories" }) }), "02-settings-inbox", page);
     await pipelines.uncheck();
-    await expect.poll(() => pulse(page, "to answer")).toBe(1);
-    expect(await pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(1);
+    expect(await markFigure(page, "to read")).toBe(1);
     inbox = await openInbox(page);
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
     await expect(tabCount(inbox, "To read")).toHaveText("1");
@@ -225,8 +251,8 @@ test.describe("Inbox categories", () => {
     // Reports off: the report and the to read figure go; the Waiting on you row and the answer
     // figures stay exactly as they were.
     await page.getByRole("checkbox", { name: "Reports", exact: true }).uncheck();
-    await expect.poll(() => pulse(page, "to read")).toBe(0);
-    expect(await pulse(page, "to answer")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(0);
+    expect(await markFigure(page, "to answer")).toBe(1);
     inbox = await openInbox(page);
     await expect(listOption(inbox, report.title)).toHaveCount(0);
     await expect(inbox.locator(".modal-head")).not.toContainText("to read");
@@ -237,7 +263,7 @@ test.describe("Inbox categories", () => {
 
     // Reports on again: the report returns, unread.
     await page.getByRole("checkbox", { name: "Reports", exact: true }).check();
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     inbox = await openInbox(page);
     await expect(listOption(inbox, report.title)).toBeVisible();
     await expect(inbox.locator(".modal-head")).toContainText("1 to read");
@@ -263,14 +289,14 @@ test.describe("A Stuck row set aside", () => {
     const row = () => inboxDialog(page).getByRole("region", { name: `${title} is stuck` });
 
     // Flag off: the row has Dismiss and no Remind me later.
-    await expect.poll(() => pulse(page, "to answer"), { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer"), { timeout: 20_000 }).toBe(1);
     let inbox = await openInbox(page);
     await expect(row()).toContainText("Silent while working");
     await expect(row().getByRole("button", { name: /Remind me later/ })).toHaveCount(0);
     await closeInbox(page);
 
     await enablePreview(page, daemon);
-    await expect.poll(() => pulse(page, "to answer"), { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer"), { timeout: 20_000 }).toBe(1);
     inbox = await openInbox(page);
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
     const later = row().getByRole("button", { name: "Remind me later ▾" });
@@ -284,7 +310,7 @@ test.describe("A Stuck row set aside", () => {
     // On Snoozed, with its return time; out of To answer and the title bar.
     await expect(tabCount(inbox, "Snoozed")).toHaveText("1");
     await expect(tabCount(inbox, "To answer")).toHaveText("0");
-    await expect.poll(() => pulse(page, "to answer")).toBe(0);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(0);
     await inbox.getByRole("tab", { name: /^Snoozed/ }).click();
     const snoozedRow = inbox.getByRole("region", { name: `Snoozed: ${title} is stuck` });
     await expect(snoozedRow).toContainText("Silent while working");
@@ -298,14 +324,14 @@ test.describe("A Stuck row set aside", () => {
     // Stuck off: the entry leaves Snoozed and its count, and the snooze is kept.
     await openInboxSettings(page);
     await page.getByRole("checkbox", { name: "Stuck sessions", exact: true }).uncheck();
-    await expect.poll(() => pulse(page, "snoozed")).toBe(0);
+    await expect.poll(() => markFigure(page, "snoozed")).toBe(0);
     inbox = await openInbox(page);
     await expect(tabCount(inbox, "Snoozed")).toHaveText("0");
     await closeInbox(page);
     expect((await api<{ snoozes: unknown[] }>(daemon, "/api/attention/snoozes")).snoozes).toHaveLength(1);
     // Stuck on: the same entry, with the same return time.
     await page.getByRole("checkbox", { name: "Stuck sessions", exact: true }).check();
-    await expect.poll(() => pulse(page, "snoozed")).toBe(1);
+    await expect.poll(() => markFigure(page, "snoozed")).toBe(1);
     inbox = await openInbox(page);
     await expect(tabCount(inbox, "Snoozed")).toHaveText("1");
     await inbox.getByRole("tab", { name: /^Snoozed/ }).click();
@@ -315,7 +341,7 @@ test.describe("A Stuck row set aside", () => {
     await snoozedRow.getByRole("button", { name: "Show now", exact: true }).click();
     await expect(tabCount(inbox, "Snoozed")).toHaveText("0");
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
-    await expect.poll(() => pulse(page, "to answer")).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(1);
     expect((await api<{ snoozes: unknown[] }>(daemon, "/api/attention/snoozes")).snoozes).toHaveLength(0);
 
     // Dismiss for the rule: the row goes, and the same rule finding something new stays gone.
@@ -326,12 +352,12 @@ test.describe("A Stuck row set aside", () => {
     );
     await dismiss.click();
     await expect(row()).toHaveCount(0);
-    await expect.poll(() => pulse(page, "to answer")).toBe(0);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(0);
     served = [silent(id, "silent-2")];
     await nextStallPoll(page);
     await nextStallPoll(page);
     await expect(row()).toHaveCount(0);
-    expect(await pulse(page, "to answer")).toBe(0);
+    expect(await markFigure(page, "to answer")).toBe(0);
 
     // A second rule shows at once, and dismissing it leaves the first rule's in force.
     served = [escalated(id, "escalated-1")];
@@ -342,7 +368,7 @@ test.describe("A Stuck row set aside", () => {
     await nextStallPoll(page);
     await nextStallPoll(page);
     await expect(row()).toHaveCount(0);
-    expect(await pulse(page, "to answer")).toBe(0);
+    expect(await markFigure(page, "to answer")).toBe(0);
     const dismissals = await api<{ dismissals: Array<{ itemId: string; occurrence: string }> }>(daemon, "/api/attention/dismissals");
     expect(dismissals.dismissals.map((d) => d.itemId).sort()).toEqual([
       `stuck:${id}:rule:escalated`,
@@ -362,20 +388,20 @@ test.describe("A Stuck snooze coming back on its own", () => {
     const session = await startSession(daemon, title);
     await serveStallPoll(page, () => [silent(session.id, "silent-1")]);
     await enablePreview(page, daemon);
-    await expect.poll(() => pulse(page, "to answer"), { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer"), { timeout: 20_000 }).toBe(1);
     const inbox = await openInbox(page);
     const row = inbox.getByRole("region", { name: `${title} is stuck` });
     await row.getByRole("button", { name: "Remind me later ▾" }).click();
     await row.getByRole("group", { name: "Remind me later" }).getByRole("button", { name: "15 minutes", exact: true }).click();
     await expect(tabCount(inbox, "Snoozed")).toHaveText("1");
     await expect(tabCount(inbox, "To answer")).toHaveText("0");
-    expect(await pulse(page, "to answer")).toBe(0);
+    expect(await markFigure(page, "to answer")).toBe(0);
 
     // Nothing is touched from here: the daemon's sweep deletes the expired snooze and tells the
     // window, and the window's refetch is what brings the row back.
     await expect(tabCount(inbox, "Snoozed")).toHaveText("0", { timeout: 15_000 });
     await expect(tabCount(inbox, "To answer")).toHaveText("1");
-    await expect.poll(() => pulse(page, "to answer")).toBe(1);
+    await expect.poll(() => markFigure(page, "to answer")).toBe(1);
     await expect(listOption(inbox, "Silent while working")).toBeVisible();
     await capture(inbox, "07-snooze-expired", page);
   });
@@ -388,7 +414,7 @@ test.describe("A report dismissed", () => {
     const session = await startSession(daemon, title);
     await enablePreview(page, daemon);
     const first = await postReport(daemon, session.cwd!, { title: "Build failure diagnosed", body: "Stale cache." });
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     const inbox = await openInbox(page);
     const card = inbox.getByRole("article", { name: `Report: ${first.title}` });
     await expect(card.getByRole("button", { name: first.title, exact: true })).toHaveAttribute("aria-expanded", "true");
@@ -396,7 +422,7 @@ test.describe("A report dismissed", () => {
     await capture(card, "08-report-dismiss", page);
     await dismiss.click();
     await expect(listOption(inbox, first.title)).toHaveCount(0);
-    await expect.poll(() => pulse(page, "to read")).toBe(0);
+    await expect.poll(() => markFigure(page, "to read")).toBe(0);
     const stored = await api<{ dismissals: Array<{ itemId: string; occurrence: string }> }>(daemon, "/api/attention/dismissals");
     expect(stored.dismissals.map((d) => [d.itemId, d.occurrence])).toEqual([[`report:${first.rootId}`, "forever"]]);
 
@@ -405,7 +431,7 @@ test.describe("A report dismissed", () => {
     const second = await postReport(daemon, session.cwd!, { title: "Build failure fixed", body: "Keyed the cache.", replaces: first.id });
     expect(second.rootId).toBe(first.rootId);
     const other = await postReport(daemon, session.cwd!, { title: "Unrelated finding", body: "Something else." });
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     await expect(listOption(inbox, other.title)).toBeVisible();
     await expect(listOption(inbox, second.title)).toHaveCount(0);
     // Not marked read: the daemon still holds it unread.
@@ -423,7 +449,7 @@ test.describe("A report's author muted", () => {
     const session = await startSession(daemon, title);
     await enablePreview(page, daemon);
     const first = await postReport(daemon, session.cwd!, { title: "Lint rules audited", body: "Two rules overlap." });
-    await expect.poll(() => pulse(page, "to read")).toBe(1);
+    await expect.poll(() => markFigure(page, "to read")).toBe(1);
     const inbox = await openInbox(page);
     const card = inbox.getByRole("article", { name: `Report: ${first.title}` });
     await expect(card.getByRole("button", { name: first.title, exact: true })).toHaveAttribute("aria-expanded", "true");
@@ -440,11 +466,11 @@ test.describe("A report's author muted", () => {
     // Still listed and still counted, and a new report from the muted author joins it.
     await expect(listOption(inbox, first.title)).toBeVisible();
     await expect(tabCount(inbox, "To read")).toHaveText("1");
-    expect(await pulse(page, "to read")).toBe(1);
+    expect(await markFigure(page, "to read")).toBe(1);
     const second = await postReport(daemon, session.cwd!, { title: "Overlap removed", body: "Dropped the duplicate rule." });
     await expect(listOption(inbox, second.title)).toBeVisible();
     await expect(tabCount(inbox, "To read")).toHaveText("2");
-    await expect.poll(() => pulse(page, "to read")).toBe(2);
+    await expect.poll(() => markFigure(page, "to read")).toBe(2);
     await closeInbox(page);
 
     // Settings > Reports describes a mute as notification-only and lists the muted agent.

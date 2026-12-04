@@ -402,10 +402,10 @@ export function TranscriptPanel({
   /** Opening an entry and marking it read. Without them report entries are not drawn. */
   reportControls?: ReportEntryControls;
   /**
-   * Open the card that answers this session's open questions, from an Asked entry
-   *. Without it an open Asked entry has no Answer button.
+   * Open the card that answers one of this session's open questions, from its Asked entry, given
+   * that question's review id. Without it an open Asked entry has no Answer button.
    */
-  onAnswerQuestion?: () => void;
+  onAnswerQuestion?: (reviewId: string) => void;
   /**
    * Bumped whenever this session is reset. The reply box is uncontrolled - its text
    * lives in the draft map, re-read only on mount - so a reset that clears the draft

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -44,9 +44,16 @@ export function InboxSplitView({
   headingFor,
   reportsHeadAction,
   emptyText,
+  focusOnOpen = false,
 }: {
   entries: readonly InboxSplitEntry[];
   initialKey: string | null;
+  /**
+   * Take focus on open (the `inbox-title-bar` preview): the selected row when the list is laid
+   * out, the pane when the stacking rule has hidden the list behind it, and the list itself when
+   * nothing is selected.
+   */
+  focusOnOpen?: boolean;
   /** The report open on screen (App's `openReportId`). */
   openReportId: string | null;
   /** Open the report if it is closed, close it if it is open (the report card's `toggle`). */
@@ -152,6 +159,23 @@ export function InboxSplitView({
   };
   // Keyboard focus follows the selection inside the list.
   const list = useRef<HTMLDivElement>(null);
+  // Where focus lands on open, once. A layout effect, so it lands before `Overlay` looks for a
+  // first tab stop, which it gives focus only when nothing inside already holds it. Which target
+  // applies is read off the layout the CSS produced, never a second width check: the selected row
+  // has a layout box unless the stacking rule hid the list behind the pane.
+  useLayoutEffect(() => {
+    if (!focusOnOpen) return;
+    const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
+    if (row && row.getClientRects().length > 0) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "nearest" });
+    } else if (row) {
+      pane.current?.focus({ preventScroll: true });
+    } else {
+      list.current?.focus({ preventScroll: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open: later focus follows the selection
+  }, []);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     if (row && list.current?.contains(document.activeElement)) row.focus({ preventScroll: true });

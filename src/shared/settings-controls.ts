@@ -1,6 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
-import type { FeatureFlagDefinition, FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
 //
@@ -57,6 +57,8 @@ export interface SettingsControl {
   kind: "toggle" | "jump";
   risky?: true;
   backup: SettingsBackupCoverage;
+  /** A preview flag the control is drawn under (a gated shortcut's row): off, search leaves it out. */
+  featureFlag?: FeatureFlagId;
 }
 
 export const SHIPPING_LIFECYCLE_CONTROL = {
@@ -163,6 +165,7 @@ const KEYBOARD_CONTROLS: SettingsControl[] = ACTIONS.map((a) => ({
   keywords: ["shortcut", "keybinding", "chord", "hotkey", "rebind", "key"],
   kind: "jump",
   backup: backupDomains("ui"),
+  ...(a.featureFlag ? { featureFlag: a.featureFlag } : {}),
 }));
 
 /**
@@ -1555,7 +1558,9 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
  * category gate, live, never frozen at module load.
  */
 export function settingsControls(flags: FeatureFlagsConfig): readonly SettingsControl[] {
-  return ALL_SETTINGS_CONTROLS.filter((control) => settingsCategoryAvailable(control.category, flags));
+  return ALL_SETTINGS_CONTROLS.filter((control) =>
+    settingsCategoryAvailable(control.category, flags)
+    && (!control.featureFlag || resolveFeatureFlag(control.featureFlag, flags)));
 }
 
 /**

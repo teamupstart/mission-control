@@ -38,7 +38,7 @@ import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { inboxSplitEntries, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
+import { inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import {
   PausedResidentsContext,
@@ -148,6 +148,9 @@ export interface InboxRulesControls {
 export function AttentionInbox({
   fold,
   focusSessionId,
+  focusItemId,
+  sessionTargeted = false,
+  titleBar = false,
   snoozed = [],
   onClose,
   onDismiss,
@@ -169,6 +172,15 @@ export function AttentionInbox({
   fold: AttentionFold;
   /** Session whose first visible question should receive focus when the inbox opens. */
   focusSessionId?: string | null;
+  /** The review an Answer stands for: a session-targeted open selects its row (`initialSplitKey`). */
+  focusItemId?: string;
+  /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
+  sessionTargeted?: boolean;
+  /**
+   * The `inbox-title-bar` preview: no question heading takes focus on open, and the split view
+   * focuses the one selection instead, the row at full width or the pane when it fills the Inbox.
+   */
+  titleBar?: boolean;
   /**
    * Questions the operator chose "Remind me later" on, listed in their own section after
    * everything that needs an answer now. Outside the fold and its `total` on purpose: nothing
@@ -216,14 +228,7 @@ export function AttentionInbox({
   /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
   rules?: InboxRulesControls;
 }): React.JSX.Element {
-  const [initialQuestionId] = useState(() => {
-    if (!focusSessionId) return;
-    for (const item of fold.items) {
-      if (item.kind === "session_reviews" && item.session.id === focusSessionId) {
-        return item.reviews[0]?.id;
-      }
-    }
-  });
+  const [initialQuestionId] = useState(() => initialQuestionFocusId(fold, focusSessionId ?? null, titleBar));
   const questionTitle = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     const title = questionTitle.current;
@@ -448,7 +453,11 @@ export function AttentionInbox({
       )}
       <InboxSplitView
         entries={splitEntries}
-        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId)}
+        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
+          focusReviewId: focusItemId ?? null,
+          sessionTargeted,
+        })}
+        focusOnOpen={titleBar}
         openReportId={reports.openReportId}
         onToggleReport={reports.onToggle}
         renderEntry={(entry) => {

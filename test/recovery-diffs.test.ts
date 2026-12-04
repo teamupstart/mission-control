@@ -295,7 +295,7 @@ for (const point of ["capture:read", "capture:built", "capture:promoted"] as con
   });
 }
 
-test("Restore interrupted after unpublished replay or after promotion resumes before expiry and aborts after it", async t => {
+test("Restore interrupted after unpublished replay, after an empty reservation or after promotion resumes before expiry and aborts after it", async t => {
   isolate();
   const repo = recoveryRepo("restore-crash");
   dirtyEverything(repo.checkout);
@@ -317,36 +317,51 @@ test("Restore interrupted after unpublished replay or after promotion resumes be
     const journal = restoreRow(destination);
     assert.equal(journal.state, point === "restore:replayed" ? "restoring" : "promoting");
     // Replay wrote unique unpublished bytes into the attempt's private checkout, never the destination.
-    assert.equal(existsSync(join(String(journal.private_path), "checkout", "new-untracked.txt")), point === "restore:replayed");
+    assert.equal(existsSync(join(String(journal.private_path), "checkout", "new-untracked.txt")), point !== "restore:promoted");
     assert.equal(existsSync(join(destination, "new-untracked.txt")), point === "restore:promoted");
+    if (point === "restore:reserved") {
+      // The reservation is journaled with its identity and is still the empty directory it created.
+      const reservation = statSync(join(realpathSync(dirname(destination)), basename(destination)));
+      assert.equal(journal.reserved_identity, `${reservation.dev}:${reservation.ino}`);
+      assert.deepEqual(readdirSync(destination), []);
+    }
     return destination;
   };
 
   await t.test("before expiry the same attempt resumes and hands off once", async () => {
     const replayed = await crash("restore:replayed", "replayed");
+    const reserved = await crash("restore:reserved", "reserved");
     const promoted = await crash("restore:promoted", "promoted");
+    const attempts = [replayed, reserved, promoted].map(destination => String(restoreRow(destination).id));
     closeDb();
     await worker({ root, now: () => now }).w.tick();
-    for (const destination of [replayed, promoted]) {
+    for (const [index, destination] of [replayed, reserved, promoted].entries()) {
       const settled = restoreRow(destination);
+      // The same journaled attempt completes: one receipt per destination, no new attempt.
+      assert.equal(settled.id, attempts[index]);
       assert.equal(settled.state, "completed");
+      assert.ok(Number(settled.completed_at) > 0);
       assert.equal(existsSync(String(settled.private_path)), false);
       const restored = snapshot(destination);
       assert.deepEqual(restored.files, expected.files);
+      assert.equal(restored.headTree, expected.headTree);
       assert.equal(restored.index, expected.index);
       assert.equal(restored.status, expected.status);
+      assert.equal(git(destination, "rev-parse", "HEAD"), git(repo.checkout, "rev-parse", "HEAD"));
     }
-    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores").get()!.n, 2);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores").get()!.n, 3);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 3);
   });
 
   await t.test("past expiry no handoff occurs and only attempt-owned resources are removed", async () => {
     const replayed = await crash("restore:replayed", "late-replayed");
+    const reserved = await crash("restore:reserved", "late-reserved");
     const promoted = await crash("restore:promoted", "late-promoted");
     const completed = snapshot(join(parent, "replayed"));
     closeDb();
     now = Number(item.expiresAt) + 1;
     await worker({ root, now: () => now }).w.tick();
-    for (const destination of [replayed, promoted]) {
+    for (const destination of [replayed, reserved, promoted]) {
       const settled = restoreRow(destination);
       assert.equal(settled.state, "aborted");
       assert.equal(settled.completed_at, null);

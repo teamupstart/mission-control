@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -28,7 +28,7 @@ import { announcementClaims } from "./voice/announcement-claims.ts";
 import { VoiceNameRegistry, wireVoiceNameEvents } from "./voice/names.ts";
 import { allocateCallSign } from "./voice/call-sign-allocation.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
-import { onUiSkinChanged, onVoiceIndicatorsChanged, storedSkin, syncWindowBackground } from "./ui-config.ts";
+import { onUiSkinChanged, onVoiceIndicatorsChanged, seedInboxCategories, storedSkin, syncWindowBackground } from "./ui-config.ts";
 import { renderDashboardDocument } from "./dashboard-document.ts";
 import { ResidentLoop } from "./residents/loop.ts";
 import { SessionTransferCoordinator } from "./session-transfers/coordinator.ts";
@@ -262,8 +262,18 @@ try {
 const registry = new Registry();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+// The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
+// `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
+const seedInbox = () => {
+  try {
+    if (seedInboxCategories(featureEnabled(INBOX_TITLE_BAR_FLAG_ID))) registry.emitSettingsConfigChanged("ui");
+  } catch (error) {
+    console.error("[ui-config] could not seed the Inbox categories:", error);
+  }
+};
 const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   registry.emitFeatureFlags(config);
+  seedInbox();
   const available = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
   if (available !== inspectorAvailable) {
     inspectorAvailable = available;
@@ -1136,6 +1146,9 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // daemon was down. After the port, like every other writer, and after continuation recovery,
   // so a question woken now is one whose earlier answers have already been handed on.
   stopSnoozeClock = reviews.startSnoozeClock();
+  // A config write, so after the port like the clock above: a preview already on at launch seeds
+  // the Inbox's Reports category here, and a change of flags seeds it from the listener.
+  seedInbox();
   // Startup recovery treats every open claim as abandoned, so it may begin only after
   // this daemon has won the port that makes it the single writer.
   stopSchedules = startScheduleManager(schedules);

@@ -53,6 +53,28 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+for (const prior of ["inbox", "storage"]) {
+  test(`schema 114 upgrades the ${prior} version of schema 113 without losing its rows`, () => {
+    const {d} = freshDatabase();
+    try {
+      upgradeDatabaseToCurrentSchema(d);
+      d.exec(`INSERT INTO storage_units(key, bytes, measured_at, source, resolved_root)
+                VALUES ('worktree-pools/p/1', 42, 1000, 'unit-walk', '/state');
+              INSERT INTO attention_snoozes VALUES ('stuck:session', 'waiting', 2000, 1000);
+              PRAGMA user_version = 113`);
+      if (prior === "inbox") d.exec("ALTER TABLE storage_units DROP COLUMN resolved_root");
+      else d.exec("DROP TABLE attention_snoozes");
+      upgradeDatabaseToCurrentSchema(d);
+      const unit = d.prepare("SELECT bytes, resolved_root FROM storage_units").get();
+      assert.equal(unit?.bytes, 42);
+      assert.equal(unit?.resolved_root, prior === "inbox" ? null : "/state");
+      const snoozes = d.prepare("SELECT item_id FROM attention_snoozes").all();
+      assert.deepEqual(snoozes.map(row => row.item_id), prior === "inbox" ? ["stuck:session"] : []);
+      assert.equal(d.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    } finally { d.close(); }
+  });
+}
+
 test("schema 87 migrates expired review ownership independently of PR adoption", () => {
   const { d } = freshDatabase();
   try {

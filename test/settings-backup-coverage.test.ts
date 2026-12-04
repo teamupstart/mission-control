@@ -297,7 +297,9 @@ test("mixed config snapshots include settings and exclude derived or operational
 
 test("generated Settings controls inherit backup coverage in their generators", () => {
   for (const action of ACTIONS) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
+    // Every action's control, a preview's included: its backup coverage is a fact about the
+    // control, and an opt-in flag that `enableAll` leaves off must not hide it from this check.
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {

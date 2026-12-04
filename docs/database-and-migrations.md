@@ -402,7 +402,7 @@ its primary. The table is created empty on upgrade; nothing is backfilled. See
 
 ### Storage usage ledger
 
-Schema version 113 records the resolved directory for individual storage unit measurements in
+Schema version 114 records the resolved directory for individual storage unit measurements in
 `storage_units.resolved_root`. Older rows use the directory recorded by their full walk.
 
 Schema version 110 adds `storage_units`, keyed by relative accounting path with

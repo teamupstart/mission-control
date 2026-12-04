@@ -123,6 +123,8 @@ import type {
   WorktreesConfigPatch,
   AttentionDismissal,
   AttentionDismissalWrite,
+  AttentionSnooze,
+  SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
 } from "@shared/protocol.ts";
@@ -2502,6 +2504,15 @@ export const api = {
       accepted?: { itemId: string; revision: number }[];
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
+  // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
+  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  listAttentionSnoozes: () =>
+    fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
+  // The daemon sets the return time from its own clock and the chosen preset.
+  snoozeAttentionItem: (snooze: SnoozeAttentionItem) =>
+    post<ActionResult & { snooze?: AttentionSnooze }>(`/api/attention/snoozes`, snooze),
+  // Show now: brings the row back before its time, through the sweep's own clear path.
+  clearAttentionSnooze: (itemId: string) => del(`/api/attention/snoozes/${encodeURIComponent(itemId)}`),
   reportLaunchFailure: (taskId: string, repoRoot: string) =>
     post<ActionResult & { task?: Task; existing?: boolean }>(`/api/launch-failures/report`, { taskId, repoRoot }),
   retryLaunchFailure: (taskId: string) =>

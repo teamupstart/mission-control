@@ -221,6 +221,10 @@ The standalone browser dashboard cannot change this setting. A desktop app that 
 an independently launched daemon also refuses changes, because it has no private channel
 to that daemon. Stop the standalone daemon and reopen the app to use the menu.
 
+Direct workflow decisions use the same private desktop channel. A trusted **Record decision**
+click authorizes the exact run, request ID, and decision text once, for 15 seconds. A local API
+request without that authorization cannot add an operator decision.
+
 ### Session control requests
 
 `request_session_control` lets a session ask for its own grant. Asking and accepting are separate authorities:

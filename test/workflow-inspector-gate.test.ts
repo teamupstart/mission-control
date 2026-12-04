@@ -1867,6 +1867,28 @@ test("current-head findings prepare one frozen packet and zero findings complete
   await clean.manager.stop();
 });
 
+test("a clean Inspector head waits for fresh Persona evaluation after a late decision", async () => {
+  const seeded = await seed();
+  try {
+    assert.equal(seeded.store.getSubmission(seeded.ids.submission)?.status, "completed");
+    const recorded = seeded.manager.recordOperatorDecision(seeded.ids.run, {
+      requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Evaluate the recovery exception before completing.",
+    });
+    assert.ok(recorded.ok);
+    updateInspectorPr(seeded.key, {
+      headSha: seeded.head, cleanReviewHeadSha: seeded.head, lastAttemptSha: seeded.head,
+      reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+    }, Date.now());
+    signal(seeded, seeded.head);
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.currentPhase === "operator_decision_refresh_required",
+      "the clean Inspector head completed a stale review");
+    assert.equal(seeded.store.getRun(seeded.ids.run)?.status, "waiting_for_session");
+    assert.ok(seeded.store.submissionRequiresOperatorDecisionRefresh(seeded.ids.run, seeded.ids.submission));
+  } finally {
+    await seeded.manager.stop();
+  }
+});
+
 test("every unresolved Inspector ledger status blocks completion, including older findings", async () => {
   for (const status of ["drafted", "posting", "open", "resolved"] as const) {
     const seeded = await seed();

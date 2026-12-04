@@ -1,3 +1,5 @@
+import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
+import { isGoalAmendmentReview } from "@shared/goal.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
@@ -20,7 +22,7 @@ import type { TaskSourceRef } from "@shared/task-source.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { WORKFLOW_STEERING_LIMITS, type WorkflowSteeringNote } from "@shared/workflow.ts";
+import { WORKFLOW_STEERING_LIMITS, type WorkflowOperatorAnswer, type WorkflowSteeringNote } from "@shared/workflow.ts";
 import {
   APP_CONFIG_ENTRIES,
   type AppConfigEntry,
@@ -389,8 +391,17 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-// 101: keep the committed Foreman wrap-up answer time for after-work recovery.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 101;
+// 101–102: persist pool setup history and ignored-file return handling.
+// 103: retain explicit workflow decision provenance independently of review snoozability.
+// 104: order review answers and direct workflow decisions recorded in the same millisecond.
+// 105: keep eligible review answers linked to their run across session reattachment.
+// 106: record the start of the current attachment for review-answer eligibility.
+// 107: retain desktop verification of operator review answers.
+// 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
+// 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
+// 110: persist storage ledger measurements, walk history, and scheduling handoffs.
+// 111: keep the committed Foreman wrap-up answer time for after-work recovery.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 111;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -458,9 +469,17 @@ export function openDb(): DatabaseSync {
       { cause: error },
     );
   }
+  createdOnOpen = !existingDatabase;
   ranMigrationOnOpen = pendingMigration;
   db = opened;
   return opened;
+}
+
+let createdOnOpen = false;
+
+/** Whether this daemon opened a new state database. An empty walk history alone cannot prove first use. */
+export function databaseCreatedOnOpen(): boolean {
+  return createdOnOpen;
 }
 
 let ranMigrationOnOpen = false;
@@ -619,6 +638,7 @@ export function upgradeDatabaseToCurrentSchema(d: DatabaseSync): void {
  */
 function createSchemaObjects(d: DatabaseSync): void {
   createAppConfig(d);
+  createStorageLedgerTables(d);
   d.exec(`
     CREATE TABLE IF NOT EXISTS pr_branch_update_attempts (
       pr_url TEXT NOT NULL,
@@ -833,6 +853,25 @@ function createSchemaObjects(d: DatabaseSync): void {
       path TEXT NOT NULL UNIQUE, generation TEXT NOT NULL, end_requested_at INTEGER, end_session_id TEXT, shutdown_at INTEGER, shutdown_session_id TEXT,
       PRIMARY KEY(episode_id,repo_root)
     );
+    -- One row per capture attempt for an ended episode's owned checkout. The staging path and
+    -- promoted item path are committed before any resource is created, so startup can retire
+    -- exactly this attempt's bytes. Recovery bytes live under the state home, outside archives.
+    CREATE TABLE IF NOT EXISTS managed_recovery_captures (
+      id TEXT PRIMARY KEY, episode_id TEXT NOT NULL, repo_root TEXT NOT NULL, path TEXT NOT NULL,
+      generation TEXT NOT NULL, end_requested_at INTEGER NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL,
+      staging_path TEXT NOT NULL, item_path TEXT NOT NULL, base_oid TEXT, head_oid TEXT, head_tree TEXT,
+      index_tree TEXT, work_tree TEXT, work_bytes TEXT, fingerprint TEXT, origin_url TEXT, branch TEXT, digest TEXT,
+      created_at INTEGER NOT NULL, published_at INTEGER, expires_at INTEGER, expired_at INTEGER,
+      cleanup_pending INTEGER NOT NULL DEFAULT 1, reason TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_recovery_result ON managed_recovery_captures(episode_id,repo_root,generation)
+      WHERE state IN ('capturing','published','empty','expired');
+    CREATE TABLE IF NOT EXISTS managed_recovery_restores (
+      id TEXT PRIMARY KEY, capture_id TEXT NOT NULL REFERENCES managed_recovery_captures(id), destination TEXT NOT NULL,
+      private_path TEXT NOT NULL, state TEXT NOT NULL, writer TEXT NOT NULL, reserved_identity TEXT, promoted_identity TEXT,
+      promoted_manifest TEXT, workspace_identity TEXT, workspace_manifest TEXT, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, completed_at INTEGER, error TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_recovery_restore_capture ON managed_recovery_restores(capture_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_session ON managed_episodes(session_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_task ON managed_episodes(task_id);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_history ON managed_episodes(state,shutdown_at) WHERE refusal IS NULL;
@@ -1318,6 +1357,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       main_checkout_root     TEXT    NOT NULL,
       pool_path              TEXT    NOT NULL,
       ordinal_high_water     INTEGER NOT NULL DEFAULT 0,
+      setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
       created_at             INTEGER NOT NULL,
@@ -1344,6 +1384,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       state                     TEXT    NOT NULL,
       version                   INTEGER NOT NULL,
       requested_head_sha        TEXT,
+      return_cleanup_ignored    TEXT,
       current_head_sha          TEXT,
       active_lease_id           TEXT,
       active_owner_kind         TEXT,
@@ -4263,7 +4304,55 @@ function migrateTextArtifactCitations(d: DatabaseSync): void {
  * Schema migrations, run once per open after the CREATE TABLEs. Each must be
  * idempotent - this block runs on every start, not just on an upgrade.
  */
+function createStorageLedgerTables(d: DatabaseSync): void {
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS storage_units (
+      key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, measured_at INTEGER NOT NULL,
+      source TEXT NOT NULL, walk_ms INTEGER, interval_ms INTEGER
+    );
+    CREATE TABLE IF NOT EXISTS storage_top_level_directories (
+      key TEXT PRIMARY KEY REFERENCES storage_units(key) ON DELETE CASCADE
+    );
+    CREATE TABLE IF NOT EXISTS storage_reconciles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, finished_at INTEGER,
+      trigger TEXT NOT NULL, outcome TEXT NOT NULL, walked_bytes INTEGER, ledger_bytes INTEGER,
+      drift_bytes INTEGER, abs_drift_bytes INTEGER, detail_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_schedule (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), baseline INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_retained_walk (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      updated_at INTEGER NOT NULL, measurement_json TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_update (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS storage_ledger_adoption (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+      started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
+    );
+  `);
+  addColumn(d, "storage_reconciles", "duration_ms", "INTEGER");
+  addColumn(d, "storage_ledger_adoption", "duration_ms", "INTEGER");
+  d.exec(`INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at, duration_ms)
+      SELECT 1, started_at, finished_at, duration_ms FROM storage_reconciles
+      WHERE NOT EXISTS (SELECT 1 FROM storage_ledger_adoption)
+        AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
+      ORDER BY id DESC LIMIT 1;
+  `);
+  addColumn(d, "storage_ledger_adoption", "resolved_root", "TEXT");
+  if (addColumn(d, "storage_ledger_adoption", "partial", "TEXT")) {
+    d.exec(`UPDATE storage_ledger_adoption AS a SET partial='Some files could not be read, so sizes may be low.'
+      WHERE EXISTS (SELECT 1 FROM storage_reconciles AS r WHERE r.started_at=a.started_at
+        AND r.finished_at=a.finished_at AND r.outcome='partial' AND json_extract(r.detail_json, '$.adopted')=1)`);
+  }
+  addColumn(d, "storage_schedule", "owner_generation", "TEXT");
+  addColumn(d, "storage_schedule", "handed_off", "INTEGER NOT NULL DEFAULT 0");
+}
+
 function migrate(d: DatabaseSync): void {
+  if (databaseSchemaVersion(d) < 110) createStorageLedgerTables(d);
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {
@@ -4441,6 +4530,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
   if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {
@@ -4535,6 +4626,56 @@ function migrate(d: DatabaseSync): void {
   // The marker commits with that insert and survives retention on this binding.
   d.exec(`CREATE TRIGGER IF NOT EXISTS workflow_binding_mark_run AFTER INSERT ON workflow_runs
     BEGIN UPDATE workflow_bindings SET has_run = 1 WHERE id = NEW.binding_id AND has_run = 0; END`);
+
+  d.exec("SAVEPOINT goal_amendment_schema");
+  try {
+    // Deliveries for this Goal share a token until a run commits. Clearing it here also
+    // invalidates a delivery whose binding and run are deleted before the SDK returns.
+    addColumn(d, "session_goals", "amendment_delivery_token", "TEXT");
+    d.exec(`CREATE TRIGGER IF NOT EXISTS expire_goal_amendment_deliveries AFTER INSERT ON workflow_runs BEGIN
+      UPDATE session_goals SET amendment_delivery_token = NULL
+        WHERE note_key = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
+          AND amendment_delivery_token IS NOT NULL;
+    END`);
+
+    // Freeze open proposals in the same transaction as the run, even if its binding was
+    // installed after filing. Keep the binding id when reset or retention removes history.
+    const createAmendments = `
+      CREATE TABLE IF NOT EXISTS goal_amendment_proposals (
+        review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+        note_key TEXT NOT NULL,
+        proposal TEXT NOT NULL,
+        frozen_by_binding_id TEXT
+      )`;
+    d.exec(createAmendments);
+    if (!hasColumn(d, "goal_amendment_proposals", "note_key")) {
+      addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
+      d.exec(`
+        DROP TRIGGER IF EXISTS freeze_goal_amendments_on_workflow_run;
+        DROP INDEX IF EXISTS idx_goal_amendments_unfrozen_note;
+        ALTER TABLE goal_amendment_proposals RENAME TO legacy_goal_amendment_proposals;
+        ${createAmendments};
+        INSERT INTO goal_amendment_proposals (review_id, note_key, proposal, frozen_by_binding_id)
+          SELECT review_id, json_extract(proposal, '$.noteKey'), json_remove(proposal, '$.noteKey'), frozen_by_binding_id
+          FROM legacy_goal_amendment_proposals;
+        DROP TABLE legacy_goal_amendment_proposals;
+      `);
+    }
+    d.exec(`
+      CREATE INDEX IF NOT EXISTS idx_goal_amendments_unfrozen_note
+        ON goal_amendment_proposals(note_key) WHERE frozen_by_binding_id IS NULL;
+      CREATE TRIGGER IF NOT EXISTS freeze_goal_amendments_on_workflow_run AFTER INSERT ON workflow_runs BEGIN
+        UPDATE goal_amendment_proposals SET frozen_by_binding_id = NEW.binding_id
+        WHERE frozen_by_binding_id IS NULL
+          AND note_key = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
+          AND EXISTS (SELECT 1 FROM reviews WHERE reviews.id = goal_amendment_proposals.review_id AND status IN ('pending', 'snoozed'));
+      END;
+    `);
+    d.exec("RELEASE goal_amendment_schema");
+  } catch (error) {
+    d.exec("ROLLBACK TO goal_amendment_schema; RELEASE goal_amendment_schema");
+    throw error;
+  }
 
   // ---- The binding's repository dimension ---------------------------------------------
   //
@@ -5122,6 +5263,8 @@ function migrate(d: DatabaseSync): void {
       CREATE INDEX IF NOT EXISTS idx_secondary_pending_merge ON work_episode_prs(task_id)
         WHERE task_id IS NOT NULL AND merged_at IS NULL;
     `);
+    // Phase 2 recovery: the visible reason an ended checkout's capture is still pending.
+    addColumn(d, "managed_episode_checkouts", "recovery_hold", "TEXT");
     d.exec("RELEASE managed_episode_upgrade");
   } catch (error) {
     d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");
@@ -5355,6 +5498,41 @@ function migrate(d: DatabaseSync): void {
   // default: an existing row reads as a question that was never snoozed and does not offer it,
   // which is exactly what every row written before this was.
   addColumn(d, "reviews", "snoozable", "INTEGER");
+  addColumn(d, "reviews", "workflow_decision_eligible", "INTEGER");
+  addColumn(d, "reviews", "workflow_decision_verified", "INTEGER NOT NULL DEFAULT 0");
+  // Both sources take their sequence from the same table inside the recording statement.
+  // Eligibility for evaluation is checked by the reader independently of recording order.
+  // Older records keep their deterministic fallback because their cross-source order is unknown.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_decision_recording_order (
+      ordinal INTEGER PRIMARY KEY AUTOINCREMENT,
+      review_id TEXT UNIQUE REFERENCES reviews(id) ON DELETE CASCADE,
+      workflow_event_id INTEGER UNIQUE REFERENCES workflow_events(id) ON DELETE CASCADE,
+      CHECK ((review_id IS NULL) <> (workflow_event_id IS NULL))
+    );
+    CREATE TABLE IF NOT EXISTS workflow_run_retained_review_answers (
+      run_id TEXT NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      review_id TEXT NOT NULL REFERENCES reviews(id) ON DELETE CASCADE,
+      PRIMARY KEY (run_id, review_id)
+    );
+    CREATE TABLE IF NOT EXISTS workflow_run_review_attachment_boundaries (
+      run_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow_runs(id) ON DELETE CASCADE,
+      attached_at INTEGER NOT NULL,
+      recording_order INTEGER NOT NULL
+    );
+    CREATE TRIGGER IF NOT EXISTS workflow_order_human_input_answer
+    AFTER UPDATE OF status, resolved_at, resolved_by ON reviews
+    WHEN NEW.kind = 'input' AND NEW.status = 'answered' AND NEW.resolved_by = 'human' AND NEW.resolved_at IS NOT NULL
+    BEGIN
+      INSERT INTO workflow_decision_recording_order (review_id) VALUES (NEW.id)
+        ON CONFLICT(review_id) DO NOTHING;
+    END;
+    CREATE TRIGGER IF NOT EXISTS workflow_order_direct_decision
+    AFTER INSERT ON workflow_events WHEN NEW.event_kind = 'operator_decision_recorded'
+    BEGIN
+      INSERT INTO workflow_decision_recording_order (workflow_event_id) VALUES (NEW.id);
+    END;
+  `);
   addColumn(d, "reviews", "snoozed_at", "INTEGER");
   addColumn(d, "reviews", "snoozed_until", "INTEGER");
   addColumn(d, "reviews", "snooze_mode", "TEXT");
@@ -6488,6 +6666,7 @@ interface ReviewRow {
   mcp_wait_detached_at: number | null;
   continuation_queued_at: number | null;
   snoozable?: number | null;
+  workflow_decision_eligible?: number | null;
   snoozed_at?: number | null;
   snoozed_until?: number | null;
   snooze_mode?: string | null;
@@ -6509,10 +6688,12 @@ function rowToReview(r: ReviewRow): ReviewItem {
   const kind = r.kind as ReviewKind;
   const status = r.status as ReviewStatus;
   const decisions = parseJsonArray<PlanDecision>(r.decisions);
+  const proposal = isGoalAmendmentReview({ kind, decisions }) ? loadAmendmentProposal(openDb(), r.id) : null;
   return {
     id: r.id,
     sessionId: r.session_id,
     kind,
+    ...(proposal ? { goalAmendment: amendmentDetails(proposal) } : {}),
     title: r.title,
     body: r.body,
     status,
@@ -6526,6 +6707,7 @@ function rowToReview(r: ReviewRow): ReviewItem {
     // Spread only when set, so a row that never offered or used "Remind me later" decodes to
     // exactly the item it always did.
     ...(r.snoozable === 1 ? { snoozable: true } : {}),
+    ...(r.workflow_decision_eligible != null ? { workflowDecisionEligible: r.workflow_decision_eligible === 1 } : {}),
     ...(snooze ? { snooze } : {}),
     // Spread only when set, like the snooze, so a call-mode row decodes exactly as it always did.
     // An unknown wait mode reads as call mode: the conservative reading holds and delivers less.
@@ -6592,9 +6774,9 @@ export function insertReview(r: ReviewItem): void {
   const message = r.waitMode === "message";
   openDb()
     .prepare(
-      `INSERT INTO reviews (id, session_id, kind, title, body, status, response, decisions, snoozable, created_at, resolved_at,
+      `INSERT INTO reviews (id, session_id, kind, title, body, status, response, decisions, snoozable, workflow_decision_eligible, created_at, resolved_at,
                             wait_mode, meanwhile, mcp_wait_detached_at, revises_review_id, revision, voice_conversion_blocked)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
     )
     .run(
       r.id,
@@ -6606,6 +6788,7 @@ export function insertReview(r: ReviewItem): void {
       r.response,
       jsonArrayColumn(r.decisions),
       r.snoozable === true ? 1 : null,
+      r.workflowDecisionEligible === undefined ? null : Number(r.workflowDecisionEligible),
       r.createdAt,
       r.resolvedAt,
       message ? "message" : null,
@@ -6753,14 +6936,17 @@ export function updateReviewStatus(
   resolvedBy: ReviewActor | null = null,
   /** Why the daemon closed it unanswered, written in the same statement as the settle. */
   closedReason: ReviewClosedReason | null = null,
+  workflowDecisionVerified = false,
 ): void {
   openDb()
     .prepare(
       `UPDATE reviews
-          SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?
+          SET status = ?, response = ?, resolved_at = ?, selections = ?, resolved_by = ?, closed_reason = ?,
+              workflow_decision_verified = ?
         WHERE id = ?`,
     )
-    .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason, id);
+    .run(status, response, resolvedAt, jsonArrayColumn(selections), resolvedBy, closedReason,
+      Number(workflowDecisionVerified), id);
 }
 
 /**
@@ -7068,10 +7254,11 @@ export function transferPendingReviews(sourceId: string, successorId: string, no
  * Every review still awaiting a human, reloaded into the registry on start: the pending ones,
  * and the snoozed ones, which are just as unanswered and must come back on time after a restart.
  */
-export function loadPendingReviews(): ReviewItem[] {
+export function loadPendingReviews(sessionId?: string): ReviewItem[] {
+  const sessionFilter = sessionId === undefined ? "" : "AND session_id = ?";
   const rows = openDb()
-    .prepare(`SELECT * FROM reviews WHERE status IN ('pending', 'snoozed') ORDER BY created_at ASC`)
-    .all() as unknown as ReviewRow[];
+    .prepare(`SELECT * FROM reviews WHERE status IN ('pending', 'snoozed') ${sessionFilter} ORDER BY created_at ASC`)
+    .all(...(sessionId === undefined ? [] : [sessionId])) as unknown as ReviewRow[];
   return withStandingApprovalEligibility(rows.map(rowToReview));
 }
 
@@ -7197,6 +7384,68 @@ export function loadResolvedWorkflowReviews(sessionId: string, limit = 100): Rev
     )
     .all(sessionId, limit) as unknown as ReviewRow[];
   return rows.map(rowToReview);
+}
+
+export function workflowDecisionRecordingOrder(db: DatabaseSync = openDb()): number {
+  const row = db.prepare(
+    "SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM workflow_decision_recording_order",
+  ).get() as { ordinal: number };
+  return row.ordinal;
+}
+
+// Only rows without explicit provenance use the historical request_input snooze marker.
+// Recording order determines which side of the freeze an answer belongs to when both ordinals exist.
+const operatorReviewAnswerFilter = `
+  reviews.kind = 'input' AND COALESCE(workflow_decision_eligible, snoozable) = 1
+    AND status = 'answered' AND resolved_by = 'human' AND workflow_decision_verified = 1
+    AND COALESCE(recorded.ordinal > :decisionOrderAtFreeze, resolved_at > :frozenAt)
+    AND trim(response) <> ''
+`;
+
+// Closed attachments contribute only their retained review IDs. A live attachment uses
+// recording order when available, so a review answered in the same millisecond can fall
+// on either side of the attachment. The initial attachment uses the run's freeze cutoff.
+const operatorReviewAnswerInCurrentAttachment = `
+  reviews.session_id = :sessionId AND EXISTS (
+    SELECT 1 FROM workflow_runs AS run JOIN workflow_bindings AS binding ON binding.id = run.binding_id
+     LEFT JOIN workflow_run_review_attachment_boundaries AS boundary ON boundary.run_id = run.id
+     WHERE run.id = :runId AND binding.state = 'active' AND binding.session_id = :sessionId
+       AND COALESCE(recorded.ordinal > boundary.recording_order,
+         reviews.resolved_at > COALESCE(boundary.attached_at, (
+           SELECT ts FROM workflow_events WHERE run_id = run.id AND event_kind = 'binding_reattached'
+           ORDER BY id DESC LIMIT 1
+         )), 1)
+  )
+`;
+
+/** Keep the departing session's eligible answers with the run without copying review content. */
+export function retainWorkflowOperatorAnswers(db: DatabaseSync, runId: string, sessionId: string,
+  frozenAt: number, decisionOrderAtFreeze?: number): void {
+  db.prepare(`
+    INSERT INTO workflow_run_retained_review_answers (run_id, review_id)
+    SELECT :runId, reviews.id
+      FROM reviews LEFT JOIN workflow_decision_recording_order AS recorded ON recorded.review_id = reviews.id
+     WHERE ${operatorReviewAnswerInCurrentAttachment} AND ${operatorReviewAnswerFilter}
+    ON CONFLICT (run_id, review_id) DO NOTHING
+  `).run({ runId, sessionId, frozenAt, decisionOrderAtFreeze: decisionOrderAtFreeze ?? null });
+}
+
+/** Yield complete operator answers so the prompt budget can be checked without reading unbounded history. */
+export function* loadWorkflowOperatorAnswers(runId: string, sessionId: string, frozenAt: number, decisionOrderAtFreeze?: number):
+  Iterable<{ record: WorkflowOperatorAnswer; recordingOrder: number | null }> {
+  const rows = openDb().prepare(
+    `SELECT reviews.id AS reviewId, resolved_at AS answeredAt, response AS answer, title, body, ordinal AS recordingOrder
+       FROM reviews LEFT JOIN workflow_decision_recording_order AS recorded ON recorded.review_id = reviews.id
+      WHERE ((${operatorReviewAnswerInCurrentAttachment}) OR reviews.id IN (
+        SELECT review_id FROM workflow_run_retained_review_answers WHERE run_id = :runId
+      )) AND ${operatorReviewAnswerFilter}
+      ORDER BY resolved_at ASC, reviews.id ASC`,
+  ).iterate({ runId, sessionId, frozenAt, decisionOrderAtFreeze: decisionOrderAtFreeze ?? null }) as Iterable<{
+    reviewId: string; answeredAt: number; answer: string; title: string; body: string; recordingOrder: number | null;
+  }>;
+  for (const { reviewId, answeredAt, answer, title, body, recordingOrder } of rows) {
+    if (answer.trim()) yield { record: { reviewId, answeredAt, answer, question: `${title}\n${body}`.trim() }, recordingOrder };
+  }
 }
 
 export function logEvent(sessionId: string, ts: number, kind: string, payload: unknown): void {

@@ -11,6 +11,7 @@ import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { buildSync } from "esbuild";
 import { _electron } from "@playwright/test";
 import { voiceStateOff, type VoiceMode, type VoiceShellReport } from "../src/shared/voice.ts";
+import { REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { assertElectronGuiLaunchAllowed } from "./helpers/electron-gui.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
@@ -353,9 +354,16 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
   let heldReport: ServerResponse | undefined;
   let interceptRelease: ((report: VoiceShellReport, res: ServerResponse) => boolean) | undefined;
   const publicRequests: { path?: string; credential: boolean }[] = [];
+  // The tray's counts (`startTrayCounts`): its counts-only stream is refused here, so it reads the
+  // fallback route, which answers with every count the tray's schema requires.
   const server = createServer((req, res) => {
     publicRequests.push({ path: req.url, credential: !!req.headers["x-harness-token"] });
-    res.end(JSON.stringify({ counts: { needsYou: 2 } }));
+    if (req.url !== "/api/report/counts") {
+      res.writeHead(404).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ needsYou: 2, working: 0, idle: 0, backlog: 0 }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -523,7 +531,8 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
     assert.equal(connects, 0);
     assert.equal(reports.length, 0);
     assert.equal(existsSync(join(root, "started")), false);
-    assert.ok(publicRequests.length && publicRequests.every(r => r.path === "/api/report" && !r.credential));
+    assert.ok(publicRequests.some(r => r.path === "/api/report/counts"));
+    assert.ok(publicRequests.every(r => (r.path === "/api/report/counts" || r.path === `/events?${REPORT_COUNTS_EVENT}=1`) && !r.credential));
   });
   writeFileSync(endpointFile, JSON.stringify(endpoint));
   await until(async () => !!events && (await read()).title === " 2");

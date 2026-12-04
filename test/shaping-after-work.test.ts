@@ -868,18 +868,19 @@ test("an owed first prompt is forgotten when its session ends or the prompter st
   assert.equal(queued.length, 0);
 });
 
-test("schema 91 preserves old wrap-up answers without inventing a timestamp", () => {
+test("the upgrade from schema 110 preserves old wrap-up answers without inventing a timestamp", () => {
   const key = "legacy-wrapup-with-answer";
   db.openDb().prepare(`INSERT INTO foreman_queues (note_key, wrapup_asked_at, wrapup_answer, updated_at)
     VALUES (?, 10, 'Old answer', 50)`).run(key);
   db.closeDb();
   const raw = new DatabaseSync(join(home, "harness.db"));
-  raw.exec("ALTER TABLE foreman_queues DROP COLUMN wrapup_answered_at; PRAGMA user_version = 90;");
+  raw.exec("ALTER TABLE foreman_queues DROP COLUMN wrapup_answered_at; PRAGMA user_version = 110;");
   raw.close();
   const row = db.getQueueRow(key);
   assert.equal(row?.wrapupAskedAt, 10);
   assert.equal(row?.wrapupAnswer, "Old answer");
   assert.equal(row?.wrapupAnsweredAt, null);
+  assert.equal(db.openDb().prepare("PRAGMA user_version").get()?.user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
 });
 
 for (const wrapup of ["asked", "answered", "direct", "direct-after-old-ask", "direct-before-answer", "stale", "stale-generation", "bound"] as const) {

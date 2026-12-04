@@ -60,7 +60,7 @@ export type NativeLocalWork =
  * repository, a symbolic link or special file, a path that is not valid text, and a file past
  * the read limit.
  */
-export async function collectNativeLocalWork(path: string, returnTarget?: () => Promise<NativeReturnTarget>): Promise<NativeLocalWork> {
+export async function collectNativeLocalWork(path: string, returnTarget?: () => Promise<NativeReturnTarget | null>): Promise<NativeLocalWork> {
   const held = (reason: string): NativeLocalWork => ({ kind: "held", reason });
   const status = await isolatedGit(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames",
     "--ignore-submodules=none"], path);
@@ -74,8 +74,10 @@ export async function collectNativeLocalWork(path: string, returnTarget?: () => 
     if (ordinary.length) {
       try {
         const target = await returnTarget();
-        retained = await retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
-        if (retained.size) retainedUnder = { ...target, omittedPaths: [...retained] };
+        if (target) {
+          retained = await retainedArchiveDependencies(path, target.sha, target.preservePaths, ordinary);
+          if (retained.size) retainedUnder = { ...target, omittedPaths: [...retained] };
+        }
       } catch {
         return held("the pool could not verify which untracked dependencies survive return");
       }

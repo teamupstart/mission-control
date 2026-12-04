@@ -24,7 +24,7 @@ import {
   type StorageLimitsConfig,
 } from "@shared/storage-limits.ts";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
-import { formatBytes, relativeTime } from "../lib/format.ts";
+import { formatBytes, relativeTime, untilTime } from "../lib/format.ts";
 import {
   backupDraftEffect,
   gibField,
@@ -345,7 +345,28 @@ function MeasureLine({
   const { usage } = health;
   let text: string;
   if (usage.measuring) text = "Measuring the state directory. This can take a few minutes on large pools.";
-  else if (usage.measuredAt === null) text = "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
+  else if (usage.tracking?.mode === "ledger" && usage.updatedAt != null) {
+    const age = relativeTime(usage.updatedAt, now);
+    const check = usage.reconcile;
+    if (usage.tracking.restored) {
+      text = `As of ${age}, from before the daemon restarted.`;
+      const due = usage.nextDueAt ?? check?.nextDueAt;
+      if (due != null) text += ` Next full check ${untilTime(due, now)}.`;
+    } else {
+      text = `Updated ${age}.`;
+      const checkedAt = check?.outcome === "failed" ? usage.measuredAt : check?.finishedAt;
+      if (checkedAt != null) {
+        text += ` Last checked against a full walk ${relativeTime(checkedAt, now)}`;
+        if (check?.outcome !== "failed" && check?.absDriftBytes != null && usage.totalBytes) {
+          text += `: matched within ${(100 * check.absDriftBytes / usage.totalBytes).toFixed(2)}%`;
+        }
+        text += ".";
+      }
+    }
+  }
+  else if (usage.measuredAt === null) text = usage.tracking?.mode === "ledger"
+    ? "Not measured yet. Measure now or wait for the next full check."
+    : "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
   else text = `Measured ${relativeTime(usage.measuredAt, now)}${usage.durationMs === null ? "" : `, in ${Math.max(1, Math.round(usage.durationMs / 1000))}s`}.`;
   return (
     <div className="storage-measure" role="status">

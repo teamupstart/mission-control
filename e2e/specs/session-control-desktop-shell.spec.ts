@@ -149,6 +149,11 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
       await expect(field("Delivered instruction")).toHaveJSProperty("textContent", instruction);
       await expect(field(`Current Goal (revision ${before.promptRevision})`)).toHaveText(before.objective);
       await expect(field("Proposed Goal")).toHaveText(before.objective.replace("haiku", "sonnet"));
+      const deliveryDetails = modal.getByText("Delivery details", { exact: true });
+      await deliveryDetails.click();
+      await expect(field("Target session")).toHaveText(target.id);
+      await expect(field("Delivery")).not.toBeEmpty();
+      await deliveryDetails.click();
       await modal.getByRole("radio", { name: "Confirm amendment" }).check();
       if (process.env.MC_E2E_EVIDENCE === "1") {
         mkdirSync(artifactsDir("goal-amendment"), { recursive: true });

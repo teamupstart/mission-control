@@ -400,7 +400,7 @@ export function ReviewCard({
                 <AmendmentField label="Proposed Goal" value={goalAmendment.proposedGoal} />
               </dl>
               <details>
-                <summary>Delivery details</summary>
+                <Tooltip label="Show the target session, task, and delivery identifiers"><summary>Delivery details</summary></Tooltip>
                 <dl>
                   <AmendmentField label="Target session" value={goalAmendment.targetSessionId} />
                   <AmendmentField label="Task" value={goalAmendment.taskId} />

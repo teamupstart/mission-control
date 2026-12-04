@@ -1460,3 +1460,65 @@ test("a new nested repository holds capture without an item or empty proof and i
   assert.deepEqual(treeBytes(nested), before.bytes);
   assert.equal(git(repo.checkout, "status", "--porcelain=v1", "--untracked-files=all"), before.outer);
 });
+
+test("the Restore route rejects an unknown item, a relative or parentless destination, and a missing worker without journaling or creating anything", async () => {
+  isolate();
+  const { Registry } = await import("../src/server/registry.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const { TaskManager } = await import("./helpers/task-manager-fixture.ts");
+  const repo = recoveryRepo("route-validation");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  assert.equal(item.state, "saved");
+  const registry = new Registry();
+  const app = (recovery?: RecoveryDiffWorker) => buildApp({ registry, tasks: new TaskManager(registry, {}), reviews: {} as never, queues: {} as never, recovery });
+  const parent = realpathSync(tempDir("recovery-route-dest-"));
+  const cases: { name: string; recovery?: RecoveryDiffWorker; itemId: string; destination: string; created: string; status: number; error: string }[] = [
+    { name: "unknown item", recovery: w, itemId: "no-such-item", destination: join(parent, "unknown"), created: join(parent, "unknown"),
+      status: 404, error: "Unknown recovery item" },
+    { name: "relative destination", recovery: w, itemId: item.itemId!, destination: "relative/restored", created: join(process.cwd(), "relative"),
+      status: 422, error: "Choose an absolute destination path." },
+    { name: "missing parent", recovery: w, itemId: item.itemId!, destination: join(parent, "absent-parent", "restored"), created: join(parent, "absent-parent"),
+      status: 422, error: "The destination's parent directory does not exist." },
+    { name: "no recovery worker", itemId: item.itemId!, destination: join(parent, "no-worker"), created: join(parent, "no-worker"),
+      status: 503, error: "Recovery diffs are unavailable" },
+  ];
+  for (const c of cases) {
+    const response = await app(c.recovery).request(`/api/recovery-items/${encodeURIComponent(c.itemId)}/restore`, {
+      method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" }, body: JSON.stringify({ destination: c.destination }),
+    });
+    assert.equal(response.status, c.status, c.name);
+    assert.deepEqual(await response.json(), { ok: false, error: c.error }, c.name);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores").get()!.n, 0, c.name);
+    assert.equal(existsSync(c.created), false, c.name);
+  }
+  assert.deepEqual(readdirSync(parent), []);
+  assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved");
+});
+
+test("a repository without an origin remote holds capture with the reason and leaves the work intact", async () => {
+  isolate();
+  const repo = recoveryRepo("no-origin");
+  dirtyEverything(repo.checkout);
+  git(repo.repo, "remote", "remove", "origin");
+  const before = snapshot(repo.checkout);
+  const head = git(repo.checkout, "rev-parse", "HEAD");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.equal(view!.reason, "The repository has no origin remote to verify a published base.");
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("fetch"), false);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  assert.deepEqual(snapshot(repo.checkout), before);
+  assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
+});

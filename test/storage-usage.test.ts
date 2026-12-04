@@ -2538,6 +2538,53 @@ test("disabling the preview during activation inventory leaves the completed wal
   assert.deepEqual(store.lastAdoption(), adoption);
 });
 
+test("rejected activation inventory retains the completed walk across restart and preserves the previous adoption", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const adoption = {startedAt: 900, finishedAt: 1000};
+  store.writeUnits([{
+    key: "archives", bytes: 20, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null, topLevelDirectory: true,
+  }], [], {updatedAt: 1000, adoption});
+  const units = store.readUnits();
+  const rootFiles = t.mock.fn(async () => new Map([["", 0]]));
+  let now = 2000;
+  const monitor = new StorageUsageMonitor({
+    root: ROOT, store, now: () => now, onChange() {}, rootFiles,
+    listDirectories: async () => ({directories: new Map([["", 48], ["archives", 48]]), partial: null}),
+  });
+  await monitor.measure();
+  const walk = monitor.usage();
+  assert.equal(walk.tracking?.mode, "walk-only");
+  assert.equal(walk.totalBytes, 48);
+  assert.equal(walk.measuredAt, 2000);
+
+  now = 3000;
+  const failure = new Error("activation inventory unavailable");
+  rootFiles.mock.mockImplementationOnce(async () => { throw failure; });
+  const warning = t.mock.method(console, "warn");
+  await monitor.setLedgerEnabled(true);
+  assert.ok(warning.mock.calls.some(({arguments: [message, error]}) =>
+    message === "[mission-control] storage ledger initialization failed" && error === failure));
+
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    const restored = new StorageUsageMonitor({root: ROOT, store: saved, ledgerEnabled: true, onChange() {}}).usage();
+    assert.equal(restored.tracking?.restored, true);
+    for (const usage of [monitor.usage(), restored]) {
+      assert.equal(usage.tracking?.mode, "ledger");
+      assert.equal(usage.totalBytes, walk.totalBytes);
+      assert.equal(usage.measuredAt, walk.measuredAt);
+      assert.equal(usage.updatedAt, walk.measuredAt);
+    }
+    assert.deepEqual(saved.readUnits(), units);
+    assert.deepEqual(saved.lastAdoption(), adoption);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("activation during an importable walk adopts the original history attempt and units", async () => {
   const db = openDb();
   db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");

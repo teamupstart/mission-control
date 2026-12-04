@@ -234,6 +234,61 @@ for (const mode of ["known", "partial", "unbased", "burst", "unsized", "net-zero
   });
 }
 
+for (const signal of ["burst", "unsized"] as const) {
+  test(`a held ${signal} walk warns only after three minutes near the storage threshold`, async t => {
+    const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
+    const {tempDir} = await import("./temp-root.mjs");
+    const root = tempDir("storage-warning-band-");
+    t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1000});
+    const gib = 2 ** 30;
+    let limit = 100 * gib;
+    let publish!: (msg: ChangeReport) => void;
+    let finish!: () => void;
+    const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, onChange() {},
+      storageThresholds: () => ({warning: limit * 0.9, limit}),
+      createWatch(transition, report) {
+        publish = report;
+        return {state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}};
+      },
+      async measureUnit() {
+        await new Promise<void>(done => { finish = done; });
+        return {kind: "ok", bytes: 1024, durationMs: 0};
+      },
+    });
+    const hour = 3600_000;
+    t.after(monitor.start({firstMeasureMs: hour, measureEveryMs: 6 * hour, volumeEveryMs: hour}));
+    await monitor.checkVolume();
+    const tick = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise<void>(done => setImmediate(done));
+    };
+    publish({type: "events", postedAt: Date.now(), containers: [], units: [["worktrees/build", {
+      events: signal === "burst" ? 1000 : 1, growthBytes: 0, unbasedBytes: 0, unbased: true,
+      burst: signal === "burst", unsized: signal === "unsized",
+    }]]});
+    const uncertain = () => monitor.usage().tracking!.unconfirmedUnits;
+    await tick(31_000);
+    await tick(1);
+    assert.equal(typeof finish, "function", "the folder is still scheduled for measurement far below the limit");
+    await tick(181_000);
+    assert.equal(uncertain(), 0);
+    limit = gib;
+    await tick(1000);
+    await tick(120_000);
+    limit = 100 * gib;
+    await tick(61_000);
+    assert.equal(uncertain(), 0, "leaving the warning band cancels a running warning clock");
+    limit = gib;
+    await tick(1000);
+    assert.equal(uncertain(), 0);
+    await tick(181_000);
+    assert.equal(uncertain(), 1, "a fresh deadline near the threshold raises the uncertainty warning");
+    finish();
+    await tick(1);
+    assert.equal(uncertain(), 0);
+  });
+}
+
 test("fallback rotation measures an unconfirmed updater folder until its warning settles", async t => {
   const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
   const {tempDir} = await import("./temp-root.mjs");
@@ -289,7 +344,7 @@ test("fallback rotation measures an unconfirmed updater folder until its warning
   assert.equal(walks.length, liveWalks + 2, "a confirmed, unleased folder leaves rotation");
 });
 
-test("the supervisor backs off consecutive failures, resets on ready and logs each failure once", async t => {
+test("the supervisor backs off short-lived ready workers, resets after a stable minute and logs each failure once", async t => {
   const {StorageWatch} = await import("../src/server/storage-watch.ts");
   const {EventEmitter} = await import("node:events");
   class Thread extends EventEmitter {
@@ -302,7 +357,8 @@ test("the supervisor backs off consecutive failures, resets on ready and logs ea
     if (before === undefined) delete process.env.MISSION_STORAGE_WATCH;
     else process.env.MISSION_STORAGE_WATCH = before;
   });
-  t.mock.timers.enable({apis: ["setTimeout"]});
+  t.mock.timers.enable({apis: ["Date", "setTimeout"]});
+  t.mock.method(performance, "now", () => Date.now());
   const warned = t.mock.method(console, "warn", () => {});
   const threads: Thread[] = [];
   const states: string[] = [];
@@ -320,9 +376,12 @@ test("the supervisor backs off consecutive failures, resets on ready and logs ea
   process.env.MISSION_STORAGE_WATCH = "on";
   watch.start("/");
   assert.equal(watch.state, "unavailable");
-  threads[0]!.emit("message", {type: "ready"});
-  assert.equal(watch.state, "live");
   for (const [index, delay] of [5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000].entries()) {
+    if (index < 3) {
+      threads[index]!.emit("message", {type: "ready"});
+      assert.equal(watch.state, "live");
+      t.mock.timers.tick(59_999);
+    }
     threads[index]!.emit("exit", 1);
     assert.equal(watch.state, "unavailable");
     t.mock.timers.tick(delay - 1);
@@ -333,6 +392,7 @@ test("the supervisor backs off consecutive failures, resets on ready and logs ea
   assert.equal(warned.mock.callCount(), 8);
   assert.deepEqual(warned.mock.calls[0]!.arguments, ["[mission-control] storage watcher failed:", "worker exited with code 1"]);
   threads.at(-1)!.emit("message", {type: "ready"});
+  t.mock.timers.tick(60_000);
   const watchError = new Error("file event stream failed");
   threads.at(-1)!.emit("error", watchError);
   threads.at(-1)!.emit("exit", 1);
@@ -352,7 +412,7 @@ test("the supervisor backs off consecutive failures, resets on ready and logs ea
   t.mock.timers.tick(600000);
   assert.equal(warned.mock.callCount(), 10);
   assert.equal(threads.length, 10);
-  assert.deepEqual(states, ["unavailable", "live", "unavailable", "live", "unavailable", "off"]);
+  assert.deepEqual(states, ["unavailable", "live", "unavailable", "live", "unavailable", "live", "unavailable", "live", "unavailable", "off"]);
 });
 
 test("an adopting reconcile settles an overdue estimate and a later report remains dirty", async t => {

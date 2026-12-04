@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 
 const INITIAL_RETRY_MS = 5000;
+const STABLE_WORKER_MS = 60_000;
 
 export type WatchState = "off" | "unavailable" | "live";
 export interface ChangeEstimate {
@@ -59,10 +60,11 @@ export class StorageWatch {
       try { worker = this.spawn(root); }
       catch (error) { restart(error); return; }
       this.worker = worker;
+      let readyAt: number | undefined;
       worker.on("message", (msg: ChangeReport | {type: "ready"}) => {
         if (worker !== this.worker) return;
         if (msg.type === "ready") {
-          delay = INITIAL_RETRY_MS;
+          readyAt ??= performance.now();
           this.set("live");
         } else this.report(msg);
       });
@@ -71,6 +73,7 @@ export class StorageWatch {
       worker.on("exit", code => {
         if (worker !== this.worker) return;
         this.worker = undefined;
+        if (readyAt !== undefined && performance.now() - readyAt >= STABLE_WORKER_MS) delay = INITIAL_RETRY_MS;
         restart(failure ?? `worker exited with code ${code}`);
       });
       worker.unref();

@@ -1510,6 +1510,7 @@ async function restartWithPacedSlotWalks(daemon: DaemonHandle, watch?: "off" | "
   const marker = join(bin, "hold");
   writeFileSync(join(bin, "du"), `#!/bin/sh
   case "$*" in *worktree-pools/*)
+    if test -f "$STORAGE_TEST_HOLD"; then touch "$STORAGE_TEST_HOLD.entered"; fi
     while test -f "$STORAGE_TEST_HOLD"; do sleep .1; done
     if test -f "$STORAGE_TEST_HOLD.fail"; then
       touch "$STORAGE_TEST_HOLD.failed"
@@ -1928,11 +1929,19 @@ test("live file tracking sizes downloads, build outputs and renamed trees withou
   const bundleBytes = 100 * MIB;
   writeFileSync(join(tree, "bundle"), Buffer.alloc(bundleBytes, 3));
   const prior = await bytes("pools");
-  expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: 256 * MIB, warnAtPercent: 50}})).ok()).toBe(true);
+  const limit = async (limitBytes: number) => {
+    expect((await api.put(url + "/api/storage/limits", {data: {limitBytes, warnAtPercent: 50}})).ok()).toBe(true);
+  };
+  await limit(100 * 1024 * MIB);
+  const warning = dashboard.getByText(/Mission Control may be over your .* could not be measured yet/).first();
   writeFileSync(marker, "");
   try {
     renameSync(tree, join(path, "build-tree"));
-    await expect(dashboard.getByText(/Mission Control may be over your .* could not be measured yet/).first()).toBeVisible({timeout: 30_000});
+    await expect.poll(() => existsSync(marker + ".entered"), {timeout: 30_000}).toBe(true);
+    // Allow a five-second worker post and the scaled three-second deadline.
+    await expect(warning.waitFor({state: "visible", timeout: 10_000})).rejects.toMatchObject({name: "TimeoutError"});
+    await limit(256 * MIB);
+    await expect(warning).toBeVisible({timeout: 30_000});
     await expect(dashboard.getByRole("row").filter({hasText: "Native worktree pools"})).toContainText(formatBytes(prior));
     await shoot(dashboard, "live-unconfirmed-warning");
   } finally {

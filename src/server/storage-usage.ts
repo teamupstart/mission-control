@@ -758,13 +758,17 @@ export class StorageUsageMonitor {
     const next = thresholds && (total < thresholds.warning ? thresholds.warning : thresholds.limit);
     let estimated = total;
     for (const unit of this.dirty.values()) estimated += Math.max(0, unit.growthBytes + unit.unbasedBytes - unit.partial);
+    const nearThreshold = thresholds && next != null && nearStorageThreshold(estimated, next, thresholds.limit);
+    const reachedThreshold = next != null && estimated >= next;
     for (const [key, unit] of this.dirty) {
       const entry = this.ledger.get(key);
       const growth = unit.growthBytes + unit.unbasedBytes;
-      const candidate = next !== null && next !== undefined && (unit.burst || unit.unsized || growth > 0 && estimated >= next);
+      const candidate = next != null && (unit.burst || unit.unsized || growth > 0 && reachedThreshold);
       const reset = unit.catchUp || candidate || resetsChangeInterval(unit, entry?.bytes ?? 0);
-      if (!thresholds) unit.clock = undefined;
-      if (candidate && unit.events > 0) unit.clock ??= reportedAt;
+      // An unknown size warrants a prompt walk at any usage. Start its warning
+      // deadline only while the estimate is close enough to the next threshold.
+      if (!nearThreshold && !reachedThreshold) unit.clock = undefined;
+      else if (candidate && unit.events > 0) unit.clock ??= reportedAt;
       if (unit.clock !== undefined && now - unit.clock >= this.pacing.deadlineMs && !this.unconfirmed.has(key)) {
         if (unit.unbased || unit.burst || unit.unsized || !entry) this.unconfirmed.add(key);
         else {
@@ -780,7 +784,7 @@ export class StorageUsageMonitor {
         this.changed();
       }
       let interval = reset ? this.pacing.minimumIntervalMs : entry?.intervalMs ?? 0;
-      if (thresholds && next != null && nearStorageThreshold(estimated, next, thresholds.limit)) interval = Math.min(interval, this.pacing.nearLimitIntervalMs);
+      if (nearThreshold) interval = Math.min(interval, this.pacing.nearLimitIntervalMs);
       if (entry?.intervalMs != null && Math.ceil(interval) < entry.intervalMs && !unit.retryAt) {
         this.ledger.set({...entry, intervalMs: Math.ceil(interval)});
       }

@@ -251,13 +251,17 @@ stream cannot replay writes made while it was down. Without a live watcher the
 daemon resumes its timed rotation and gives folders with an outstanding
 uncertainty warning an urgent measurement. If that measurement fails, rotation
 retries it. The daemon logs the reason for an unexpected worker exit or a
-failed start. Once the worker reports ready, the next restart delay returns
-to five seconds.
+failed start. Short-lived workers keep the increasing restart delay, up to five
+minutes. After a worker stays ready for a minute, the next retry takes five seconds.
 
 Near a storage threshold, urgent measurements go first. After three minutes an
 outstanding measurement can contribute known net growth to the warning. A
-folder with uncertain growth instead raises a warning that the limit may have
-been crossed until the folder can be sized.
+burst or an unsized folder gets a prompt measurement even far below the limit.
+Its three-minute warning deadline starts when estimated usage reaches the band
+below the next threshold or crosses that threshold. The band is the larger of
+1 GiB and 2% of the configured limit. Dropping below the band cancels a pending
+deadline. If the deadline expires, Settings warns that the limit may have been
+crossed until the folder can be sized.
 
 Full checks start six hours apart. A complete check with absolute drift below
 both 1 GiB and 1% of the walked total doubles the interval to 12 and then 24

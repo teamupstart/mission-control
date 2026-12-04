@@ -484,10 +484,10 @@ unchanged.
 - **The name and tooltip** say all of this in words: for example "Inbox, 6 to answer, 4 blocking,
   2 still working, 2 unread reports". The tooltip also names the key that opens the Inbox and any
   snoozed asks. The colours are never the only signal.
-- **While the dismissals or the snoozes cannot be read**, the Inbox is held, and the ring is a
-  dashed track and the name begins "held until your dismissals can be read". The Inbox counts no
-  questions until the first successful read of both, and then the mark returns on its own. The
-  **need you** tooltip and the Inbox itself say it is held at the same time.
+- **While the dismissals or the snoozes cannot be read**, the Inbox is held: the ring is a dashed
+  track and the name begins "held until your dismissals and snoozes can be read". The Inbox
+  counts no questions until the first successful read of both, and then the mark returns on its
+  own. The **need you** tooltip and the Inbox itself say it is held at the same time.
 
 **need you** and **working** count exactly what the Board's **Needs you** and **Working** columns
 count, over the whole fleet. A Board search or a filtered Board never lowers them, and the

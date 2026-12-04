@@ -44,8 +44,11 @@ export function inboxRingArcs(blocking: number, stillWorking: number): { amber: 
 
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
 
-/** What a held mark says: the dismissals cannot be read, so the inbox holds what it would hide. */
-export const INBOX_HELD_PHRASE = "held until your dismissals can be read";
+/**
+ * What a held mark says: the dismissals, or under the preview the snoozes, cannot be read yet, so
+ * the inbox holds what it would hide. Both reads are named, since either one can be the cause.
+ */
+export const INBOX_HELD_PHRASE = "held until your dismissals and snoozes can be read";
 
 /**
  * The mark's accessible name. It carries everything the ring and badges draw, which are
@@ -71,7 +74,7 @@ export function inboxMarkTooltip(figures: InboxMarkFigures, held: boolean, chord
   const head = chord ? `Inbox (${chord})` : "Inbox";
   const parts: string[] = [];
   if (held) {
-    parts.push("held: your inbox dismissals could not be read yet, so the inbox is held rather than showing rows you dismissed. Retrying");
+    parts.push("held: your inbox dismissals or snoozes could not be read yet, so the inbox is held rather than showing rows you set aside. Retrying");
   }
   parts.push(figures.asks > 0
     ? `${figures.asks} to answer: ${figures.blocking} where the agent has stopped, ${figures.stillWorking} where it is still working`
@@ -230,7 +233,7 @@ const CATEGORY_GAP_PHRASE: Record<Exclude<InboxCategory, "reports">, string> = {
 };
 
 /** What the `need you` tooltip says about a held Inbox, in place of the per-session causes. */
-export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals can be read, so its asks are not counted yet";
+export const NEED_YOU_HELD_SENTENCE = "Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet";
 
 /**
  * The `need you` bubble's tooltip: what it counts, that the Board is filtered when it is, and

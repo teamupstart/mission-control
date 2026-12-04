@@ -411,11 +411,11 @@ test("held: while the dismissals or the snoozes cannot be read the mark is dashe
   });
   await page.reload();
   const mark = inboxMark(page);
-  await expect(mark).toHaveAccessibleName("Inbox, held until your dismissals can be read, 0 to answer");
+  await expect(mark).toHaveAccessibleName("Inbox, held until your dismissals and snoozes can be read, 0 to answer");
   await expect(mark.locator(".inbox-mark-held")).toHaveCount(1);
   await expect(amberBadge(page)).toHaveCount(0);
   await expect(needYouSeg(page)).toHaveAccessibleDescription(
-    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals can be read, so its asks are not counted yet",
+    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet",
   );
   await capture(page.locator(".topbar"), "07-held", page);
 
@@ -435,11 +435,11 @@ test("held: while the dismissals or the snoozes cannot be read the mark is dashe
     await route.fulfill({ status: 503, contentType: "application/json", body: '{"error":"not yet"}' });
   });
   await page.reload();
-  await expect(mark).toHaveAccessibleName("Inbox, held until your dismissals can be read, 0 to answer");
+  await expect(mark).toHaveAccessibleName("Inbox, held until your dismissals and snoozes can be read, 0 to answer");
   await expect(mark.locator(".inbox-mark-held")).toHaveCount(1);
   await expect(amberBadge(page)).toHaveCount(0);
   await expect(needYouSeg(page)).toHaveAccessibleDescription(
-    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals can be read, so its asks are not counted yet",
+    "1 session in Needs you across the whole fleet. Your Inbox is held until your dismissals and snoozes can be read, so its asks are not counted yet",
   );
   await mark.click();
   await expect(inboxDialog(page)).toContainText("Answers held");

@@ -81,7 +81,7 @@ test("above 99 the badge reads 99+ while the accessible name gives the full tota
 });
 
 test("held: a dashed track in place of the arcs, a held name, and each badge from the held fold's counts", () => {
-  const held = "Inbox, held until your dismissals can be read";
+  const held = "Inbox, held until your dismissals and snoozes can be read";
   // One held control request and no reports.
   const one = mark(figures({ asks: 1, blocking: 1 }), true);
   assert.match(one, /class="inbox-mark-held"[^>]*stroke-dasharray="3 3"/);
@@ -111,7 +111,7 @@ test("the tooltip names the key and decodes the ring in words", () => {
   assert.equal(inboxMarkTooltip(figures(), false, "I"), "Inbox (I) - nothing to answer");
   // An unbound key leaves the parenthesis out rather than printing an empty one.
   assert.equal(inboxMarkTooltip(figures(), false, ""), "Inbox - nothing to answer");
-  assert.match(inboxMarkTooltip(figures(), true, "I"), /^Inbox \(I\) - held: your inbox dismissals could not be read yet/);
+  assert.match(inboxMarkTooltip(figures(), true, "I"), /^Inbox \(I\) - held: your inbox dismissals or snoozes could not be read yet/);
   assert.equal(inboxMarkName(figures({ asks: 1, blocking: 1, snoozed: 3 }), false), "Inbox, 1 to answer, 1 blocking, 0 still working, 3 snoozed");
 });
 

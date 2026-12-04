@@ -704,7 +704,7 @@ function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: Wor
   return (
     <section className="wt-group" data-anchor="worktrees/recovery-diffs" aria-label="Recovery diffs">
       <h4>Recovery diffs</h4>
-      <p className="settings-hint" id="recovery-diff-retention-note">When you end a managed session, its unfinished local work is saved as a recovery diff you can restore to a separate checkout from Session history. Changes apply to future diffs; existing recovery links keep their promised dates.</p>
+      <p className="settings-hint" id="recovery-diff-retention-note">When you end a managed session, its checkout stays held until its unfinished local work can be read safely and saved as a recovery diff, which you can restore to a separate checkout from Session history. Changes apply to future diffs; existing recovery links keep their promised dates.</p>
       <div className="kb-row">
         <div className="kb-row-text">
           <label className="kb-row-label" htmlFor="recovery-diff-retention-days">Recovery diff retention (days)</label>

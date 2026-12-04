@@ -398,7 +398,8 @@ let db: DatabaseSync | undefined;
 // 106: record the start of the current attachment for review-answer eligibility.
 // 107: retain desktop verification of operator review answers.
 // 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 108;
+// 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 109;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

@@ -145,7 +145,7 @@ function RecoveryCheckout({ view, refresh }: { view: RecoveryCheckoutView; refre
     <p>{view.path} · Held for guarded recovery · {recoveryStatus(view)}</p>
     {view.reason && <p>{view.reason}</p>}
     {view.restores.map(r => <p key={r.id}>{r.state === "completed" ? <>Restored to <code>{r.destination}</code></>
-      : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…</>
+      : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…{r.error && <> {r.error}</>}</>
       : <>Restore to <code>{r.destination}</code> {r.state}: {r.error}</>}</p>)}
     {view.state === "saved" && destination === null && <Tooltip label="Recreate the saved commits, staged changes and working files in a new checkout">
       <button onClick={() => { setError(null); setDestination(`${view.repoRoot}-recovery-${view.itemId!.slice(0, 8)}`); }}>Restore</button>

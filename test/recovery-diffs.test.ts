@@ -8,7 +8,9 @@ import { tempDir } from "./temp-root.mjs";
 import { closeDb, getTask, openDb, upsertTask } from "../src/server/db.ts";
 import { confirmManagedShutdown } from "../src/server/managed-episodes.ts";
 import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RECOVERY_HOLD, type ManagedCleanupMode } from "../src/server/managed-cleanup-mode.ts";
-import { INTENT_TO_ADD, proveReplay, readSourceState, replayRecoveryItem, verifyReplay, type ReplayExpectation } from "../src/server/recovery/git.ts";
+import {
+  INTENT_TO_ADD, proveReplay, readSourceState, replayRecoveryItem, UNPUBLISHED_SUBMODULE, verifyReplay, withoutCredentials, type ReplayExpectation,
+} from "../src/server/recovery/git.ts";
 import { recoveryEvidence, recoveryEvidenceMatches, recoveryViews, RecoveryDiffWorker, type RecoveryStep } from "../src/server/recovery/worker.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadRequest } from "../src/server/recovery/read-access.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "../src/server/worktrees/config.ts";
@@ -19,7 +21,8 @@ const DAY = 24 * 60 * 60 * 1000;
 function worker(access: ConstructorParameters<typeof RecoveryDiffWorker>[0] = {}) {
   const steps: RecoveryStep[] = [];
   const root = access.root ?? tempDir("recovery-root-");
-  const w = new RecoveryDiffWorker({ root, onStep: step => steps.push(step), ...access });
+  // Configured unless a test says otherwise, whatever cleanup preview the environment sets.
+  const w = new RecoveryDiffWorker({ root, onStep: step => steps.push(step), mode: () => "configured", ...access });
   return { w, steps, root };
 }
 
@@ -34,10 +37,23 @@ function treeBytes(dir: string, rel = ""): Record<string, string> {
   for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
     const path = join(rel, entry.name);
     if (entry.isDirectory()) Object.assign(out, treeBytes(dir, path));
+    // A link is recorded as a link, so one swapped in for a file with the same bytes is caught.
+    else if (entry.isSymbolicLink()) out[path] = `link:${readlinkSync(join(dir, path))}`;
     else out[path] = readFileSync(join(dir, path)).toString("base64");
   }
   return out;
 }
+
+/**
+ * Whether file mode bits bind this process. One with CAP_DAC_OVERRIDE (usually root) reads and
+ * removes through them, so a test that makes a path unreadable or unremovable proves nothing there.
+ */
+const PERMISSIONS_BIND = (() => {
+  const dir = tempDir("recovery-permissions-");
+  chmodSync(dir, 0o000);
+  try { readdirSync(dir); return false; } catch { return true; } finally { chmodSync(dir, 0o755); }
+})();
+const NEEDS_PERMISSIONS = PERMISSIONS_BIND ? {} : { skip: "file mode bits do not bind this process (CAP_DAC_OVERRIDE)" };
 
 /** Each test owns the only ended checkouts the worker can see. */
 function isolate() {
@@ -49,7 +65,7 @@ function captures(episodeId: string) {
 }
 
 test("the shared managed-cleanup predicate permits configured and enforce and holds report-only", () => {
-  assert.equal(managedCleanupMode(undefined), "configured");
+  assert.equal(managedCleanupMode(""), "configured");
   assert.equal(managedCleanupMode("enforce"), "enforce");
   assert.equal(managedCleanupMode("report-only"), "report-only");
   assert.equal(managedCleanupMode("1"), "report-only");
@@ -106,6 +122,9 @@ for (const mode of ["configured", "enforce"] as const) {
     // The original repository gained no worktree registration.
     assert.equal(git(repo.repo, "worktree", "list", "--porcelain").split("\n").filter(l => l.startsWith("worktree ")).length, 2);
     assert.deepEqual(inventory(join(root, "restores")), []);
+    // Capture and Restore left the original checkout as it was, its ignored file included.
+    assert.deepEqual(snapshot(repo.checkout), before);
+    assert.equal(readFileSync(join(repo.checkout, "ignored.log"), "utf8"), "never captured\n");
   });
 }
 
@@ -430,6 +449,7 @@ test("Restore refuses an occupied destination without touching it and leaves a c
   const { w } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
   await w.tick();
   const item = recoveryViews(episode.episodeId)[0]!.itemId!;
+  const sourceBefore = snapshot(repo.checkout);
   const parent = tempDir("recovery-dest-");
   const completed = join(parent, "completed");
   assert.equal((await w.restore(item, completed)).ok, true);
@@ -454,7 +474,15 @@ test("Restore refuses an occupied destination without touching it and leaves a c
       { ok: false, status: 422, error: "Restore to a separate location, not into a managed checkout." });
   }
   assert.equal(existsSync(join(repo.checkout, "nested")), false);
-  assert.equal(git(repo.checkout, "status", "--porcelain=v1", "--untracked-files=all"), snapshot(repo.checkout).status);
+  // On a case-insensitive volume another capitalization names the same checkout; realpath keeps
+  // the spelling it is given, so only the directory's identity shows it is the managed checkout.
+  const recased = join(dirname(repo.checkout), basename(repo.checkout).toUpperCase());
+  if (existsSync(recased)) {
+    assert.deepEqual(await w.restore(item, join(recased, "nested")),
+      { ok: false, status: 422, error: "Restore to a separate location, not into a managed checkout." });
+    assert.equal(existsSync(join(repo.checkout, "nested")), false);
+  }
+  assert.deepEqual(snapshot(repo.checkout), sourceBefore, "no refusal changed the source checkout");
   // An alias to a separate location restores at the resolved path.
   const elsewhere = tempDir("recovery-dest-");
   symlinkSync(elsewhere, join(aliases, "to-elsewhere"));
@@ -488,18 +516,21 @@ test("dirty work inside a submodule holds capture instead of recording an empty 
   assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
   assert.equal(readFileSync(join(repo.checkout, "vendor", "lib", "lib.txt"), "utf8"), "edited inside the submodule\n");
   // An unreadable submodule might hold work, so it holds capture rather than passing as uninitialized.
+  // Only where mode bits bind: with CAP_DAC_OVERRIDE a mode-000 directory is still readable.
   const submodule = join(repo.checkout, "vendor", "lib");
   git(submodule, "checkout", "-q", "--", "lib.txt");
-  chmodSync(submodule, 0o000);
-  // The isolated reader cannot make a mode-000 tree read-only, so this grant only checks identity.
-  const plain: RecoveryReadAccess = async r => r.generation === episode.generation
-    ? { ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => true, release: () => {} }
-    : { ok: false, reason: "wrong generation" };
-  try {
-    await worker({ readAccess: plain }).w.tick();
-    assert.deepEqual(recoveryViews(episode.episodeId).map(v => [v.state, v.reason]), [["pending", "A submodule's working tree is unreadable."]]);
-    assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
-  } finally { chmodSync(submodule, 0o755); }
+  if (PERMISSIONS_BIND) {
+    chmodSync(submodule, 0o000);
+    // The isolated reader cannot make a mode-000 tree read-only, so this grant only checks identity.
+    const plain: RecoveryReadAccess = async r => r.generation === episode.generation
+      ? { ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => true, release: () => {} }
+      : { ok: false, reason: "wrong generation" };
+    try {
+      await worker({ readAccess: plain }).w.tick();
+      assert.deepEqual(recoveryViews(episode.episodeId).map(v => [v.state, v.reason]), [["pending", "A submodule's working tree is unreadable."]]);
+      assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+    } finally { chmodSync(submodule, 0o755); }
+  }
   // A clean initialized submodule still yields a verified empty result.
   git(join(repo.checkout, "vendor", "lib"), "checkout", "-q", "--", "lib.txt");
   await worker({ readAccess: reader.access }).w.tick();
@@ -1321,27 +1352,36 @@ test("a live restore refuses a second request for its destination, and expiry du
   // Pause the live restore after replay, before the destination is reserved.
   const { w } = worker({ root, now: () => now, checkpoint: async name => { if (name === "restore:replayed") { paused(); await gate; } } });
   const first = w.restore(item.itemId!, destination);
-  await reached;
-  assert.equal(existsSync(destination), false);
-  // Bounded: without the conflict check the second request would replay and wait on the same gate.
-  const second = await Promise.race([w.restore(item.itemId!, destination),
-    new Promise(resolve => setTimeout(() => resolve("still running after 10s"), 10_000).unref())]);
-  assert.deepEqual(second, { ok: false, status: 409, error: "A restore to this destination is already running." });
-  const attempts = openDb().prepare("SELECT * FROM managed_recovery_restores WHERE capture_id=?").all(String(capture!.id)).map(row => ({ ...row }));
-  assert.equal(attempts.length, 1);
-  const attempt = attempts[0]!;
-  assert.equal(attempt.state, "restoring");
-  assert.equal(existsSync(join(String(attempt.private_path), "checkout")), true);
-
-  // The exact deadline arrives while the writer is still paused.
-  now = Number(item.expiresAt);
+  // Bounded: a restore that settles before the checkpoint, or never reaches it, fails here.
+  const arrival = await Promise.race([reached.then(() => "paused"), first.then(r => `settled before the checkpoint: ${JSON.stringify(r)}`),
+    new Promise(resolve => setTimeout(() => resolve("never reached the checkpoint within 60s"), 60_000).unref())]);
+  assert.equal(arrival, "paused");
   let swept = false;
-  const sweep = w.sweepExpired().then(() => { swept = true; });
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(swept, false, "the sweep waits for the restore writer");
-  assert.equal(captures(episode.episodeId)[0]!.state, "published");
-  assert.equal(existsSync(String(capture!.item_path)), true);
-  release();
+  let sweep: Promise<void> = Promise.resolve();
+  let attempt: Record<string, unknown> = {};
+  try {
+    assert.equal(existsSync(destination), false);
+    // Bounded: without the conflict check the second request would replay and wait on the same gate.
+    const second = await Promise.race([w.restore(item.itemId!, destination),
+      new Promise(resolve => setTimeout(() => resolve("still running after 10s"), 10_000).unref())]);
+    assert.deepEqual(second, { ok: false, status: 409, error: "A restore to this destination is already running." });
+    const attempts = openDb().prepare("SELECT * FROM managed_recovery_restores WHERE capture_id=?").all(String(capture!.id)).map(row => ({ ...row }));
+    assert.equal(attempts.length, 1);
+    attempt = attempts[0]!;
+    assert.equal(attempt.state, "restoring");
+    assert.equal(existsSync(join(String(attempt.private_path), "checkout")), true);
+
+    // The exact deadline arrives while the writer is still paused.
+    now = Number(item.expiresAt);
+    sweep = w.sweepExpired().then(() => { swept = true; });
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(swept, false, "the sweep waits for the restore writer");
+    assert.equal(captures(episode.episodeId)[0]!.state, "published");
+    assert.equal(existsSync(String(capture!.item_path)), true);
+  } finally {
+    // Never leave the writer paused, even when an assertion above fails.
+    release();
+  }
   const result = await first;
   await sweep;
   assert.deepEqual(result, { ok: false, status: 409, error: "The recovery link expired before the restore was handed off." });
@@ -1410,7 +1450,7 @@ test("the deadline arriving during a live restore's final verification issues no
   assert.equal(recoveryViews(episode.episodeId)[0]!.restores.some(r => r.state === "completed"), false);
 });
 
-test("a promoted checkout that cannot be removed at expiry keeps its attempt open and visible until a later sweep removes it", async () => {
+test("a promoted checkout that cannot be removed at expiry keeps its attempt open and visible until a later sweep removes it", NEEDS_PERMISSIONS, async () => {
   isolate();
   const repo = recoveryRepo("removal-fails");
   dirtyEverything(repo.checkout);
@@ -1592,10 +1632,13 @@ test("the Restore route rejects an unknown item, a relative or parentless destin
   const registry = new Registry();
   const app = (recovery?: RecoveryDiffWorker) => buildApp({ registry, tasks: new TaskManager(registry, {}), reviews: {} as never, queues: {} as never, recovery });
   const parent = realpathSync(tempDir("recovery-route-dest-"));
+  // A relative destination unique to this run, so a refusal is the only reason it stays absent.
+  const relative = `recovery-relative-${process.pid}-${Date.now()}`;
+  assert.equal(existsSync(join(process.cwd(), relative)), false);
   const cases: { name: string; recovery?: RecoveryDiffWorker; itemId: string; destination: string; created: string; status: number; error: string }[] = [
     { name: "unknown item", recovery: w, itemId: "no-such-item", destination: join(parent, "unknown"), created: join(parent, "unknown"),
       status: 404, error: "Unknown recovery item" },
-    { name: "relative destination", recovery: w, itemId: item.itemId!, destination: "relative/restored", created: join(process.cwd(), "relative"),
+    { name: "relative destination", recovery: w, itemId: item.itemId!, destination: `${relative}/restored`, created: join(process.cwd(), relative),
       status: 422, error: "Choose an absolute destination path." },
     { name: "missing parent", recovery: w, itemId: item.itemId!, destination: join(parent, "absent-parent", "restored"), created: join(parent, "absent-parent"),
       status: 422, error: "The destination's parent directory does not exist." },
@@ -1606,6 +1649,29 @@ test("the Restore route rejects an unknown item, a relative or parentless destin
     const response = await app(c.recovery).request(`/api/recovery-items/${encodeURIComponent(c.itemId)}/restore`, {
       method: "POST", headers: { host: "127.0.0.1:7317", "content-type": "application/json" }, body: JSON.stringify({ destination: c.destination }),
     });
+    assert.equal(response.status, c.status, c.name);
+    assert.deepEqual(await response.json(), { ok: false, error: c.error }, c.name);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores").get()!.n, 0, c.name);
+    assert.equal(existsSync(c.created), false, c.name);
+  }
+  // A browser write from another site, a body larger than the schema allows, and a request while the
+  // daemon is stopping are refused before any restore row or directory exists.
+  const url = `/api/recovery-items/${encodeURIComponent(item.itemId!)}/restore`;
+  const stopped = worker({ root: tempDir("recovery-root-") }).w;
+  await stopped.stop();
+  const refusals: { name: string; recovery: RecoveryDiffWorker; headers: Record<string, string>; body: string; created: string; status: number; error: string }[] = [
+    { name: "text/plain", recovery: w, headers: { "content-type": "text/plain" }, body: JSON.stringify({ destination: join(parent, "plain") }),
+      created: join(parent, "plain"), status: 403, error: "forbidden" },
+    { name: "cross-site origin", recovery: w, headers: { "content-type": "application/json", origin: "https://attacker.example" },
+      body: JSON.stringify({ destination: join(parent, "cross-site") }), created: join(parent, "cross-site"), status: 403, error: "forbidden" },
+    { name: "oversized body", recovery: w, headers: { "content-type": "application/json" },
+      body: JSON.stringify({ destination: join(parent, "large"), padding: "x".repeat(64 * 1024) }), created: join(parent, "large"),
+      status: 413, error: "Restore request is too large" },
+    { name: "stopping", recovery: stopped, headers: { "content-type": "application/json" }, body: JSON.stringify({ destination: join(parent, "stopping") }),
+      created: join(parent, "stopping"), status: 503, error: "Recovery diffs are stopping; retry after the daemon restarts." },
+  ];
+  for (const c of refusals) {
+    const response = await app(c.recovery).request(url, { method: "POST", headers: { host: "127.0.0.1:7317", ...c.headers }, body: c.body });
     assert.equal(response.status, c.status, c.name);
     assert.deepEqual(await response.json(), { ok: false, error: c.error }, c.name);
     assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores").get()!.n, 0, c.name);
@@ -2429,7 +2495,7 @@ test("a file the operator adds to the restore workspace while the writer pauses 
   assert.equal(readFileSync(join(workspace, "operator.txt"), "utf8"), "operator bytes\n");
 });
 
-test("a file the operator adds while a failed expiry removal is stopped part way is never journaled and survives later sweeps", async () => {
+test("a file the operator adds while a failed expiry removal is stopped part way is never journaled and survives later sweeps", NEEDS_PERMISSIONS, async () => {
   isolate();
   const repo = recoveryRepo("removal-adopts");
   dirtyEverything(repo.checkout);
@@ -2466,7 +2532,7 @@ test("a file the operator adds while a failed expiry removal is stopped part way
   assert.equal(openDb().prepare("SELECT state FROM managed_recovery_restores WHERE destination=?").get(destination)!.state, "blocked");
 });
 
-test("capture reads nothing once cleanup mode or the grant stops permitting it, even when that happens before the grant arrives or before a reread", async t => {
+test("capture reads nothing once cleanup mode or the grant stops permitting it, even when that happens before the grant arrives or before a reread", NEEDS_PERMISSIONS, async t => {
   await t.test("report-only is switched on while the grant request is pending", async () => {
     isolate();
     const repo = recoveryRepo("report-only-pending-grant");
@@ -2550,6 +2616,69 @@ test("a relative origin is resolved against the source checkout before capture f
   const restored = git(destination, "remote", "get-url", "origin");
   assert.equal(realpathSync(restored), realpathSync(repo.origin));
   assert.equal(git(destination, "ls-remote", "--heads", "origin", "main").split("\t")[0], repo.base);
+});
+
+test("a relative origin through a link resolves the link before its `..`, as Git does", async () => {
+  isolate();
+  const repo = recoveryRepo("relative-origin-link");
+  dirtyEverything(repo.checkout);
+  // `link` points two levels down, so `../link/../origin.git` is `deep/origin.git` to Git and
+  // `origin.git` (a different repository) to a lexical resolve.
+  const deep = join(repo.root, "deep", "dir");
+  mkdirSync(deep, { recursive: true });
+  execFileSync("git", ["clone", "-q", "--bare", repo.origin, join(repo.root, "deep", "origin.git")]);
+  symlinkSync(deep, join(repo.root, "link"));
+  git(repo.checkout, "remote", "set-url", "origin", "../link/../origin.git");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { root } = worker();
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const [row] = captures(episode.episodeId);
+  assert.equal(row!.state, "published", JSON.stringify(recoveryViews(episode.episodeId)));
+  assert.equal(realpathSync(String(row!.origin_url)), realpathSync(join(repo.root, "deep", "origin.git")));
+});
+
+test("credentials in an origin URL are never stored or written to a restored checkout", () => {
+  assert.equal(withoutCredentials("https://user:secret@example.com/team/repo.git"), "https://example.com/team/repo.git");
+  assert.equal(withoutCredentials("https://ghp_token@example.com/team/repo.git"), "https://example.com/team/repo.git");
+  assert.equal(withoutCredentials("HTTP://user:secret@example.com:8080/repo"), "HTTP://example.com:8080/repo");
+  assert.equal(withoutCredentials("ssh://git:secret@example.com/repo.git"), "ssh://git@example.com/repo.git");
+  assert.equal(withoutCredentials("ssh://git@example.com/repo.git"), "ssh://git@example.com/repo.git");
+  assert.equal(withoutCredentials("git@example.com:team/repo.git"), "git@example.com:team/repo.git");
+  assert.equal(withoutCredentials("https://example.com/a@b/repo.git"), "https://example.com/a@b/repo.git");
+  assert.equal(withoutCredentials("/srv/git/repo.git"), "/srv/git/repo.git");
+});
+
+test("a submodule commit made only locally holds capture until it is on the submodule's remote", async () => {
+  isolate();
+  const repo = recoveryRepo("submodule-unpublished");
+  const source = tempDir("recovery-sub-src-");
+  git(source, "init", "-q", "-b", "main");
+  writeFileSync(join(source, "lib.txt"), "library\n");
+  git(source, "add", "-A"); git(source, "commit", "-qm", "lib");
+  const subOrigin = join(tempDir("recovery-sub-origin-"), "lib.git");
+  execFileSync("git", ["clone", "-q", "--bare", source, subOrigin]);
+  git(repo.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", subOrigin, "vendor/lib");
+  git(repo.repo, "commit", "-qm", "add submodule");
+  git(repo.repo, "push", "-q", "origin", "main");
+  git(repo.checkout, "merge", "-q", "--ff-only", "main");
+  git(repo.checkout, "-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init");
+  git(repo.checkout, "push", "-q", "origin", "HEAD:task/submodule-unpublished");
+  // A commit inside the submodule, recorded by an unpublished commit in the checkout: the
+  // submodule is clean, and the item would carry only the gitlink.
+  const lib = join(repo.checkout, "vendor", "lib");
+  writeFileSync(join(lib, "lib.txt"), "local submodule work\n");
+  git(lib, "commit", "-qam", "local only");
+  git(repo.checkout, "add", "vendor/lib");
+  git(repo.checkout, "commit", "-qm", "bump submodule");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const reader = isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo });
+  await worker({ readAccess: reader.access }).w.tick();
+  assert.deepEqual(recoveryViews(episode.episodeId).map(v => [v.state, v.reason]), [["pending", UNPUBLISHED_SUBMODULE]]);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  // Once the submodule commit is on its remote, the gitlink is enough and capture publishes.
+  git(lib, "push", "-q", "origin", "HEAD:main");
+  await worker({ readAccess: reader.access }).w.tick();
+  assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved", JSON.stringify(recoveryViews(episode.episodeId)));
 });
 
 test("restart never removes an empty reservation through a destination parent that was moved and linked back", async () => {
@@ -2819,7 +2948,7 @@ test("an edit at a path replay writes, made before or while the workspace is pro
   }
 });
 
-test("a grant revoked or report-only switched while a source Git command runs stops the next source read", async t => {
+test("a grant revoked or report-only switched while a source Git command runs stops the next source read", NEEDS_PERMISSIONS, async t => {
   for (const kind of ["revoked", "report-only"] as const) {
     await t.test(kind, async () => {
       isolate();
@@ -2894,7 +3023,7 @@ test("a parent swapped after the promotion exchange is never reached by the undo
   assert.equal(readFileSync(join(workspace, "checkout", "new-untracked.txt"), "utf8"), "brand new\n");
 });
 
-test("expiry removal keeps a file replaced between its check and its removal, and journals only the remains it validated", async t => {
+test("expiry removal keeps a file replaced between its check and its removal, and journals only the remains it validated", NEEDS_PERMISSIONS, async t => {
   const promotedThenExpired = async (name: string) => {
     isolate();
     const repo = recoveryRepo(name);

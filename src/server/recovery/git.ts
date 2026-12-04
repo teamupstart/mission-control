@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
@@ -178,7 +178,23 @@ function absoluteOrigin(url: string, top: string): string {
   const colon = url.indexOf(":");
   const slash = url.indexOf("/");
   if (colon > 0 && (slash === -1 || colon < slash)) return url;
-  return isAbsolute(url) ? url : resolve(top, url);
+  if (isAbsolute(url)) return url;
+  // Git resolves a relative path component by component, following a link before its `..`, so a
+  // lexical `resolve` could name a different repository. The OS realpath resolves it the same way.
+  try { return realpathSync.native(`${top}/${url}`); } catch { return resolve(top, url); }
+}
+
+/**
+ * `url` without credentials, for anything stored or written to a restored checkout. An http(s) URL
+ * loses its whole userinfo (a token is often the user name); any other URL keeps its user name,
+ * which ssh needs, and loses only a password. Paths and scp-style addresses carry no password.
+ */
+export function withoutCredentials(url: string): string {
+  return url.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)([^/?#@]*)@/, (_match, scheme: string, info: string) => {
+    if (/^https?:\/\/$/i.test(scheme)) return scheme;
+    const user = info.split(":", 1)[0]!;
+    return user ? `${scheme}${user}@` : scheme;
+  });
 }
 
 /**
@@ -271,6 +287,39 @@ async function requireCleanSubmodule(source: string, path: string, guard: Source
   if (status.trim()) throw new RecoveryHold(DIRTY_SUBMODULE);
 }
 
+export const UNPUBLISHED_SUBMODULE = "A submodule commit the checkout records is not on any of that submodule's remote branches, so a recovery diff cannot carry it. Push the submodule commit; capture retries.";
+
+/**
+ * Hold unless every submodule commit that HEAD, the index or the working files record beyond the
+ * published base is on one of that submodule's remote-tracking branches. The item carries only
+ * the gitlink, never the submodule's objects, so a commit made only inside the submodule would be
+ * lost with the checkout. The trees are read in the scratch fetch repository, which borrows the
+ * source's object store, so every command is guarded.
+ */
+export async function requirePublishedSubmodules(source: string, scratch: string, state: SourceState, baseTree: string,
+  guard: SourceGuard = () => {}): Promise<void> {
+  const sgit = guarded(guard);
+  const fetchRepo = join(scratch, "fetch.git");
+  const links = async (tree: string) => new Map((await sgit(["-C", fetchRepo, "ls-tree", "-r", "-z", tree])).split("\0")
+    .filter(line => line.startsWith("160000 "))
+    .map(line => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t")).split(" ")[2]!] as const));
+  const published = await links(baseTree);
+  const recorded = new Set<string>();
+  for (const tree of new Set([state.headTree, state.indexTree, state.workTree])) {
+    for (const [path, commit] of await links(tree)) if (published.get(path) !== commit) recorded.add(`${path}\0${commit}`);
+  }
+  for (const entry of recorded) {
+    const [path, commit] = entry.split("\0") as [string, string];
+    const dir = join(source, path);
+    guard();
+    // An uninitialized submodule has no objects to prove the commit is published.
+    if (!existsSync(join(dir, ".git"))) throw new RecoveryHold(UNPUBLISHED_SUBMODULE);
+    const remote = await sgit(["-C", dir, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/remotes"])
+      .catch(() => "");
+    if (!remote.trim()) throw new RecoveryHold(UNPUBLISHED_SUBMODULE);
+  }
+}
+
 export interface PublishedBase {
   baseOid: string;
   originUrl: string;
@@ -289,7 +338,9 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   const configured = (await sgit(["-C", source, "remote", "get-url", "origin"]).catch(() => "")).trim();
   if (!configured) throw new RecoveryHold("The repository has no origin remote to verify a published base.");
   const top = (await sgit(["-C", source, "rev-parse", "--show-toplevel"])).trim();
-  const originUrl = absoluteOrigin(configured, top);
+  // The fetch uses the configured URL as written; only a credential-free copy is returned, stored
+  // and written into a restored checkout.
+  const fetchUrl = absoluteOrigin(configured, top);
   const fetchRepo = join(scratch, "fetch.git");
   await git(["init", "-q", "--bare", `--object-format=${state.objectFormat}`, fetchRepo]);
   writeFileSync(join(fetchRepo, "objects", "info", "alternates"), `${join(state.commonDir, "objects")}\n${join(scratch, "objects")}\n`);
@@ -310,7 +361,7 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   let failure = "";
   for (const ref of candidates) {
     try {
-      await sgit(["-C", fetchRepo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", originUrl, `+${ref}:refs/published/base`]);
+      await sgit(["-C", fetchRepo, "fetch", "-q", "--no-tags", "--no-write-fetch-head", fetchUrl, `+${ref}:refs/published/base`]);
       publishedRef = ref;
       break;
     } catch (error) { failure = (error as Error).message; }
@@ -325,7 +376,7 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   if (bases.length > 1) throw new RecoveryHold("The published base is ambiguous: the checkout has more than one merge base with origin.");
   const baseOid = oid(bases[0]!, "base");
   await sgit(["-C", fetchRepo, "cat-file", "-e", `${baseOid}^{commit}`]);
-  return { baseOid, originUrl, publishedRef };
+  return { baseOid, originUrl: withoutCredentials(fetchUrl), publishedRef };
 }
 
 export function deltasEmpty(state: SourceState, baseTree: string): boolean {

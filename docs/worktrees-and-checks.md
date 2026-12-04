@@ -785,11 +785,17 @@ Each attempt records its private staging path and item path before it creates an
 reads HEAD, the index and the non-ignored working files into trees in a private object store and
 never writes to the source repository. It refreshes the published branch from origin into
 maintenance storage. A local origin path written relative to the checkout is first resolved
-against the checkout's top level, where Git resolves it, so the scratch fetch and a restored
-checkout's `origin` name the same repository. That branch is the upstream when it tracks origin, otherwise origin's default
-branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
+against the checkout's top level the way Git resolves it, following a link before its `..`, so the
+scratch fetch and a restored checkout's `origin` name the same repository. Credentials in the
+origin URL are used for that fetch only: the stored URL and a restored checkout's `origin` drop an
+http(s) URL's user information and any other URL's password. That branch is the upstream when it
+tracks origin, otherwise origin's default branch. When the tracked upstream no longer exists on
+origin, capture falls back to origin's default branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
 holds capture with the reason. So do an unmerged index, a nested repository, an unreadable file
-and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. An
+and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. A
+submodule commit that HEAD, the index or the working files record beyond the published base must
+be on one of that submodule's remote-tracking branches, because the item carries only the gitlink;
+otherwise, or when the submodule is not initialized, capture holds. An
 intent-to-add entry (`git add -N`) holds capture too: a tree cannot carry that flag, so Restore
 would leave the file untracked. Only a
 missing or empty submodule directory counts as uninitialized. An unreadable one holds capture,
@@ -921,8 +927,11 @@ beside it, is kept whole. So is one left by a crash in the middle of a write. Th
 marked blocked, with the path to review. Only a durable handoff before expiry
 exposes the path. Restore refuses an
 occupied destination and a path inside a managed checkout or pool, checked after resolving
-symlinks in the destination's parent and again after reserving it. It never writes to the
-original checkout. A restart resumes an interrupted restore while the link is valid and aborts it
+symlinks in the destination's parent and again after reserving it. Containment is checked by
+directory identity too, so a differently capitalized spelling on a case-insensitive volume is
+refused. It never writes to the original checkout. The restore route accepts only a JSON request
+from a loopback origin, with a bounded body, and while the daemon is stopping it refuses new
+restores (503) so shutdown drains every restore it admitted. A restart resumes an interrupted restore while the link is valid and aborts it
 after expiry, removing only directories it can prove it created. A checkout already moved into
 place counts as created only while its contents still match the manifest recorded at the move:
 every path, including ignored files and `.git`, with its inode, mode, size, modification time

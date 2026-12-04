@@ -10,7 +10,7 @@ import { ownedCheckoutCurrent } from "../managed-episodes.ts";
 import { getWorktreesConfig } from "../worktrees/config.ts";
 import {
   buildRecoveryItem, cleanAtBase, digestTree, proveReplay, readSourceState, RecoveryHold, recoveryFingerprint, replayedEntries, replayRecoveryItem,
-  requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation, type ReplayRecord,
+  requirePublishedSubmodules, requireReproducibleBytes, treeOf, verifyPublishedBase, verifyReplay, type ReplayExpectation, type ReplayRecord,
 } from "./git.ts";
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 import { nativePlanFiles } from "../plans/native.ts";
@@ -138,6 +138,8 @@ export class RecoveryDiffWorker {
   private readonly heldUntil = new Map<string, number>();
   private running: Promise<void> | null = null;
   private timer: NodeJS.Timeout | null = null;
+  /** Set when shutdown begins: no new restore is admitted, so the drain covers every one started. */
+  private stopping = false;
 
   constructor(options: RecoveryWorkerOptions = {}) {
     this.readAccess = options.readAccess ?? openRecoveryReadAccess;
@@ -157,6 +159,7 @@ export class RecoveryDiffWorker {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
     await this.running;
@@ -173,7 +176,16 @@ export class RecoveryDiffWorker {
     await this.reconcileAbandoned();
     this.retireCleanupDebt();
     await this.sweepExpired();
+    // A hold deadline that has passed is never read again: drop it so the map tracks only live holds.
+    for (const [key, until] of this.heldUntil) if (until <= this.now()) this.heldUntil.delete(key);
     for (const checkout of this.endedCheckouts()) await this.capture(checkout);
+  }
+
+  /** Take one reader off an item, forgetting it once none remain. */
+  private release(captureId: string): void {
+    const left = (this.readers.get(captureId) ?? 1) - 1;
+    if (left > 0) this.readers.set(captureId, left);
+    else this.readers.delete(captureId);
   }
 
   private db() { return openDb(); }
@@ -271,6 +283,7 @@ export class RecoveryDiffWorker {
       stillPermitted();
       const base = await verifyPublishedBase(grant.path, staging, state, () => this.onStep("fetch", id), stillPermitted);
       const baseTree = await treeOf(join(staging, "fetch.git"), base.baseOid, stillPermitted);
+      await requirePublishedSubmodules(grant.path, staging, state, baseTree, stillPermitted);
       const columns = {
         base_oid: base.baseOid, head_oid: state.headOid, head_tree: state.headTree, index_tree: state.indexTree,
         work_tree: state.workTree, work_bytes: state.workBytes, fingerprint: state.fingerprint, origin_url: base.originUrl, branch: state.branch,
@@ -791,7 +804,8 @@ export class RecoveryDiffWorker {
    * Restore a recovery item to a separate checkout. A retry for the same destination after
    * handoff returns the completed receipt without replaying or altering it.
    */
-  async restore(captureId: string, requested: string): Promise<{ ok: true; restore: RecoveryRestoreView; baseOid: string } | { ok: false; status: 404 | 409 | 410 | 422; error: string }> {
+  async restore(captureId: string, requested: string): Promise<{ ok: true; restore: RecoveryRestoreView; baseOid: string } | { ok: false; status: 404 | 409 | 410 | 422 | 503; error: string }> {
+    if (this.stopping) return { ok: false, status: 503, error: "Recovery diffs are stopping; retry after the daemon restarts." };
     const capture = this.capture_(captureId);
     if (!capture || (capture.state !== "published" && capture.state !== "expired")) return { ok: false, status: 404, error: "Unknown recovery item" };
     if (!isAbsolute(requested)) return { ok: false, status: 422, error: "Choose an absolute destination path." };
@@ -845,9 +859,18 @@ export class RecoveryDiffWorker {
   /** True when `destination` (already symlink-resolved) is in a checkout, pool or recovery storage. */
   private insideManagedPath(destination: string, original: string): boolean {
     const owned = this.db().prepare("SELECT path FROM managed_episode_checkouts").all().map(row => String(row.path));
-    return [original, this.root, WORKTREES_DIR, WORKTREE_POOLS_DIR, CHECK_WORKTREES_DIR, ...owned]
-      .flatMap(path => { try { return [path, realpathSync(path)]; } catch { return [path]; } })
-      .some(path => destination === path || destination.startsWith(path + "/"));
+    const managed = [original, this.root, WORKTREES_DIR, WORKTREE_POOLS_DIR, CHECK_WORKTREES_DIR, ...owned];
+    if (managed.flatMap(path => { try { return [path, realpathSync(path)]; } catch { return [path]; } })
+      .some(path => destination === path || destination.startsWith(path + "/"))) return true;
+    // By identity too: on a case-insensitive volume a differently capitalized spelling names the
+    // same directory, and realpath keeps the spelling it was given.
+    const statId = (path: string) => { try { const s = statSync(path); return `${s.dev}:${s.ino}`; } catch { return null; } };
+    const ids = new Set(managed.map(statId).filter(id => id !== null));
+    for (let at = destination; ; at = dirname(at)) {
+      const id = statId(at);
+      if (id && ids.has(id)) return true;
+      if (dirname(at) === at) return false;
+    }
   }
 
   private fenced(row: RestoreRow, capture: CaptureRow): void {
@@ -948,7 +971,7 @@ export class RecoveryDiffWorker {
         this.db().prepare("UPDATE managed_recovery_restores SET state='failed' WHERE id=?").run(row.id);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
-      this.readers.set(capture.id, (this.readers.get(capture.id) ?? 1) - 1);
+      this.release(capture.id);
     }
   }
 
@@ -1014,7 +1037,7 @@ export class RecoveryDiffWorker {
     return { evidence, release: () => {
       if (released) return;
       released = true;
-      this.readers.set(evidence.captureId, (this.readers.get(evidence.captureId) ?? 1) - 1);
+      this.release(evidence.captureId);
     } };
   }
 

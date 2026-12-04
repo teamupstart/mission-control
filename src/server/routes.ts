@@ -7336,13 +7336,23 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Recovery state is read on the worker's clock, the one that expires links and refuses Restore.
   app.get("/api/managed-episodes", (c) => c.json(episodeHistory().map(episode =>
     ({ ...episode, recovery: recovery ? recovery.views(episode.id) : recoveryViews(episode.id) }))));
-  app.post("/api/recovery-items/:id/restore", async (c) => {
-    const parsed = await parseBody(c, RestoreRecoveryItemSchema);
-    if (!parsed.ok) return parsed.res;
-    if (!recovery) return c.json({ ok: false, error: "Recovery diffs are unavailable" }, 503);
-    const result = await recovery.restore(c.req.param("id"), parsed.data.destination);
-    return result.ok ? c.json(result) : c.json({ ok: false, error: result.error }, result.status);
-  });
+  // A browser write: refuse a cross-site simple request before the body is read, and cap the body
+  // at what the schema can accept (a 4096-character destination, each at most one JSON escape).
+  app.post(
+    "/api/recovery-items/:id/restore",
+    async (c, next) => trustedLoopbackJsonRequest(c) ? next() : c.json({ ok: false, error: "forbidden" }, 403),
+    bodyLimit({
+      maxSize: 4096 * JSON_UTF8_MAX_BYTES_PER_CHAR + 1024,
+      onError: (c) => c.json({ ok: false, error: "Restore request is too large" }, 413),
+    }),
+    async (c) => {
+      const parsed = await parseBody(c, RestoreRecoveryItemSchema);
+      if (!parsed.ok) return parsed.res;
+      if (!recovery) return c.json({ ok: false, error: "Recovery diffs are unavailable" }, 503);
+      const result = await recovery.restore(c.req.param("id"), parsed.data.destination);
+      return result.ok ? c.json(result) : c.json({ ok: false, error: result.error }, result.status);
+    },
+  );
   app.post("/api/managed-episodes/:id/end", async (c) => {
     const parsed = await parseBody(c, EndManagedEpisodeSchema);
     if (!parsed.ok) return parsed.res;

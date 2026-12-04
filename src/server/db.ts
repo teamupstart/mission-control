@@ -389,7 +389,8 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 101;
+// 103: persist storage ledger measurements, walk history, and scheduling handoffs.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 103;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1326,6 +1327,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       main_checkout_root     TEXT    NOT NULL,
       pool_path              TEXT    NOT NULL,
       ordinal_high_water     INTEGER NOT NULL DEFAULT 0,
+      setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
       created_at             INTEGER NOT NULL,
@@ -1352,6 +1354,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       state                     TEXT    NOT NULL,
       version                   INTEGER NOT NULL,
       requested_head_sha        TEXT,
+      return_cleanup_ignored    TEXT,
       current_head_sha          TEXT,
       active_lease_id           TEXT,
       active_owner_kind         TEXT,
@@ -4314,7 +4317,7 @@ function createStorageLedgerTables(d: DatabaseSync): void {
 }
 
 function migrate(d: DatabaseSync): void {
-  if (databaseSchemaVersion(d) < 101) createStorageLedgerTables(d);
+  if (databaseSchemaVersion(d) < 103) createStorageLedgerTables(d);
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {
@@ -4492,6 +4495,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
   if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {

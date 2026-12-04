@@ -7,9 +7,11 @@ import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getRequestListener } from "@hono/node-server";
+import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { VERIFY_FAILURE_CAP } from "../src/server/foreman/queue-machine.ts";
 import { isWrapupPayload } from "../src/shared/queue.ts";
-import type { Session, SessionQueue } from "../src/shared/types.ts";
+import type { Session, SessionDiff, SessionQueue } from "../src/shared/types.ts";
 import type { WorkflowStagedEvidenceList } from "../src/shared/workflow.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { waitForWorkerObservation } from "./helpers/worker-observation.ts";
@@ -132,7 +134,8 @@ interface Stub {
  * failure it is about (a 500 on the queue read) without having to model the rest.
  */
 async function startStub(
-  route: (req: IncomingMessage, url: URL, body: string) => { status: number; json: unknown } | null,
+  route: (req: IncomingMessage, url: URL, body: string) =>
+    { status: number; json: unknown } | ((req: IncomingMessage, res: ServerResponse) => void) | null,
 ): Promise<Stub> {
   const calls: Recorded[] = [];
   const handler = (req: IncomingMessage, res: ServerResponse): void => {
@@ -148,6 +151,7 @@ async function startStub(
       }
       calls.push({ method: req.method ?? "GET", path: url.pathname, body: parsed });
       const answer = route(req, url, raw);
+      if (typeof answer === "function") return answer(req, res);
       const status = answer?.status ?? 200;
       res.writeHead(status, { "content-type": "application/json" });
       res.end(JSON.stringify(answer ? answer.json : null));
@@ -1129,7 +1133,7 @@ test("a direct handoff whose instruction never lands stops claiming it did", asy
   assert.equal(queue.promptedConsumedGeneration, 1, out);
 });
 
-test("a direct shipping handoff fires once per human episode, and re-arms on the next", async () => {
+test("an oversized staged draft merge reaches verification and one direct shipping handoff per human episode through the daemon diff endpoint", async (t) => {
   // THE REPORTED LOOP, end to end and across every real boundary it crossed.
   //
   // Human episode `intent:1:1` completes generation 1. Foreman verifies, consumes that
@@ -1145,8 +1149,40 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // last phase here proves it stops only THIS episode: a later accepted human prompt
   // resolving to `intent:2:2` must ship again.
   const repo = tmp("pw-repo-");
-  const fake = mkFakeClaude({ fail: false });
+  // Recreate a draft whose checkout includes incoming mainline changes during a merge.
+  const base = seedGitRepo(repo, { branch: "main", files: { "up.ts": "upload();\n" } });
+  gitIn(repo, "checkout", "-qb", "feature");
+  writeFileSync(join(repo, "up.ts"), "retry();\n");
+  gitIn(repo, "commit", "-qam", "retry upload");
+  gitIn(repo, "checkout", "-q", "main");
+  writeFileSync(join(repo, "vendor.txt"), "x".repeat(9 * 1024 * 1024) + "\n");
+  gitIn(repo, "add", "vendor.txt");
+  gitIn(repo, "commit", "-qm", "main advanced");
+  gitIn(repo, "checkout", "-q", "feature");
+  gitIn(repo, "merge", "--no-commit", "main");
+  const comparison = spawnSync("git", ["-C", repo, "diff", base], { maxBuffer: 12 * 1024 * 1024 });
+  assert.equal(comparison.status, 0, comparison.stderr?.toString());
+  assert.ok(comparison.stdout.length > 8 * 1024 * 1024);
+  const fake = mkFixedVerdictClaude({ complete: true, summary: "retry verified", gaps: [] });
   const session = mkSession(repo);
+  const { Registry } = await import("../src/server/registry.ts");
+  const { buildApp } = await import("../src/server/routes.ts");
+  const registry = new Registry();
+  registry.applyDiscovery([{
+    ...session,
+    syntheticId: session.id,
+    startedAt: session.startedAt ?? 0,
+    permissionMode: session.permissionMode ?? undefined,
+  }]);
+  const app = buildApp({ registry, reviews: {} as never, tasks: {} as never, queues: {} as never });
+  // Observe the response to the worker's own GET and deliver it unchanged over loopback.
+  const diffPath = `/api/sessions/${session.id}/diff`;
+  const served: { status: number; diff: SessionDiff }[] = [];
+  const serveDiff = getRequestListener(async (request) => {
+    const response = await app.fetch(request);
+    served.push({ status: response.status, diff: await response.clone().json() });
+    return response;
+  }, { overrideGlobalObjects: false });
   let queue = mkQueue(repo);
   // `intent:1:1` until the human types again, at which point `intent:2:2`.
   let episode: 1 | 2 = 1;
@@ -1204,17 +1240,7 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
             },
       };
     }
-    if (p === "/api/sessions/s1/diff") {
-      return {
-        status: 200,
-        json: {
-          ok: true,
-          patch: "diff --git a/up.ts b/up.ts\n+retry();\n",
-          truncated: false,
-          headSha: `sha-${generation}`,
-        },
-      };
-    }
+    if (req.method === "GET" && p === diffPath) return serveDiff;
     if (p === "/api/sessions/s1/transcript/size") return { status: 200, json: { size: generation * 100 } };
     if (p === "/api/sessions/s1/transcript") {
       return {
@@ -1263,6 +1289,7 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // Phase one: ship once, then hold the worker open for a full idle cadence with the
   // shipping response's completed generation sitting there, armed as far as every other
   // guard is concerned. A second inject in this window is the bug.
+  t.after(stub.close);
   const first = await runWorker({
     port: stub.port,
     claudeBin: fake.bin,
@@ -1271,6 +1298,17 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
     until: () => firstInjectAt !== 0 && Date.now() - firstInjectAt >= IDLE_SETTLE_MS,
   });
 
+  assert.equal(served.length, 1, first);
+  const { status, diff } = served[0]!;
+  assert.equal(status, 200);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.truncated, true);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [2, 2, 1]);
+  assert.ok(Buffer.from(diff.patch).equals(comparison.stdout.subarray(0, 1_200_000)), "endpoint must return the exact Git prefix");
+  const prompt = readFileSync(fake.prompt, "utf8");
+  assert.match(prompt, /The diff for this item \(TRUNCATED for length\)/);
+  assert.match(prompt, /\+retry\(\);/);
+  assert.ok(Buffer.byteLength(prompt) < 200_000, "the verifier receives bounded evidence");
   assert.equal(injectedPayloads.length, 1, `the direct instruction was typed twice\n${first}`);
   assert.equal(isWrapupPayload(injectedPayloads[0]!.trim()), true, first);
   assert.equal(generation, 2, "the injected instruction must complete a later generation");
@@ -1296,7 +1334,12 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
   // second tick must not re-verify either. The latch is read in the pure decision,
   // above every evidence read and the model call.
   assert.equal(claudeCalls(fake.log).length, 1, `the shipping turn re-entered the verifier\n${first}`);
-  assert.equal(stub.to("GET", "/api/sessions/s1/diff").length, 1, first);
+  assert.equal(stub.to("GET", diffPath).length, 1, first);
+  t.diagnostic([
+    `Git produced ${comparison.stdout.length} bytes. GET ${diffPath} returned HTTP ${status},`,
+    `${Buffer.byteLength(diff.patch)} patch bytes, truncated=${diff.truncated}, ${diff.filesChanged} files, +${diff.insertions}/-${diff.deletions}.`,
+    `The verifier received ${Buffer.byteLength(prompt)} bytes and the isolated sink recorded ${injectedPayloads.length} handoff for the first human episode.`,
+  ].join(" "));
 
   // Phase two: the human types again. That advances promptRevision, so the resolved
   // episode becomes `intent:2:2` - and completion re-arms with nothing clearing the
@@ -1312,8 +1355,6 @@ test("a direct shipping handoff fires once per human episode, and re-arms on the
     ms: 25_000,
     until: () => secondInjectAt !== 0 && Date.now() - secondInjectAt >= IDLE_SETTLE_MS,
   });
-  await stub.close();
-
   assert.equal(
     injectedPayloads.length,
     2,

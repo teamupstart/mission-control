@@ -216,7 +216,7 @@ export function totalOnly(listing: DiskUsageListing, refresh = false) {
   // directories, so only their grand total can survive uncertain attribution.
   const fallback = listing.traversal === "root-files-first" || listing.measuredRootFiles
     ? {...listing, directories: new Map([["", listing.directories.get("")!]])} : listing;
-  return {kind: "total-only", fallback: {...measuredSizes(fallback), retainedUnitBytes: retainedUnits(fallback)}, refresh} as const;
+  return {kind: "total-only", fallback: {...measuredSizes(fallback), retainedUnitBytes: fallback === listing ? retainedUnits(fallback) : new Map<string, number>()}, refresh} as const;
 }
 
 export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
@@ -634,7 +634,7 @@ export class StorageUsageMonitor {
   private pendingListing: CompletedWalkListing | null = null;
   private walkMeasurement: StorageMeasurement | null = null;
   private inactiveMeasurement: {measurement: StorageMeasurement; restored: boolean} | null = null;
-  private reschedule?: (reset: boolean, rejectedStart?: boolean) => void;
+  private reschedule?: (reset: boolean, rejectedStart?: boolean, importing?: Promise<void>) => void;
   private nextDueAt: number | null = null;
   private interval = 6 * 3600_000;
 
@@ -642,6 +642,7 @@ export class StorageUsageMonitor {
   private publishTimer?: NodeJS.Timeout;
   private rotation?: NodeJS.Timeout;
   private inventory?: Promise<void>;
+  private awaitingWalkImport = false;
   private retryPoolSlots = new Set<string>();
   private retryPoolSlotsDirty = false;
   private unsized = new Map<string, { measuredAt: number; intervalMs: number }>();
@@ -890,7 +891,7 @@ export class StorageUsageMonitor {
   }
 
   private refreshInventory(startup = false): Promise<void> | undefined {
-    if (!this.ledger || this.inventory) return this.inventory;
+    if (!this.ledger || this.awaitingWalkImport || this.inventory) return this.inventory;
     const ledger = this.ledger;
     const revision = this.worktreeRevision;
     this.worktreeInventoryKeys = undefined;
@@ -1164,7 +1165,7 @@ export class StorageUsageMonitor {
       }
       return;
     }
-    this.reschedule?.(true);
+    this.reschedule?.(true, false, importing);
     this.changed();
     return importing;
   }
@@ -1427,7 +1428,9 @@ export class StorageUsageMonitor {
         const ambiguousLedgerWalk = this.ledger &&
           (attribution?.kind === "total-only" || attribution?.kind === "unverified-total") ? attribution : null;
         // One eligibility decision for immediate retention and later activation.
-        const fallback = attribution?.kind === "total-only" && (row.ledgerBytes === null || attribution.refresh)
+        const firstUnitEstimate = this.ledger && !this.hasWalkBaseline &&
+          !Array.from(this.ledger.entries()).some(unit => unit.source === "reconcile");
+        const fallback = attribution?.kind === "total-only" && (row.ledgerBytes === null || firstUnitEstimate || attribution.refresh)
           ? attribution.fallback : null;
         // Stage slot changes so the retained SQLite snapshot and live view use
         // the same removals. A newer walk may find a reallocated slot.
@@ -1620,7 +1623,7 @@ export class StorageUsageMonitor {
     legacyFirst.unref?.();
     measureLoop.unref?.();
     let activatedTick = 0;
-    this.reschedule = (reset, rejectedStart) => {
+    this.reschedule = (reset, rejectedStart, importing) => {
       clearTimeout(first);
       const tick = this.monotonicNow();
       if (reset) {
@@ -1628,16 +1631,26 @@ export class StorageUsageMonitor {
         clearInterval(this.rotation);
         clearInterval(flushLoop);
         if (this.ledger) {
-          this.backupsChanged();
-          // A restored release can still have the long interval from its last leased size.
-          for (const key of this.retryPoolSlots) this.queue.request(key, "change");
-          void this.refreshInventory(true);
+          this.awaitingWalkImport = Boolean(importing);
           let firstRotation = true;
-          this.rotation = setInterval(() => {
+          const rotation = this.rotation = setInterval(() => {
+            if (this.awaitingWalkImport) return;
             this.rotate(firstRotation);
             firstRotation = false;
           }, Math.max(1, 60_000 / storagePaceDivisor()));
-          this.rotation.unref();
+          rotation.unref();
+          const initialize = () => {
+            if (this.stopped || !this.ledger || rotation !== this.rotation) return;
+            this.awaitingWalkImport = false;
+            this.backupsChanged();
+            // A restored release can still have the long interval from its last leased size.
+            for (const key of this.retryPoolSlots) this.queue.request(key, "change");
+            void this.refreshInventory(true);
+          };
+          // A pending walk import may already contain the idle slots. Inventory
+          // against the empty ledger would queue independent walks of shared blocks.
+          if (importing) void importing.then(initialize);
+          else initialize();
           flushLoop = setInterval(() => {
             try { this.flush(); }
             catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }

@@ -836,6 +836,8 @@ test("Storage restores the partial walk's age when a kept unit predates a clock 
   const adoptedAt = Date.now() - 120_000;
   const warning = "Some files could not be read, so sizes may be low.";
   withDaemonDb(daemon, db => {
+    // The seeded adoption supersedes earlier bookkeeping, as a real adoption does.
+    db.exec("DELETE FROM storage_ledger_update");
     // Archives kept its first measurement. Uploads was measured after the clock stepped back.
     const unit = db.prepare("INSERT INTO storage_units (key, bytes, measured_at, source) VALUES (?, ?, ?, 'reconcile')");
     unit.run("archives", 8192, adoptedAt + 60_000);
@@ -847,7 +849,10 @@ test("Storage restores the partial walk's age when a kept unit predates a clock 
   await dashboard.clock.setFixedTime(new Date(adoptedAt + 120_000));
   await dashboard.goto(daemon.baseURL + "/#/settings/storage");
   await expect(dashboard.getByText(/^As of 2m ago, from before the daemon restarted/)).toBeVisible();
-  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(8192 + 3072)}`, {exact: true})).toBeVisible();
+  const {health} = await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json() as StorageView;
+  expect(health.usage.categories.find(category => category.id === "archives")?.bytes).toBe(8192);
+  const extra = withDaemonDb(daemon, db => Number(db.prepare("SELECT coalesce(sum(bytes),0) AS n FROM storage_units WHERE key NOT IN ('archives','uploads')").get()?.n));
+  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(8192 + 3072 + extra)}`, {exact: true})).toBeVisible();
   await expect(dashboard.getByText(warning, {exact: true})).toBeVisible();
 });
 
@@ -1000,7 +1005,7 @@ for (const operand of ["file", "directory", "plain directory", "directory during
       expect((await usage()).tracking?.mode).toBe("walk-only");
       expect((await usage()).totalBytes).toBeGreaterThan(0);
       await enable();
-      await expect.poll(async () => (await usage()).totalBytes).toBeNull();
+      await expect.poll(async () => (await usage()).measuredAt).toBeNull();
     }
     const response = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
     const [attempt] = (await response.json()).reconciles;
@@ -1016,7 +1021,14 @@ for (const operand of ["file", "directory", "plain directory", "directory during
       await unmeasured.scrollIntoViewIfNeeded();
       await shoot(dashboard, activateAfter ? "ledger-unverified-completed-walk-restarted" : "ledger-unverified-activation-restarted");
     }
-    expect(await usage()).toMatchObject({totalBytes: null, updatedAt: null, measuredAt: null, measuring: false,
+    // A filesystem can charge blocks for empty container directories. The
+    // rejected walk contributes none of its bytes or measurement time.
+    const independent = withDaemonDb(daemon, db => {
+      expect(db.prepare("SELECT key FROM storage_units WHERE source='reconcile'").all()).toEqual([]);
+      expect(db.prepare("SELECT singleton FROM storage_retained_walk").all()).toEqual([]);
+      return db.prepare("SELECT sum(bytes) AS bytes FROM storage_units").get()?.bytes ?? null;
+    });
+    expect(await usage()).toMatchObject({totalBytes: independent, measuredAt: null, measuring: false,
       reconcile: {startedAt: attempt.startedAt, finishedAt: attempt.finishedAt}});
   });
 }

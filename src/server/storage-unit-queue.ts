@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
+import { executableLocator } from "./executables/locator.ts";
 import { priorityDuCommand } from "./storage-du.ts";
 
 export function storagePaceDivisor() {
@@ -15,9 +16,11 @@ export type UnitMeasurer = (root: string, key: string, signal: AbortSignal, prio
 
 const UNIT_TIMEOUT_MS = 5 * 60_000;
 
-function runUnit(bin: string, args: string[], signal: AbortSignal, timeout: number) {
+async function runUnit(bin: string, args: string[], signal: AbortSignal, timeout: number) {
+  const executable = await executableLocator.resolveCommand(bin);
+  if (!executable || signal.aborted) return {stdout: "", partial: false, failed: true};
   return new Promise<{ stdout: string; partial: boolean; failed: boolean }>(resolve => {
-    execFile(bin, args, {signal, timeout, killSignal: "SIGKILL"}, (error, stdout) => {
+    execFile(executable.path, args, {env: executable.env, signal, timeout, killSignal: "SIGKILL"}, (error, stdout) => {
       resolve({stdout, partial: Boolean(error), failed: !!error && (error.killed || typeof error.code !== "number")});
     });
   });

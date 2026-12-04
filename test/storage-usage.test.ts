@@ -1547,9 +1547,9 @@ test("backup capture and prune count internal hard links once and keep a root-fi
   const usage = new StorageUsageMonitor({root, ledgerEnabled: true, onChange() {}});
   const allocated = (path: string) => lstatSync(path).blocks * 512;
   const assertBackup = (paths: string[]) => {
-    const backups = [join(root, "backups"), folder, nested, ...paths].reduce((sum, path) => sum + allocated(path), 0);
+    const backups = [folder, nested, ...paths].reduce((sum, path) => sum + allocated(path), 0);
     assert.equal(usage.usage().categories.find(c => c.id === "backups")?.bytes, backups);
-    assert.equal(usage.usage().totalBytes, backups + allocated(root) + allocated(rootFile));
+    assert.equal(usage.usage().totalBytes, backups + allocated(join(root, "backups")) + allocated(root) + allocated(rootFile));
   };
   await usage.measure();
   assertBackup([original]);
@@ -3769,6 +3769,36 @@ for (const comparison of ["unavailable", "aggregate only"]) {
     } finally { reopened.close(); }
   });
 }
+
+test("startup and volume inventory wait for a completed walk to establish the slot charges", async t => {
+  const root = tempDir("slot-charge-import-");
+  const key = "worktree-pools/p/1";
+  mkdirSync(join(root, key, "repo"), {recursive: true});
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const listing = {partial: null, directories: new Map([["", 1024], ["worktree-pools", 1024], ["worktree-pools/p", 1024], [key, 1024]])};
+  const closing = deferred();
+  let importing = false;
+  const monitor = new StorageUsageMonitor({
+    root, store: new StorageLedgerStore(db), onChange() {},
+    listDirectories: async () => ({...listing, kind: "pending", resolve: () => totalOnly(listing, true)}),
+    rootFiles: async () => {
+      if (importing) await closing.promise;
+      return new Map();
+    },
+    measureUnit: async () => assert.fail("the imported slot already has a full-walk charge"),
+  });
+  t.after(monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000}));
+  await monitor.measure();
+  importing = true;
+  const activation = monitor.setLedgerEnabled(true);
+  await monitor.checkVolume();
+  assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+  closing.resolve();
+  await activation;
+  assert.equal(monitor.slotBytes(join(root, key)), 1024);
+  assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+});
 
 test("disabling the preview during activation inventory leaves the completed walk in walk-only mode", async t => {
   const db = openDb();

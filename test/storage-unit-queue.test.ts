@@ -4,7 +4,7 @@ import { StorageUnitQueue, unitMeasurer, type UnitMeasurer, type UnitResult } fr
 import { StorageUsageMonitor } from "../src/server/storage-usage.ts";
 import { storageUnitTouched } from "../src/server/storage-unit-sink.ts";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { deferred } from "./helpers/deferred.ts";
 
@@ -178,23 +178,19 @@ test("a lifecycle event cancels an active old-target walk before it finishes and
   assert.equal(monitor.usage().tracking?.pendingUnits, 0);
 });
 
-test("unit subprocess with a valid total is partial on nonzero exit and failed on SIGKILL", async () => {
+test("unit subprocess with a valid total is partial on nonzero exit and failed on SIGKILL", async t => {
   const root = tempDir("unit-exit-");
   const key = "worktrees/task";
   mkdirSync(join(root, key), {recursive: true});
-  const path = process.env.PATH;
-  process.env.PATH = [root, path].join(delimiter);
-  try {
-    const measure = unitMeasurer();
-    for (const [termination, kind] of [["exit 1", "partial"], ["kill -KILL $$", "failed"]] as const) {
-      writeFileSync(join(root, "du"), `#!/bin/sh\nprintf '24\\t%s\\n' "$3"\n${termination}\n`, {mode: 0o755});
-      const result = await measure(root, key, new AbortController().signal, "normal");
-      assert.equal(result?.kind, kind);
-      assert.equal("bytes" in result ? result.bytes : undefined, kind === "partial" ? 24 * 1024 : undefined);
-    }
-  } finally {
-    if (path === undefined) delete process.env.PATH;
-    else process.env.PATH = path;
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", () => resolve(join(root, "du")));
+  const measure = unitMeasurer();
+  for (const [termination, kind] of [["exit 1", "partial"], ["kill -KILL $$", "failed"]] as const) {
+    writeFileSync(join(root, "du"), `#!/bin/sh\nprintf '24\\t%s\\n' "$3"\n${termination}\n`, {mode: 0o755});
+    const result = await measure(root, key, new AbortController().signal, "normal");
+    assert.equal(result?.kind, kind);
+    assert.equal("bytes" in result ? result.bytes : undefined, kind === "partial" ? 24 * 1024 : undefined);
   }
 });
 
@@ -353,6 +349,8 @@ for (const limit of [8 * 2 ** 30, 100 * 2 ** 30]) {
   for (const offset of [-1, 0, 1]) {
     test(`leased rotation at the proximity cutoff for a ${limit / 2 ** 30} GiB limit, offset ${offset} bytes`, async t => {
       const fixture = rotationFixture(t, async () => ({kind: "ok", bytes: 1024, durationMs: 0}));
+      // Include the filesystem-specific container blocks before fixing the one-byte boundary.
+      await fixture.monitor.checkVolume();
       await fixture.advanceTo(7);
       const distance = Math.max(2 ** 30, limit * 0.02) + offset;
       fixture.setThresholds(fixture.monitor.usage().totalBytes! + distance, limit);

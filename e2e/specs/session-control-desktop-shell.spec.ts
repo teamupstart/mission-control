@@ -4,9 +4,11 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { _electron as electron } from "playwright";
 import type { Session } from "../../src/shared/types.ts";
+import { injectionFingerprint } from "../../src/server/injections.ts";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 async function api(daemon: DaemonHandle, path: string, body?: unknown, method = "POST") {
   const response = await fetch(`${daemon.baseURL}${path}`, {
@@ -150,10 +152,20 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
       await expect(field(`Current Goal (revision ${before.promptRevision})`)).toHaveText(before.objective);
       await expect(field("Proposed Goal")).toHaveText(before.objective.replace("haiku", "sonnet"));
       const deliveryDetails = modal.getByText("Delivery details", { exact: true });
-      await deliveryDetails.click();
-      await expect(field("Target session")).toHaveText(target.id);
-      await expect(field("Delivery")).not.toBeEmpty();
-      await deliveryDetails.click();
+      await test.step("Delivery details identifies the dispatched task and the selected instruction's recorded delivery", async () => {
+        const deliveries = withDaemonDb(daemon, db => db.prepare(
+          "SELECT id FROM session_delegated_turns WHERE note_key = ? AND controller_id = ? AND fingerprint = ?",
+        ).all(before.noteKey, sender.id, injectionFingerprint(instruction)));
+        expect(deliveries).toHaveLength(1);
+        expect(target.task).toBeTruthy();
+        await deliveryDetails.click();
+        await page.mouse.move(0, 0);
+        await expect(field("Target session")).toHaveText(target.id);
+        await expect(field("Task")).toHaveText(target.task!.id);
+        await expect(field("Delivery")).toHaveText(String(deliveries[0]!.id));
+        await modal.screenshot({ path: test.info().outputPath("selected-proposal-delivery-details.png") });
+        await deliveryDetails.click();
+      });
       await modal.getByRole("radio", { name: "Confirm amendment" }).check();
       if (process.env.MC_E2E_EVIDENCE === "1") {
         mkdirSync(artifactsDir("goal-amendment"), { recursive: true });

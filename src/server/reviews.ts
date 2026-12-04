@@ -1194,8 +1194,12 @@ export class ReviewManager {
     const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
-    afterCommit?.();
-    return this.publishSettled({ ...cur, status, response, resolvedAt, resolvedBy, selections });
+    const updated = { ...cur, status, response, resolvedAt, resolvedBy, selections };
+    if (!afterCommit) return this.publishSettled(updated);
+    return this.registry.publishCommittedReview(cur.id, () => {
+      afterCommit();
+      return this.publishSettled(updated);
+    });
   }
 
   /**

@@ -4212,7 +4212,7 @@ export class Registry extends EventEmitter {
     const episode = sessionWorkEpisodeFor(s.id);
     const recorded = this.applyCreatedPrimaryPr(next, episode, url);
     const createdAt = Date.now();
-    for (const created of urls) this.recordCreatedPr(next, episode, created, createdAt);
+    this.recordCreatedPrs(next, episode, urls, createdAt);
     this.resolveInspectionSummaries(next);
     this.sessions.set(next.id, next);
     if (recorded || !sessionEqual(s, next)) this.emitSession(next);
@@ -4445,9 +4445,7 @@ export class Registry extends EventEmitter {
           : { kind: "none" },
       );
       const recorded = createdPr && this.applyCreatedPrimaryPr(next, binding, createdPr);
-      if (createdPr) {
-        for (const created of evt.prUrls ?? [createdPr]) this.recordCreatedPr(next, binding, created, ts);
-      }
+      if (createdPr) this.recordCreatedPrs(next, binding, evt.prUrls ?? [createdPr], ts);
       // Binding the agent session id can change the note key, so re-resolve
       // everything keyed by it NOW rather than waiting for the next discovery
       // sweep. A `/clear` mints a new agent session id mid-pane, and until this
@@ -6220,13 +6218,15 @@ export class Registry extends EventEmitter {
    * are siblings (same repository as the primary, not the primary, not some task's own pull
    * request) is decided on read; see `workEpisodeSiblingPrsForTask`.
    */
-  private recordCreatedPr(session: Session, episode: SessionWorkEpisode | null, url: string, at: number): void {
+  private recordCreatedPrs(session: Session, episode: SessionWorkEpisode | null, urls: readonly string[], at: number): void {
     if (!episode || episode.awaitingAgentRebind || !session.agentSessionId ||
       episode.agentSessionId !== session.agentSessionId || at < episode.startedAt) return;
     const binding = taskWorkEpisodeForSession(session.id);
     if (!binding || binding.episodeId !== episode.episodeId || binding.agentSessionId !== episode.agentSessionId) return;
     const owner = this.tasks.get(binding.taskId) ?? getDurableTask(binding.taskId);
-    if (!owner || !isActiveTask(owner.status)) return;
+    if (!owner || !isActiveTask(owner.status) || urls.length === 0) return;
+    // Read once per creation event, not per URL: both are synchronous Git reads, and neither
+    // depends on which pull request was created.
     // Which GitHub repositories this checkout pushes to, read from its git config on disk. Only a
     // pull request in one of them can make a later branch move part of the same stack.
     const remotes = gitRemoteUrls(session.cwd);
@@ -6235,14 +6235,17 @@ export class Registry extends EventEmitter {
     // it belongs to this task is left to the operator.
     const needsDecision = episode.branch !== null && session.gitBranch !== null &&
       session.gitBranch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
-    recordWorkEpisodeCreatedPr({
-      episodeId: episode.episodeId,
-      prUrl: url,
-      sessionId: session.id,
-      taskId: binding.taskId,
-      branch: session.gitBranch,
-      needsDecision,
-    }, remotes === null ? null : gitHubRepoKeys(remotes), at);
+    const repoKeys = remotes === null ? null : gitHubRepoKeys(remotes);
+    for (const url of urls) {
+      recordWorkEpisodeCreatedPr({
+        episodeId: episode.episodeId,
+        prUrl: url,
+        sessionId: session.id,
+        taskId: binding.taskId,
+        branch: session.gitBranch,
+        needsDecision,
+      }, repoKeys, at);
+    }
   }
 
   /**

@@ -9964,6 +9964,12 @@ function pullRequestRepoKey(url: string): string | null {
  * request on one host (owner case, a trailing path) are never two pull requests, and pull
  * requests on two hosts are never one. Anything that is not a pull request URL falls back to its
  * trimmed, lowercased text.
+ *
+ * Deliberately not `parsePrUrl` from `inspector/github.ts`. That key is `owner/repo#number`, as
+ * spelled, for `https://github.com` URLs only, and the Inspector, task-per-PR stacking and
+ * GitHub reads address pull requests by it. This one must also tell hosts apart and fold owner
+ * case, because recorded creations and poller reads can spell one pull request differently. The
+ * two are meant to differ: same-session stack identity changes here, the rest there.
  */
 export function pullRequestKey(url: string): string {
   const match = PULL_REQUEST_URL.exec(url.trim());
@@ -10204,14 +10210,6 @@ export function stackOwnershipConflictsForTask(taskId: string): StackOwnershipCo
 }
 
 /**
- * The work episodes of a task's same-session stacks, once nothing in them holds the task any
- * more (every sibling merged, closed or resolved, and no ownership conflict open). What such
- * an episode delivered is read from its binding by the caller, against the task's full merge
- * quorum: a follow-up prompt may have rolled the task onto an episode with no pull request of
- * its own, and an operator's stated completion is then judged on the stack's episode. Empty
- * when the task has no stack or the stack still holds.
- */
-/**
  * Did this work episode open a pull request `taskId` owns: its adopted primary, one of the
  * task's secondary repositories', or one its agent was observed creating in the checkout's own
  * repository that no other task tracks? A follow-up episode with none has delivered nothing a
@@ -10236,6 +10234,14 @@ export function episodeHasOwnPullRequests(episodeId: string, taskId: string): bo
   return created.some((row) => !prUrlTrackedElsewhere(d, row.pr_url, taskId));
 }
 
+/**
+ * The work episodes of a task's same-session stacks, once nothing in them holds the task any
+ * more (every sibling merged, closed or resolved, and no ownership conflict open). What such
+ * an episode delivered is read from its binding by the caller, against the task's full merge
+ * quorum: a follow-up prompt may have rolled the task onto an episode with no pull request of
+ * its own, and an operator's stated completion is then judged on the stack's episode. Empty
+ * when the task has no stack or the stack still holds.
+ */
 export function settledStackEpisodesForTask(taskId: string): string[] {
   const siblings = workEpisodeSiblingPrsForTask(taskId);
   if (siblings.length === 0 || stackHoldsTaskCompletion(taskId)) return [];

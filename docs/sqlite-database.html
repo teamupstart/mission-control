@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 175 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 177 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>175</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>177</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -556,7 +556,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>42 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>44 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
@@ -579,8 +579,10 @@ LIMIT 20;
                 <div class="table-row"><code>terminal_launch_warnings</code><p>Stores the names of variables missing at a terminal launch. The launch directory identifies the warning until discovery binds it to the agent process, so its session can show the same warning after a daemon restart.</p></div>
                 <div class="table-row"><code>managed_launches</code><p>Terminal launch provenance and original directory grants.</p></div>
                 <div class="table-row"><code>managed_episodes</code><p>Recoverable work episodes, observed delivery, end intent and verified shutdown.</p></div>
-                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode, with the visible reason a recovery capture is still pending.</p></div>
+                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode, with the visible reason a recovery capture is still pending, and the guarded return&#39;s outcome: returned with its time, or the visible reason it is held. A returned row gives up its path (the original moves to <code>released_path</code>) so the next tenant can use it.</p></div>
                 <div class="table-row"><code>managed_recovery_captures</code><p>Recovery diff capture attempts for an ended episode&#39;s owned checkout: the attempt&#39;s private staging and item paths, recorded before any resource exists, the verified published base, the source fingerprint (including a digest of the raw working-file bytes), and the published item&#39;s digest and expiry. A verified empty delta is a metadata-only proof with no item or expiry. The recovery bytes live under the state home&#39;s <code>recovery-diffs</code> directory, never in archives or backups.</p></div>
+                <div class="table-row"><code>managed_return_intents</code><p>Write-ahead records of guarded checkout returns: the exact native lease or disposable Git registration, the source fingerprint and recovery evidence that authorized the attempt, the daemon incarnation and Git worker process group allowed to act on it, and its settlement. A restart replays from this row and never removes a path or settles a return before the prior worker has provably exited.</p></div>
+                <div class="table-row"><code>managed_release_receipts</code><p>Immutable receipts for native pool slots a managed return published as available, written in the same transaction as availability and keyed by pool, slot, lease, owner and checkout generation, so a later tenant of the slot can never satisfy or overwrite them. Each is marked settled with its end obligation.</p></div>
                 <div class="table-row"><code>managed_recovery_restores</code><p>Restore attempts from a recovery diff to a separate checkout: requested destination, attempt-private path, the reserved and promoted directory identities that let a restart finish or abort the same attempt, a manifest of the promoted contents that an abort must match before it removes them, the identity and content manifest of the attempt-private workspace that cleanup must match before it removes anything there, and the durable handoff time.</p></div>
                 <div class="table-row"><code>sdk_child_lifetimes</code><p>Unresolved SDK child process lifetimes. A confirmed child exit removes its row. The SDK session retains driver tracking and closure evidence.</p></div>
                 <div class="table-row"><code>sdk_sessions</code><p>Restorable daemon-owned session identity, runtime choices, lifecycle status, whether a turn was interrupted, and the measured resident native-compaction token limit replayed on resume.</p></div>

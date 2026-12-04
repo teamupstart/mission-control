@@ -26,6 +26,12 @@ Inspector finding to be resolved. Captured short commit IDs are resolved in the 
 before comparison with GitHub's full ID. A genuinely different PR head requires a fresh workflow
 submission; the gate shows both expected and observed commits instead of implying a review is
 still running. Existing waiting gates use the same normalization after restart.
+
+If the session has lost its PR association, the gate and **Check again** use the completed
+Pull Request action's recorded PR. The gate pins it when the Inspector ledger still shows
+it open in the same repository at the exact submitted commit. A stacked base is eligible.
+The gate then waits for a fresh Inspector observation and the required review.
+
 When a PR action publishes repairs made after review, the gate reports `reviewed_tree_changed`
 if the published tree matches the captured shipping result but differs from the reviewed tree.
 It shows the reviewed and published commits and trees. **Review pushed head** captures the

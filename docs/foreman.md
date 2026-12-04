@@ -184,6 +184,8 @@ For a draft or escalation that has no canonical review form, the session detail 
 the applicable **Approve & send / Dismiss** controls. An answered session carries a
 `✓ Foreman answered: …` audit line.
 
+Foreman sends completion transcripts of up to 60,000 rendered characters in full. For longer transcripts it marks the omissions, keeps the opening request and final reply, and reserves room for recent CI and Inspector outcomes, including failures and pending results. In a long assistant reply it keeps passages around the latest recognizable outcomes as well as the beginning and end. It then fits operator clarifications, earlier reports and recent activity into the remaining space. Excerpts appear in transcript order inside the untrusted evidence block. A tool argument is either included in full or omitted. These priorities affect what the verifier sees. The verifier still determines whether a result belongs to this task and head.
+
 Foreman's completion checks use the session detail's [durable Goal](sessions.md#goal), while its latest tactical
 focus remains separate.
 
@@ -197,6 +199,18 @@ implementation is, because that clause was deferred - and nothing else about the
 The Ship/Bugfix contract comes from the task's durable `Kind`, never from transcript prose.
 Personal sessions retain their ordinary completion boundary. See
 [work queues](work-queues.md) for the whole prompted path.
+
+<a id="workflow-decision-history"></a>
+
+Prompted completion reads the active workflow run for the session checkout Foreman is verifying.
+It uses that run's freeze boundary to select eligible `request_input` answers and includes
+decisions recorded directly on the run. Sibling repositories have their own workflow submissions.
+See [One review per repository](workflows.md#one-review-per-repository).
+
+Foreman applies the decisions to the requirements they address and holds completion if the full
+history cannot be read or changes during verification. The daemon also checks the verified decision
+digest when accepting the completion claim. The completion boundary, evidence requirements, and
+workflow gates still apply.
 
 For checkout verification, the daemon retains the first 1,200,000 bytes of patch text and marks
 the diff as truncated when it omits content. File and line totals cover the tracked comparison

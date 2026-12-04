@@ -1,4 +1,4 @@
-import { after, test, type TestContext } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
@@ -40,14 +40,14 @@ process.env.MISSION_GOAL_POLL_MS = "10";
 process.env.MISSION_GOAL_REFRESH_MS = "0";
 after(() => rmSync(home, { recursive: true, force: true }));
 
-const { openDb, getSessionGoal } = await import("../src/server/db.ts");
+const { openDb, getSessionGoal, insertReview, updateReviewStatus } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
 const { TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
-const { fallbackWorkflowContext } = await import("../src/server/workflows/context.ts");
+const { fallbackWorkflowContext, readWorkflowContextRaw } = await import("../src/server/workflows/context.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setForemanConfig } = await import("../src/server/foreman/config.ts");
 const { withTaskKindContract } = await import("../src/server/task-contract.ts");
@@ -154,12 +154,13 @@ function mkWorkflows(
   registry: InstanceType<typeof Registry>,
   personas: InstanceType<typeof PersonaManager>,
   queues: InstanceType<typeof QueueManager>,
+  captureRepository = false,
 ): InstanceType<typeof WorkflowManager> {
   return new WorkflowManager(registry, personas.store, {
     queueManager: queues,
     inject: (async () => ({ ok: true, pasted: true, submitVerified: true })) as never,
     recordInjection: (() => {}) as never,
-    readContextRaw: async (_registry, binding) => {
+    readContextRaw: captureRepository ? readWorkflowContextRaw : async (_registry, binding) => {
       const raw = {
         primaryGoal: { rawPrompt: registry.getGoal(binding.sessionId!)?.objective ?? INTENT, refined: null, sourceNoteKey: binding.noteKey },
         humanDecisions: [],
@@ -219,12 +220,12 @@ interface Dispatched {
  * its native id (which moves the marker), and only then is the operator's own request
  * captured as prompt revision one under that native key.
  */
-function dispatch(slug: string, taskOverrides: Partial<Task> = {}, seedGoal = true, triggerMode: "foreman_complete" | "manual" = "foreman_complete"): Dispatched {
+function dispatch(slug: string, taskOverrides: Partial<Task> = {}, seedGoal = true, triggerMode: "foreman_complete" | "manual" = "foreman_complete", captureRepository = false): Dispatched {
   const db = openDb();
   const registry = new Registry();
   const queues = new QueueManager(registry);
   const personas = new PersonaManager(registry);
-  const workflows = mkWorkflows(registry, personas, queues);
+  const workflows = mkWorkflows(registry, personas, queues, captureRepository);
   const app = buildApp({
     registry,
     reviews: new ReviewManager(registry),
@@ -350,11 +351,13 @@ async function claim(d: Dispatched, generation: number, expectedContinuationPack
   });
 }
 
-setForemanConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
+before(() => {
+  seedVersion(openDb());
+  setForemanConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] });
+});
 
 test("a dispatched ship session's launch echo settles, and Foreman's completion starts its bound workflow run", async () => {
   const db = openDb();
-  seedVersion(db);
   const d = dispatch("green");
 
   // 1. The operator's request is prompt revision one, and the refiner resolved it.
@@ -449,15 +452,16 @@ test("the regression: an unrecognized launch echo strands the same session short
  * File evidence is supplied; ownership, intent, queue, and completion requests use the real
  * ForemanClient against the isolated daemon app. Only the SDK's model result is scripted.
  */
-function planWrapupFixture(t: TestContext, slug: string, hooks: {
+function promptedWrapupFixture(t: TestContext, slug: string, hooks: {
   duringVerify?: (d: Dispatched) => void;
   beforeRequest?: (path: string, d: Dispatched) => void;
-  afterRequest?: (path: string, d: Dispatched) => void;
-} = {}) {
+  afterRequest?: (path: string, d: Dispatched, response: Response) => void;
+} = {}, taskOverrides: Partial<Task> = {}, captureRepository = false) {
   const d = dispatch(slug, {
     kind: "plan", workflowId: "w",
     intent: "Write an approved phased plan, schedule its tasks, and open a pull request.",
-  });
+    ...taskOverrides,
+  }, true, "foreman_complete", captureRepository);
   const now = Date.now() - 30_000;
   submitEcho(d.registry, d.noteKey, d.echoed, now);
   workAndPark(d.registry, d.noteKey, now + 1);
@@ -470,7 +474,7 @@ function planWrapupFixture(t: TestContext, slug: string, hooks: {
     hooks.beforeRequest?.(path, d);
     request.headers.set("host", "127.0.0.1:7317");
     const response = await d.app.request(request);
-    hooks.afterRequest?.(path, d);
+    hooks.afterRequest?.(path, d, response);
     return response;
   });
   t.mock.method(client, "diff", async () => ({
@@ -527,7 +531,7 @@ for (const boundary of ["claim response", "consumption request", "SQL consumptio
         });
         if (owner === "unavailable") d.workflows.store.updateBinding(replacement.id, { state: "paused" });
       };
-      const { d, tick, writes, prompts, client } = planWrapupFixture(t, `plan-direct-${boundary}-${owner}`, {
+      const { d, tick, writes, prompts, client } = promptedWrapupFixture(t, `plan-direct-${boundary}-${owner}`, {
         beforeRequest: (path, d) => {
           if (boundary === "consumption request" && path.endsWith("/queue/wrapup/prompted")) attach(d);
         },
@@ -579,7 +583,7 @@ for (const boundary of ["claim response", "consumption request", "SQL consumptio
 }
 
 test("Foreman's prompted plan handoff supplies the PR deferral and claims its workflow exactly once", async (t) => {
-  const { d, tick, writes, prompts } = planWrapupFixture(t, "plan-ready");
+  const { d, tick, writes, prompts } = promptedWrapupFixture(t, "plan-ready");
   assert.equal(await tick(), true);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0]!, /Write an approved phased plan, schedule its tasks, and open a pull request/);
@@ -597,7 +601,7 @@ test("Foreman's prompted plan handoff supplies the PR deferral and claims its wo
 
 for (const change of ["binding", "version", "trigger", "state"] as const) {
   test(`a Manual plan does not consume its ask after a ${change} change at the SQL write`, async (t) => {
-    const { d, tick, writes } = planWrapupFixture(t, `manual-consume-${change}`);
+    const { d, tick, writes } = promptedWrapupFixture(t, `manual-consume-${change}`);
     const binding = d.workflows.store.updateBinding(d.bindingId, { triggerMode: "manual" })!;
     const db = openDb();
     const prepare = db.prepare.bind(db);
@@ -628,7 +632,7 @@ for (const change of ["binding", "version", "trigger", "state"] as const) {
 
 test("Foreman's prompted plan handoff preserves a stable Manual binding and asks without publishing", async (t) => {
   // Manual from the first ownership read through completion, unlike the stale-binding case.
-  const { d, tick, writes, prompts } = planWrapupFixture(t, "plan-manual");
+  const { d, tick, writes, prompts } = promptedWrapupFixture(t, "plan-manual");
   const binding = d.workflows.store.updateBinding(d.bindingId, { triggerMode: "manual" });
   assert.equal(await tick(), true);
   assert.equal(prompts.length, 1, "the Manual plan still reaches verification");
@@ -655,7 +659,7 @@ test("Foreman's prompted plan handoff preserves a stable Manual binding and asks
 for (const scenario of ["unavailable", "during verification", "before completion", "vanished at claim"] as const) {
   test(`Foreman's prompted plan handoff holds ownership ${scenario}`, async (t) => {
     let contextReads = 0;
-    const { d, tick, writes, prompts } = planWrapupFixture(t, `plan-${scenario.replaceAll(" ", "-")}`, {
+    const { d, tick, writes, prompts } = promptedWrapupFixture(t, `plan-${scenario.replaceAll(" ", "-")}`, {
       duringVerify: (d) => {
         if (scenario === "during verification") d.workflows.store.updateBinding(d.bindingId, { triggerMode: "manual" });
       },
@@ -678,6 +682,73 @@ for (const scenario of ["unavailable", "during verification", "before completion
     assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision, null, "no consumed generation or direct PR fallback");
   });
 }
+
+test("Foreman rejects a decision change after the final read at the completion transaction", async (t) => {
+  const reads: Array<Promise<unknown>> = [];
+  const responses: Response[] = [];
+  const { d, tick, writes, prompts } = promptedWrapupFixture(t, "decision-claim-race", {
+    afterRequest: (path, _d, response) => {
+      if (path.endsWith("/workflow-input-decisions")) reads.push(response.clone().json());
+      if (path.endsWith("/workflow-completion")) responses.push(response.clone());
+    },
+  });
+  const store = d.workflows.store;
+  const now = Date.now() - 1_000;
+  const triggerKey = "decision-claim-race-initial";
+  const { run, submission } = store.createInitialSubmission({
+    id: "decision-claim-race-run", binding: store.getBinding(d.bindingId)!,
+    intent: { ...FIXTURE_RUN_INTENT, frozenAt: now }, triggerSource: "manual", triggerKey, now,
+  }, {
+    id: "decision-claim-race-submission", triggerSource: "manual", triggerKey, context: {}, evidence: {}, now,
+  });
+  const reviewId = "review-answered-at-claim";
+  const question = "How should hand-back recover remnants?";
+  const answer = "Allow manual recovery only for pre-upgrade non-empty remnants.";
+  const claim = store.claimForemanCompletions.bind(store);
+  const claims = t.mock.method(store, "claimForemanCompletions", (...args: Parameters<typeof claim>) => {
+    assert.equal(reads.length, 2, "the worker already checked the decision history again after verifying");
+    // Settle the operator's review at the last boundary before the daemon takes the write lock.
+    insertReview({
+      id: reviewId, sessionId: d.sessionId, kind: "input", title: question, body: "", workflowDecisionEligible: true,
+      status: "pending", response: null, createdAt: now + 1, resolvedAt: null,
+    });
+    updateReviewStatus(reviewId, "answered", answer, now + 2, null, "human", null, true);
+    return claim(...args);
+  });
+
+  assert.equal(await tick(), false);
+  assert.equal(prompts.length, 1);
+  assert.ok(!prompts[0]!.includes(answer));
+  assert.deepEqual(await Promise.all(reads), [[], []]);
+  assert.equal(claims.mock.callCount(), 1);
+  assert.deepEqual(writes, [`/api/sessions/${encodeURIComponent(d.sessionId)}/workflow-completion`]);
+  assert.equal(responses.length, 1);
+  assert.equal(responses[0]!.status, 409);
+  assert.deepEqual(await responses[0]!.json(), {
+    error: "Foreman workflow input decisions changed before completion claim",
+    code: "workflow_completion_not_claimed",
+  });
+  assert.deepEqual(d.workflows.completionOperatorAnswers(d.sessionId), {
+    ok: true, value: [{ reviewId, answeredAt: now + 2, answer, question }],
+  });
+  assert.deepEqual(store.listSubmissions(run.id).map(row => row.id), [submission.id]);
+  assert.deepEqual([...store.runEventsOfKind(run.id, "workflow_completion_claimed")], []);
+  assert.equal(d.registry.getQueue(d.sessionId)?.promptedConsumedGeneration, null);
+
+  claims.mock.restore();
+  const accepted = t.mock.method(store, "claimForemanCompletions", claim);
+  assert.equal(await tick(), true, "a fresh verdict can claim completion with the recorded answer");
+  assert.equal(prompts.length, 2);
+  assert.ok(prompts[1]!.includes(answer));
+  assert.equal(responses[1]?.status, 200);
+  assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision?.outcome, "workflow_claimed");
+  const [inputs, budget] = accepted.mock.calls[0]!.arguments;
+  accepted.mock.restore();
+  const replay = store.claimForemanCompletions(inputs, budget,
+    () => { throw new Error("A later decision changed the digest"); });
+  assert.equal(replay[0]?.result.claimed && replay[0].result.state, "already_claimed");
+  assert.equal([...store.runEventsOfKind(run.id, "workflow_completion_claimed")].length, 1);
+});
 
 for (const boundary of ["HTTP claim", "store transaction"] as const) {
   for (const change of ["binding", "version", "trigger mode"] as const) {
@@ -705,7 +776,7 @@ for (const boundary of ["HTTP claim", "store transaction"] as const) {
           d.workflows.store.updateBinding(binding.id, { triggerMode: "manual" });
         }
       };
-      const { d, tick, writes, prompts } = planWrapupFixture(t, `plan-race-${boundary}-${change}`, {
+      const { d, tick, writes, prompts } = promptedWrapupFixture(t, `plan-race-${boundary}-${change}`, {
         beforeRequest: (path, d) => {
           if (boundary === "HTTP claim" && path.endsWith("/workflow-completion")) replaceOwnership(d);
         },
@@ -831,7 +902,7 @@ for (const scenario of [
         assert.ok(typeof prompt === "string");
         assert.deepEqual(options.tools, []);
         let reply: object;
-        if (prompt.includes("## The specific unresolved instruction to classify now")) {
+        if (!options.outputFormat) {
           modelPrompts.push(prompt);
           const initial = readGoal()?.promptRevision === 1;
           if (!initial) {
@@ -1249,7 +1320,9 @@ for (const scenario of [
         assert.ok(typeof prompt === "string");
         assert.deepEqual(options.tools, []);
         let reply: object;
-        if (prompt.includes("## The specific unresolved instruction to classify now")) {
+        // Only the verifier requests an SDK output schema. The transcript itself can
+        // quote the classifier heading, as the instruction-like reply scenario does.
+        if (!options.outputFormat) {
           // The instruction under classification, read from the prompt: one refiner run can
           // reconcile several queued revisions.
           const instruction = prompt.split("## The specific unresolved instruction to classify now\n")[1]!.split("\n")[0]!;
@@ -1857,9 +1930,9 @@ for (const boundary of [
     const prompts: string[] = [];
     t.after(configureClaudeRunnerTransport(() => "sdk", {
       executable: async () => "/fake/bin/claude", env: () => ({ PATH: "/usr/bin" }),
-      query: async ({ prompt }) => {
+      query: async ({ prompt, options }) => {
         assert.equal(typeof prompt, "string");
-        const refining = String(prompt).includes("## The specific unresolved instruction to classify now");
+        const refining = !options.outputFormat;
         if (!refining) prompts.push(String(prompt));
         const reply = refining
           ? { relationship: "steer", objective: "Implement the repair and pass the full suite",
@@ -2294,3 +2367,130 @@ for (const boundary of [
     assert.equal(await assessment(), undefined);
   });
 }
+
+test("confirmed SDK relay advances the exact task Goal through idle Foreman and its first workflow submission", async t => {
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { RELAYED_GOAL_FLAG } = await import("../src/shared/feature-flag-registry.ts");
+  const { GOAL_AMENDMENT_DECISION } = await import("../src/shared/goal.ts");
+  const { ensureToken } = await import("../src/server/auth.ts");
+  const { maintainScoutSessionCredentials } = await import("../src/server/scouts/session-credentials.ts");
+  const { sessionScoutCredentialLocator } = await import("../src/server/scouts/submission-auth.ts");
+  const { sessionScoutCredentialPath } = await import("../src/shared/harness-runtime.mjs");
+  const { loadReview, loadDelegatedTurns } = await import("../src/server/db.ts");
+  const original = "Deliver voice messages up to two minutes in both native and browser modes.";
+  const instruction = "The operator asks for a five-minute maximum.";
+  const amended = original.replace("two minutes", "five minutes");
+  const { mkOriginAndClone } = await import("./helpers/git-fixture.ts");
+  const repo = mkOriginAndClone("goal-amendment-");
+  t.after(() => rmSync(repo.root, { recursive: true, force: true }));
+  writeFileSync(join(repo.clone, "duration.txt"), "300 seconds");
+  const { d, prompts, tick } = promptedWrapupFixture(t, "amended-voice", {}, {
+    kind: "ship", intent: original, repoRoot: repo.clone, worktreePath: repo.clone,
+  }, true);
+  setForemanConfig({ enabled: true, mode: "live", repoAllowlist: [repo.clone] });
+  t.after(() => setForemanConfig({ enabled: true, mode: "live", repoAllowlist: ["/repo"] }));
+  const { registry, sessionId } = d;
+  const taskId = registry.getSession(sessionId)!.task!.id;
+  t.after(maintainScoutSessionCredentials(registry));
+  const sender = registry.registerSdkSession({ id: "sdk:voice-pm", agentSessionId: "voice-pm", agent: "claude", name: "Voice Feature PM", cwd: home });
+  registry.setSessionControlEnabled(sender.id, true);
+  const credential = readFileSync(sessionScoutCredentialPath(`session:${sessionScoutCredentialLocator(sender.id)}`), "utf8").trim();
+  const headers = { host: "localhost", "content-type": "application/json" };
+  const agent = { ...headers, "x-harness-token": ensureToken(), "x-mission-scout-credential": credential };
+  const turns: string[] = [];
+  const clicks = new Map<string, string>();
+  const app = buildApp({ registry, reviews: new ReviewManager(registry), queues: d.queues, tasks: new TaskManager(registry),
+    authorizeSessionControl: async input => {
+      const review = clicks.get(input.requestId);
+      clicks.delete(input.requestId);
+      return !!review && input.goalAmendmentReviewId === review && input.sessionId === sessionId;
+    },
+    sdkSessions: { async send(id, turn, guard, goal) {
+      assert.equal(guard?.() ?? null, null);
+      turns.push(turn.text);
+      if (goal) registry.captureAcceptedPrompt(id, goal.prompt, goal.noteKey);
+      return "started";
+    } } as Pick<import("../src/server/sdk/supervisor.ts").SdkSupervisor, "send"> as import("../src/server/sdk/supervisor.ts").SdkSupervisor,
+  });
+  const post = (path: string, body: unknown, h = headers) => app.request(path, { method: "POST", headers: h, body: JSON.stringify(body) });
+  const act = (command: unknown) => post("/mcp/session-control/act", { sessionId, command }, agent);
+  const propose = () => act({ action: "propose_goal_amendment", text: instruction, edit: { replaces: "two minutes", replacement: "five minutes" } });
+  assert.equal((await propose()).status, 409);
+  assert.deepEqual(turns, []);
+  applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: RELAYED_GOAL_FLAG, enabled: false }));
+  assert.equal((await act({ action: "message", text: instruction })).status, 200);
+  assert.equal(registry.getGoal(sessionId)?.objective, original);
+  assert.deepEqual(registry.pendingReviews(sessionId), []);
+  const receipt = await (await propose()).json();
+  assert.ok(receipt.amendmentReviewId, JSON.stringify(receipt));
+  const id = receipt.amendmentReviewId;
+  const deliveries = loadDelegatedTurns(d.noteKey);
+  assert.deepEqual(deliveries.map(turn => [turn.controllerId, turn.controllerName]), [[sender.id, sender.name], [sender.id, sender.name]]);
+  const review = loadReview(id)!;
+  assert.ok(review.body.includes(deliveries[1]!.id));
+  assert.equal(review.sessionId, sessionId);
+  assert.ok(review.body.includes(sender.id) && review.body.includes(taskId) && review.body.includes(amended));
+  assert.equal(review.status, "pending");
+  assert.ok(registry.completionHeldByQuestion(registry.getSession(sessionId)!));
+  assert.equal(d.workflows.store.latestRunForBinding(d.bindingId), null);
+  assert.equal(registry.getGoal(sessionId)?.promptRevision, 1);
+  const resolution = { action: "answer", by: "human", selections: [{ decisionId: GOAL_AMENDMENT_DECISION, selected: ["confirm"], other: null }] };
+  const resolve = (click?: string, reviewId = id) => post(`/api/reviews/${reviewId}/resolve`, { ...resolution, goalAmendmentClick: click });
+  assert.equal((await act({ action: "resolve_review", reviewId: id, resolution })).status, 403);
+  assert.equal((await resolve(crypto.randomUUID())).status, 403);
+  const confirm = (reviewId = id) => {
+    const click = crypto.randomUUID();
+    clicks.set(click, reviewId);
+    return resolve(click, reviewId);
+  };
+  const obsolete = await (await act({ action: "propose_goal_amendment", text: "Use four minutes.",
+    edit: { replaces: "two minutes", replacement: "four minutes" } })).json();
+  assert.ok(obsolete.amendmentReviewId, JSON.stringify(obsolete));
+  const task = registry.getTask(taskId)!;
+  const originalGoal = getSessionGoal(d.noteKey);
+  registry.upsertTask({ ...task, kind: "scout" });
+  assert.equal((await confirm()).status, 409, "the same running task is no longer an implementation task");
+  assert.equal(loadReview(id)?.status, "pending");
+  assert.deepEqual(getSessionGoal(d.noteKey), originalGoal);
+  assert.deepEqual(registry.getGoal(sessionId), originalGoal);
+  registry.upsertTask(task);
+  const successor = registry.registerSdkSession({ id: "sdk:other-owner", agentSessionId: "other-owner", agent: "claude",
+    name: "Other implementation", cwd: home });
+  registry.upsertTask({ ...task, sessionId: successor.id });
+  assert.equal((await confirm()).status, 409);
+  registry.upsertTask(task);
+  assert.equal((await confirm()).status, 200);
+  assert.equal(loadReview(obsolete.amendmentReviewId)?.status, "pending", "the other proposal keeps its history");
+  assert.equal(registry.completionHeldByQuestion(registry.getSession(sessionId)!), false, "the superseded revision no longer holds handoff");
+  assert.equal(loadReview(id)?.resolvedBy, "human");
+  assert.deepEqual(loadReview(id)?.selections, resolution.selections);
+  assert.deepEqual(turns, [instruction, instruction, "Use four minutes."], "confirmation does not redeliver the turn");
+  const goal = getSessionGoal(d.noteKey)!;
+  assert.deepEqual([goal.objective, goal.openingPrompt, goal.promptRevision, goal.resolvedPromptRevision, goal.objectiveVersion], [amended, original, 2, 2, 2]);
+  assert.equal(registry.getTask(taskId)?.intent, original);
+  assert.equal(await tick(), true);
+  assert.ok(prompts[0]?.includes(amended));
+  const run = d.workflows.store.latestRunForBinding(d.bindingId)!;
+  assert.equal(run.intent?.rawGoal, amended);
+  assert.equal(run.intent?.openingAsk, original);
+  const submissions = d.workflows.store.listSubmissions(run.id);
+  assert.equal(submissions.length, 1);
+  assert.equal(submissions[0]?.round, 1);
+  const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
+  const context = WorkflowContextSnapshotSchema.parse(submissions[0]?.context);
+  assert.equal(context.primaryGoal.rawPrompt, amended);
+  assert.equal(context.primaryGoal.openingAsk, original);
+  assert.equal(context.primaryGoal.intentSource?.promptRevision, 2);
+  assert.equal((await confirm(obsolete.amendmentReviewId)).status, 409);
+  assert.equal(loadReview(obsolete.amendmentReviewId)?.status, "pending");
+  assert.equal((await confirm()).status, 409);
+  assert.equal(await tick(), false);
+  assert.equal((await act({ action: "propose_goal_amendment", text: "Change it again.",
+    edit: { replaces: "five minutes", replacement: "six minutes" } })).status, 409, "the workflow already froze its first Goal");
+  const direct = "Also preserve the recording.";
+  assert.equal((await post(`/api/sessions/${sessionId}/inject`, { text: direct, buffer: false })).status, 200);
+  assert.equal(registry.getGoal(sessionId)?.prompt, direct);
+  assert.equal(registry.getGoal(sessionId)?.promptRevision, 3);
+  t.diagnostic(`Confirmed review ${id} from ${sender.id} for ${sessionId}, task ${taskId}. Revision 1 -> 2. Superseded review ${obsolete.amendmentReviewId} remained pending while idle Foreman claimed run ${run.id}. First submission ${submissions[0]!.id} used "${amended}"`);
+});

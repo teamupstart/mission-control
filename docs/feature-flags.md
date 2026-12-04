@@ -239,6 +239,7 @@ authority require an operator. Each new feature flag declares its session policy
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
@@ -364,3 +365,10 @@ which the daemon can compare with the PID the retired lock holder recorded for i
 Retry **Resume** or **Retry shutdown** in history. The daemon
 rechecks the live birth and every other possible child. When no independent evidence
 identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

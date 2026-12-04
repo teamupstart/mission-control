@@ -915,13 +915,22 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
-export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
+  claude: "claude-sonnet-5-5",
+  codex: providerModelDefault("codex", "balanced"),
 };
+
+export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.
@@ -4095,6 +4104,8 @@ export interface WorkflowCompletionClaim {
   evidenceFingerprint: string;
   expectedIntent: SessionIntentGuard | null;
   expectedContinuationPacket?: string;
+  /** Digest of operator answers shown to the prompted completion verifier. */
+  expectedOperatorAnswersDigest?: string;
   /** Comparison guard for verified plan ownership; never selects or creates a binding. */
   expectedPlanPublication?: PlanPublicationContext;
 }
@@ -4452,6 +4463,8 @@ export type WorkflowRunIntentSnapshot = WorkflowSteeringContext & {
    */
   fingerprint: string;
   frozenAt: number;
+  /** Last recorded decision ordinal at freeze. Older snapshots use the timestamp alone. */
+  decisionOrderAtFreeze?: number;
 };
 
 /**
@@ -4920,6 +4933,21 @@ export interface WorkflowHumanDecision {
   };
 }
 
+/** Complete decisions must fit in one review prompt section. */
+export const WORKFLOW_OPERATOR_ANSWERS_BYTES = 200_000;
+export const WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE =
+  "The complete operator decision history exceeds the review prompt budget. Start a new run with the current requirements stated together.";
+
+/** An operator's recorded answer to a session question after the run froze its intent. */
+export type WorkflowOperatorAnswer = {
+  answeredAt: number;
+  answer: string;
+} & ({ reviewId: string; question: string } | {
+  decisionId: string;
+  /** Optional for submissions captured before direct decisions carried scope. */
+  scope?: { runId: string; repositoryRoot: string | null };
+});
+
 export interface PersonaFeedbackSummary {
   omittedBefore?: number;
   origin?: { submissionId: string; round: number; segment: number; attemptId: string; createdAt: number };
@@ -4985,6 +5013,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     sourceNoteKey: string;
   };
   humanDecisions: WorkflowHumanDecision[];
+  operatorAnswers?: WorkflowOperatorAnswer[];
   /**
    * Digest of only intent-bearing inputs: raw/refined goal and genuine human decision text.
    * Optional so snapshots captured before stable criterion reuse remain readable.

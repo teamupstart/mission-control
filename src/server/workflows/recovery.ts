@@ -13,7 +13,8 @@ import {
   type WorkflowRunStatus,
   type WorkflowSubmission,
 } from "@shared/workflow.ts";
-import { isRepositoryCaptureSpaceCode, workflowCaptureFailure, workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
+import { isRepositoryCaptureSpaceCode, WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, workflowCaptureFailure,
+  workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
 
 type PhaseRecovery = "resume" | "decision" | "snapshot" | "repository" | "retry" | "dismiss";
 
@@ -43,6 +44,7 @@ export const WORKFLOW_PHASE_RECOVERY = {
   invalid_version: "resume",
   missing_workflow_version: "resume",
   persona_feedback: "resume",
+  operator_decision_refresh_required: "resume",
   persona_review: "resume",
   pr_handoff: "resume",
   pr_handoff_prepare_error: "resume",
@@ -86,6 +88,7 @@ export interface WorkflowRecoveryContext {
   bindingState: WorkflowBindingState;
   sessionId: string | null;
   external: boolean;
+  externalDecisionRefresh?: boolean;
   round: number;
   maxRepairRounds: number;
   latest: Pick<WorkflowSubmission, "id" | "mode" | "status" | "triggerSource" | "triggerKey" | "continuationNodeAttemptId"> | null;
@@ -178,7 +181,8 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   recovery.operations.push("cancel");
   if (!phaseKnown || !c.completionPolicy) return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
-  const inspectorOnly = Boolean(c.gate && c.latest?.mode === "inspector_only");
+  const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE || c.externalDecisionRefresh;
+  const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");
   const withinBudget = c.round <= c.maxRepairRounds;
   if (c.gate && c.latest && withinBudget
     && (c.status === "waiting_for_new_head" || inspectorOnly)) {
@@ -244,7 +248,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     && c.latest?.status === "failed" && c.latest.triggerSource === "manual"
     ? manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey) : null;
   const refusal = !active ? "The bound session is gone, so no further round can be prepared"
-    : c.external ? "An externally sourced run cannot take a manual round"
+    : c.external && !decisionRefresh ? "An externally sourced run cannot take a manual round"
     : !withinBudget && !unchangedRequestId ? "This run has used every repair round its binding allows"
     : !c.latest || !c.completionPolicy ? "The run's submission or immutable workflow version is unavailable"
     : null;

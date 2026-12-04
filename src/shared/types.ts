@@ -715,6 +715,11 @@ export interface RecoveryCheckoutView {
   itemId: string | null;
   baseOid: string | null;
   expiresAt: number | null;
+  /**
+   * For a saved link, the milliseconds left until `expiresAt` on the daemon's clock when this
+   * view was read, so a page can schedule its refresh without trusting its own wall clock.
+   */
+  expiresInMs: number | null;
   restores: RecoveryRestoreView[];
   /**
    * The guarded return of this checkout to its provider. `held` carries `returnReason`, the
@@ -3340,7 +3345,21 @@ export interface PlanDecisionAnswer {
   chat?: boolean;
 }
 
+export interface GoalAmendmentDetails {
+  targetSessionId: string;
+  senderId: string;
+  senderName: string;
+  taskId: string;
+  instruction: string;
+  currentGoal: string;
+  promptRevision: number;
+  proposedGoal: string;
+  deliveryId?: string;
+}
+
 export interface ReviewItem {
+  /** Present only for a review backed by a stored Goal amendment proposal. */
+  goalAmendment?: GoalAmendmentDetails;
   id: string;
   sessionId: string;
   kind: ReviewKind;
@@ -3379,6 +3398,8 @@ export interface ReviewItem {
    * carry on. Persisted (`reviews.snoozable`); absent means no.
    */
   snoozable?: boolean;
+  /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
+  workflowDecisionEligible?: boolean;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**

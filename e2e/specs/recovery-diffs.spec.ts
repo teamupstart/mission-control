@@ -18,12 +18,15 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
   const evidence = process.env.MC_E2E_EVIDENCE ? artifactsDir("recovery-diffs") : null;
   if (evidence) mkdirSync(evidence, { recursive: true });
+  // The browser's clock runs normally until the spec jumps it to the link's deadline below.
+  await page.clock.install();
 
   // Settings > Worktrees: a changed retention applies to the next diff.
   await page.goto(`${daemon.baseURL}/#/settings/worktrees`);
   const section = page.getByRole("region", { name: "Recovery diffs" });
   const days = section.getByLabel("Recovery diff retention (days)");
   await expect(days).toHaveValue("14");
+  await expect(section).toContainText("its checkout stays held until its unfinished local work can be read safely and saved as a recovery diff");
   await expect(section).toContainText("Changes apply to future diffs; existing recovery links keep their promised dates.");
   const save = section.getByRole("button", { name: "Save recovery retention" });
   await days.fill("0");
@@ -98,11 +101,16 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   expect(git("status", "--porcelain=v1", "--untracked-files=all")).toBe(before.status);
   expect(git("rev-parse", "HEAD")).toBe(before.head);
 
-  // The deadline arrives on the daemon's clock. History shows the link expired at its exact
-  // promised time and offers no Restore; the completed restore is independent and stays listed.
-  writeFileSync(join(daemon.home, "advance-recovery-clock"), String(recovery.expiresAt! - Date.now() + 1000));
+  // The deadline arrives on the daemon's clock only. The open page follows the daemon within its
+  // one-minute saved-link bound, with no reload, while its own clock is still days short of the
+  // deadline. History shows the link expired at its exact promised time and offers no Restore;
+  // the completed restore is independent and stays listed.
+  await expect(checkout.getByRole("button", { name: "Restore" })).toBeVisible();
+  const ahead = recovery.expiresAt! - Date.now() + 1000;
+  writeFileSync(join(daemon.home, "advance-recovery-clock"), String(ahead));
   await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 30000 }).toBe("expired");
-  await page.reload();
+  await page.clock.fastForward(61_000);
+  expect(await page.evaluate(() => Date.now())).toBeLessThan(recovery.expiresAt! - DAY);
   await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff expired ${exact}`);
   await expect(checkout).toContainText(`Restored to ${join(realpathSync(daemon.home), "restored-checkout")}`);
   await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
@@ -142,6 +150,20 @@ test("open Session history moves an ended session's diff from pending to saved w
   expect(await page.evaluate(() => (window as unknown as { recoveryNoReload?: boolean }).recoveryNoReload)).toBe(true);
   expect(navigations).toBe(0);
   await entry.screenshot({ path: test.info().outputPath("history-pending-to-saved.png") });
+
+  // An open restore whose expiry cleanup is waiting to retry shows the recorded reason beside it.
+  // Reaching that state needs a restore paused across its deadline, so the history response
+  // carries it here; the page renders exactly what the daemon reports.
+  const reason = "Removal of the restored checkout did not finish and will be retried.";
+  await page.route("**/api/managed-episodes", async route => {
+    const response = await route.fetch();
+    const episodes = await response.json() as ManagedEpisodeView[];
+    const target = episodes.find(e => e.id === episodeId)?.recovery?.[0];
+    if (target) target.restores = [{ id: "restore-open", destination: "/tmp/open-restore", state: "promoting", error: reason, completedAt: null }];
+    await route.fulfill({ response, json: episodes });
+  });
+  await page.reload();
+  await expect(checkout).toContainText(`Restoring to /tmp/open-restore… ${reason}`);
 });
 
 test("a recoverable session keeps its held checkout visible before any end request", async ({ dashboard: page, daemon }) => {

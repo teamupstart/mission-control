@@ -5,15 +5,29 @@ import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { api, fetchTerminalTargets } from "../lib/api.ts";
 
+/**
+ * While a link is saved, history re-reads at least this often. The daemon's clock decides expiry,
+ * so a page never trusts its own wall clock for it: a daemon that reaches the deadline first is
+ * followed within this bound.
+ */
+const SAVED_POLL_MS = 60 * 1000;
+
+/** The milliseconds each saved link had left on the daemon's clock when history was read. */
+function savedTimeLeft(episodes: ManagedEpisodeView[]): number[] {
+  return episodes.flatMap(e => e.recovery ?? []).flatMap(r => r.state === "saved" && r.expiresInMs !== null ? [r.expiresInMs] : []);
+}
+
 export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [episodes, setEpisodes] = useState<ManagedEpisodeView[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
+  // A saved link the daemon already counts as due keeps polling until it reports it expired.
   const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending" ||
     e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving" ||
       // The coordinator keeps retrying a held return on its own schedule, so a held one can still
       // change (settle, or take a new reason) with no action on this page.
-      r.returnState === "pending" || r.returnState === "held"));
+      r.returnState === "pending" || r.returnState === "held")) ||
+    savedTimeLeft(episodes).some(left => left <= 0);
   useEffect(() => {
     if (!enabled) return;
     let current = true;
@@ -29,6 +43,15 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     const timer = waiting ? window.setInterval(read, 5000) : null;
     return () => { current = false; window.clearTimeout(retry); if (timer !== null) clearInterval(timer); };
   }, [enabled, liveIds, revision, waiting]);
+  // Each read re-arms one refresh: at the next expiry the daemon reported, measured from that read,
+  // and never later than the saved-link bound.
+  useEffect(() => {
+    const left = savedTimeLeft(episodes).filter(ms => ms > 0);
+    if (!enabled || !left.length) return;
+    const next = Math.min(...left);
+    const expiry = window.setTimeout(() => refresh(n => n + 1), Math.min(next + 250, SAVED_POLL_MS));
+    return () => window.clearTimeout(expiry);
+  }, [enabled, episodes]);
   return { episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 
@@ -140,7 +163,7 @@ function RecoveryCheckout({ episodeId, view, refresh }: { episodeId: string; vie
       <button disabled={retrying} onClick={() => void retryReturn()}>{retrying ? "Retrying…" : "Retry return"}</button>
     </Tooltip>}
     {view.restores.map(r => <p key={r.id}>{r.state === "completed" ? <>Restored to <code>{r.destination}</code></>
-      : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…</>
+      : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…{r.error && <> {r.error}</>}</>
       : <>Restore to <code>{r.destination}</code> {r.state}: {r.error}</>}</p>)}
     {view.state === "saved" && destination === null && <Tooltip label="Recreate the saved commits, staged changes and working files in a new checkout">
       <button onClick={() => { setError(null); setDestination(`${view.repoRoot}-recovery-${view.itemId!.slice(0, 8)}`); }}>Restore</button>

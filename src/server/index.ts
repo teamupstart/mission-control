@@ -44,7 +44,7 @@ import { fileURLToPath, URL } from "node:url";
 import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
@@ -157,6 +157,7 @@ import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
+import { StorageLedgerStore } from "./storage-ledger-store.ts";
 import { StorageUsageMonitor } from "./storage-usage.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
@@ -606,6 +607,9 @@ let stopShaperSignIns = async () => {};
 // The state directory's measured size and its volume's free space. `storageHealth` is assigned
 // on the next line, before any measurement or volume check can finish and call back.
 const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  store: new StorageLedgerStore(database, stateOwnership.generations),
+  newStateDatabase: databaseCreatedOnOpen(),
+  ledgerEnabled: featureEnabled("storage-ledger"),
   root: STATE_DIR,
   onChange: () => storageHealth.recompute(),
   // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
@@ -621,6 +625,7 @@ const storageHealth: StorageHealthService = new StorageHealthService({
   alerts: { read: getStorageAlertState, write: setStorageAlertState },
   publish: (health) => registry.setStorageHealth(health),
 });
+const stopLedgerFlag = onFeatureFlagsChanged(() => storageUsage.setLedgerEnabled(featureEnabled("storage-ledger")));
 databaseBackups.onChange(() => storageHealth.recompute());
 onWorktreesChanged = () => storageUsage.forgetRemovedSlots();
 currentIdleSelection = (status) => {
@@ -1263,6 +1268,7 @@ async function shutdown(): Promise<void> {
   await stopDatabaseBackups();
   await databaseBackups.stop();
   await stopShaperSignIns();
+  stopLedgerFlag();
   stopStorageUsage();
   stopSettingsBackups();
   stopPoller();

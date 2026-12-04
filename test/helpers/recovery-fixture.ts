@@ -11,7 +11,7 @@ import type { RecoveryReadAccess, RecoveryReadRequest } from "../../src/server/r
 import type { Task } from "../../src/shared/types.ts";
 
 export const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
-for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete gitEnv[name];
+for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR"]) delete gitEnv[name];
 
 export function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", env: gitEnv }).trim();
@@ -21,13 +21,13 @@ export function git(cwd: string, ...args: string[]): string {
  * A clone with a local bare origin and one registered linked worktree on a branch that tracks
  * origin, like a pool slot. `main` holds `tracked.txt`, `tool.sh`, `gone.txt` and `bin.dat`.
  */
-export function recoveryRepo(name: string, { upstream = true }: { upstream?: boolean } = {}) {
+export function recoveryRepo(name: string, { upstream = true, objectFormat = "sha1" }: { upstream?: boolean; objectFormat?: "sha1" | "sha256" } = {}) {
   const root = tempDir(`recovery-${name}-`);
   const origin = join(root, "origin.git");
   const repo = join(root, "repo");
   const checkout = join(root, "slot");
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", origin], { env: gitEnv });
-  execFileSync("git", ["init", "-q", "-b", "main", repo], { env: gitEnv });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", `--object-format=${objectFormat}`, origin], { env: gitEnv });
+  execFileSync("git", ["init", "-q", "-b", "main", `--object-format=${objectFormat}`, repo], { env: gitEnv });
   writeFileSync(join(repo, "tracked.txt"), "original\n");
   writeFileSync(join(repo, "tool.sh"), "#!/bin/sh\necho hi\n");
   writeFileSync(join(repo, "gone.txt"), "delete me\n");

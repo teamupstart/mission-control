@@ -7,6 +7,7 @@ import { _electron as electron } from "playwright";
 import { test, expect } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 
 test("a trusted desktop click records the exact workflow decision once", async ({ daemon }) => {
   test.skip(process.platform !== "darwin", "the sandboxed desktop fixture requires the macOS GUI");
@@ -167,6 +168,17 @@ test("a trusted desktop click records the exact workflow decision once", async (
     expect(sent.response).toBe("Recovery completed with a manual check.");
     await expect(answerField).toBeHidden();
     expect(await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`)).toEqual(answers);
+
+    // An external handoff is supplied by a daemon orchestrator. Seed its durable pin on this
+    // existing preview so the real Runs page reads the recovery action after Persona feedback.
+    const detail = await api(daemon, runPath);
+    withDaemonDb(daemon, db => {
+      db.prepare("UPDATE workflow_runs SET trigger_source = 'ensemble', current_phase = 'persona_feedback' WHERE id = ?").run(run.id);
+      db.prepare("INSERT INTO workflow_events (run_id, ts, event_kind, payload_json) VALUES (?, ?, 'external_expectation_pinned', ?)")
+        .run(run.id, Date.now(), JSON.stringify({ expectedHeadSha: detail.submissions[0].context.evidence.headSha, requireCleanWorktree: true }));
+    });
+    await page.goto(`${daemon.baseURL}/#/runs/${run.id}`);
+    await expect(page.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
   } finally {
     await app.close();
   }

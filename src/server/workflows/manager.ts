@@ -1630,7 +1630,12 @@ export class WorkflowManager {
   }
 
   private decorateRun(detail: WorkflowRunDetail): WorkflowRunDetail {
-    const latest = detail.submissions.at(-1);
+    const latest = detail.submissions.at(-1) ?? null;
+    if (externallySourced(detail.run) && this.externalFeedbackDecisionsChanged(detail.run, detail.binding, latest)
+        && this.store.externalExpectationFor(detail.run.id)) {
+      const summary = this.store.runSummary(detail.run.id, true);
+      if (summary) detail = { ...detail, summary, run: { ...detail.run, recovery: summary.recovery } };
+    }
     detail = { ...detail, evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null };
     const state = this.gateState(detail.run);
     if (!state) return detail;

@@ -88,6 +88,7 @@ export interface WorkflowRecoveryContext {
   bindingState: WorkflowBindingState;
   sessionId: string | null;
   external: boolean;
+  externalDecisionRefresh?: boolean;
   round: number;
   maxRepairRounds: number;
   latest: Pick<WorkflowSubmission, "id" | "mode" | "status" | "triggerSource" | "triggerKey" | "continuationNodeAttemptId"> | null;
@@ -180,7 +181,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   recovery.operations.push("cancel");
   if (!phaseKnown || !c.completionPolicy) return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
-  const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE;
+  const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE || c.externalDecisionRefresh;
   const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");
   const withinBudget = c.round <= c.maxRepairRounds;
   if (c.gate && c.latest && withinBudget

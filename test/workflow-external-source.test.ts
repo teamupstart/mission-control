@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
-import type { WorkflowBinding, WorkflowCaptureExpectation } from "../src/shared/workflow.ts";
+import type { WorkflowBinding, WorkflowCaptureExpectation, WorkflowJson } from "../src/shared/workflow.ts";
 import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
 import { WorkflowContextSnapshotSchema } from "../src/shared/protocol.ts";
 import type { WorkflowRawCaptureRead } from "../src/server/workflows/context.ts";
@@ -234,10 +234,12 @@ for (const [phase, entry] of [
       assert.ok(bound.ok);
       const { binding, claim } = bound.value;
       const now = Date.now() - 1;
+      const original = await capture({ ...state, headSha: EXPECTED_HEAD })(registry, binding);
       const { run, submission } = manager.store.createInitialSubmission(
         { id: `${fixture}-run`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
           triggerKey: claim.sourceKey, now, externalExpectation: expectation },
-        { id: `${fixture}-submission`, triggerSource: source.kind, triggerKey: claim.sourceKey, context: {}, evidence: {}, now },
+        { id: `${fixture}-submission`, triggerSource: source.kind, triggerKey: claim.sourceKey,
+          context: original.context as unknown as WorkflowJson, evidence: {}, now },
       );
       manager.store.setSubmissionState(submission.id, "waiting_for_session");
       manager.store.setRunState(run.id, "waiting_for_session", phase, phase === "persona_feedback" ? null
@@ -246,6 +248,9 @@ for (const [phase, entry] of [
         requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Keep verification on the original commit.",
       });
       assert.ok(recorded.ok);
+      const view = manager.run(run.id);
+      assert.equal(view.kind, "found");
+      assert.equal(view.detail.summary.recovery?.primary, "resubmit");
       const wrong = entry === "manual"
         ? await manager.resubmit(run.id, { requestId: "refresh-after-feedback" })
         : await manager.submitExternal(binding.id, { source, expectation });

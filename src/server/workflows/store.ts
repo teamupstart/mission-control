@@ -5993,15 +5993,15 @@ export class WorkflowStore {
     };
   }
 
-  runSummary(id: string): WorkflowRunSummary | null {
+  runSummary(id: string, externalDecisionRefresh = false): WorkflowRunSummary | null {
     const row = this.db.prepare(
       `${WORKFLOW_RUN_SUMMARY_SELECT}
        WHERE r.id = ?`,
     ).get(id) as Record<string, unknown> | undefined;
-    return row ? this.runSummariesFromRows([row])[0] ?? null : null;
+    return row ? this.runSummariesFromRows([row], externalDecisionRefresh)[0] ?? null : null;
   }
 
-  private runSummariesFromRows(rows: Array<Record<string, unknown>>): WorkflowRunSummary[] {
+  private runSummariesFromRows(rows: Array<Record<string, unknown>>, externalDecisionRefresh = false): WorkflowRunSummary[] {
     const submissionIds = rows.flatMap((row) =>
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
@@ -6014,6 +6014,7 @@ export class WorkflowStore {
       const summary = this.runSummaryFromRow(
         row,
         submissionId ? attemptsBySubmission.get(submissionId) ?? [] : [],
+        externalDecisionRefresh,
       );
       return summary ? [summary] : [];
     });
@@ -6065,6 +6066,7 @@ export class WorkflowStore {
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
+    externalDecisionRefresh: boolean,
   ): WorkflowRunSummary | null {
     try {
       const run = parseRunMetadata(row);
@@ -6138,6 +6140,7 @@ export class WorkflowStore {
           bindingState: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
           sessionId: typeof row.session_id === "string" ? row.session_id : null,
           external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource),
+          externalDecisionRefresh,
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
           latest: typeof row.latest_submission_id === "string" ? {

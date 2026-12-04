@@ -1356,3 +1356,69 @@ test("a destination the operator creates after admission is refused at reservati
   assert.equal(readFileSync(join(destination, "operator.txt"), "utf8"), "operator bytes\n");
   assert.equal(existsSync(String(attempt.private_path)), false);
 });
+
+test("a destination parent redirected into a managed checkout during replay is refused after reservation and leaves the checkout unchanged", async () => {
+  isolate();
+  const repo = recoveryRepo("parent-redirect");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const parent = join(realpathSync(tempDir("recovery-dest-")), "accepted-parent");
+  mkdirSync(parent);
+  const destination = join(parent, "redirected");
+  const before = { snapshot: snapshot(repo.checkout), entries: readdirSync(repo.checkout).sort(), bytes: treeBytes(repo.checkout) };
+  const seen: string[] = [];
+  // Admission resolves the real parent. While replay is paused, the accepted parent becomes a
+  // symlink into the managed checkout, so the exclusive reservation lands inside it.
+  const { w } = worker({ root, checkpoint: name => {
+    seen.push(name);
+    if (name === "restore:replayed") { rmSync(parent, { recursive: true }); symlinkSync(repo.checkout, parent); }
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  assert.deepEqual(seen, ["restore:replayed"]);
+  assert.deepEqual(result, { ok: false, status: 409, error: "The destination path changed during restore. Choose a separate location." });
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.equal(attempt.completed_at, null);
+  assert.notEqual(attempt.state, "completed");
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  assert.equal(existsSync(String(attempt.private_path)), false);
+  // The managed checkout gained no directory and no file changed.
+  assert.equal(existsSync(join(repo.checkout, "redirected")), false);
+  assert.deepEqual(readdirSync(repo.checkout).sort(), before.entries);
+  assert.deepEqual(treeBytes(repo.checkout), before.bytes);
+  assert.deepEqual(snapshot(repo.checkout), before.snapshot);
+});
+
+test("an index with unresolved merge stages holds capture without an item or empty proof and keeps the conflict", async () => {
+  isolate();
+  const repo = recoveryRepo("unmerged-index");
+  git(repo.checkout, "checkout", "-q", "-b", "side");
+  writeFileSync(join(repo.checkout, "tracked.txt"), "side version\n");
+  git(repo.checkout, "commit", "-qam", "side edit");
+  git(repo.checkout, "checkout", "-q", `task/unmerged-index`);
+  writeFileSync(join(repo.checkout, "tracked.txt"), "task version\n");
+  git(repo.checkout, "commit", "-qam", "task edit");
+  assert.throws(() => git(repo.checkout, "merge", "-q", "--no-edit", "side"));
+  const unmerged = git(repo.checkout, "ls-files", "-u");
+  assert.equal(unmerged.split("\n").length, 3);
+  const gitDir = git(repo.checkout, "rev-parse", "--absolute-git-dir");
+  const index = readFileSync(join(gitDir, "index")).toString("base64");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.match(view!.reason!, /^The index cannot be represented: /);
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  // The source keeps its unresolved stages, byte for byte, and its in-progress merge.
+  assert.equal(readFileSync(join(gitDir, "index")).toString("base64"), index);
+  assert.equal(git(repo.checkout, "ls-files", "-u"), unmerged);
+  assert.equal(existsSync(join(gitDir, "MERGE_HEAD")), true);
+});

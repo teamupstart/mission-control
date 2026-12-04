@@ -116,11 +116,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Workflow decisions add the session decision-history read and the operator recording route.
   // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
   // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
-  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`.
+  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
+  // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
+  // JSON request with 403.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 524);
+  assert.equal(others.length, 525);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "3574613c656cec4e6dab66dd57d0a14a1bd156e34d030db1d9bdd0640e198c9a");
+    "d434e0ba627330f922c33c75ca9b78c19a473699ac84430976b1897a1d41f1ba");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -805,7 +805,7 @@ Residents page with Agent Shepherd's read-only profile open:
 
 1. **Agents that stay on the job** is a centered card over that page: what a resident is.
 2. **Agent Shepherd ships ready to launch** spotlights its row under **Built-in** in the rail,
-   with what it does as a definition list.
+   with what it does as a definition list, and names Sidekick, the built-in listed beside it.
 3. **A profile is the resident's role** spotlights the editor's head and lists what a profile
    decides.
 4. **Make Agent Shepherd your own** spotlights **Duplicate to edit**.
@@ -2075,8 +2075,10 @@ Two details worth knowing:
 - **Disabled controls keep their tooltip**, which is where it matters most - a dead Send
   says "No pane to send to" rather than leaving you to guess. Directly disabled triggers
   get a hover anchor; controls disabled by a fieldset put the hover target on their row.
-  A bubble closes when its control turns disabled, and when a control turns enabled under
-  a resting pointer, so neither change leaves it stranded on screen.
+  A bubble closes when its control turns disabled. When the control turns enabled under a
+  bubble its disabled hover anchor opened, the bubble moves onto the enabled control and
+  closes on the first pointer move outside it, so it is never stranded on screen. A control
+  that turns enabled and takes focus keeps its own bubble.
 - **Every label is also a real accessible description**, wired to its control with
   `aria-describedby`, so a screen reader reaches the same sentence a pointer does.
 

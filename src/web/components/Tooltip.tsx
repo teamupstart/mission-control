@@ -344,27 +344,58 @@ export function Tooltip({
   // The reverse transition strands it too: a control that becomes ENABLED under a resting
   // pointer swaps the anchor span, which received the `mouseenter`, for the bare child, which
   // never did, so moving the pointer away fires no `mouseleave` at all. A shaper's Sign in
-  // button does this when the sign-out it replaced settles. Only a bubble the removed span
-  // opened is hidden then: the newly enabled child may have taken focus and opened its own.
+  // button does this when the sign-out it replaced settles. A bubble the removed span opened
+  // moves onto the enabled control instead - the pointer is still over it, and a control
+  // whose own action briefly disabled it (a resident loop's Resume turning into Pause) keeps
+  // describing itself - and closes on the first pointer move outside the control, since no
+  // `mouseleave` will. A bubble the enabled child opened itself (it took focus) is left alone.
   //
   // Hiding on the transition rather than on every render, so a tip that is legitimately
   // open on a control that was already disabled - hovering the anchor span to read WHY it
   // is unavailable - is left alone.
   const wasDisabled = useRef(disabled);
   const openedBy = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    if (wasDisabled.current === disabled) return;
-    wasDisabled.current = disabled;
-    if (disabled || !openedBy.current?.isConnected) hide();
-  }, [disabled, hide]);
-
+  const tipOpen = useRef(false);
+  tipOpen.current = tip !== null;
   // Merge our listeners onto the child (chaining any it already has) rather than wrapping
   // it, so the trigger's own layout - e.g. flex sizing in the card header - is untouched.
   // A disabled child cannot receive them, so it gets the anchor span instead.
-  const open = (el: HTMLElement) => {
+  const open = useCallback((el: HTMLElement) => {
     openedBy.current = el;
     showOnly(el);
-  };
+  }, [showOnly]);
+  // The pointer watch a moved bubble keeps, released by the next transition or on unmount.
+  const releaseWatch = useRef<(() => void) | null>(null);
+  useEffect(() => () => releaseWatch.current?.(), []);
+  useEffect(() => {
+    if (wasDisabled.current === disabled) return;
+    wasDisabled.current = disabled;
+    releaseWatch.current?.();
+    if (disabled) {
+      hide();
+      return;
+    }
+    if (!tipOpen.current || openedBy.current?.isConnected) return;
+    const doc = openedBy.current?.ownerDocument ?? owner;
+    const control = doc?.querySelector<HTMLElement>(`[aria-describedby~="${id}"]`);
+    if (!doc || !control) {
+      hide();
+      return;
+    }
+    open(control);
+    const release = () => {
+      doc.removeEventListener("pointermove", away, true);
+      if (releaseWatch.current === release) releaseWatch.current = null;
+    };
+    const away = (event: PointerEvent) => {
+      if (event.target instanceof Node && control.contains(event.target)) return;
+      release();
+      hide();
+    };
+    doc.addEventListener("pointermove", away, true);
+    releaseWatch.current = release;
+  }, [disabled, hide, open, owner, id]);
+
   const handlers = {
     onMouseEnter: (e: React.MouseEvent<HTMLElement>) => open(e.currentTarget),
     onMouseLeave: () => hide(),

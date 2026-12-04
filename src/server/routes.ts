@@ -2,8 +2,9 @@ import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
-import { episodeForTask, episodeHistory } from "./managed-episodes.ts";
-import { recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
+import { episodeEnded, episodeForTask, episodeHistory } from "./managed-episodes.ts";
+import { recoveryViews, recoveryViewsFor, type RecoveryDiffWorker } from "./recovery/worker.ts";
+import type { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { resumeManagedEpisode } from "./managed-episode-resume.ts";
 import { agentEnvironmentPresence, saveAgentEnvironment } from "./agent-environment.ts";
 import { isDeepStrictEqual } from "node:util";
@@ -1414,6 +1415,8 @@ export interface RouteDeps {
   sdkSessions?: SdkSupervisor;
   /** Recovery diffs for ended managed episodes. Restore answers 503 when it is absent. */
   recovery?: RecoveryDiffWorker;
+  /** Guarded checkout return for ended managed episodes. Retry answers 503 when it is absent. */
+  managedReturns?: ManagedReturnCoordinator;
   /** Private desktop authorization; defaults to the owning utility-process channel. */
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
@@ -1548,6 +1551,7 @@ export const ROUTE_DEP_NAMES = [
   "ensembles",
   "sdkSessions",
   "recovery",
+  "managedReturns",
   "authorizeSessionControl",
   "authorizeSessionSettings",
   "authorizeWorkflowDecision",
@@ -1881,6 +1885,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     tasks,
     queues,
     recovery,
+    managedReturns,
     away,
     personas,
     workflows,
@@ -7361,6 +7366,19 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return result.ok ? c.json(result) : c.json({ ok: false, error: result.error }, result.status);
     },
   );
+
+  // Retry the guarded return of an ended episode's held checkouts. Every guard is rechecked; a
+  // checkout whose provider cannot prove safety stays held with its reason.
+  // Like Restore, it accepts only a same-origin JSON request, so another site cannot trigger it.
+  app.post("/api/managed-episodes/:id/return", async (c) => {
+    if (!trustedLoopbackJsonRequest(c)) return c.json({ ok: false, error: "forbidden" }, 403);
+    if (!managedReturns) return c.json({ ok: false, error: "Checkout return is unavailable" }, 503);
+    const id = c.req.param("id");
+    if (!episodeEnded(id))
+      return c.json({ ok: false, error: "No ended managed episode has that id" }, 404);
+    await managedReturns.retry(id);
+    return c.json({ ok: true, recovery: recoveryViews(id) });
+  });
   app.post("/api/managed-episodes/:id/end", async (c) => {
     const parsed = await parseBody(c, EndManagedEpisodeSchema);
     if (!parsed.ok) return parsed.res;
@@ -10200,7 +10218,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `attention_dismissals_changed`, which every window already refetches on.
   app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
+  // Both writes are the operator's alone, by the test the question snooze routes use: an
+  // identified agent may neither hide a Stuck row nor cancel the operator's reminder.
+  const ONLY_THE_OPERATOR_STUCK = "Only the operator can set a Stuck row aside or bring it back";
   app.post("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), async (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
     const now = Date.now();
@@ -10215,6 +10237,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });
   });

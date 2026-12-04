@@ -447,6 +447,11 @@ again replaces the first. The daemon's snooze sweep brings the row back when its
 in every open window and with no reload, and **Show now** brings it back early by the same path.
 Turning the Stuck category off removes snoozed Stuck rows from the Snoozed tab and the mark's
 snoozed count but keeps the snooze, so turning Stuck on again shows them with the same return time.
+One handoff is an exception. An idle stall (unfinished work, or a parked workflow) is a Stuck row
+only while Idle's **Stalled** section does not draw its session, for example a resident kept in
+the residents drawer. If the session later lands in Stalled, Stalled draws it and the inbox lets
+it go: a snoozed row then leaves the Snoozed tab, the mark's snoozed count and its **Show now**,
+and Stalled shows the session without applying the snooze.
 
 **Dismiss on a Stuck row** sets aside that rule for that session for good: a later stall under the
 same rule, whatever it found, stays hidden. Each rule is dismissed on its own, so dismissing a second

@@ -902,6 +902,11 @@ function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
     outcomeUrl: task.outcomeUrl,
     prUrl: task.prUrl,
     repoPrs: task.repoPrs,
+    // Further same-repository pull requests the task's own session opened beside prUrl (a
+    // stack it split its change into). Absent when it opened one per repository.
+    ...(task.stackedPrs ? { stackedPrs: task.stackedPrs } : {}),
+    ...(task.stackOwnershipConflicts ? { stackOwnershipConflicts: task.stackOwnershipConflicts } : {}),
+    ...(task.stackDecisionPrs ? { stackDecisionPrs: task.stackDecisionPrs } : {}),
     outcome: task.outcome,
     error: task.error,
     createdAt: task.createdAt,
@@ -957,6 +962,13 @@ server.registerTool(
     description: "Read-only: get a task's full saved configuration, including intent and plan inputs, by taskId in any status. " +
       "Includes linked sessionId, prUrl, per-repository repoPrs, and shaping {state, sessionId, summary, skills?, afterWork?} " +
       "when task shaping added context to the launch that session received. " +
+      "stackedPrs, when present, lists further same-repository pull requests the task's own session created beside prUrl, " +
+      "each with state, holdsCompletion and awaitingDecision: a merge does not complete the task, close its session or release dependents while any holds. " +
+      "awaitingDecision marks one opened from a branch not built on the task's own branch: whether it belongs to the task is the operator's call, and Mark done resolves it. " +
+      "stackOwnershipConflicts, when present, names a stack base another task also tracks as its own (otherTaskIds): the task waits " +
+      "for an operator's decision, and Mark done resolves it. " +
+      "stackDecisionPrs, when present, lists every still-open pull request of the task's stacks opened from a branch not built on the task's own, prUrl included: " +
+      "whether it belongs to the task is the operator's call until it merges or closes, and Mark done resolves it. " +
       "Uses the same daemon-token access as update_task, without a Control other sessions opt-in. " +
       "Never launches, modifies or reorders work and does not read session-private state. " +
       TASK_REFERENCE_RULE,

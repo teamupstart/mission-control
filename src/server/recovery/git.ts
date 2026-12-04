@@ -32,8 +32,15 @@ const IDENTITY = {
 // Never run repository hooks, fsmonitor daemons or pagers from maintenance reads. Record the
 // executable bit actually on disk: a repository with core.filemode=false would otherwise hash
 // a chmod-only edit as unchanged, and Restore would write the committed mode instead.
-const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
+/**
+ * Configuration every maintenance read passes on the command line. It turns off the
+ * repository's fsmonitor, hooks, untracked cache, automatic gc and maintenance, and reflog
+ * writes, and forces executable-bit tracking. It does not make a command read-only: filter
+ * drivers still run and the command itself may write, so callers keep their own write controls.
+ */
+export const SAFE_GIT_CONFIG: readonly string[] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
   "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.filemode=true", "-c", "core.logAllRefUpdates=false"];
+const SAFE = SAFE_GIT_CONFIG;
 
 /** A capture or restore that cannot proceed safely. The message is shown to the operator. */
 export class RecoveryHold extends Error {}

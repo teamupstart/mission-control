@@ -3,7 +3,7 @@ import { chmod, copyFile, mkdir, readFile, symlink, unlink, writeFile } from "no
 import { join } from "node:path";
 import test from "node:test";
 import { readFactoryApiKey } from "../src/server/factory-droid/credentials.ts";
-import { runFactoryStartupCheck } from "../src/server/factory-droid/sdk-deps.ts";
+import { runFactoryStartupCheck } from "../src/server/factory-droid/startup.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const syntheticKey = "factory-offline-fixture-not-a-credential";
@@ -11,22 +11,24 @@ const syntheticKey = "factory-offline-fixture-not-a-credential";
 async function fixture(mode: string) {
   const root = tempDir("factory-sdk-");
   const cwd = join(root, mode);
-  await mkdir(cwd);
+  const home = join(root, "droid-home");
+  await Promise.all([mkdir(cwd), mkdir(home, { mode: 0o700 })]);
   const keyPath = join(root, "FACTORY_API_KEY");
   const droid = join(root, "droid.mjs");
   await copyFile(new URL("./fixtures/fake-factory-droid.mjs", import.meta.url), droid);
   await chmod(droid, 0o700);
   await writeFile(keyPath, syntheticKey, { mode: 0o600 });
-  return { enabled: true, stateDir: root, cwd, binary: droid, keyPath };
+  return { enabled: true, stateDir: root, home, cwd, binary: droid, keyPath };
 }
 
-test("the SDK startup check passes the credential explicitly and waits for Droid to close", async () => {
+test("the startup check scopes the credential and reaps Droid after opening and resuming", async () => {
   const options = await fixture("success");
   await runFactoryStartupCheck(options);
-  const [pid, closed] = (await readFile(join(options.cwd, "droid.pid"), "utf8")).trim().split("\n");
-  assert.match(pid!, /^\d+$/);
-  assert.equal(closed, "closed");
-  assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
+  const receipt = (await readFile(join(options.cwd, "droid.pid"), "utf8")).trim();
+  assert.match(receipt, /^\d+\nclosed\n\d+\nclosed$/);
+  const [opened, , resumed] = receipt.split("\n");
+  assert.notEqual(opened, resumed);
+  for (const pid of [opened, resumed]) assert.throws(() => process.kill(Number(pid), 0), { code: "ESRCH" });
   assert.notEqual(process.env.FACTORY_API_KEY, syntheticKey);
 });
 
@@ -48,11 +50,11 @@ test("credential lookup refuses symlinks and blanks", async () => {
   assert.equal(await readFactoryApiKey(options.stateDir), null);
 });
 
-for (const [mode, code] of [["rejected", "invalid-key"], ["limited", "rate-or-quota"], ["timeout", "timeout"]] as const) {
+for (const mode of ["rejected", "timeout"]) {
   test(`Droid ${mode} startup returns a fixed diagnostic and reaps the child`, async () => {
     const options = await fixture(mode);
     await assert.rejects(runFactoryStartupCheck(options), (error: Error & { code?: string }) => {
-      assert.equal(error.code, code);
+      assert.equal(error.code, "startup");
       assert.doesNotMatch(error.message, /factory-offline-fixture/);
       assert.equal(error.cause, undefined);
       return true;

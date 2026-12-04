@@ -47,11 +47,11 @@ running it and checks only for a readable key, not whether Factory accepts it. N
 Droid process, or Factory network request happens from Setup. Remove the key file to clear the
 reading, and revoke the key at Factory if it was exposed.
 
-The offline SDK smoke uses the bundled Node entry point from `@factory/droid-sdk` 0.11.0 against
-an executable fixture, without sending a prompt. Use `node scripts/smoke-factory-sdk.mjs
-"/path/to/Agent Mission Control.app"` to repeat it with a staged macOS app and that app's Electron
-runtime. It does not verify a real Droid CLI (target 1.21.0), Factory account, or shell-tool and
-MCP child credential inheritance. Verify those with the real CLI before enabling dispatch.
+The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
+It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
+Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
+with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
+MCP child credential inheritance require separate validation before dispatch.
 
 ## Operator controls
 

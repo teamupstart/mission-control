@@ -23,6 +23,8 @@ export function storageWatchEvents(root: string, now = Date.now) {
   const loose = new Set<string>();
   const containerEntries = new Set<string>();
 
+  const freshUnit = (): ObservedUnit => ({totals: empty(), known: new Map(), directories: new Set(), history: []});
+
   function event(name: string | null) {
     if (!name || database.has(name)) return;
     const key = storageUnitKey([root], join(root, name));
@@ -33,7 +35,7 @@ export function storageWatchEvents(root: string, now = Date.now) {
     }
     let unit = units.get(key);
     if (!unit) {
-      unit = { totals: empty(), known: new Map(), directories: new Set(), history: [] };
+      unit = freshUnit();
       units.set(key, unit);
     }
     const batch = pending.get(key) ?? {events: 0, paths: new Set<string>()};
@@ -169,5 +171,11 @@ export function storageWatchEvents(root: string, now = Date.now) {
       if (batch) batch.overlap = true;
     }
   }
-  return {event, post, walked};
+  function removed(key: string) {
+    // A replacement checkout may already have raised events in the next batch.
+    // Keep that signal, but never carry a deleted checkout's baselines into it.
+    if (pending.has(key)) units.set(key, freshUnit());
+    else units.delete(key);
+  }
+  return {event, post, walked, removed};
 }

@@ -141,7 +141,7 @@ interface PendingChange extends ChangeEstimate {
 }
 
 export interface StorageUsageDeps {
-  createWatch?(transition: (state: WatchState) => void, report: (message: ChangeReport) => void): Pick<StorageWatch, "state" | "start" | "stop" | "walked">;
+  createWatch?(transition: (state: WatchState) => void, report: (message: ChangeReport) => void): Pick<StorageWatch, "state" | "start" | "stop" | "walked" | "removed">;
   reconciled?(id: number, row: ScheduledReconcile): void;
   pacing?: StoragePacing;
   measureUnit?: UnitMeasurer;
@@ -677,7 +677,7 @@ export class StorageUsageMonitor {
   private counts = {unitWalks: 0, unitWalkMs: 0, partialUnitWalks: 0, failedUnitWalks: 0};
 
   private continuous = false;
-  private watch: Pick<StorageWatch, "state" | "start" | "stop" | "walked">;
+  private watch: Pick<StorageWatch, "state" | "start" | "stop" | "walked" | "removed">;
   private dirty = new Map<string, PendingChange>();
   private unconfirmed = new Set<string>();
 
@@ -897,9 +897,14 @@ export class StorageUsageMonitor {
     catch (error) { console.warn("[mission-control] could not save storage slot retry", error); }
   }
 
-  private removeUnit(key: string, lifecycle = false) {
+  private forgetWatchedUnit(key: string) {
+    this.watch.removed(key);
     this.dirty.delete(key);
     this.unconfirmed.delete(key);
+  }
+
+  private removeUnit(key: string, lifecycle = false) {
+    this.forgetWatchedUnit(key);
     this.queue.forget(key);
     this.clearPoolSlotRetry(key);
     this.unsized.delete(key);
@@ -998,12 +1003,13 @@ export class StorageUsageMonitor {
   private requestDue(key: string, force = false) {
     const entry = this.unsized.get(key) ?? this.ledger?.get(key);
     if (force || !entry || this.now() - entry.measuredAt >= Math.min(this.intervalCap(), entry.intervalMs ?? this.pacing.minimumIntervalMs)) {
-      this.queue.request(key, "change");
+      this.queue.request(key, this.unconfirmed.has(key) ? "deadline" : "change");
     }
   }
 
   private rotate(force = false) {
     const roots = [this.root, this.queue.refreshRoot()];
+    for (const key of this.unconfirmed) this.requestDue(key, force);
     for (const key of this.retryPoolSlots) this.requestDue(key);
     for (const path of this.deps.leasedUnitPaths?.() ?? []) {
       const key = storageUnitKey(roots, path);
@@ -1075,6 +1081,7 @@ export class StorageUsageMonitor {
       result: (key, result, started) => this.finishUnit(key, result, started), skipped: key => {
         this.clearPoolSlotRetry(key);
         this.dirty.delete(key);
+        this.unconfirmed.delete(key);
       },
       changed: () => this.publishSoon()});
     this.schedule = new StorageWalkSchedule({
@@ -1582,8 +1589,7 @@ export class StorageUsageMonitor {
             if (entry !== this.ledger?.get(entry.key) && entry.source === "reconcile") this.measured(entry.key, started);
           }
           for (const key of result.removedKeys) {
-            this.dirty.delete(key);
-            this.unconfirmed.delete(key);
+            this.forgetWatchedUnit(key);
           }
           adoption.markSaved();
           this.ledger = adoption;
@@ -1682,8 +1688,7 @@ export class StorageUsageMonitor {
       this.restored = false;
       if (this.ledger.resolvedRoot === last.resolvedRoot) {
         for (const key of removed) {
-          this.dirty.delete(key);
-          this.unconfirmed.delete(key);
+          this.forgetWatchedUnit(key);
           this.ledger.removeUnchargedSlot(key, now);
         }
       }

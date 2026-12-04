@@ -248,7 +248,11 @@ folder after 30 quiet seconds or two minutes of continuous activity, subject to
 its pacing interval. Large changes and bursts reset the interval. A watcher
 restart also queues the leased checkouts and top-level folders once because the
 stream cannot replay writes made while it was down. Without a live watcher the
-daemon resumes its timed rotation.
+daemon resumes its timed rotation and gives folders with an outstanding
+uncertainty warning an urgent measurement. If that measurement fails, rotation
+retries it. The daemon logs the reason for an unexpected worker exit or a
+failed start. Once the worker reports ready, the next restart delay returns
+to five seconds.
 
 Near a storage threshold, urgent measurements go first. After three minutes an
 outstanding measurement can contribute known net growth to the warning. A

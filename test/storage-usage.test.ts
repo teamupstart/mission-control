@@ -4718,7 +4718,7 @@ test("combined file growth caps dirty intervals in the threshold band and promot
     measureUnit: async () => new Promise(() => {}),
     createWatch(transition, report) {
       publish = report;
-      return {state: "live", start: () => transition("live"), stop() {}, walked() {}};
+      return {state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}};
     },
   });
   t.after(monitor.start({firstMeasureMs: 60 * minute, measureEveryMs: 360 * minute, volumeEveryMs: 60 * minute}));

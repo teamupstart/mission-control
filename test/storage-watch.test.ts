@@ -32,7 +32,7 @@ test("a live stream backs off small-drift checks, drops to six hours on loss and
     createWatch(transition, report) {
       publish = report;
       const watcher = {state: "live" as WatchState,
-        start() { transition("live"); }, stop() {}, walked() {}};
+        start() { transition("live"); }, stop() {}, removed() {}, walked() {}};
       unavailable = () => { watcher.state = "unavailable"; transition("unavailable"); };
       return watcher;
     },
@@ -91,7 +91,7 @@ for (const {boundary, walkedTotal, cutoff} of [
         root: tempDir("storage-drift-"), ledgerEnabled: true, onChange() {},
         listDirectories: async () => storageWatchListing({directories: new Map([["", bytes], ["update-downloads", bytes]]), partial: null}),
         monotonicNow: Date.now, directoryBytes: () => null,
-        createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, walked() {}}),
+        createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}}),
       });
       t.after(monitor.start({firstMeasureMs: hour, measureEveryMs: 6 * hour, volumeEveryMs: hour}));
       await monitor.checkVolume();
@@ -137,7 +137,7 @@ test("losing a live watcher immediately rotates leased checkouts, resumes timed 
       let state: WatchState = "off";
       changeState = next => { state = next; transition(next); };
       publish = report;
-      return {get state() { return state; }, start: () => changeState("live"), stop() {}, walked() {}};
+      return {get state() { return state; }, start: () => changeState("live"), stop() {}, removed() {}, walked() {}};
     },
   });
   const hour = 3600_000;
@@ -190,7 +190,7 @@ for (const mode of ["known", "partial", "unbased", "burst", "unsized", "net-zero
       leasedUnitPaths: () => [path], storageThresholds: () => mode === "no-limit" ? null : {warning: 1100, limit: 1200},
       createWatch(transition, report) {
         publish = report;
-        return {state: "live", start: () => transition("live"), stop() {},
+        return {state: "live", start: () => transition("live"), stop() {}, removed() {},
           walked(key, at, reason) { acknowledgments.push([key, at, reason]); }};
       },
       async measureUnit() {
@@ -234,7 +234,62 @@ for (const mode of ["known", "partial", "unbased", "burst", "unsized", "net-zero
   });
 }
 
-test("the supervisor waits for ready, doubles restart delays and suppresses workers while disabled", async t => {
+test("fallback rotation measures an unconfirmed updater folder until its warning settles", async t => {
+  const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
+  const {tempDir} = await import("./temp-root.mjs");
+  const {mkdirSync} = await import("node:fs");
+  const {join} = await import("node:path");
+  const root = tempDir("storage-uncertain-updater-");
+  const key = "update-downloads";
+  mkdirSync(join(root, key));
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1000});
+  let state: WatchState = "live";
+  let transition!: (next: WatchState) => void;
+  let publish!: (msg: ChangeReport) => void;
+  let complete = false;
+  const walks: string[] = [];
+  const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, onChange() {},
+    storageThresholds: () => ({warning: 1100, limit: 1200}),
+    createWatch(onState, onReport) {
+      transition = onState;
+      publish = onReport;
+      return {get state() { return state; }, start: () => transition(state), stop() {}, removed() {}, walked() {}};
+    },
+    async measureUnit(_, unit) {
+      walks.push(unit);
+      return complete ? {kind: "ok", bytes: 1024, durationMs: 0} : {kind: "failed", durationMs: 1};
+    },
+  });
+  const hour = 3600_000;
+  t.after(monitor.start({firstMeasureMs: hour, measureEveryMs: 6 * hour, volumeEveryMs: hour}));
+  await monitor.checkVolume();
+  const tick = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>(done => setImmediate(done));
+  };
+  publish({type: "events", postedAt: Date.now(), containers: [], units: [[key, {
+    events: 1, growthBytes: 0, unbasedBytes: 0, unbased: true, burst: false, unsized: true,
+  }]]});
+  await tick(180_001);
+  await tick(1);
+  assert.equal(monitor.usage().tracking!.unconfirmedUnits, 1);
+  const liveWalks = walks.length;
+  state = "unavailable";
+  transition(state);
+  await tick(1);
+  assert.deepEqual(walks.slice(liveWalks), [key]);
+  assert.equal(monitor.usage().tracking!.unconfirmedUnits, 1, "a failed fallback walk keeps the warning");
+  complete = true;
+  await tick(16 * 60_000);
+  await tick(1);
+  assert.deepEqual(walks.slice(liveWalks), [key, key]);
+  assert.equal(monitor.usage().tracking!.unconfirmedUnits, 0);
+  await tick(16 * 60_000);
+  await tick(1);
+  assert.equal(walks.length, liveWalks + 2, "a confirmed, unleased folder leaves rotation");
+});
+
+test("the supervisor backs off consecutive failures, resets on ready and logs each failure once", async t => {
   const {StorageWatch} = await import("../src/server/storage-watch.ts");
   const {EventEmitter} = await import("node:events");
   class Thread extends EventEmitter {
@@ -248,9 +303,13 @@ test("the supervisor waits for ready, doubles restart delays and suppresses work
     else process.env.MISSION_STORAGE_WATCH = before;
   });
   t.mock.timers.enable({apis: ["setTimeout"]});
+  const warned = t.mock.method(console, "warn", () => {});
   const threads: Thread[] = [];
   const states: string[] = [];
+  const startError = new Error("missing watcher module");
+  let failStart = false;
   const watch = new StorageWatch(state => states.push(state), () => {}, () => {
+    if (failStart) throw startError;
     const thread = new Thread();
     threads.push(thread);
     return thread;
@@ -271,17 +330,36 @@ test("the supervisor waits for ready, doubles restart delays and suppresses work
     t.mock.timers.tick(1);
     assert.equal(threads.length, index + 2);
   }
+  assert.equal(warned.mock.callCount(), 8);
+  assert.deepEqual(warned.mock.calls[0]!.arguments, ["[mission-control] storage watcher failed:", "worker exited with code 1"]);
+  threads.at(-1)!.emit("message", {type: "ready"});
+  const watchError = new Error("file event stream failed");
+  threads.at(-1)!.emit("error", watchError);
   threads.at(-1)!.emit("exit", 1);
+  assert.equal(warned.mock.callCount(), 9);
+  assert.deepEqual(warned.mock.calls.at(-1)!.arguments, ["[mission-control] storage watcher failed:", watchError]);
+  failStart = true;
+  t.mock.timers.tick(4999);
+  assert.equal(warned.mock.callCount(), 9);
+  t.mock.timers.tick(1);
+  assert.equal(warned.mock.callCount(), 10);
+  assert.deepEqual(warned.mock.calls.at(-1)!.arguments, ["[mission-control] storage watcher failed:", startError]);
+  failStart = false;
+  t.mock.timers.tick(10000);
+  assert.equal(threads.length, 10);
   watch.stop();
+  threads.at(-1)!.emit("exit", 1);
   t.mock.timers.tick(600000);
-  assert.equal(threads.length, 9);
-  assert.deepEqual(states, ["unavailable", "live", "unavailable", "off"]);
+  assert.equal(warned.mock.callCount(), 10);
+  assert.equal(threads.length, 10);
+  assert.deepEqual(states, ["unavailable", "live", "unavailable", "live", "unavailable", "off"]);
 });
 
 test("an adopting reconcile settles an overdue estimate and a later report remains dirty", async t => {
   const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
   const {tempDir} = await import("./temp-root.mjs");
   const key = "worktrees/check";
+  const removals: string[] = [];
   const root = tempDir("watch-adoption-");
   const hour = 3600_000;
   let publish!: (report: ChangeReport) => void;
@@ -298,7 +376,7 @@ test("an adopting reconcile settles an overdue estimate and a later report remai
     },
     createWatch(transition, report) {
       publish = report;
-      return {state: "live", start: () => transition("live"), stop() {},
+      return {state: "live", start: () => transition("live"), stop() {}, removed(key) { removals.push(key); },
         walked(key, at, reason) { acknowledgments.push([key, at, reason]); }};
     },
   });
@@ -323,5 +401,6 @@ test("an adopting reconcile settles an overdue estimate and a later report remai
   assert.equal(monitor.usage().tracking!.unconfirmedUnits, 1);
   assert.equal(monitor.usage().totalBytes, 1024);
   monitor.touched(root + "/" + key, "removed");
+  assert.ok(removals.includes(key));
   assert.equal(monitor.usage().tracking!.unconfirmedUnits, 0);
 });

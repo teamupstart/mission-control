@@ -1,5 +1,7 @@
 import { Worker } from "node:worker_threads";
 
+const INITIAL_RETRY_MS = 5000;
+
 export type WatchState = "off" | "unavailable" | "live";
 export interface ChangeEstimate {
   events: number; growthBytes: number; unbasedBytes: number; unbased: boolean; burst: boolean; unsized: boolean;
@@ -15,7 +17,8 @@ export function watcherModeFor(platform: NodeJS.Platform, env: NodeJS.ProcessEnv
 
 interface WatchThread extends Pick<Worker, "terminate" | "unref" | "postMessage"> {
   on(event: "message", listener: (msg: ChangeReport | {type: "ready"}) => void): unknown;
-  on(event: "error" | "exit", listener: () => void): unknown;
+  on(event: "error", listener: (error: Error) => void): unknown;
+  on(event: "exit", listener: (code: number) => void): unknown;
 }
 
 function startWorker(root: string): WatchThread {
@@ -43,8 +46,9 @@ export class StorageWatch {
     if (mode === "disabled") return;
     this.set("unavailable");
     if (mode === "unsupported") return;
-    let delay = 5000;
-    const restart = () => {
+    let delay = INITIAL_RETRY_MS;
+    const restart = (reason: unknown) => {
+      console.warn("[mission-control] storage watcher failed:", reason);
       this.set("unavailable");
       this.retry = setTimeout(launch, delay);
       this.retry.unref();
@@ -53,18 +57,21 @@ export class StorageWatch {
     const launch = () => {
       let worker: WatchThread;
       try { worker = this.spawn(root); }
-      catch { restart(); return; }
+      catch (error) { restart(error); return; }
       this.worker = worker;
       worker.on("message", (msg: ChangeReport | {type: "ready"}) => {
         if (worker !== this.worker) return;
-        if (msg.type === "ready") this.set("live");
-        else this.report(msg);
+        if (msg.type === "ready") {
+          delay = INITIAL_RETRY_MS;
+          this.set("live");
+        } else this.report(msg);
       });
-      worker.on("error", () => { /* Exit follows an uncaught worker error. */ });
-      worker.on("exit", () => {
+      let failure: Error | undefined;
+      worker.on("error", error => { failure = error; });
+      worker.on("exit", code => {
         if (worker !== this.worker) return;
         this.worker = undefined;
-        restart();
+        restart(failure ?? `worker exited with code ${code}`);
       });
       worker.unref();
     };
@@ -73,6 +80,10 @@ export class StorageWatch {
 
   walked(key: string, startedAt: number, reason: "measured" | "raised") {
     this.worker?.postMessage({type: "walked", key, startedAt, reason});
+  }
+
+  removed(key: string) {
+    this.worker?.postMessage({type: "removed", key});
   }
 
   stop() {

@@ -164,7 +164,7 @@ test("telemetry and reconcile history carry the selected back-off step with a sc
     reconciled: observeStorageReconcile, onChange() {},
     listDirectories: async () => storageWatchListing({directories: new Map([["", 1024], ["update-downloads", 1024]]), partial: null}),
     now: () => now, monotonicNow: () => now, directoryBytes: () => null,
-    createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, walked() {}}),
+    createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}}),
   });
   const minute = 60_000;
   t.after(monitor.start({firstMeasureMs: minute, measureEveryMs: minute, volumeEveryMs: minute}));

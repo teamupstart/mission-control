@@ -10,6 +10,7 @@ watch(workerData.root, {recursive: true}, (_, name) => events.event(name));
 let work = Promise.resolve();
 parentPort.on("message", msg => {
   if (msg.type === "walked") work = work.then(() => events.walked(msg));
+  if (msg.type === "removed") work = work.then(() => events.removed(msg.key));
 });
 setInterval(() => {
   work = work.then(async () => {

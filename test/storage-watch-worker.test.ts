@@ -34,6 +34,11 @@ test("recursive file events identify a slot and an updater download, then measur
   assert.ok(second.get(updates)!.growthBytes >= 2 ** 20);
   assert.equal(second.get(updates)!.unbasedBytes, 0);
   assert.equal(second.has(slot), false);
+  worker.postMessage({type: "removed", key: slot});
+  writeFileSync(join(root, slot, "output"), Buffer.alloc(2 * 2 ** 20, 3));
+  const replacement = (await next()).get(slot)!;
+  assert.equal(replacement.growthBytes, 0);
+  assert.ok(replacement.unbasedBytes >= 2 * 2 ** 20);
 });
 
 test("posting-time allocation, deletion, measured overlap, raised reports and burst recovery", async () => {
@@ -123,4 +128,34 @@ test("a moved tree is unsized on the second post, normal new directories and loo
   const loose = await stream.post();
   assert.deepEqual(loose?.containers, ["worktrees"]);
   assert.deepEqual(loose?.units, []);
+});
+
+test("a removal drops checkout baselines and keeps queued events for a replacement at the same path", async () => {
+  const {storageWatchEvents} = await import("../src/server/storage-watch-events.ts");
+  const {renameSync, statSync} = await import("node:fs");
+  const root = tempDir("watch-recycled-");
+  const key = "worktrees/build";
+  const dir = join(root, key);
+  const path = key + "/output";
+  const file = join(root, path);
+  const stream = storageWatchEvents(root);
+  for (const replacementPending of [false, true]) {
+    mkdirSync(dir, {recursive: true});
+    writeFileSync(file, Buffer.alloc(8192, 1));
+    stream.event(path);
+    await stream.post();
+    renameSync(dir, join(tempDir("watch-away-"), "checkout"));
+    mkdirSync(dir);
+    writeFileSync(file, Buffer.alloc(4096, 2));
+    if (replacementPending) stream.event(path);
+    stream.removed(key);
+    if (!replacementPending) {
+      assert.equal(await stream.post(), undefined);
+      stream.event(path);
+    }
+    assert.deepEqual((await stream.post())?.units, [[key, {
+      events: 1, growthBytes: 0, unbasedBytes: statSync(file).blocks * 512,
+      unbased: true, burst: false, unsized: false,
+    }]]);
+  }
 });

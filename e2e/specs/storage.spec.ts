@@ -794,6 +794,29 @@ test("a restored measurement shows its next check when walk history is unavailab
   expect(health.usage.nextDueAt).toBe(health.usage.startedAt! + 6 * 3600_000);
 });
 
+test("Storage restores the partial walk's age when a kept unit predates a clock rollback", async ({dashboard, daemon}) => {
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await daemon.shutdown();
+  const adoptedAt = Date.now() - 120_000;
+  const warning = "Some files could not be read, so sizes may be low.";
+  withDaemonDb(daemon, db => {
+    // Archives kept its first measurement. Uploads was measured after the clock stepped back.
+    const unit = db.prepare("INSERT INTO storage_units (key, bytes, measured_at, source) VALUES (?, ?, ?, 'reconcile')");
+    unit.run("archives", 8192, adoptedAt + 60_000);
+    unit.run("uploads", 3072, adoptedAt);
+    db.prepare("INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at, duration_ms, partial, resolved_root) VALUES (1, ?, ?, 20, ?, ?)")
+      .run(adoptedAt - 20, adoptedAt, warning, daemon.home);
+  });
+  await daemon.restart();
+  await dashboard.clock.setFixedTime(new Date(adoptedAt + 120_000));
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await expect(dashboard.getByText(/^As of 2m ago, from before the daemon restarted/)).toBeVisible();
+  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(8192 + 3072)}`, {exact: true})).toBeVisible();
+  await expect(dashboard.getByText(warning, {exact: true})).toBeVisible();
+});
+
 test("storage ledger restores the measured total and check schedule across restart", async ({dashboard, daemon}) => {
   await dashboard.goto(daemon.baseURL + "/#/settings/storage");
   await dashboard.getByRole("button", {name: "Measure now"}).click();

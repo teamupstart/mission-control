@@ -685,7 +685,7 @@ export class StorageUsageMonitor {
       this.updatedAt = retained.updatedAt;
       this.rememberWalkStart(measurementStart(this.last));
     } else if (this.restored) {
-      this.updatedAt = entries.reduce((at, e) => Math.max(at, e.measuredAt), Math.max(unitUpdate ?? 0, adopted?.finishedAt ?? 0));
+      this.updatedAt = unitUpdate ?? adopted?.finishedAt ?? entries.reduce((at, e) => Math.max(at, e.measuredAt), 0);
       this.last = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
         adopted?.durationMs ?? 0, adopted?.partial);
     } else {

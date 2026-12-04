@@ -2450,7 +2450,7 @@ test("ledger opening inventory failure finishes history without launching du or 
   assert.equal(failed.detail.adopted, false);
 });
 
-test("production du partial listing keeps only the shrinking unit named by stderr", async t => {
+test("a partial walk after clock rollback keeps the unreadable unit and restores the live total and update time", async t => {
   const { executableLocator } = await import("../src/server/executables/locator.ts");
   const db = openDb();
   db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption");
@@ -2470,10 +2470,12 @@ test("production du partial listing keeps only the shrinking unit named by stder
       ...(partial ? ['echo "du: $root/archives/locked: Permission denied" >&2', "exit 1"] : []),
     ].join("\n"), {mode: 0o755});
   };
-  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {}});
+  let now = 5020;
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, now: () => now, onChange() {}});
   fixture(false);
   await monitor.measure();
   assert.equal(store.latestReconcile()?.outcome, "complete");
+  now = 4020;
   fixture(true);
   await monitor.measure();
   const row = store.latestReconcile()!;
@@ -2485,6 +2487,19 @@ test("production du partial listing keeps only the shrinking unit named by stder
   assert.equal(row.driftBytes, -4 * 1024);
   const warning = monitor.usage().error;
   assert.match(warning ?? "", /could not be read/);
+  const live = monitor.usage();
+  assert.equal(live.updatedAt, 4020);
+  assert.equal(live.totalBytes, (rootKiB + 8 + 3) * 1024);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.equal(saved.readUnits().find(unit => unit.key === "archives")?.measuredAt, 5020);
+    const restored = new StorageUsageMonitor({root, store: saved, ledgerEnabled: true, onChange() {}}).usage();
+    assert.equal(restored.totalBytes, live.totalBytes);
+    assert.equal(restored.updatedAt, live.updatedAt);
+  } finally {
+    reopened.close();
+  }
   fixture(false);
   await monitor.setLedgerEnabled(false);
   await monitor.measure();

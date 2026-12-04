@@ -921,16 +921,15 @@ const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
 };
 
 export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: WORKFLOW_PERSONA_DEFAULTS.claude,
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
-};
 
 /** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
 export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
-  return { ...WORKFLOW_PERSONA_MODEL_SPEC, fallback: WORKFLOW_PERSONA_DEFAULTS[runner] };
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
 }
 
 /**

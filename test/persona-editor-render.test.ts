@@ -196,7 +196,7 @@ test("an unsaved Persona uses the resolved app runner and its model defaults", (
   }));
   assert.match(text(html), /Codex/);
   assert.match(text(html), /codex-from-env/);
-  assert.doesNotMatch(text(html), /claude-sonnet-5-5/);
+  assert.doesNotMatch(text(html), /claude-sonnet-5/);
   assert.doesNotMatch(text(html), /App default after save/);
 });
 

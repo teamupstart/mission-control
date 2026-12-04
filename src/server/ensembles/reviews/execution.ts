@@ -1,7 +1,7 @@
 import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
 import { providerModelDefault } from "@shared/model.ts";
-import { WORKFLOW_PERSONA_MODEL_SPEC } from "@shared/workflow.ts";
+import { workflowPersonaModelSpec } from "@shared/workflow.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import type { EnsembleEvaluatorGuidance } from "@shared/ensemble.ts";
 import type { ReviewExecution, ReviewExecutionPins } from "./types.ts";
@@ -12,7 +12,8 @@ import type { ReviewExecution, ReviewExecutionPins } from "./types.ts";
  * Ensemble reviews share the Workflow Persona override order and use ensemble job defaults.
  *
  *  1. An explicit runner/model override wins - either the caller's own pin, or, absent that, the
- *     snapshotted Persona's overrides - resolved with the provider's balanced fallback.
+ *     snapshotted Persona's overrides. A runner-only pin deliberately keeps the provider's
+ *     balanced fallback so workflow Persona model upgrades do not switch ensemble reviews.
  *  2. Otherwise the `ensemble-comparison` job provider and model, whose ladder is the
  *     daemon's config -> env -> shipped-default one.
  *
@@ -48,7 +49,7 @@ export function resolveEvaluatorExecution(
     : pinned ? deps.appRunner : deps.jobRunner;
   const modelId = pinned
     ? resolveModelChoice(
-        { ...WORKFLOW_PERSONA_MODEL_SPEC, fallback: providerModelDefault(runner.id, "balanced") },
+        { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced") },
         explicitModel,
         deps.personaEnvModel,
       ).id

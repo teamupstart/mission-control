@@ -4886,10 +4886,16 @@ body {
    The Residents button sheds here too, on Missions' terms: its ⌂ and its live count carry it,
    and its `aria-label` names it. It is the newest control on the bar, so it gives up its word
    before any control that predates it loses one - at rung 4 it took Library's word from a
-   slimmed bar that had fit before it arrived. */
+   slimmed bar that had fit before it arrived.
+
+   The live segment's ` · awake off` sheds here for the same reason (issue #1732). It is the
+   one Keep awake word that is on the bar ALL the time, so it must not push an older control
+   off its word. The trigger's `aria-label` and tooltip still name the off state; `awake` and
+   `awake failed`, the states that change what the Mac does, keep their words to rung 5. */
 .topbar[data-rung~="1"] .vi-topbar .tb-label,
 .topbar[data-rung~="1"] .missions-btn .tb-label,
-.topbar[data-rung~="1"] .residents-btn .tb-label {
+.topbar[data-rung~="1"] .residents-btn .tb-label,
+.topbar[data-rung~="1"] .pulse-link-off {
   position: absolute;
   width: 1px;
   height: 1px;

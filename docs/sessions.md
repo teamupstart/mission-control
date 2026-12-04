@@ -92,11 +92,9 @@ you` and means something narrower: `need you` counts SESSIONS in an attention st
 answer` counts the things you can actually settle - and it is the figure that has to match what
 the click opens.
 
-The leading connection segment is itself a button: it opens the
-[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown, and while that mode is on the
-segment reads **`live · awake`** (or **`live · awake failed`** when the assertion is not
-held) - the connection word stays, because it still qualifies every streamed figure beside
-it.
+Select the leading connection segment to open the
+[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown. The segment reports both the live
+connection and the Keep awake state.
 
 When the desktop window narrows, the bar progressively collapses secondary labels instead
 of adding ragged rows. The filter becomes its **⌕** glyph; click it or press <kbd>/</kbd> to
@@ -121,12 +119,16 @@ all still win - this is an idle-sleep inhibitor, not a wake scheduler, and it ne
 the display awake or simulates activity. It does use more battery than letting the machine
 sleep, and the dropdown says so.
 
-While it is on, the indicator reads **`live · awake`** with a purple dot - the word
-carries the mode, so color is never the only signal. A native load failure makes the control
-unavailable for that daemon run. If assertion creation or release fails, the indicator reads
-**`live · awake failed`** and the dropdown carries the bounded error. Mission Control does not
-retry automatically or fall back to a command provider; another explicit switch action retries,
-reconciling an exact retained handle before reacquiring when a release failed.
+While Keep awake is off, the indicator reads **`live · awake off`** with the green connection
+dot. While it is on, it reads **`live · awake`** with a purple dot. The off words are the first
+thing a narrowing title bar drops, so they never cost another control its label. When the title
+bar collapses the label, hover over the indicator to read the state. The segment reads **`live`** while the
+daemon reports a transition, the status is unknown, or the host has no Keep awake provider.
+
+A native load failure makes the control unavailable for that daemon run. If assertion creation
+or release fails, the indicator reads **`live · awake failed`** and the dropdown carries the
+bounded error. Another explicit switch action retries, reconciling an exact retained handle
+before reacquiring when a release failed.
 
 The switch **stays where you leave it**. Mission Control saves your choice (the operational
 `keepAwake` value in `app_config`) and applies it every time the daemon starts, so a restart

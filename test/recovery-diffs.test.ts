@@ -1705,3 +1705,45 @@ test("a promoted checkout whose staged index changed before restart verification
   assert.equal(git(destination, "show", ":tracked.txt"), "operator staged");
   assert.deepEqual(Object.fromEntries(Object.entries(treeBytes(destination)).filter(([path]) => !path.startsWith(".git"))), files);
 });
+
+test("a promoted checkout whose HEAD moved to a different commit with the same tree is blocked on restart and keeps the operator's HEAD", async () => {
+  isolate();
+  const repo = recoveryRepo("resume-head-changed");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "promoted-head");
+  const crashed = await worker({ root, checkpoint: name => { if (name === "restore:promoted") throw new Error("crash"); } })
+    .w.restore(item.itemId!, destination);
+  assert.equal(crashed.ok, false);
+  const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.equal(journal.state, "promoting");
+  // Only HEAD changes: a different commit with the identical tree on the same parent, so the
+  // base is still an ancestor and the index and working files are untouched.
+  const original = git(destination, "rev-parse", "HEAD");
+  const tree = git(destination, "rev-parse", "HEAD^{tree}");
+  const rewritten = git(destination, "commit-tree", tree, "-p", "HEAD^", "-m", "operator rewrite");
+  git(destination, "update-ref", "HEAD", rewritten);
+  assert.notEqual(rewritten, original);
+  assert.equal(git(destination, "rev-parse", "HEAD^{tree}"), tree);
+  git(destination, "merge-base", "--is-ancestor", item.baseOid!, "HEAD");
+  assert.equal(git(destination, "rev-parse", "HEAD"), rewritten);
+  const index = git(destination, "ls-files", "-s");
+  const status = git(destination, "status", "--porcelain=v1", "--untracked-files=all");
+  const files = Object.fromEntries(Object.entries(treeBytes(destination)).filter(([path]) => !path.startsWith(".git/")));
+  closeDb();
+  await worker({ root }).w.tick();
+  const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+  assert.equal(settled.state, "blocked");
+  assert.equal(settled.completed_at, null);
+  assert.match(String(settled.error), /^The restored commit content did not verify\. The checkout at .+ was left in place/);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  assert.equal(existsSync(String(settled.private_path)), false);
+  // The operator's HEAD, index and checkout contents are left as they were.
+  assert.equal(git(destination, "rev-parse", "HEAD"), rewritten);
+  assert.equal(git(destination, "ls-files", "-s"), index);
+  assert.equal(git(destination, "status", "--porcelain=v1", "--untracked-files=all"), status);
+  assert.deepEqual(Object.fromEntries(Object.entries(treeBytes(destination)).filter(([path]) => !path.startsWith(".git/"))), files);
+});

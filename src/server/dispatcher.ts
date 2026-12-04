@@ -31,7 +31,7 @@ import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import type {
   AdvisorChoice,
@@ -164,7 +164,7 @@ import {
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import {
   getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
-  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
+  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery, managedRemovalPendingAt,
 } from "./db.ts";
 import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
@@ -3347,6 +3347,12 @@ export async function provisionWorktree(
   // mixing the two can hold a branch only for its Git fallback repos. The manifest reads the
   // provisioned branches rather than assuming a shared name.
   const branch = `harness/${slug}-${shortId}`;
+  // A managed return that may still be removing an earlier generation at this exact path owns
+  // it until that removal is settled; a new registration here could be mistaken for it. The
+  // intent records the canonical path this function returns, so compare that spelling too.
+  if (managedRemovalPendingAt(path) || managedRemovalPendingAt(join(realpathSync(WORKTREES_DIR), basename(path)))) {
+    throw new Error(`a managed checkout removal at ${path} is not settled yet; retry once Session history shows it returned or held`);
+  }
   const add = await run(
     "git",
     ["-C", repoRoot, "worktree", "add", path, "-b", branch, exactBase],

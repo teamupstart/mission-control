@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { manifestEntries, manifestLines, removeListed, type EntryKind } from "./manifest.ts";
+import {
+  createDirectoryAt, heldAt, holdDirectory, holdDirectoryAt, manifestEntries, manifestLines, removeListed, type EntryKind,
+} from "./manifest.ts";
 
 /**
  * Git mechanics for recovery diffs. Nothing here writes to the source checkout or its
@@ -55,8 +57,24 @@ function oid(value: string, what: string): string {
   return trimmed;
 }
 
+/** The hash a repository names its objects with; every repository holding a source's objects uses the same. */
+export type ObjectFormat = "sha1" | "sha256";
+
+function objectFormat(value: string): ObjectFormat {
+  const format = value.trim();
+  if (format !== "sha1" && format !== "sha256") throw new RecoveryHold(`The repository uses an unsupported object format (${format || "unknown"}).`);
+  return format;
+}
+
+/** The object format of the repository at `repo`. */
+export async function repositoryObjectFormat(repo: string, run: typeof git = git): Promise<ObjectFormat> {
+  return objectFormat(await run(["-C", repo, "rev-parse", "--show-object-format"]));
+}
+
 export interface SourceState {
   commonDir: string;
+  /** Read under the grant: the scratch, fetch and item repositories, and every checkout of the item, use it. */
+  objectFormat: ObjectFormat;
   headOid: string;
   headTree: string;
   indexTree: string;
@@ -124,7 +142,7 @@ export async function requireReproducibleBytes(scratch: string, state: SourceSta
   const probe = join(scratch, "bytes-probe");
   rmSync(probe, { recursive: true, force: true });
   try {
-    await git(["init", "-q", probe]);
+    await git(["init", "-q", `--object-format=${state.objectFormat}`, probe]);
     writeFileSync(join(probe, ".git", "objects", "info", "alternates"), `${join(scratch, "objects")}\n${join(state.commonDir, "objects")}\n`);
     await checkoutWorkingFiles(probe, state.workTree, join(scratch, "bytes-probe.index"), {}, guarded(guard));
     if (await workingBytes(probe, state.workTree, {}, guard) !== state.workBytes) throw new RecoveryHold(CONVERTED_BYTES);
@@ -187,6 +205,7 @@ export async function readSourceState(source: string, scratch: string, label = "
   const [top, commonDir, indexPath] = (await sgit(["-C", source, "rev-parse", "--path-format=absolute",
     "--show-toplevel", "--git-common-dir", "--git-path", "index"])).trim().split("\n");
   if (!top || !commonDir || !indexPath) throw new RecoveryHold("The checkout is not a readable Git working tree.");
+  const format = await repositoryObjectFormat(source, sgit);
   const headOid = oid(await sgit(["-C", source, "rev-parse", "--verify", "-q", "HEAD^{commit}"])
     .catch(() => { throw new RecoveryHold("The checkout has no commit to recover from."); }), "HEAD");
   const branch = (await sgit(["-C", source, "symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim() || null;
@@ -226,7 +245,7 @@ export async function readSourceState(source: string, scratch: string, label = "
   // it unchanged, so a dirty submodule would otherwise look like a clean, empty delta.
   for (const link of await links(workTree)) await requireCleanSubmodule(source, link.slice(link.indexOf("\t") + 1), guard);
   const workBytes = await workingBytes(source, workTree, env, guard);
-  const state = { commonDir, headOid, headTree, indexTree, workTree, workBytes, branch };
+  const state = { commonDir, objectFormat: format, headOid, headTree, indexTree, workTree, workBytes, branch };
   return { ...state, fingerprint: recoveryFingerprint(state) };
 }
 
@@ -272,7 +291,7 @@ export async function verifyPublishedBase(source: string, scratch: string, state
   const top = (await sgit(["-C", source, "rev-parse", "--show-toplevel"])).trim();
   const originUrl = absoluteOrigin(configured, top);
   const fetchRepo = join(scratch, "fetch.git");
-  await git(["init", "-q", "--bare", fetchRepo]);
+  await git(["init", "-q", "--bare", `--object-format=${state.objectFormat}`, fetchRepo]);
   writeFileSync(join(fetchRepo, "objects", "info", "alternates"), `${join(state.commonDir, "objects")}\n${join(scratch, "objects")}\n`);
   const candidates: string[] = [];
   if (state.branch) {
@@ -370,7 +389,7 @@ export async function buildRecoveryItem(source: string, scratch: string, itemRep
       if (match) objects.add(match[2]!);
     }
   }
-  await git(["init", "-q", "--bare", itemRepo]);
+  await git(["init", "-q", "--bare", `--object-format=${state.objectFormat}`, itemRepo]);
   await sgit(["-C", source, "pack-objects", "-q", join(itemRepo, "objects", "pack", "pack")], env, [...objects].join("\n") + "\n");
   writeFileSync(join(itemRepo, "shallow"), [...boundaries].sort().join("\n") + "\n");
   const refs = { base: baseOid, head: state.headOid, index, work };
@@ -413,37 +432,56 @@ export interface ReplayOptions {
    * settings), the daemon's own scratch whenever that is on it. Defaults to `dest`'s parent.
    */
   probeRoot?: string;
+  /** `probeRoot` held open by the caller, already verified; the probes are created through it. Held here otherwise. */
+  probeRootFd?: number;
   /** Runs before every Git command in `dest` and throws once `dest` is no longer the replay's own. */
   guard?: SourceGuard;
   /** Test seam: called with each probe once its Git commands are done, before it is read. */
   onProbe?: (probe: string) => void;
 }
 
+/** The branch a configuration probe is initialized on, so its HEAD has one exact expected content. */
+const PROBE_BRANCH = "mission-control-probe";
+
 /**
  * The configuration `git init --template=` and `git remote add` write on `root`'s filesystem. Two
- * probes are written, each in a directory created exclusively under a random name, and each must
- * hold exactly the entries those commands create, unchanged while its configuration is read; the
- * two configurations must be identical. The probes are then removed, each only while it is the
- * directory created for it, entry by entry under the removal proof. Anything else keeps every
- * probe left in place and holds the replay.
+ * probes are written, each a directory created exclusively through `root` held open at `rootFd`,
+ * and every Git command in one runs only while `root` and the probe are still at their paths. Each
+ * must hold exactly the entries those commands create, with HEAD exactly what initialization
+ * writes, unchanged while it is read; the two configurations must be identical. The probes are
+ * then removed, each only while it is the directory created for it, entry by entry under the
+ * removal proof. Anything else keeps every probe left in place and holds the replay.
  */
-async function probeConfig(root: string, originUrl: string | null, onProbe: (probe: string) => void): Promise<string> {
-  const probes: { path: string; identity: string; lines: string[] | null; config: string }[] = [];
+async function probeConfig(root: string, rootFd: number, originUrl: string | null, format: ObjectFormat,
+  onProbe: (probe: string) => void, guard: SourceGuard): Promise<string> {
+  const probes: { path: string; identity: string; lines: string[] | null; config: string; head: string }[] = [];
   const kept = () => new RecoveryHold(`The configuration probes under ${root} hold files replay did not write and were left in place; review or remove them.`);
   for (let i = 0; i < 2; i++) {
-    const path = mkdtempSync(join(root, ".config-probe-"));
-    const s = lstatSync(path);
-    await git(["init", "-q", "--template=", path]);
-    if (originUrl) await git(["-C", path, "remote", "add", "origin", originUrl]);
-    onProbe(path);
-    const lines = manifestLines(path);
-    let config = "";
-    try { config = readFileSync(join(path, ".git", "config"), "utf8"); } catch { /* not provable */ }
-    const reread = manifestLines(path);
-    probes.push({ path, identity: `${s.dev}:${s.ino}`, lines: lines && reread && lines.join("") === reread.join("") ? lines : null, config });
+    const name = `.config-probe-${randomUUID()}`;
+    const path = join(root, name);
+    guard();
+    if (!heldAt(rootFd, root)) throw kept();
+    const created = createDirectoryAt(rootFd, name);
+    const fd = created ? holdDirectoryAt(rootFd, name) : null;
+    if (fd === null) throw kept();
+    try {
+      const pgit = guarded(() => {
+        guard();
+        if (!heldAt(rootFd, root) || !heldAt(fd, path)) throw kept();
+      });
+      await pgit(["init", "-q", "--template=", `--object-format=${format}`, `--initial-branch=${PROBE_BRANCH}`, path]);
+      if (originUrl) await pgit(["-C", path, "remote", "add", "origin", originUrl]);
+      onProbe(path);
+      const lines = manifestLines(path);
+      const read = (file: string) => { try { return readFileSync(join(path, ".git", file), "utf8"); } catch { return ""; } };
+      const config = read("config");
+      const head = read("HEAD");
+      const reread = manifestLines(path);
+      probes.push({ path, identity: created!, lines: lines && reread && lines.join("") === reread.join("") ? lines : null, config, head });
+    } finally { closeSync(fd); }
   }
-  if (probes.some(p => !p.lines || !manifestEntries(p.lines).every(e => PROBE_ENTRIES.get(e.path) === e.kind) || p.config !== probes[0]!.config))
-    throw kept();
+  if (probes.some(p => !p.lines || !manifestEntries(p.lines).every(e => PROBE_ENTRIES.get(e.path) === e.kind)
+    || p.head !== `ref: refs/heads/${PROBE_BRANCH}\n` || p.config !== probes[0]!.config)) throw kept();
   for (const probe of probes) if (!removeListed(probe.path, probe.lines!, probe.identity)) throw kept();
   return probes[0]!.config;
 }
@@ -461,14 +499,22 @@ export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: st
   const guard = options.guard ?? (() => {});
   const dgit = guarded(guard);
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  // The item's own object format: the replayed checkout keeps the original object IDs.
+  const format = await repositoryObjectFormat(itemRepo);
   // The configuration replay will leave, written by the same commands before `dest` is touched.
-  const config = await probeConfig(options.probeRoot ?? dirname(dest), expected.originUrl, options.onProbe ?? (() => {}));
+  const probeRoot = options.probeRoot ?? dirname(dest);
+  const probeRootFd = options.probeRootFd ?? holdDirectory(probeRoot);
+  if (probeRootFd === null) throw new RecoveryHold(`The configuration probe location ${probeRoot} could not be opened.`);
+  let config: string;
+  try {
+    config = await probeConfig(probeRoot, probeRootFd, expected.originUrl, format, options.onProbe ?? (() => {}), guard);
+  } finally { if (options.probeRootFd === undefined) closeSync(probeRootFd); }
   guard();
   let empty = false;
   try { empty = readdirSync(dest).length === 0; } catch { /* reported below */ }
   if (!empty) throw new RecoveryHold("The replay destination is not the empty directory created for it.");
   // No template: the repository holds only what the commands below write (see `replayedEntries`).
-  await dgit(["init", "-q", "--template=", dest]);
+  await dgit(["init", "-q", "--template=", `--object-format=${format}`, dest]);
   await dgit(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
   const branch = replayBranch(expected, label);
   await dgit(["-C", dest, "update-ref", `refs/heads/${branch}`, "refs/recovery/head"]);

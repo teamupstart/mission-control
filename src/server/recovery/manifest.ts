@@ -98,11 +98,35 @@ export function heldIdentity(fd: number): string | null {
   try { const s = fstatSync(fd); return s.isDirectory() ? `${s.dev}:${s.ino}` : null; } catch { return null; }
 }
 
+/** The directory `name` in the directory held at `parent`, opened without following a link, or null. */
+export function holdDirectoryAt(parent: number, name: string): number | null {
+  try { return nativePlanFiles().openPlanDirectory(parent, Buffer.from(name)); } catch { return null; }
+}
+
 /** `dev:ino` of the directory `name` in the directory held at `parent`, or null when it is not one. */
 export function directoryIdentityAt(parent: number, name: string): string | null {
-  let fd: number;
-  try { fd = nativePlanFiles().openPlanDirectory(parent, Buffer.from(name)); } catch { return null; }
+  const fd = holdDirectoryAt(parent, name);
+  if (fd === null) return null;
   try { return heldIdentity(fd); } finally { closeSync(fd); }
+}
+
+/**
+ * Create the empty directory `name` in the directory held at `parent`, exclusively: it is made
+ * under a random private name, proven empty there, and renamed to `name` without replacing
+ * anything, so whatever already holds `name` is kept. Returns the new directory's identity while
+ * `name` still names it, null otherwise.
+ */
+export function createDirectoryAt(parent: number, name: string): string | null {
+  const native = nativePlanFiles();
+  const making = `.mission-control-creating-${randomUUID()}`;
+  try { native.makePlanDirectory(parent, making); } catch { return null; }
+  const created = directoryIdentityAt(parent, making);
+  if (!created || !emptyDirectoryAt(parent, making)) return null;
+  try { native.renamePlanEntry(parent, making, name, false); } catch {
+    removeEmptyDirectory(parent, making, created);
+    return null;
+  }
+  return directoryIdentityAt(parent, name) === created ? created : null;
 }
 
 /** True when the directory `name` in the directory held at `parent` is empty. */

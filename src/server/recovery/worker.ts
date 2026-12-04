@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, realpathSync, fsyncSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { RecoveryCheckoutView, RecoveryRestoreView } from "@shared/types.ts";
 import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
@@ -15,8 +15,8 @@ import {
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 import { nativePlanFiles } from "../plans/native.ts";
 import {
-  contentManifest, digestLines, directoryIdentityAt, emptyDirectoryAt, heldAt, heldIdentity, holdDirectory, linesUnder, linesWithout, manifestEntries, manifestLines,
-  onlyRemovedFrom, recordsDirectory, removeEmptyDirectory, removeListed,
+  contentManifest, createDirectoryAt, digestLines, directoryIdentityAt, emptyDirectoryAt, heldAt, heldIdentity, holdDirectory, holdDirectoryAt, linesUnder,
+  linesWithout, manifestEntries, manifestLines, onlyRemovedFrom, recordsDirectory, removeEmptyDirectory, removeListed,
 } from "./manifest.ts";
 
 /**
@@ -429,8 +429,10 @@ export class RecoveryDiffWorker {
   }
 
   /**
-   * Create the attempt's private workspace exclusively and journal its identity, or confirm the
-   * one already journaled is still there. Anything else at the path is not this attempt's.
+   * Create the attempt's private workspace exclusively through its parent held open and journal
+   * the identity that creation proved, empty, or confirm the one already journaled is still there.
+   * Nothing read back by path is adopted: a directory that took the path, or a file put in the new
+   * workspace, is never journaled as the attempt's. Anything else at the path is not this attempt's.
    */
   private ensureWorkspace(row: RestoreRow): void {
     const current = identity(row.private_path);
@@ -440,20 +442,31 @@ export class RecoveryDiffWorker {
       return;
     }
     const parent = dirname(row.private_path);
-    if (parent === join(this.root, "restores")) mkdirSync(parent, { recursive: true, mode: 0o700 });
-    else {
-      // A cross-filesystem workspace is a sibling of the destination. Its parent was resolved when
-      // the restore was requested; one swapped for a symlink since (while the daemon was down, or
-      // during an await) would redirect replay writes, possibly into a managed checkout.
+    const internal = parent === join(this.root, "restores");
+    if (internal) mkdirSync(parent, { recursive: true, mode: 0o700 });
+    // A cross-filesystem workspace is a sibling of the destination. Its parent was resolved when
+    // the restore was requested; one swapped for a symlink since (while the daemon was down, or
+    // during an await) would redirect replay writes, possibly into a managed checkout. The parent
+    // is held open and checked while held, and the workspace is created through it.
+    const resolves = () => {
+      if (internal) return true;
       let resolved: string | null = null;
       try { resolved = realpathSync(parent); } catch { /* reported below */ }
       const capture = this.capture_(row.capture_id);
-      if (resolved !== parent || parent !== dirname(row.destination) || !capture || this.insideManagedPath(parent, capture.path))
-        throw new RecoveryHold("The destination path changed during restore. Choose a separate location.");
-    }
-    try { mkdirSync(row.private_path, { mode: 0o700 }); } catch { throw new RecoveryHold(workspaceNotOwned(row.private_path)); }
-    this.db().prepare("UPDATE managed_recovery_restores SET workspace_identity=?,workspace_manifest=? WHERE id=? AND writer=?")
-      .run(identity(row.private_path), contentManifest(row.private_path), row.id, this.writer);
+      return resolved === parent && parent === dirname(row.destination) && !!capture && !this.insideManagedPath(parent, capture.path);
+    };
+    const changed = () => new RecoveryHold("The destination path changed during restore. Choose a separate location.");
+    if (!resolves()) throw changed();
+    const held = holdDirectory(parent);
+    if (held === null) throw changed();
+    try {
+      if (!resolves() || !heldAt(held, parent)) throw changed();
+      const created = createDirectoryAt(held, basename(row.private_path));
+      if (!created) throw new RecoveryHold(workspaceNotOwned(row.private_path));
+      this.hook("restore:workspace-created", row.id);
+      this.db().prepare("UPDATE managed_recovery_restores SET workspace_identity=?,workspace_manifest=? WHERE id=? AND writer=?")
+        .run(created, digestLines([]), row.id, this.writer);
+    } finally { closeSync(held); }
   }
 
   /**
@@ -516,31 +529,34 @@ export class RecoveryDiffWorker {
    * The configuration probes go to the daemon's scratch when it shares the workspace's filesystem.
    */
   private async replayInto(row: RestoreRow, scratch: string, capture: CaptureRow, label: string): Promise<ReplayRecord> {
-    const native = nativePlanFiles();
     const checkout = join(row.private_path, "checkout");
     const workspace = holdDirectory(row.private_path);
     let held: number | null = null;
+    let probeFd: number | null = null;
     try {
       if (workspace === null || heldIdentity(workspace) !== (this.restore_(row.id) ?? row).workspace_identity)
         throw new RecoveryHold(workspaceNotOwned(row.private_path));
-      const making = `.mission-control-checkout-${randomUUID()}`;
-      let created: string | null = null;
-      try { native.makePlanDirectory(workspace, making); created = directoryIdentityAt(workspace, making); } catch { /* reported below */ }
-      if (!created || !emptyDirectoryAt(workspace, making)) throw new RecoveryHold(workspaceUnproven(row.private_path));
-      try { native.renamePlanEntry(workspace, making, "checkout", false); } catch {
-        removeEmptyDirectory(workspace, making, created);
-        throw new RecoveryHold(workspaceUnproven(row.private_path));
-      }
-      try { held = native.openPlanDirectory(workspace, Buffer.from("checkout")); } catch { /* reported below */ }
+      const created = createDirectoryAt(workspace, "checkout");
+      if (!created) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      held = holdDirectoryAt(workspace, "checkout");
       if (held === null || heldIdentity(held) !== created) throw new RecoveryHold(workspaceUnproven(row.private_path));
       const checkoutFd = held;
       const guard = () => {
         this.hook("restore:replaying", row.id);
         if (!heldAt(workspace, row.private_path) || !heldAt(checkoutFd, checkout)) throw new RecoveryHold(workspaceUnproven(row.private_path));
       };
-      const probeRoot = statSync(scratch).dev === statSync(row.private_path).dev ? scratch : row.private_path;
-      return await replayRecoveryItem(capture.item_path, checkout, join(scratch, "replay"), expectation(capture, label), label, { probeRoot, guard });
+      // The probes are created through a directory held open, and their Git commands run only while
+      // it is still at its path: the daemon's scratch when it shares the workspace's filesystem,
+      // otherwise the verified workspace itself.
+      const sameDevice = statSync(scratch).dev === fstatSync(workspace).dev;
+      if (sameDevice) {
+        probeFd = holdDirectory(scratch);
+        if (probeFd === null) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      }
+      const probe = sameDevice ? { probeRoot: scratch, probeRootFd: probeFd! } : { probeRoot: row.private_path, probeRootFd: workspace };
+      return await replayRecoveryItem(capture.item_path, checkout, join(scratch, "replay"), expectation(capture, label), label, { ...probe, guard });
     } finally {
+      if (probeFd !== null) closeSync(probeFd);
       if (held !== null) closeSync(held);
       if (workspace !== null) closeSync(workspace);
     }
@@ -909,8 +925,11 @@ export class RecoveryDiffWorker {
       const kept = digestLines(linesWithout(source, "checkout"));
       if (!swapped || digestLines(linesWithout(swapped, "checkout")) !== kept
         || !recordsDirectory(swapped, "checkout", reserved, { empty: true })) throw new RecoveryHold(workspaceUnproven(row.private_path));
-      this.db().prepare("UPDATE managed_recovery_restores SET reserved_identity=NULL WHERE id=? AND writer=?").run(row.id, this.writer);
-      this.journalWorkspace(row, [kept, digestLines(swapped)]);
+      // One transaction: a crash between clearing the reservation and journaling the swapped
+      // workspace would leave a state no restart could prove.
+      this.db().prepare("UPDATE managed_recovery_restores SET reserved_identity=NULL,workspace_manifest=? WHERE id=? AND writer=?")
+        .run([kept, digestLines(swapped)].join("\n"), row.id, this.writer);
+      await this.crashPoint("restore:exchange-journaled", row.id);
       // The displaced reservation is removed through the workspace held open, only while it is the
       // reservation this attempt made, still empty. Anything else is kept and nothing is handed off.
       this.hook("restore:releasing-reservation", row.id);

@@ -804,6 +804,11 @@ states and the source fingerprint again, and then publishes the item and its exp
 transaction. The fingerprint is read once more after the item is moved into place, so a source
 edited during that last step holds capture instead of publishing an older state.
 
+Capture reads the source repository's object format (SHA-1 or SHA-256) under the grant. The
+scratch fetch, the recovery item and the clean-proof probe checkout use it, and Restore creates the
+replayed checkout and its configuration probes in the item's format, so the restored commit keeps
+its original object ID.
+
 Capture and Restore never run a filter driver from the repository's or the user's Git
 configuration. Every Git command that reads working files or writes an index runs with each
 configured clean, smudge and process command set empty, so Git stores and writes the raw bytes.
@@ -849,7 +854,10 @@ directory beside the destination, readable only by the operator. An exchange can
 filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
 daemon checks again that the destination's parent still resolves to itself and is outside
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
-exclusively and records its identity. Replay's checkout is created exclusively in that directory,
+exclusively through its parent held open, the same way as the reservation, and records the
+identity that creation proved with an empty manifest. Nothing is read back by path, so a directory
+that takes the path in between is never adopted and a file put in the new directory is never
+recorded as the attempt's. Replay's checkout is created exclusively in that directory,
 held open: it is made under a random private name and renamed to `checkout` without replacing
 anything, so replay never initializes or writes into a directory it did not create, and every Git
 command in it runs only while both paths still name those directories. Replay initializes the repository with no template and
@@ -864,9 +872,12 @@ the first. The proof is read-only: the commit, index and working bytes verify, e
 hashes to its name (`git fsck --strict`), the object store holds exactly the item's objects, each
 stored once, and HEAD, the branch, the shallow list and `.git/config` hold their exact bytes. The configuration is compared with one written by the same commands into a
 probe on the checkout's filesystem before the checkout is written: the daemon's scratch when it
-shares that filesystem, otherwise the workspace. Two probes are written, each created exclusively
-under a random name; each must hold exactly what those commands create, unchanged while it is
-read, and the two configurations must be identical. Only then is each removed, while it is the
+shares that filesystem, otherwise the workspace. Either is held open, and each of the two probes is
+created exclusively through it under a random name; every probe Git command runs only while the
+location and the probe still name those directories, so a location replaced by a link writes
+nothing through it. Each probe must hold exactly what those commands create, with HEAD exactly
+what initialization writes, unchanged while it is read, and the two configurations must be
+identical. Only then is each removed, while it is the
 directory created for it and under the per-entry removal proof. An edited probe is kept, and a
 directory the operator puts in the workspace is never initialized or removed. A note added in `.git`, an added object
 (even a valid one, or a second copy of one), an empty directory, an edited working file or
@@ -893,7 +904,8 @@ the workspace unrecorded and blocks the restore. It is then removed through the 
 open, only while it is that reservation and empty; a directory that took its place is kept and
 nothing is handed off. The reservation stops being named before it is removed,
 so its inode is never freed while the journal names it, and a restart after a crash in between
-recognizes it. Restart, expiry and handoff use or remove the directory only while its identity
+recognizes it. Unnaming the reservation and journaling the swapped workspace are one update, so
+no restart sees one without the other. Restart, expiry and handoff use or remove the directory only while its identity
 and manifest still match. Removal deletes only the entries that read proved: a file or link while
 its inode, mode, size, modification time and change time all still match, and a directory while
 it is the same inode and mode and empty. Each entry is removed from its own directory held open,

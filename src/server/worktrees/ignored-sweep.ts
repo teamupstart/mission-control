@@ -15,6 +15,7 @@ const conventions: ReadonlyArray<[string, string[]]> = [
 ];
 
 export class DependencyInventoryError extends Error {}
+export class PausedSweepResetConflict extends Error {}
 
 async function records(path: string, args: string[], git: typeof isolatedGit): Promise<string[]> {
   const result = await git(args, path);
@@ -173,7 +174,22 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     const name = await trackedName(entry);
     return !!name && (files.has(name) || await isSourceDirectory(name));
   }
-  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry };
+  let childrenByDirectory: Map<string, string[]> | undefined;
+  async function resetChildren(entry: string): Promise<readonly string[]> {
+    const name = await trackedName(entry);
+    if (!name || !directories.has(name)) return [];
+    if (!childrenByDirectory) {
+      childrenByDirectory = new Map();
+      for (const child of [...files, ...trackedLinks.keys(), ...gitlinks, ...directories]) {
+        const parent = dirname(child);
+        const children = childrenByDirectory.get(parent) ?? [];
+        children.push(basename(child));
+        childrenByDirectory.set(parent, children);
+      }
+    }
+    return childrenByDirectory.get(name) ?? [];
+  }
+  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry, resetChildren };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -215,6 +231,7 @@ interface SweepRequest {
   beforeReset: boolean;
   formerlyIgnored?: readonly string[];
   beforeMove: (displacesInstall: boolean) => Promise<string | null>;
+  policyBlocker?: () => string | null;
   installedProof: string | null;
   log: (manifest: string) => void;
 }
@@ -885,6 +902,33 @@ export async function verifyArchiveOmissions(path: string, sha: string, omitted:
   }
 }
 
+/** A paused pool cannot move output to make a checkout safe. Check before resetting HEAD or ignore rules. */
+export async function verifyPausedSweepReset(path: string, sha: string, git = isolatedGit): Promise<void> {
+  const ignored = await listUntracked(path, true, git);
+  const ordinary = await listUntracked(path, false, git);
+  if (ignored.length && (await records(path, ["diff", "--name-only", "-z", sha, "--", ":(glob)**/.gitignore"], git)).length) {
+    throw new PausedSweepResetConflict("The target changes Git ignore rules while the slot has ignored output");
+  }
+  if (!ignored.length && !ordinary.length) return;
+  const tree = await dependencyTree(path, sha, git);
+  const budget = createSweepBudget();
+  async function verify(entry: string): Promise<void> {
+    budget();
+    const incoming = await tree.resetEntry(entry);
+    if (!incoming) return;
+    const local = await lstat(join(path, entry)).catch(missingPath);
+    if (!local) return;
+    if (incoming === "directory" && local.isDirectory()) {
+      for (const name of await tree.resetChildren(entry)) await verify(join(entry, name));
+      return;
+    }
+    throw new PausedSweepResetConflict(`The target may replace untracked output: ${entry}`);
+  }
+  for (const entry of [...ignored, ...ordinary]) {
+    await verify(entry.replace(/\/$/, ""));
+  }
+}
+
 /** Return individual ordinary paths for scratch inspection, or collapsed paths for selective cleanup. */
 export async function untrackedDependencyInventory(path: string, sha: string, preservePaths: readonly string[] | undefined, collapse = true, installedProof?: string | null) {
   try {
@@ -975,6 +1019,8 @@ export async function sweepIgnored(request: SweepRequest, {
         }
         recheck.containsAbsoluteLinks = false;
         await inspectMoveTree(entry, recheck);
+        const policyBlocker = request.policyBlocker?.();
+        if (policyBlocker) return { ok: false, category: "capacity", reason: policyBlocker } as const;
         try {
           await rename(source, dest);
         } catch (error) {

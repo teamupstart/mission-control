@@ -490,6 +490,10 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   daemon,
 }) => {
   await withoutFreeSpaceFloor(dashboard, daemon);
+  const config = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, {
+    data: { repositories: { [join(daemon.repo, ".git")]: { preservePaths: ["build-cache"] } } },
+  });
+  expect(config.ok()).toBe(true);
   const acquire = async (label: string) => {
     const response = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
       data: { repositoryPath: daemon.repo, label },
@@ -499,8 +503,7 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   };
   const idle = await acquire("warm cache to remove");
   const held = await acquire("session still working");
-  // An ignored build cache, the kind of thing that makes a warm slot large. Ignored through the
-  // repository's own exclude file, so the slot stays clean and passes the Safe prune bar.
+  // A preserved build cache keeps the warm slot large while remaining ignored for Safe prune.
   appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nbuild-cache/\n");
   mkdirSync(join(idle.path, "build-cache"));
   writeFileSync(join(idle.path, "build-cache", "blob"), Buffer.alloc(300 * MIB, 1));

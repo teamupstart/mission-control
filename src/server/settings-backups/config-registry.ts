@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { boundedRecord } from "@shared/zod-shapes.ts";
 import {
+  APP_CONFIG_ENTRIES,
   APP_CONFIG_ENTRY_LIST,
   appConfigEntryHasSettings,
   type AnyAppConfigEntry,
@@ -16,6 +17,7 @@ import { getHarnessesConfig } from "../harnesses.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { standingInstructionsConfig } from "../instructions/config.ts";
 import { getUiConfig } from "../ui-config.ts";
+import { restoreWorktreeSetupProtection } from "../worktrees/config.ts";
 import { getWorkflowPolicyForBackup } from "../workflows/config.ts";
 
 export interface SettingsConfigBackupEntry {
@@ -120,14 +122,16 @@ export function stageSettingsConfigRestore(
     }
     const current = logicalConfigValue(entry);
     const settingPayload = parseSettingPayload(entry, staged.get(entry.backupDomain));
-    const mergedValue = mergeSettingPayload(entry, current, settingPayload);
+    const merged = mergeSettingPayload(entry, current, settingPayload);
+    const worktrees = entry.key === APP_CONFIG_ENTRIES.worktrees.key;
+    const mergedValue = worktrees ? restoreWorktreeSetupProtection(current, merged) : merged;
     return {
       domain: entry.backupDomain,
       entry,
       settingPayload,
       mergedValue,
       changed: canonicalSettingsBackupJson(settingPayloadForEntry(entry, current))
-        !== canonicalSettingsBackupJson(settingPayload),
+        !== canonicalSettingsBackupJson(worktrees ? settingPayloadForEntry(entry, mergedValue) : settingPayload),
     };
   });
 }

@@ -1634,3 +1634,74 @@ test("capture holds with the refresh failure when origin answers but every candi
   assert.deepEqual(snapshot(repo.checkout), before);
   assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
 });
+
+test("a destination the operator occupies while the daemon is down is refused on restart and left byte-for-byte", async () => {
+  isolate();
+  const repo = recoveryRepo("restart-occupied");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  const now = Date.now();
+  await worker({ root, now: () => now, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "taken-while-down");
+  // The daemon stops after replay, before it reserved the destination.
+  const journal = await crashAfterReplay(root, item.itemId!, destination, () => now);
+  assert.equal(journal.reserved_identity, null);
+  mkdirSync(destination);
+  writeFileSync(join(destination, "operator.txt"), "operator bytes\n");
+  const kept = treeBytes(destination);
+  closeDb();
+  // Restart before expiry.
+  const restarted = worker({ root, now: () => now });
+  await restarted.w.tick();
+  const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+  assert.equal(settled.state, "failed");
+  assert.equal(settled.error, "The destination is occupied.");
+  assert.equal(settled.completed_at, null);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  assert.equal(existsSync(String(settled.private_path)), false);
+  assert.deepEqual(treeBytes(destination), kept);
+  assert.deepEqual(readdirSync(destination), ["operator.txt"]);
+  const [restore] = recoveryViews(episode.episodeId, now)[0]!.restores;
+  assert.deepEqual([restore!.state, restore!.error], ["failed", "The destination is occupied."]);
+  // The attempt is settled; a later tick neither retries it nor touches the operator's files.
+  await restarted.w.tick();
+  assert.equal(openDb().prepare("SELECT state FROM managed_recovery_restores WHERE id=?").get(String(journal.id))!.state, "failed");
+  assert.deepEqual(treeBytes(destination), kept);
+});
+
+test("a promoted checkout whose staged index changed before restart verification is blocked and keeps the staged change", async () => {
+  isolate();
+  const repo = recoveryRepo("resume-index-changed");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "promoted-index");
+  const crashed = await worker({ root, checkpoint: name => { if (name === "restore:promoted") throw new Error("crash"); } })
+    .w.restore(item.itemId!, destination);
+  assert.equal(crashed.ok, false);
+  const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.equal(journal.state, "promoting");
+  // Only the staged index changes: a new blob is staged for tracked.txt, the file on disk is not touched.
+  const working = treeBytes(destination);
+  const blob = execFileSync("git", ["-C", destination, "hash-object", "-w", "--stdin"], { input: "operator staged\n", encoding: "utf8" }).trim();
+  git(destination, "update-index", "--cacheinfo", `100644,${blob},tracked.txt`);
+  const staged = git(destination, "ls-files", "-s", "tracked.txt");
+  assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), "original\n");
+  const files = Object.fromEntries(Object.entries(working).filter(([path]) => !path.startsWith(".git")));
+  closeDb();
+  await worker({ root }).w.tick();
+  const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+  assert.equal(settled.state, "blocked");
+  assert.equal(settled.completed_at, null);
+  assert.match(String(settled.error), /^The restored index did not verify\. The checkout at .+ was left in place/);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  assert.equal(existsSync(String(settled.private_path)), false);
+  // The operator's staged change and the working files are left as they were.
+  assert.equal(git(destination, "ls-files", "-s", "tracked.txt"), staged);
+  assert.equal(git(destination, "show", ":tracked.txt"), "operator staged");
+  assert.deepEqual(Object.fromEntries(Object.entries(treeBytes(destination)).filter(([path]) => !path.startsWith(".git"))), files);
+});

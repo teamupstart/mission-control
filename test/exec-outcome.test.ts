@@ -21,6 +21,16 @@ import { testTempRoot } from "./temp-root.mjs";
 // public. `outcomeUnknown` is the flag that difference travels on, so the way it can go
 // wrong is by reading a death as a refusal.
 
+test("aborting a spawned child leaves an unknown outcome without a timeout", async () => {
+  const controller = new AbortController();
+  const result = await run(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+    signal: controller.signal, onSpawn: () => controller.abort(),
+  });
+  assert.ok(result.childPid);
+  assert.equal(result.outcomeUnknown, true);
+  assert.equal(result.timedOut, false);
+});
+
 test("a command that runs and fails is a refusal, not an unknown", () => {
   return run(process.execPath, ["-e", "process.exit(3)"]).then((res) => {
     assert.equal(res.code, 3);

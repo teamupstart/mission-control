@@ -232,6 +232,46 @@ export function worktreeRepositoryIdentity(
 }
 
 /**
+ * Does the checkout's HEAD contain the tip of local branch `branch`? True when that branch's
+ * commit is an ancestor of (or equal to) HEAD, false when it is not, and null when Git cannot
+ * say: no Git, no such branch, not a repository, or a timeout. Callers treat null as "no".
+ */
+export function headContainsBranch(cwd: string | null, branch: string | null): boolean | null {
+  if (!cwd || !branch) return null;
+  const executable = locateExecutableSync("git");
+  if (!executable) return null;
+  const result = spawnSync(executable.path, [
+    "-C", cwd, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD",
+  ], { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer: 64 * 1024 });
+  if (result.error || result.signal) return null;
+  if (result.status === 0) return true;
+  return result.status === 1 ? false : null;
+}
+
+/**
+ * The URLs of every remote configured for the repository `cwd` is a checkout of, as Git
+ * itself reads them: quoting, escapes, comments and includes are Git's to decode, not ours.
+ * Null when `cwd` is not in a git checkout or Git cannot answer, so a caller can tell
+ * "no remotes" from "could not look".
+ */
+export function gitRemoteUrls(cwd: string | null): string[] | null {
+  if (!cwd || !resolveGitDir(cwd)) return null;
+  const executable = locateExecutableSync("git");
+  if (!executable) return null;
+  const result = spawnSync(executable.path, [
+    "-C", cwd, "config", "-z", "--get-regexp", "^remote\\..*\\.url$",
+  ], { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer: 256 * 1024 });
+  if (result.error || result.signal) return null;
+  // Exit 1 is Git's "no such key": a checkout with no remotes.
+  if (result.status === 1) return [];
+  if (result.status !== 0) return null;
+  return result.stdout.split("\0").flatMap((entry) => {
+    const newline = entry.indexOf("\n");
+    return newline < 0 ? [] : [entry.slice(newline + 1)];
+  });
+}
+
+/**
  * Resolve the git directory (where HEAD lives) and the worktree root that holds
  * it, by walking up from a working dir. A normal checkout has a `.git`
  * DIRECTORY; a linked worktree or submodule has a `.git` FILE whose `gitdir:`

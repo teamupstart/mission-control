@@ -1,7 +1,7 @@
 import { onFeatureFlagsChanged } from "./feature-flags/index.ts";
 import { pollBranchUpdates } from "./github/branch-update.ts";
 import { PR_POLL_MS, ghBin } from "./config.ts";
-import { recordManagedPrObservation } from "./db.ts";
+import { pullRequestKey, recordManagedPrObservation } from "./db.ts";
 import type { PrMatch, Registry } from "./registry.ts";
 import type { PrChecks, PrState } from "@shared/types.ts";
 import { unref } from "./util/timers.ts";
@@ -502,15 +502,24 @@ export async function pollAndReconcilePrs(
   /** Merged, but held by the stacked-merge gate: nothing records them as a merge. */
   const heldUrls = new Set<string>();
   const closedUrls = new Set<string>();
+  const openUrls = new Set<string>();
   function observeLinkedPr(url: string, match: PrStateMatch): void {
     if (match.state === "merged") {
       if (match.mergedAt !== null) mergedUrls.set(url, match.mergedAt);
     } else {
       if (operationalUrls.has(url)) recordManagedPrObservation(url, match.state);
       if (match.state === "closed") closedUrls.add(url);
+      else openUrls.add(url);
     }
   }
-  const dueUrls = urlState.due(linkedUrls, now);
+  // Closed stacked siblings skip the backoff: one could be reopened, and that has to be seen
+  // before another sibling's merge is allowed to finish their task.
+  // Compared by pull request key, not spelling: a sibling's row and the URL the poller reads
+  // can spell one pull request differently, and must still be one pull request here.
+  const keys = (urls: Iterable<string>) => new Set([...urls].map(pullRequestKey));
+  const recheckClosed = new Set(registry.closedStackedPrUrls());
+  const linkedKeys = keys(linkedUrls);
+  const dueUrls = [...new Set([...urlState.due(linkedUrls, now), ...[...recheckClosed].filter((url) => linkedKeys.has(pullRequestKey(url)))])];
   for (const url of linkedUrls) {
     const match = observed.get(url);
     if (match) observeLinkedPr(url, match);
@@ -540,8 +549,30 @@ export async function pollAndReconcilePrs(
   const operationalMerges = new Map(
     [...mergedUrls].filter(([url]) => operationalUrls.has(url) && !heldUrls.has(url)),
   );
+  // A closed stacked sibling's close counts only while this tick confirms it. Read open again,
+  // read merged somewhere other than the default branch, or not answered at all (no result, an
+  // error): it holds its task again, and this runs BEFORE the merges below, so another
+  // sibling's merge in this same tick cannot finish the task past it.
+  const operationalKeys = keys(operationalUrls);
+  const heldKeys = keys(heldUrls);
+  const closedKeys = keys(closedUrls);
+  const mergedKeys = keys(mergedUrls.keys());
+  const unconfirmedClosed = [...recheckClosed].filter((url) => {
+    const key = pullRequestKey(url);
+    return heldKeys.has(key) || (!closedKeys.has(key) && !mergedKeys.has(key));
+  });
+  // One state per pull request: two spellings of one sibling can be read differently in a
+  // tick, and a close counts only when no spelling of it was read open, held or merged.
+  const openKeys = keys(openUrls);
+  const settledClosed = [...closedUrls].filter((url) => {
+    const key = pullRequestKey(url);
+    return operationalKeys.has(key) && !openKeys.has(key) && !heldKeys.has(key) && !mergedKeys.has(key);
+  });
+  registry.reconcileReopenedSiblingPrs(new Set(
+    [...openUrls, ...unconfirmedClosed].filter(url => operationalKeys.has(pullRequestKey(url)))));
   registry.reconcilePrMerges(operationalMerges);
   registry.reconcileClosedDependencyPrs(new Set([...closedUrls].filter(url => operationalUrls.has(url))));
+  registry.reconcileClosedSiblingPrs(new Set(settledClosed));
   // Filter candidates by each retained ownership window before GitHub applies its limit.
   // Share identical searches and bound concurrency just as for the durable by-URL harvest.
   const completedByBranch = new Map<string, typeof completedTargets>();

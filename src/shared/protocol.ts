@@ -2049,10 +2049,48 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
 }).strict();
 
+/**
+ * A further pull request the task's own session opened in its primary repository beside
+ * `prUrl`, such as one layer of a stack it split its change into. `holdsCompletion` is true
+ * while it is still open on an episode the task owns: the task does not complete, close its
+ * session or release its dependents on a merge until every such pull request has merged,
+ * closed, or been resolved by an operator's Mark done.
+ */
+export interface McpTaskStackedPr {
+  prUrl: string;
+  state: "open" | "merged" | "closed" | "resolved";
+  holdsCompletion: boolean;
+  /**
+   * Opened from a branch not built on the task's own branch and still holding: whether it
+   * belongs to the task is the operator's decision. It holds until it merges or closes, or
+   * until Mark done resolves it.
+   */
+  awaitingDecision: boolean;
+}
+
+export interface McpTaskStackOwnershipConflict {
+  prUrl: string;
+  otherTaskIds: string[];
+}
+
 /** Durable task facts plus pull request references, without session-private state. */
 export type McpTaskSnapshot = Task & {
   prUrl: string | null;
   repoPrs: TaskRepoPrSummary[];
+  /** Present only when the task's session opened more than one pull request in a repository. */
+  stackedPrs?: McpTaskStackedPr[];
+  /**
+   * Present only when the base of such a stack is also another task's own pull request. The
+   * task's merges do not complete it, and its dependents wait, until an operator decides with
+   * Mark done.
+   */
+  stackOwnershipConflicts?: McpTaskStackOwnershipConflict[];
+  /**
+   * Present only while such a stack holds the task and includes a pull request opened from a
+   * branch not built on the task's own: whether it belongs to the task is the operator's call,
+   * whichever pull request the poller adopted as the primary. Mark done resolves it.
+   */
+  stackDecisionPrs?: string[];
   /** The after-work prompt of the launch `shaping` describes, when one was written. */
   shapingAfterWork?: TaskSkillPrompt;
 };

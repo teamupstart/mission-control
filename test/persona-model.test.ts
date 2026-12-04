@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { BUILTIN_PERSONAS } from "../src/server/workflows/builtin-personas.ts";
 import type { Persona } from "../src/shared/workflow.ts";
 import {
   resolvePersonaDefaults,
@@ -65,17 +66,29 @@ test("Persona defaults expose the complete server-side model ladder to new draft
   assert.deepEqual(defaults.models.codex, { id: "model-from-env", source: "env" });
 
   const fallbacks = resolvePersonaDefaults(CODEX, undefined);
-  assert.deepEqual(fallbacks.models.claude, { id: "claude-sonnet-5", source: "default" });
+  assert.deepEqual(fallbacks.models.claude, { id: "claude-sonnet-5-5", source: "default" });
   assert.deepEqual(fallbacks.models.codex, { id: "gpt-6.2-sol", source: "default" });
 });
 
 test("the fallback is compatible with the resolved provider", () => {
-  assert.equal(resolvePersonaExecution(BASE, CLAUDE, undefined).model.id, "claude-sonnet-5");
+  assert.equal(resolvePersonaExecution(BASE, CLAUDE, undefined).model.id, "claude-sonnet-5-5");
   assert.equal(resolvePersonaExecution(BASE, CODEX, undefined).model.id, "gpt-6.2-sol");
 });
 
 test("an unknown stored runner falls back through the shared resolver and is reported", () => {
   const execution = resolvePersonaExecution({ ...BASE, runner: "ollama" as never }, CODEX, undefined);
   assert.deepEqual(execution.runner, { id: "claude", source: "default", unknown: "ollama" });
-  assert.equal(execution.model.id, "claude-sonnet-5");
+  assert.equal(execution.model.id, "claude-sonnet-5-5");
+});
+
+test("every built-in Persona inherits the workflow model of the selected runner", () => {
+  assert.ok(BUILTIN_PERSONAS.length > 0);
+  for (const persona of BUILTIN_PERSONAS) {
+    assert.equal(persona.runner, null, persona.name);
+    assert.equal(persona.model, null, persona.name);
+    assert.deepEqual(resolvePersonaExecution(persona, CLAUDE, null).model,
+      { id: "claude-sonnet-5-5", source: "default" }, persona.name);
+    assert.deepEqual(resolvePersonaExecution(persona, CODEX, null).model,
+      { id: "gpt-6.2-sol", source: "default" }, persona.name);
+  }
 });

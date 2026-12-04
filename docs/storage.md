@@ -83,7 +83,9 @@ With the Storage usage ledger preview enabled, Settings shows the saved allocate
 size immediately after restart, its age, and the next full check. After an orderly handoff, the daemon waits
 until six hours after the most recent walk started, with at least two minutes of
 startup grace. Within a daemon run, a monotonic clock measures the interval from
-the start of each walk, so adjusting the system clock cannot bring the next walk forward.
+the start of each walk. At orderly shutdown, the daemon translates the remaining
+interval to the current wall clock so the next daemon inherits the same deadline.
+Walk history keeps the original start and finish timestamps.
 The ledger remembers its last adoption even after 200 newer attempts
 have replaced that walk in history. A newly created database gets its first check after
 two minutes. SQLite saves the scheduling baseline together with each ledger walk's

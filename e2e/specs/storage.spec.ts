@@ -31,6 +31,12 @@ async function shoot(page: Page, name: string): Promise<void> {
   console.log(`CAPTURED e2e/.artifacts/storage/${name}.png`);
 }
 
+function inheritedWalkDeadline(daemon: DaemonHandle): number {
+  const baseline = withDaemonDb(daemon, db => db.prepare("SELECT baseline FROM storage_schedule WHERE handed_off=1").get()?.baseline);
+  expect(typeof baseline).toBe("number");
+  return Number(baseline) + 6 * 3600_000;
+}
+
 function backupRoot(daemon: DaemonHandle): string {
   return join(daemon.home, "backups", "database");
 }
@@ -791,7 +797,7 @@ test("a restored measurement shows its next check when walk history is unavailab
   const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
   const {health} = await response.json() as StorageView;
   expect(health.usage.reconcile).toBeNull();
-  expect(health.usage.nextDueAt).toBe(health.usage.startedAt! + 6 * 3600_000);
+  expect(health.usage.nextDueAt).toBe(inheritedWalkDeadline(daemon));
 });
 
 test("Storage restores the partial walk's age when a kept unit predates a clock rollback", async ({dashboard, daemon}) => {
@@ -1077,7 +1083,7 @@ async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, fixture
   await expect(dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/)).toBeVisible();
   expect(await usage()).toMatchObject({
     totalBytes: before.totalBytes, updatedAt: before.measuredAt, measuring: false,
-    reconcile: {startedAt: before.startedAt, nextDueAt: before.startedAt + 6 * 3600_000},
+    reconcile: {startedAt: before.startedAt, nextDueAt: inheritedWalkDeadline(daemon)},
   });
   await dashboard.getByText(/^As of .*from before the daemon restarted/).scrollIntoViewIfNeeded();
   if (!sharedSlot) await shoot(dashboard, "ledger-hard-link-restored");
@@ -1131,7 +1137,7 @@ test("preview activation with a nested hard link restores the walk-only total an
   await expect(restoredAge).toBeVisible();
   expect(await usage()).toMatchObject({
     totalBytes: corrected.totalBytes, updatedAt: corrected.updatedAt, measuredAt: before.measuredAt,
-    reconcile: {startedAt: before.startedAt, nextDueAt: before.startedAt + 6 * 3600_000},
+    reconcile: {startedAt: before.startedAt, nextDueAt: inheritedWalkDeadline(daemon)},
   });
   await restoredAge.scrollIntoViewIfNeeded();
   await shoot(dashboard, "ledger-retained-slot-removal-restored");

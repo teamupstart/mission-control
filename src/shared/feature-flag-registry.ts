@@ -31,8 +31,17 @@ export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
+    label: "Failed task history in Sitrep",
+    description: "Find and delete failed tasks without a session from Recent outcomes.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["sitrep", "failed tasks", "history", "cleanup"],
+  },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
     label: "Workflow decision recording",

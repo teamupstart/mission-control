@@ -13,7 +13,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
@@ -4708,7 +4708,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // Every task read applies the one shaping reader rule: a record left by an earlier launch
   // describes another session and is not returned.
   app.get("/api/tasks", (c) => c.json(tasks.list().map(taskShapingForReads)));
-  app.get("/api/tasks/sessionless-failures", (c) => {
+  app.get("/api/tasks/sessionless-failures", requireFeature(SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID), (c) => {
     const query = c.req.query();
     if (Object.keys(query).length === 0) return c.json(sessionlessFailedTaskPage(null));
     const cursor = SessionlessFailedTaskCursorSchema.safeParse(query);

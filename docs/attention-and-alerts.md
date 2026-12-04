@@ -430,10 +430,13 @@ clicking its name, or drop it right from the panel, and **Mark
 done** a running task with its outcome (e.g. "opened PR #123") to close the loop. A cancelled
 or failed row in recent outcomes offers **Reschedule**, which puts the task
 [back in the backlog](dispatch-and-backlog.md#send-a-dispatched-task-back-to-the-backlog) at
-its old position after a confirming click. Under **Recent outcomes**, select
-**Failed tasks without a session** to find failed records even after they leave the recent
-window. **Delete** asks for confirmation and removes the record through the usual cleanup
-and archive checks. If cleanup is refused, the row shows the reason and remains available.
+its old position after a confirming click. Enable **Failed task history in Sitrep** under
+**Settings > Feature flags**, then select **Failed tasks without a session** under
+**Recent outcomes** to find failed records even after they leave the recent window.
+**Delete** asks for confirmation and removes the record through the usual cleanup and
+archive checks. If cleanup is refused, the row shows the reason and remains available.
+Turning the preview off returns Sitrep to recent outcomes. An already confirmed deletion
+can finish through the same cleanup path.
 **Copy as
 markdown** yields a paste-able digest (also at `GET /api/report.md`; JSON at `GET
 /api/report`).

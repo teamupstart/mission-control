@@ -12,6 +12,7 @@ import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

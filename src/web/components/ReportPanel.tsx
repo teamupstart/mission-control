@@ -1,5 +1,7 @@
 import { SessionTransfers } from "./SessionTransfers.tsx";
 import { SessionlessFailedTasks } from "./SessionlessFailedTasks.tsx";
+import { SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { hasOpenAsks } from "../lib/async-questions.ts";
 import type { SessionTransferPage } from "@shared/session-transfer.ts";
 import { featureAction } from "../lib/experience.ts";
@@ -272,7 +274,9 @@ export function ReportPanel({
   // and Reschedule side by side, and arming one must not arm the other.
   const [confirmReschedule, setConfirmReschedule] = useState<string | null>(null);
   const [rescheduleError, setRescheduleError] = useState<{ id: string; text: string } | null>(null);
-  const [showFailedTasks, setShowFailedTasks] = useState(false);
+  const failedTaskHistoryEnabled = useFeatureFlag(SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID);
+  const [failedTaskHistoryOpen, setFailedTaskHistoryOpen] = useState(false);
+  const showFailedTasks = failedTaskHistoryEnabled && failedTaskHistoryOpen;
 
   // Escape is handled by the Overlay this panel renders into, NOT by App - App
   // suppresses the app's global session keys while any overlay is up, so the overlay layer
@@ -638,13 +642,13 @@ export function ReportPanel({
           tone="neutral"
           count={showFailedTasks ? undefined : recent.length}
           empty="No finished tasks yet."
-          action={
+          action={failedTaskHistoryEnabled && (
             <Tooltip label="Browse failed tasks without an attached session">
-              <button className="btn" aria-pressed={showFailedTasks} onClick={() => setShowFailedTasks((show) => !show)}>
+              <button className="btn" aria-pressed={showFailedTasks} onClick={() => setFailedTaskHistoryOpen((open) => !open)}>
                 Failed tasks without a session
               </button>
             </Tooltip>
-          }
+          )}
         >
           {showFailedTasks ? <SessionlessFailedTasks /> : recent.map((t) => (
             <div className="report-row" key={t.id}>

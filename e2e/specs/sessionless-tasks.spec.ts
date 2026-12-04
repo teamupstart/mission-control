@@ -223,6 +223,16 @@ test("Sitrep finds and deletes a sessionless failure outside the recent outcomes
   await expect(sitrep).toBeVisible();
   await expect(sitrep.getByText("Failed task with a session", { exact: true })).toBeVisible();
   const failedTasks = sitrep.getByRole("button", { name: "Failed tasks without a session" });
+  const historyUrl = `${daemon.baseURL}/api/tasks/sessionless-failures`;
+  const setHistoryPreview = async (enabled: boolean) => {
+    const response = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+      data: { kind: "flag", id: "sessionless-failed-task-history", enabled },
+    });
+    expect(response.ok()).toBe(true);
+  };
+  expect((await dashboard.request.get(historyUrl)).status()).toBe(404);
+  await expect(failedTasks).toHaveCount(0);
+  await setHistoryPreview(true);
   await failedTasks.hover({ timeout: 5_000 });
   await expect(dashboard.locator(".tooltip", { hasText: "Browse failed tasks without an attached session" })).toBeVisible();
   await failedTasks.click();
@@ -259,4 +269,9 @@ test("Sitrep finds and deletes a sessionless failure outside the recent outcomes
   expect((await deleted).status()).toBe(200);
   await expect(row).toHaveCount(0);
   expect(withDaemonDb(daemon, (db) => db.prepare("SELECT id FROM tasks WHERE id=?").get(task.id))).toBeUndefined();
+
+  await setHistoryPreview(false);
+  await expect(failedTasks).toHaveCount(0);
+  await expect(sitrep.getByText("Failed task with a session", { exact: true })).toBeVisible();
+  expect((await dashboard.request.get(historyUrl)).status()).toBe(404);
 });

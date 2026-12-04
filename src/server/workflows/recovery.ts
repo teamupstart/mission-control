@@ -2,8 +2,10 @@ import {
   WORKFLOW_LIMITS,
   manualWorkflowTriggerRequestId,
   workflowRunGaveUp,
+  workflowRunHasNoRepairsLeft,
   workflowRunIsOpen,
   type WorkflowBindingState,
+  type WorkflowRun,
   type WorkflowCompletionPolicy,
   type WorkflowInspectorGateState,
   type WorkflowNodeAttempt,
@@ -11,7 +13,7 @@ import {
   type WorkflowRunStatus,
   type WorkflowSubmission,
 } from "@shared/workflow.ts";
-import { workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
+import { isRepositoryCaptureSpaceCode, workflowCaptureFailure, workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
 
 type PhaseRecovery = "resume" | "decision" | "snapshot" | "repository" | "retry" | "dismiss";
 
@@ -86,12 +88,13 @@ export interface WorkflowRecoveryContext {
   external: boolean;
   round: number;
   maxRepairRounds: number;
-  latest: Pick<WorkflowSubmission, "mode" | "status" | "triggerSource" | "triggerKey"> | null;
+  latest: Pick<WorkflowSubmission, "id" | "mode" | "status" | "triggerSource" | "triggerKey" | "continuationNodeAttemptId"> | null;
   /** Latest attempt per node, from the latest submission only. */
   attempts: Pick<WorkflowNodeAttempt, "state">[];
   gate: WorkflowInspectorGateState | null;
   completionPolicy: WorkflowCompletionPolicy | null;
   bindingHasOtherRun: boolean;
+  captureNeedsSpace?: boolean;
   /** The current block owns a prepared, unsent Inspector feedback packet. */
   recoverableInspectorFeedback?: boolean;
   credentialRepairRequired?: boolean;
@@ -103,6 +106,22 @@ export interface WorkflowRecoveryContext {
    * rounds were used up was `cancel`.
    */
   recoverableSessionAction?: boolean;
+}
+
+export function repositoryCaptureNeedsSpace(run: Pick<WorkflowRun, "status" | "currentPhase" | "gateState">): boolean {
+  if (run.status !== "blocked" || (run.currentPhase !== "capture_error" && run.currentPhase !== "round_limit")) return false;
+  const code = workflowCaptureFailure({ status: run.status, phase: run.currentPhase, gateState: run.gateState ?? null })?.code;
+  return isRepositoryCaptureSpaceCode(code);
+}
+
+export function supportsRepositoryCaptureRetry(bindingId: string, submission: NonNullable<WorkflowRecoveryContext["latest"]>) {
+  return submission.mode === "full_workflow" && (submission.triggerSource === "session"
+    || (submission.triggerSource === "manual" && (submission.continuationNodeAttemptId !== null
+      || manualWorkflowTriggerRequestId(bindingId, submission.triggerKey) !== null)));
+}
+
+export function canGrantRepairBudget(run: Parameters<typeof workflowRunGaveUp>[0], captureNeedsSpace: boolean) {
+  return workflowRunGaveUp(run) || (captureNeedsSpace && workflowRunHasNoRepairsLeft(run));
 }
 
 /** Whether `retry` re-checks a session action blocked only because its session was away. */
@@ -203,25 +222,36 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
     recovery.triage = "retry";
     return recovery;
   }
-  if (workflowRunGaveUp(c) && c.latest && active && (inspectorOnly || !c.external)
+  if (canGrantRepairBudget(c, Boolean(c.captureNeedsSpace)) && c.latest && active && (inspectorOnly || !c.external)
     && c.maxRepairRounds < WORKFLOW_LIMITS.repairRoundsMax) {
     recovery.operations.push("grant-rounds");
     recovery.primary = "grant-rounds";
     recovery.grantRounds = Math.min(2, WORKFLOW_LIMITS.repairRoundsMax - c.maxRepairRounds);
   }
+  if (active && !c.external && c.captureNeedsSpace && c.latest?.status === "failed" && supportsRepositoryCaptureRetry(c.bindingId, c.latest)) {
+    recovery.resubmit = {
+      resuming: true, refusal: null, unchanged: null, captureSubmissionId: c.latest.id,
+      requestId: manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey),
+      freshRoundAvailable: withinBudget,
+    };
+    recovery.operations.push("resubmit");
+    recovery.primary = "resubmit";
+    return recovery;
+  }
   if (c.status === "blocked" && policy === "dismiss") recovery.triage = "cancel";
   if (inspectorOnly) return recovery;
+  const unchangedRequestId = c.status === "waiting_for_session" && c.phase === "unchanged_evidence"
+    && c.latest?.status === "failed" && c.latest.triggerSource === "manual"
+    ? manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey) : null;
   const refusal = !active ? "The bound session is gone, so no further round can be prepared"
     : c.external ? "An externally sourced run cannot take a manual round"
-    : !withinBudget ? "This run has used every repair round its binding allows"
+    : !withinBudget && !unchangedRequestId ? "This run has used every repair round its binding allows"
     : !c.latest || !c.completionPolicy ? "The run's submission or immutable workflow version is unavailable"
     : null;
   recovery.resubmit = {
     resuming: c.status === "blocked", refusal,
     unchanged: policy === "repository" ? "repository" : policy === "snapshot" ? "snapshot" : null,
-    requestId: c.status === "waiting_for_session" && c.phase === "unchanged_evidence"
-      && c.latest?.status === "failed" && c.latest.triggerSource === "manual"
-      ? manualWorkflowTriggerRequestId(c.bindingId, c.latest.triggerKey) : null,
+    requestId: unchangedRequestId,
   };
   if (recovery.primary || refusal || (c.status === "blocked" && policy === "decision")) return recovery;
   recovery.primary = recovery.resubmit.unchanged ? "resubmit-unchanged" : "resubmit";

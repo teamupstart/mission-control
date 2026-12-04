@@ -38,7 +38,12 @@ process.env.MISSION_HOME = home;
 // The Foreman worker reads its settle window at import. Its own decision still requires a
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  // Digest removal temporarily makes its guard directory non-searchable. Let
+  // the artifact owner finish those removals before deleting the fixture.
+  await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { localExecutor, audit, clean, usage, repository: inspectorRepository, enableLocalInspector } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
@@ -47,6 +52,7 @@ const { sessionMessages } = await import("../src/server/harness/index.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowRepositoryArtifactService, RepositoryCaptureSpaceError } = await import("../src/server/workflows/repository-artifact/service.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -4207,6 +4213,8 @@ for (const [downstream, outcome] of [
   ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
   ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
   [true, "captures a fresh snapshot for its downstream reader"],
+  ["ENOSPC", "retries the manual action continuation and seals its pending action after ENOSPC"],
+  ["artifact_storage_space", "offers Retry repository capture for a manual action continuation after the free-space guard"],
 ] as const) {
   test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
     const { execFileSync } = await import("node:child_process");
@@ -4225,7 +4233,8 @@ for (const [downstream, outcome] of [
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
       rmSync(source.repo, { recursive: true, force: true });
     });
-    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream) });
+    const spaceRetry = downstream === "ENOSPC" || downstream === "artifact_storage_space";
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || spaceRetry || downstream) });
     try {
       const runId = await runToAction(h);
       const attempt = waitingAttempt(h, runId)!;
@@ -4241,7 +4250,6 @@ for (const [downstream, outcome] of [
       assert.equal(review.baseRef, "refs/remotes/origin/main");
       assert.equal(review.mergeBase, source.base);
 
-      const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
       const service = WorkflowRepositoryArtifactService.forRoot(h.store);
       await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
       const prepare = t.mock.method(service, "prepare");
@@ -4255,6 +4263,29 @@ for (const [downstream, outcome] of [
       h.head.sha = git("rev-parse", "HEAD");
       h.runActionTurn();
       h.adoptPr({ atHead: h.head.sha });
+      if (spaceRetry) {
+        assert.equal(parent.triggerSource, "manual");
+        const { runNextMove } = await import("../src/web/workflows/run-actions.ts");
+        prepare.mock.mockImplementation(() => { throw new RepositoryCaptureSpaceError(downstream, new Error("disk full")); });
+        await h.manager.sweepSessionActions(SETTLED());
+        const child = h.store.latestSubmission(runId)!;
+        assert.partialDeepStrictEqual(child, { triggerSource: "manual", triggerKey: `session_action:${attempt.id}:${parent.evidenceFingerprint}`,
+          parentSubmissionId: parent.id, continuationNodeAttemptId: attempt.id, status: "failed" });
+        assert.equal(runNextMove(h.store.runDetail(runId)!)?.label, "Retry repository capture");
+        assert.equal(h.store.runSummary(runId)?.recovery?.resubmit?.captureSubmissionId, child.id);
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "waiting");
+        assert.deepEqual(h.store.listReceipts(child.id), []);
+        prepare.mock.restore();
+        const retry = { requestId: "resume-action-child", captureSubmissionId: child.id };
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        await waitFor(() => h.store.getRun(runId)?.status === "completed", "retried action never reached End");
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), [parent.id, child.id]);
+        assert.deepEqual(h.store.listReceipts(child.id).filter(r => r.edgeId === "e-act").map(r => r.sourceAttemptId), [attempt.id]);
+        assert.equal(h.store.listEvents(runId).filter(e => e.kind === "session_action_completed").length, 1);
+        return;
+      }
       // Stop at the durable capture / action receipt boundary. On restart a
       // segment without readers may seal this captured context without an active claim.
       const seal = t.mock.method(h.store, "completeSessionActionContinuation", () => null);
@@ -4949,7 +4980,7 @@ for (const { parentProof, childProof, changed, number, disableInspector = false,
             assert.equal(freshSubmission.round, child.round + 1,
               "an unchanged published tree still needs its outstanding full review");
             assert.equal(freshSubmission.triggerSource, "session");
-            assert.equal(h.store.submissionRequiresFreshPublishedReview(freshSubmission.id), true);
+            assert.equal(h.store.submissionAllowsUnchangedReview(freshSubmission.id), true);
             assert.equal(h.store.priorPassedJudge(runId, "upstream", freshSubmission.round), null);
             assert.equal(h.head.sha, "packaged", "automatic review must not require another push");
             return { ok: true };

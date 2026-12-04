@@ -4553,6 +4553,10 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** Explicit retry of this submission's reserved repository capture. */
+    captureSubmissionId?: WorkflowSubmissionId;
+    /** A fresh round with new evidence is also available beside this reserved capture. */
+    freshRoundAvailable?: boolean;
   } | null;
   grantRounds: number;
 }

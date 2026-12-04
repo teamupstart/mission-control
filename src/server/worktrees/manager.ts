@@ -1,3 +1,4 @@
+import { storageUnitTouched, type StorageUnitSink } from "../storage-unit-sink.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -234,6 +235,7 @@ interface SweepPolicy {
 }
 
 export interface WorktreeManagerDeps {
+  storageUnitSink?: StorageUnitSink;
   git: WorktreeGit;
   occupancy: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>>;
   resolvePolicy: (commonDirectory: string) => WorktreePolicy;
@@ -1515,6 +1517,7 @@ export class WorktreeManager {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");
           return { outcome: "outcomeUnknown", reason: "lease commit could not be proven" };
         }
+        storageUnitTouched(dirname(leased.path), created ? "created" : "reset", this.deps.storageUnitSink);
         this.publish();
         if (input.awaitingDomainRecord) this.pendingDomainLeases.add(leaseId);
         return {
@@ -2150,6 +2153,7 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
     if (!available) return { outcome: "outcomeUnknown", reason: "completed return could not be recorded" };
+    storageUnitTouched(dirname(available.path), "released", this.deps.storageUnitSink);
     this.logSlot(available, "released", "return reset positively verified");
     this.publish();
     return { outcome: "released" };
@@ -2316,6 +2320,7 @@ export class WorktreeManager {
     if (!this.store.removePruned(pruning.id, pruning.version)) {
       return { outcome: "outcomeUnknown", reason: "removed slot row could not be settled" };
     }
+    storageUnitTouched(dirname(slot.path), "removed", this.deps.storageUnitSink);
     this.logSlot(slot, "orphan_removed", "operator destroyed a slot Git no longer recognizes", orphaned);
     this.publish();
     return { outcome: "removed" };
@@ -2546,7 +2551,10 @@ export class WorktreeManager {
         const registration = registrationFor(listed.value, slot.path);
         if (slot.state === "pruning" && !existsSync(slot.path) && !registration) {
           if (!this.store.removePruned(slot.id, slot.version)) errors.push(`slot ${slot.ordinal}: prune completion raced`);
-          else this.publish();
+          else {
+            storageUnitTouched(dirname(slot.path), "removed", this.deps.storageUnitSink);
+            this.publish();
+          }
           continue;
         }
         if (slot.state === "pruning" && existsSync(slot.path) && !registration) {
@@ -3085,6 +3093,7 @@ export class WorktreeManager {
       if (!this.store.removePruned(pruning.id, pruning.version)) {
         return { outcome: "outcomeUnknown", reason: "removed worktree row could not be settled" };
       }
+      storageUnitTouched(dirname(slot.path), "removed", this.deps.storageUnitSink);
       this.publish();
       return { outcome: "removed" };
     });

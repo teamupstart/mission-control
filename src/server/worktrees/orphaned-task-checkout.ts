@@ -1,3 +1,4 @@
+import { storageUnitTouched, type StorageUnitSink } from "../storage-unit-sink.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, mkdtemp, opendir, readdir, realpath, rename, writeFile } from "node:fs/promises";
@@ -659,6 +660,7 @@ export async function removeOrphanedTaskCheckout(
    * checkout with dependencies installed holds.
    */
   remove: (path: string) => Promise<void> = (path) => removeTree(path, { allowMissing: false }),
+  storageUnitSink?: StorageUnitSink,
 ): Promise<"removed" | "absent"> {
   const changed = "orphaned checkout changed before its removal";
   const before = await classifyTaskCheckout(ref, slotPath);
@@ -735,7 +737,10 @@ export async function removeOrphanedTaskCheckout(
   try {
     await lstat(aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "removed";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      storageUnitTouched(slotPath, "removed", storageUnitSink);
+      return "removed";
+    }
   }
   return restore("orphaned checkout removal could not be verified");
 }

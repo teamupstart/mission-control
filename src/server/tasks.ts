@@ -1,3 +1,4 @@
+import type { StorageUnitSink } from "./storage-unit-sink.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
@@ -640,6 +641,7 @@ export type AutomaticReclaimOutcome =
   | { kind: "failed"; detail: string };
 
 export interface TaskManagerStartupDeps {
+  storageUnitSink?: StorageUnitSink;
   /**
    * The BACKGROUND teardown seam, injectable so cleanup ordering can be exercised without real
    * providers.
@@ -1237,6 +1239,11 @@ export class TaskManager {
   }
 
   private dispatcher: Dispatcher;
+  private readonly teardownWorktree: typeof teardownWorktree = (
+    task, legacy = this.legacyWorktrees, priority, manager = this.worktrees, beforeReturn, extensions,
+  ) => teardownWorktree(task, legacy, priority, manager, beforeReturn, {
+    ...extensions, storageUnitSink: this.startupDeps.storageUnitSink,
+  });
   private readonly worktrees: WorktreeManager;
   private readonly legacyWorktrees: LegacyTreehouseService;
   /**
@@ -1363,10 +1370,11 @@ export class TaskManager {
     private pause?: TaskPause,
   ) {
     this.closeMergedSessionDeps = { ...defaultCloseMergedSessionDeps(), ...closeMergedSessionDeps };
-    this.worktrees = worktrees ?? new WorktreeManager();
+    this.worktrees = worktrees ?? new WorktreeManager(undefined, { storageUnitSink: startupDeps.storageUnitSink });
     this.legacyWorktrees = legacyWorktrees ?? new LegacyTreehouseService();
     this.stackReadiness = new StackReadiness(registry, getShippingConfig, defaultStackGitHub);
     this.dispatcher = new Dispatcher(registry, undefined, {
+      storageUnitSink: startupDeps.storageUnitSink,
       supervisor,
       workflowEvidenceEnabled: (task) => this.workflowEvidenceEnabledForTask(task),
       workflowName: (workflowId) => this.workflowNameFor(workflowId),
@@ -6432,7 +6440,7 @@ export class TaskManager {
       // created during the stop/capture awaits. teardownWorktree also closes the terminal
       // home if it survived the direct stop above.
       const teardownTarget = this.registry.getTask(id) ?? t;
-      await teardownWorktree(teardownTarget, this.legacyWorktrees, "foreground", this.worktrees);
+      await this.teardownWorktree(teardownTarget);
     } catch (error) {
       teardownError = error instanceof Error ? error.message : String(error);
       reclaimed = reclaimedFrom(error);
@@ -7105,7 +7113,7 @@ export class TaskManager {
     if (taskHasWorktrees(t) || t.homeName) {
       try {
         const current = this.registry.getTask(id) ?? t;
-        await teardownWorktree(current, this.legacyWorktrees, "foreground", this.worktrees);
+        await this.teardownWorktree(current);
       } catch (error) {
         const partial = this.registry.getTask(id) ?? t;
         this.registry.upsertTask({
@@ -7557,7 +7565,7 @@ export class TaskManager {
               throw new Error("local-only files in the orphaned checkout need the archive library");
             }
             return this.archives.withCheckoutFilesHeld(this.checkoutPreservation(task, ref, proof), finish);
-          });
+          }, undefined, this.startupDeps.storageUnitSink);
   }
 
   async backgroundWorktreeSafety(
@@ -7905,7 +7913,7 @@ export class TaskManager {
           // `background`, unlike every manual path's `foreground`. The native allocator uses
           // that to let an operator's dispatch acquire ahead of maintenance, which is the
           // ordering that keeps a large stale fleet from standing in front of live work.
-          const teardown = this.startupDeps.teardown ?? teardownWorktree;
+          const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
           await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
             request.claimIsCurrent
               ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder }
@@ -8041,7 +8049,7 @@ export class TaskManager {
     this.autoCompleted.delete(id);
     try {
       const current = this.registry.getTask(id) ?? t;
-      await teardownWorktree(current, this.legacyWorktrees, "foreground", this.worktrees);
+      await this.teardownWorktree(current);
     } catch (error) {
       // A partial reclaim still releases what came back. The refusal stands - the operator
       // is told the reclaim failed, and the trees still standing keep their record so a
@@ -8106,7 +8114,7 @@ export class TaskManager {
     // leaks the tree and its lease with no record left that could ever reclaim them.
     if (taskHasWorktrees(t) || t.homeName) {
       try {
-        await teardownWorktree(t, this.legacyWorktrees, "foreground", this.worktrees);
+        await this.teardownWorktree(t);
       } catch (error) {
         // The row survives a failed remove, so the same partial-release rule applies to it.
         const partial = this.registry.getTask(id) ?? t;
@@ -8389,8 +8397,7 @@ export class TaskManager {
       return;
     }
     try {
-      const teardown = this.startupDeps.teardown ?? ((target, legacy, priority) =>
-        teardownWorktree(target, legacy ?? this.legacyWorktrees, priority, this.worktrees));
+      const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
       await teardown(t, this.legacyWorktrees, "background");
     } catch (error) {
       const now = Date.now();

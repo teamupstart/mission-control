@@ -605,3 +605,5 @@ the variables in its shell tool environment. Residents continue to use profile s
 Set `MISSION_VOICE_BACKEND` to `auto`, `fluidaudio` or `sherpa-onnx` to override
 the stored voice backend for the daemon process. The development launcher also
 accepts `--backend`. See [Voice addressing](voice.md) for model setup and file input.
+
+With the storage ledger preview enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals and storage-limit warning clearance period. It accepts a positive integer and defaults to 1. The full-check schedule, volume and directory inventory checks, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.

@@ -1,3 +1,4 @@
+import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import { needsSetupPreservation } from "../src/shared/worktrees.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -10,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, test } from "node:test";
 import type { WorktreeProvider } from "../src/shared/types.ts";
 import {
@@ -530,17 +531,21 @@ test("concurrent acquires receive different exact slots and respect capacity", a
 
 test("task acquisition uses native identity, degrades at capacity, and reuses a released slot", async () => {
   const { clone, sha } = repository("mission-native-task-consumer-");
+  const events: Array<[string, string]> = [];
+  const storageUnitSink: StorageUnitSink = { touched(path, reason) { events.push([path, reason]); } };
   const m = manager({
+    storageUnitSink,
+    ownerReferenced: async () => false,
     resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null }),
   });
-  const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m);
+  const first = await provisionWorktree(clone, "task-native-1", "native", "native", sha, 0, m, undefined, storageUnitSink);
   assert.equal(first.provider, "mission");
   assert.ok(first.leaseId);
   assert.equal(first.branch, null, "a detached native checkout must not invent a harness branch");
   assert.equal(gitIn(first.path, "rev-parse", "HEAD"), sha);
   m.settleDomainLease(first.leaseId!);
 
-  const fallback = await provisionWorktree(clone, "task-native-2", "fallback", "fallba", sha, 0, m);
+  const fallback = await provisionWorktree(clone, "task-native-2", "fallback", "fallba", sha, 0, m, undefined, storageUnitSink);
   assert.equal(fallback.provider, "git", "a positive capacity refusal should degrade once to Git");
   assert.equal(fallback.leaseId, null);
   assert.equal(gitIn(fallback.path, "rev-parse", "HEAD"), sha);
@@ -571,10 +576,11 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
     provider: fallback.provider,
     worktreeLeaseId: fallback.leaseId,
     homeName: null,
-  });
+  }, undefined, undefined, m, undefined, { storageUnitSink });
 
-  const reused = await provisionWorktree(clone, "task-native-3", "reuse", "reuse1", sha, 0, m);
+  const reused = await provisionWorktree(clone, "task-native-3", "reuse", "reuse1", sha, 0, m, undefined, storageUnitSink);
   assert.equal(reused.provider, "mission");
+  m.settleDomainLease(reused.leaseId!);
   assert.equal(reused.path, first.path, "native cleanup should retain and reuse the warm slot");
   await teardownWorktree({
     taskId: "task-native-3",
@@ -585,6 +591,12 @@ test("task acquisition uses native identity, degrades at capacity, and reuses a 
     worktreeLeaseId: reused.leaseId,
     homeName: null,
   }, undefined, undefined, m);
+  const slot = m.store.slots()[0]!;
+  const removed = await m.removeSlot({slotId: slot.id, expectedVersion: slot.version, allowDirty: false, allowUnmerged: false});
+  assert.deepEqual(removed, {outcome: "removed"});
+  const ordinal = dirname(first.path);
+  assert.deepEqual(events, [[ordinal, "created"], [fallback.path, "created"], [ordinal, "released"],
+    [fallback.path, "removed"], [ordinal, "reset"], [ordinal, "released"], [ordinal, "removed"]]);
 });
 
 test("a manual release revalidates cleanliness inside the conditional return", async () => {

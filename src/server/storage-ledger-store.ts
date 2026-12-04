@@ -1,6 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { StorageCategoryUsageSchema, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile } from "@shared/storage-health.ts";
+import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { getAppConfig, setAppConfig } from "./db.ts";
+import { isPoolSlotKey } from "./storage-unit-key.ts";
 import type { StorageUnit } from "./storage-ledger.ts";
 import type { StorageMeasurement } from "./storage-usage.ts";
 
@@ -8,6 +11,8 @@ const count = z.number().int().nonnegative();
 const savedMeasurement = z.object({
   measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
   categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
+  rebuildingWorktrees: z.literal(true).optional(),
+  retainedUnitBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)).optional(),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
@@ -32,8 +37,9 @@ export interface LedgerStore {
   readRetainedWalk(): { measurement: StorageMeasurement; updatedAt: number } | null;
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number): void;
   readUnits(): StorageUnit[];
+  readPoolSlotRetries(): string[];
   lastUnitUpdate(): number | null;
-  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null): void;
+  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null, poolSlotRetries?: string[]): void;
   importRetainedWalk(changes: UnitChanges, adoption: Adoption, updatedAt: number | null): void;
   scheduleBaseline(owner?: "current" | "previous"): number | null;
   setScheduleBaseline(start: number | null, state?: "active" | "handoff"): void;
@@ -50,11 +56,19 @@ export class StorageLedgerStore implements LedgerStore {
   readRetainedWalk() {
     const row = this.db.prepare("SELECT updated_at, measurement_json FROM storage_retained_walk WHERE singleton=1").get();
     if (!row) return null;
-    return {measurement: savedMeasurement.parse(JSON.parse(String(row.measurement_json))), updatedAt: Number(row.updated_at)};
+    const measurement = savedMeasurement.parse(JSON.parse(String(row.measurement_json)));
+    if (measurement.retainedUnitBytes === undefined) {
+      // Phase 1's Database backups category contained only backups/database.
+      // Recover the baseline before startup bookkeeping observes a newer size.
+      const bytes = measurement.categories.find(category => category.id === "backups")?.bytes ?? 0;
+      measurement.retainedUnitBytes = new Map([["backups/database", bytes]]);
+      if (measurement.categories.some(category => category.id === "worktrees")) measurement.rebuildingWorktrees = true;
+    }
+    return {measurement, updatedAt: Number(row.updated_at)};
   }
 
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
-    const json = JSON.stringify({...measurement, slotBytes: [...measurement.slotBytes]});
+    const json = JSON.stringify({...measurement, retainedUnitBytes: measurement.retainedUnitBytes && [...measurement.retainedUnitBytes], slotBytes: [...measurement.slotBytes]});
     this.db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(updatedAt, json);
   }
 
@@ -65,15 +79,22 @@ export class StorageLedgerStore implements LedgerStore {
     return rows.map(({is_directory, ...unit}) => ({...unit, topLevelDirectory: Boolean(is_directory)})) as unknown as StorageUnit[];
   }
 
+  readPoolSlotRetries() {
+    const entry = APP_CONFIG_ENTRIES.storagePoolSlotRetries;
+    const saved = entry.schema.safeParse(getAppConfig(entry, this.db));
+    return saved.success ? saved.data.filter(isPoolSlotKey) : [];
+  }
+
   lastUnitUpdate() {
     const row = this.db.prepare("SELECT updated_at FROM storage_ledger_update WHERE singleton=1").get();
     return row ? Number(row.updated_at) : null;
   }
 
-  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null) {
-    if (!changed.length && !removedKeys.length) return;
+  writeUnits(changed: StorageUnit[], removedKeys: string[], updatedAt?: number | null, poolSlotRetries?: string[]) {
+    if (!changed.length && !removedKeys.length && !poolSlotRetries) return;
     this.transaction(() => {
       this.applyChanges(changed, removedKeys);
+      if (poolSlotRetries) setAppConfig(APP_CONFIG_ENTRIES.storagePoolSlotRetries, poolSlotRetries, this.db);
       this.saveUpdateTime(updatedAt);
     });
   }

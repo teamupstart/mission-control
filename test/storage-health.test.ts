@@ -295,3 +295,39 @@ test("GET /api/storage answers 503 without a storage service", async () => {
     message: "Storage health service is unavailable",
   });
 });
+
+test("a ledger warning keeps its occurrence through a brief dip and starts a new one after five minutes below", async t => {
+  const {DEFAULT_STORAGE_LIMITS_CONFIG} = await import("../src/shared/storage-limits.ts");
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  let total = 300 * 2 ** 20;
+  let ledger = true;
+  const service = new StorageHealthService({
+    backups: daemon().backups, publish() {},
+    limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 256 * 2 ** 20, warnAtPercent: 100}),
+    usage: {volume: () => null, usage: () => ({
+      root: "/state", measuredAt: 1, durationMs: 1, measuring: false, error: null,
+      totalBytes: total, categories: [], pools: [],
+      tracking: {mode: ledger ? "ledger" : "walk-only", restored: false, watcher: "off", pendingUnits: 0, unconfirmedUnits: 0},
+    })},
+  });
+  const occurrence = () => service.recompute().problems.find(p => p.kind === "storage-limit")?.id;
+  const first = occurrence();
+  assert.ok(first);
+  total = 0;
+  assert.equal(occurrence(), undefined);
+  t.mock.timers.tick(299_999);
+  total = 300 * 2 ** 20;
+  assert.equal(occurrence(), first);
+  total = 0;
+  occurrence();
+  t.mock.timers.tick(300_000);
+  total = 300 * 2 ** 20;
+  const second = occurrence();
+  assert.ok(second && second !== first);
+  ledger = false;
+  total = 0;
+  occurrence();
+  t.mock.timers.tick(1);
+  total = 300 * 2 ** 20;
+  assert.notEqual(occurrence(), second);
+});

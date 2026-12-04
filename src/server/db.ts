@@ -18319,8 +18319,9 @@ export function hasAppConfig(entry: AppConfigEntry): boolean {
 /** Read a registered JSON-encoded config blob, or undefined when unset/corrupt JSON. */
 export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
+  db = openDb(),
 ): AppConfigValue<Entry> | undefined {
-  const r = openDb().prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
+  const r = db.prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
     | { value: string }
     | undefined;
   if (!r) return undefined;

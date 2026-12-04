@@ -1,3 +1,4 @@
+import { storagePaceDivisor } from "./storage-unit-queue.ts";
 import { databaseBackupStatusFrom, type DatabaseBackupStatus } from "@shared/database-backups.ts";
 import {
   backupFailedProblems,
@@ -97,6 +98,8 @@ export class StorageHealthService {
    */
   private alertState: StorageAlertState | null = null;
   /** The last write of `alertState` failed, so it is written again on the next recompute. */
+  private clearTimer?: NodeJS.Timeout;
+  private clearSince: number | null = null;
   private alertsUnsaved = false;
   /**
    * The kept copies' on-disk bytes when this service first saw the current walk: the baseline a
@@ -125,12 +128,13 @@ export class StorageHealthService {
     if (measuredUsage.measuredAt !== null && this.backupBaseline?.measuredAt !== measuredUsage.measuredAt) {
       this.backupBaseline = { measuredAt: measuredUsage.measuredAt, keptBytes: backupDiskBytes };
     }
-    const usage = withLiveBackups(
+    const ledger = measuredUsage.tracking?.mode === "ledger";
+    const usage = ledger ? measuredUsage : withLiveBackups(
       measuredUsage,
       this.backupBaseline && measuredUsage.measuredAt !== null ? backupDiskBytes - this.backupBaseline.keptBytes : 0,
     );
     const volume = this.attempt("storage volume", () => this.deps.usage?.volume() ?? null, null);
-    const alerts = this.advanceAlerts(storageAlertConditions({ limits, totalBytes: usage.totalBytes, volume }));
+    const alerts = this.advanceAlerts(storageAlertConditions({ limits, totalBytes: usage.totalBytes, volume }), ledger);
 
     const problems = [
       ...backupFailedProblems(status),
@@ -158,16 +162,30 @@ export class StorageHealthService {
    * Start an occurrence when its condition begins and end it when the condition clears. A
    * condition with no reading to judge (nothing measured yet) neither starts nor ends one.
    */
-  private advanceAlerts(conditions: { lowFreeSpace: boolean | null; storageLimit: boolean | null }): StorageAlertState {
+  private advanceAlerts(conditions: { lowFreeSpace: boolean | null; storageLimit: boolean | null }, ledger: boolean): StorageAlertState {
     const current = this.alertState ??= this.attempt(
       "storage alerts", () => this.deps.alerts?.read() ?? storageAlertStateFrom(undefined), storageAlertStateFrom(undefined),
     );
     const now = this.deps.now?.() ?? Date.now();
     const since = (holds: boolean | null, started: number | null): number | null =>
       holds === null ? started : holds ? started ?? now : null;
+    let holds = conditions.storageLimit;
+    if (ledger && holds === false && current.storageLimitSince !== null) {
+      this.clearSince ??= now;
+      const remaining = this.clearSince + 300_000 / storagePaceDivisor() - now;
+      if (remaining > 0) {
+        holds = null;
+        this.clearTimer ??= setTimeout(() => { this.clearTimer = undefined; this.recompute(); }, remaining);
+        this.clearTimer.unref();
+      }
+    } else {
+      this.clearSince = null;
+      clearTimeout(this.clearTimer);
+      this.clearTimer = undefined;
+    }
     const next: StorageAlertState = {
       lowFreeSpaceSince: since(conditions.lowFreeSpace, current.lowFreeSpaceSince),
-      storageLimitSince: since(conditions.storageLimit, current.storageLimitSince),
+      storageLimitSince: since(holds, current.storageLimitSince),
     };
     const changed = next.lowFreeSpaceSince !== current.lowFreeSpaceSince || next.storageLimitSince !== current.storageLimitSince;
     this.alertState = next;

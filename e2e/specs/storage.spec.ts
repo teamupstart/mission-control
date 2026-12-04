@@ -1,6 +1,6 @@
-import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import type { StorageView } from "../../src/shared/storage-health.ts";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { IdleCachePlan, StorageView } from "../../src/shared/storage-health.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { formatBytes } from "../../src/web/lib/format.ts";
 import type { Page } from "@playwright/test";
@@ -711,6 +711,34 @@ test("a desktop notification fires once per new warning occurrence, and never wh
   const [second] = await toasts(dashboard);
   expect(second!.tag).toMatch(/^low-free-space:volume:\d+$/);
   expect(second!.tag).not.toBe(first!.tag);
+
+  await limits({ freeFloorBytes: null, limitBytes: 256 * MIB, warnAtPercent: 100 });
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  const history = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles")).json()).reconciles.length;
+  const walks = await history();
+  mkdirSync(backupRoot(daemon), {recursive: true});
+  const blob = join(backupRoot(daemon), "notification.tmp");
+  const capture = async () => {
+    await dashboard.getByRole("button", {name: "Back up now", exact: true}).click();
+    await expect(dashboard.getByRole("button", {name: "Back up now", exact: true})).toBeEnabled();
+  };
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await openTab(dashboard, "Backups");
+  writeFileSync(blob, Buffer.alloc(256 * MIB, 1));
+  await capture();
+  const limitToasts = async () => (await toasts(dashboard)).filter(toast => toast.tag?.startsWith("storage-limit:"));
+  await expect.poll(limitToasts).toHaveLength(1);
+  const occurrence = await limitToasts();
+  truncateSync(blob, 0);
+  await capture();
+  await expect(dashboard.getByRole("status", {name: "Storage warning"})).toHaveCount(0);
+  writeFileSync(blob, Buffer.alloc(256 * MIB, 1));
+  await capture();
+  await settled(dashboard);
+  expect(await limitToasts()).toEqual(occurrence);
+  expect(await history()).toBe(walks);
 });
 
 test("Settings offers a manual check after a ledger restart with no recoverable walk start", async ({dashboard, daemon}) => {
@@ -1192,4 +1220,393 @@ test("Settings keeps the preview active and reports a rejected retained measurem
   await dashboard.reload();
   await expect(dashboard.getByText(/^As of .*from before the daemon restarted/)).toBeVisible();
   expect(await usage()).toMatchObject({totalBytes: saved.totalBytes, updatedAt: saved.updatedAt});
+});
+
+async function restartWithPacedSlotWalks(daemon: DaemonHandle) {
+  const bin = tempDir("ledger-du-");
+  const marker = join(bin, "hold");
+  writeFileSync(join(bin, "du"), `#!/bin/sh
+  case "$*" in *worktree-pools/*)
+    while test -f "$STORAGE_TEST_HOLD"; do sleep .1; done
+    if test -f "$STORAGE_TEST_HOLD.fail"; then
+      touch "$STORAGE_TEST_HOLD.failed"
+      exit 1
+    fi;;
+  esac
+  exec /usr/bin/du "$@"
+  `, {mode: 0o755});
+  await daemon.shutdown();
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_TEST_HOLD: marker, MISSION_STORAGE_PACE_DIVISOR: "60"});
+  return marker;
+}
+
+test("Settings measures a new lease and its growth in a retargeted state home without a full check", async ({dashboard, daemon}) => {
+  const targets = tempDir("ledger-targets-");
+  const initial = join(targets, "initial");
+  const current = join(targets, "current");
+  await daemon.shutdown();
+  // Keep the fixture's open SQLite files and agent binaries together as its home moves.
+  renameSync(daemon.home, initial);
+  symlinkSync(initial, daemon.home);
+  await daemon.restart({MISSION_STORAGE_PACE_DIVISOR: "60"});
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  await dashboard.goto(url + "/#/settings/storage");
+  const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles;
+  const checks = await history();
+  const nextLink = join(targets, "next");
+  symlinkSync(current, nextLink);
+  renameSync(initial, current);
+  renameSync(nextLink, daemon.home);
+  const poolBytes = async () => ((await (await api.get(url + "/api/storage")).json() as StorageView).health.usage
+    .categories.find(category => category.id === "pools")?.bytes ?? 0);
+  const before = await poolBytes();
+  const response = await api.post(url + "/api/worktrees/manual/acquire", {data: {repositoryPath: daemon.repo, label: "Retargeted lease"}});
+  expect(response.status()).toBe(201);
+  const {path} = await response.json();
+  await expect.poll(poolBytes).toBeGreaterThan(before);
+  const leased = await poolBytes();
+  writeFileSync(join(path, "build-output"), Buffer.alloc(16 * MIB, 1));
+  await expect.poll(poolBytes).toBeGreaterThanOrEqual(leased + 16 * MIB);
+  const row = dashboard.getByRole("row").filter({hasText: "Native worktree pools"});
+  await expect(row).toContainText(formatBytes(await poolBytes()));
+  expect(await history()).toEqual(checks);
+  await shoot(dashboard, "retargeted-home-no-full-check");
+});
+
+test("Settings rejects a held full check when its state home switches to another target", async ({dashboard, daemon}) => {
+  const fixture = tempDir("held-full-check-");
+  const home = join(fixture, "state");
+  const other = join(fixture, "other");
+  const hold = join(fixture, "hold");
+  const entered = join(fixture, "entered");
+  mkdirSync(other);
+  symlinkSync(daemon.home, home);
+  writeFileSync(join(fixture, "du"), [
+    "#!/bin/sh",
+    'case " $* " in *" -d "*) ;; *) exec /usr/bin/du "$@" ;; esac',
+    'if [ -f "$FULL_WALK_HOLD" ]; then',
+    '  touch "$FULL_WALK_ENTERED"',
+    '  while [ -f "$FULL_WALK_HOLD" ]; do sleep .1; done',
+    "fi",
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  await daemon.restart({MISSION_HOME: home, PATH: [fixture, process.env.PATH].join(":"), FULL_WALK_HOLD: hold, FULL_WALK_ENTERED: entered});
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  await dashboard.goto(url + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now", exact: true}).first().click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const usage = async () => ((await (await api.get(url + "/api/storage")).json() as StorageView).health.usage);
+  const before = await usage();
+  mkdirSync(join(daemon.home, "archives"), {recursive: true});
+  writeFileSync(join(daemon.home, "archives", "old-target-only"), Buffer.alloc(8 * MIB, 1));
+  writeFileSync(hold, "");
+  try {
+    await dashboard.getByRole("button", {name: "Measure again"}).click();
+    await expect.poll(() => existsSync(entered)).toBe(true);
+    symlinkSync(other, join(fixture, "next"));
+    renameSync(join(fixture, "next"), home);
+    rmSync(hold);
+    await expect(dashboard.getByText("The state directory target changed during the storage check.")).toBeVisible();
+    const after = await usage();
+    expect(after.measuredAt).toBe(before.measuredAt);
+    expect(after.categories.find(c => c.id === "archives")).toEqual(before.categories.find(c => c.id === "archives"));
+    expect(after.reconcile?.outcome).toBe("failed");
+    await shoot(dashboard, "obsolete-state-home-check");
+  } finally {
+    rmSync(hold, {force: true});
+    symlinkSync(daemon.home, join(fixture, "restore"));
+    renameSync(join(fixture, "restore"), home);
+  }
+});
+
+test("Settings tracks capture and pruning while a backup has two hard-linked names", async ({dashboard, daemon}) => {
+  seedScheduledCopies(daemon, 2);
+  const folder = backupRoot(daemon);
+  const [oldest, newest] = copiesOnDisk(daemon, "scheduled").sort();
+  writeFileSync(join(folder, oldest!), Buffer.alloc(3 * MIB, 1));
+  writeFileSync(join(folder, newest!), Buffer.alloc(MIB, 1));
+  linkSync(join(folder, newest!), join(folder, "another-name"));
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  await dashboard.goto(url + "/#/settings/storage");
+  const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
+  const checks = await history();
+  const backups = async () => (await (await api.get(url + "/api/storage")).json() as StorageView).health.usage.categories.find(c => c.id === "backups")!.bytes;
+  const row = dashboard.getByRole("row").filter({hasText: "Database backups"});
+  await expect(row).toContainText("4.0 MiB");
+  const original = await backups();
+  await openTab(dashboard, "Backups");
+  await dashboard.getByRole("button", {name: "Back up now", exact: true}).click();
+  await expect.poll(backups).toBeGreaterThan(original);
+  const captured = await backups();
+  await dashboard.getByLabel("Scheduled copies kept").fill("1");
+  await dashboard.getByRole("button", {name: "Save", exact: true}).click();
+  await expect.poll(() => existsSync(join(folder, oldest!))).toBe(false);
+  await expect.poll(backups).toBeLessThan(captured);
+  await openTab(dashboard, "Overview");
+  await expect(row).toContainText(formatBytes(await backups()));
+  expect(await history()).toBe(checks);
+  await shoot(dashboard, "linked-backups-after-prune");
+});
+
+test("the daemon reports Git fallback dispatch and cancellation to Storage before the first rotation", async ({ dashboard, daemon }) => {
+  // Rotation and the shallow inventory run every minute. Only lifecycle events can
+  // account for both transitions in this window.
+  test.setTimeout(45_000);
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/worktrees/config", { data: { enabled: false } })).ok()).toBe(true);
+  expect((await api.put(url + "/api/feature-flags", { data: { kind: "flag", id: "storage-ledger", enabled: true } })).ok()).toBe(true);
+  await dashboard.goto(url + "/#/settings/storage");
+  const worktreeBytes = async () => {
+    const { health } = await (await api.get(url + "/api/storage")).json() as StorageView;
+    return health.usage.categories.find(category => category.id === "worktrees")?.bytes ?? 0;
+  };
+  const before = await worktreeBytes();
+  const title = "Report Git checkout to Storage";
+  const dispatch = await api.post(url + "/api/tasks", { data: {
+    repoRoot: daemon.repo, title, intent: title, kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
+  } });
+  expect(dispatch.ok()).toBe(true);
+  const { id } = await dispatch.json() as { id: string };
+  await expect.poll(worktreeBytes).toBeGreaterThan(before);
+  const row = dashboard.getByRole("row").filter({ hasText: "Disposable and check worktrees" });
+  await expect(row).toContainText(formatBytes(await worktreeBytes()));
+
+  expect((await api.post(url + "/api/tasks/" + id + "/cancel")).ok()).toBe(true);
+  await expect.poll(worktreeBytes).toBe(before);
+});
+
+for (const retained of [false, true]) {
+  test(`the ${retained ? "retained walk" : "storage ledger"} measures dispatch, leased growth and backups without a full walk`, async ({dashboard, daemon}) => {
+    const marker = await restartWithPacedSlotWalks(daemon);
+    const api = dashboard.request;
+    const url = daemon.baseURL;
+    if (retained) {
+      const sibling = join(daemon.home, "backups", "archives");
+      mkdirSync(sibling, {recursive: true});
+      writeFileSync(join(sibling, "copy"), Buffer.alloc(2 * MIB, 1));
+      writeFileSync(join(daemon.home, "backups", "loose"), Buffer.alloc(MIB, 1));
+      const nested = join(daemon.home, "aliased-directory");
+      mkdirSync(nested);
+      const file = join(daemon.home, "aliased-file");
+      writeFileSync(file, Buffer.alloc(MIB, 1));
+      linkSync(file, join(nested, "alias"));
+      await dashboard.goto(url + "/#/settings/storage");
+      await dashboard.getByRole("button", {name: "Measure now"}).click();
+      await expect(dashboard.getByText(/^Measured .*in /)).toBeVisible();
+    }
+    expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+    await dashboard.goto(url + "/#/settings/storage");
+    const health = async () => (await (await api.get(url + "/api/storage")).json() as StorageView).health;
+    const bytes = async (id: string) => (await health()).usage.categories.find(cat => cat.id === id)?.bytes ?? 0;
+    const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
+    if (retained) expect(withDaemonDb(daemon, db => db.prepare("SELECT COUNT(*) AS n FROM storage_retained_walk").get()?.n)).toBe(1);
+    const walks = await history();
+    const backups = await bytes("backups");
+    const other = await bytes("other");
+    await openTab(dashboard, "Backups");
+    await dashboard.getByRole("button", {name: "Back up now", exact: true}).click();
+    await expect.poll(() => bytes("backups")).toBeGreaterThan(backups);
+    if (retained) {
+      expect(other).toBeGreaterThanOrEqual(3 * MIB);
+      expect(await bytes("other")).toBe(other);
+    }
+    await openTab(dashboard, "Overview");
+    if (retained) {
+      await expect(dashboard.getByRole("row").filter({hasText: "Everything else"})).toContainText(formatBytes(other));
+      await expect(dashboard.getByRole("row").filter({hasText: "Database backups"})).toContainText(formatBytes(await bytes("backups")));
+      await shoot(dashboard, "retained-backup-siblings");
+    }
+    await expect.poll(async () => (await health()).usage.tracking?.pendingUnits).toBe(0);
+    const pools = await bytes("pools");
+    writeFileSync(marker, "");
+    const title = "Measure leased growth";
+    try {
+      const dispatch = await api.post(url + "/api/tasks", {data: {
+        repoRoot: daemon.repo, title, intent: title, kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
+      }});
+      expect(dispatch.ok()).toBe(true);
+      await expect(dashboard.getByText(/Re-measuring 1 checkout\./)).toBeVisible();
+      await shoot(dashboard, retained ? "retained-pending-unit" : "ledger-pending-unit");
+    } finally {
+      rmSync(marker, {force: true});
+    }
+    await expect.poll(() => bytes("pools")).toBeGreaterThan(pools);
+    await expect(dashboard.getByText(/Re-measuring/)).toHaveCount(0);
+    const tasks = await (await api.get(url + "/api/tasks")).json() as Array<{title: string; worktreePath: string}>;
+    const slot = tasks.find(task => task.title === title)!.worktreePath;
+    const before = (await health()).usage.totalBytes!;
+    const limit = Math.max(256 * MIB, before + 64 * MIB);
+    expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: limit, warnAtPercent: 100}})).ok()).toBe(true);
+    writeFileSync(join(slot, "growth"), Buffer.alloc(limit - before + 8 * MIB, 1));
+    await expect.poll(async () => (await health()).problems.map(problem => problem.kind)).toContain("storage-limit");
+    await expect(dashboard.getByRole("row").filter({hasText: "Native worktree pools"})).toContainText(formatBytes(await bytes("pools")));
+    await shoot(dashboard, retained ? "retained-rotation-warning" : "ledger-rotation-warning");
+    expect(await history()).toBe(walks);
+  });
+}
+
+for (const [scenario, title] of [
+  ["held", "idle cache cleanup lowers the running pools size without a full walk"],
+  ["failed", "an idle slot retries a failed release walk and updates the open cleanup plan"],
+  ["restart", "an idle slot resumes its failed release walk after daemon restart and updates Cleanup"],
+  ["interrupted", "Cleanup recovers a measured slot whose release walk was interrupted before its first result"],
+] as const) {
+  test(title, async ({dashboard, daemon}) => {
+    const failRelease = scenario !== "held";
+    const marker = await restartWithPacedSlotWalks(daemon);
+    const gate = failRelease && scenario !== "interrupted" ? marker + ".fail" : marker;
+    if (!failRelease) writeFileSync(gate, "");
+    const api = dashboard.request;
+    const url = daemon.baseURL;
+    expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+    const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
+    const walks = await history();
+    expect((await api.put(url + "/api/worktrees/config", {
+      data: {repositories: {[join(daemon.repo, ".git")]: {preservePaths: ["build-cache"]}}},
+    })).ok()).toBe(true);
+    const acquired = await api.post(url + "/api/worktrees/manual/acquire", {data: {repositoryPath: daemon.repo, label: "cleanup fixture"}});
+    expect(acquired.ok()).toBe(true);
+    const {path, leaseId} = await acquired.json();
+    const pendingUnits = async () => ((await (await api.get(url + "/api/storage")).json() as StorageView)
+      .health.usage.tracking?.pendingUnits);
+    if (failRelease) {
+      const leasedBytes = async () => ((await (await api.get(url + "/api/storage/pool-caches")).json() as IdleCachePlan).untouched.leasedBytes);
+      await expect.poll(leasedBytes).toBeGreaterThan(0);
+      writeFileSync(gate, "");
+      if (scenario !== "interrupted") await expect.poll(pendingUnits).toBe(0);
+    }
+    appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nbuild-cache/\n");
+    mkdirSync(join(path, "build-cache"));
+    writeFileSync(join(path, "build-cache", "blob"), Buffer.alloc(270 * MIB, 1));
+    expect((await api.post(url + "/api/worktrees/manual/return", {data: {leaseId}})).ok()).toBe(true);
+    expect((await api.put(url + "/api/storage/limits", {data: {poolIdleBudgetBytes: 256 * MIB, poolKeepWarm: 0}})).ok()).toBe(true);
+    await dashboard.goto(url + "/#/settings/storage");
+    await openTab(dashboard, "Cleanup");
+    const summary = dashboard.getByRole("group", {name: "Cleanup summary"});
+    const preview = dashboard.getByRole("button", {name: "Preview removal"});
+    try {
+      if (failRelease) {
+        if (scenario === "interrupted") {
+          await expect.poll(pendingUnits).toBeGreaterThan(0);
+        } else {
+          await expect.poll(() => existsSync(marker + ".failed")).toBe(true);
+          await expect.poll(pendingUnits).toBe(0);
+        }
+        await expect(dashboard.getByText("The idle caches already fit the budget.")).toBeVisible();
+        if (scenario === "restart" || scenario === "interrupted") {
+          if (scenario === "interrupted") await daemon.crash();
+          else await daemon.shutdown();
+          await daemon.restart({PATH: [dirname(marker), process.env.PATH].join(":"), STORAGE_TEST_HOLD: marker, MISSION_STORAGE_PACE_DIVISOR: "60"});
+          await dashboard.reload();
+          await openTab(dashboard, "Cleanup");
+          await expect(dashboard.getByText("The idle caches already fit the budget.")).toBeVisible();
+        }
+      } else {
+        await expect(dashboard.getByText("Nothing is offered until the unmeasured idle slots are sized.")).toBeVisible();
+      }
+      await expect(summary).toContainText("0 idle slots");
+      await expect(preview).toBeDisabled();
+    } finally {
+      rmSync(gate, {force: true});
+    }
+    await expect(preview).toBeEnabled({timeout: 30_000});
+    await expect(summary).toContainText("1 idle slot");
+    const poolBytes = async () => ((await (await api.get(url + "/api/storage")).json() as StorageView)
+      .health.usage.categories.find(category => category.id === "pools")?.bytes ?? 0);
+    const plan = await (await api.get(url + "/api/storage/pool-caches")).json() as IdleCachePlan;
+    expect(plan.freesBytes).toBeGreaterThanOrEqual(270 * MIB);
+    await expect(dashboard.getByRole("list", {name: "Idle slots to remove"})).toContainText(formatBytes(plan.freesBytes));
+    await shoot(dashboard, {held: "running-idle-plan", failed: "idle-plan-after-retry", restart: "idle-retry-after-restart",
+      interrupted: "cleanup-after-interrupted-release"}[scenario]);
+    if (failRelease) {
+      expect(await history()).toBe(walks);
+      return;
+    }
+    await openTab(dashboard, "Pool caches");
+    await expect(dashboard.getByText(/Oldest idle checkout measurement/)).toBeVisible();
+    await openTab(dashboard, "Cleanup");
+    await preview.click();
+    const dialog = dashboard.getByRole("dialog");
+    await expectContentClearsBorder(dialog);
+    await dialog.getByRole("button", {name: "Execute"}).click();
+    await expect.poll(() => existsSync(path)).toBe(false);
+    await expect(dashboard.getByText("The idle caches already fit the budget.")).toBeVisible();
+    await expect.poll(poolBytes).toBeLessThan(256 * MIB);
+    expect(await history()).toBe(walks);
+    await shoot(dashboard, "running-idle-plan-after-removal");
+  });
+}
+
+test("a Phase 1 retained backup total crosses the storage warning on the first startup check", async ({dashboard, daemon}) => {
+  const url = daemon.baseURL;
+  expect((await dashboard.request.put(url + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  expect((await dashboard.request.put(url + "/api/storage/limits", {
+    data: {limitBytes: 256 * MIB, warnAtPercent: 100, freeFloorBytes: null},
+  })).ok()).toBe(true);
+  await daemon.shutdown();
+  const other = 254 * MIB;
+  const old = {
+    totalBytes: other + MIB, categories: [{id: "other", bytes: other}, {id: "backups", bytes: MIB}],
+    pools: [], slotBytes: [], partial: null, measuredAt: Date.now() - 60_000, durationMs: 10,
+  };
+  withDaemonDb(daemon, db => db.prepare(
+    "INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)",
+  ).run(old.measuredAt, JSON.stringify(old)));
+  mkdirSync(backupRoot(daemon), {recursive: true});
+  writeFileSync(join(backupRoot(daemon), "additional-backup-data"), Buffer.alloc(4 * MIB, 1));
+  await daemon.restart();
+  await dashboard.goto(url + "/#/settings/storage");
+  const health = async () => (await (await dashboard.request.get(url + "/api/storage")).json() as StorageView).health;
+  await expect.poll(async () => (await health()).problems.map(problem => problem.kind)).toContain("storage-limit");
+  const {usage} = await health();
+  const backups = usage.categories.find(category => category.id === "backups")!.bytes;
+  expect(backups).toBeGreaterThanOrEqual(4 * MIB);
+  expect(usage.totalBytes).toBe(other + backups);
+  expect(usage.measuredAt).toBe(old.measuredAt);
+  await expect(dashboard.getByRole("row").filter({hasText: "Database backups"})).toContainText(formatBytes(backups));
+  expect((await (await dashboard.request.get(url + "/api/storage/reconciles")).json()).reconciles).toHaveLength(0);
+  await shoot(dashboard, "phase-one-retained-backup-warning");
+});
+
+test("a Phase 1 retained walk updates existing Git worktrees and the warning without a reconcile", async ({dashboard, daemon}) => {
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  expect((await api.put(url + "/api/storage/limits", {
+    data: {limitBytes: 256 * MIB, warnAtPercent: 100, freeFloorBytes: null},
+  })).ok()).toBe(true);
+  const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
+  const checks = await history();
+  await daemon.shutdown();
+  const other = 253 * MIB;
+  const old = {
+    totalBytes: other + MIB, categories: [{id: "other", bytes: other}, {id: "worktrees", bytes: MIB}, {id: "backups", bytes: 0}],
+    pools: [], slotBytes: [], partial: null, measuredAt: Date.now() - 60_000, durationMs: 10,
+  };
+  withDaemonDb(daemon, db => db.prepare(
+    "INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)",
+  ).run(old.measuredAt, JSON.stringify(old)));
+  const checkout = join(daemon.home, "worktrees", "existing-task");
+  mkdirSync(checkout, {recursive: true});
+  writeFileSync(join(checkout, "agent-output"), Buffer.alloc(4 * MIB, 1));
+  await daemon.restart({MISSION_STORAGE_PACE_DIVISOR: "60"});
+  await dashboard.goto(url + "/#/settings/storage");
+  const row = dashboard.getByRole("row").filter({hasText: "Disposable and check worktrees"});
+  await expect(row).toContainText("4.0 MiB");
+  const {health} = await (await api.get(url + "/api/storage")).json() as StorageView;
+  expect(health.problems.map(problem => problem.kind)).toContain("storage-limit");
+  expect(health.usage.measuredAt).toBe(old.measuredAt);
+  expect(health.usage.totalBytes).toBe(health.usage.categories.reduce((sum, category) => sum + category.bytes, 0));
+  expect(await history()).toBe(checks);
+  await shoot(dashboard, "phase-one-upgrade-worktree-warning");
 });

@@ -9828,7 +9828,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/storage/usage/measure", (c) => {
     if (!storageUsage || !storageHealth) return storageUnavailable(c);
     void storageUsage.measure();
-    void storageUsage.checkVolume();
+    void storageUsage.checkVolume(false);
     return c.json({ usage: storageUsage.usage() }, 202);
   });
 
@@ -9847,7 +9847,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(planIdleCache({
         status,
         slotBytes: (path) => storageUsage.slotBytes(path),
-        sizesMeasuredAt: storageUsage.measurement()?.measuredAt ?? null,
+        sizesMeasuredAt: storageUsage.oldestIdleMeasurement(status),
         budgetBytes: limits.poolIdleBudgetBytes,
         keepWarm: limits.poolKeepWarm,
         now: Date.now(),

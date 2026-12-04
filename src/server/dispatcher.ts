@@ -1,3 +1,4 @@
+import { storageUnitTouched, type StorageUnitSink } from "./storage-unit-sink.ts";
 import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -467,11 +468,12 @@ export class Dispatcher {
       killHome?: typeof killHome;
       /** The daemon's singleton native allocator. Focused tests may inject an isolated one. */
       worktrees?: WorktreeManager;
+      storageUnitSink?: StorageUnitSink;
       /** Release-only bridge for persisted historical Treehouse resources. */
       legacy?: LegacyTreehouseService;
     } = {},
   ) {
-    this.worktrees = deps.worktrees ?? new WorktreeManager();
+    this.worktrees = deps.worktrees ?? new WorktreeManager(undefined, { storageUnitSink: deps.storageUnitSink });
     // A dispatch waiting on a dependency claim says so on its task: "Installing dependencies",
     // with the step and how long it has run. Derived from the claim registry on every publish,
     // and re-sent as the claim starts a step or ends, so it rides the ordinary `task_upsert`.
@@ -483,8 +485,10 @@ export class Dispatcher {
       if (owner) registry.refreshTaskProvisioning(owner.taskId);
     });
     this.legacy = deps.legacy ?? new LegacyTreehouseService();
-    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn) =>
-      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn));
+    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn, extensions) =>
+      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn, {
+        ...extensions, storageUnitSink: deps.storageUnitSink,
+      }));
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
@@ -2861,6 +2865,7 @@ export class Dispatcher {
       0,
       this.worktrees,
       () => this.taskCancelled(taskId),
+      this.deps.storageUnitSink,
     );
     const taken: Array<{ repoRoot: string; position: number; wt: ProvisionedWorktree }> = [
       { repoRoot: task.repoRoot, position: 0, wt: primary },
@@ -2888,6 +2893,7 @@ export class Dispatcher {
           index + 1,
           this.worktrees,
           () => this.taskCancelled(taskId),
+          this.deps.storageUnitSink,
         );
         taken.push({ repoRoot: entry.repoRoot, position: index + 1, wt });
         extras.push({
@@ -3289,6 +3295,7 @@ export async function provisionWorktree(
   slot = 0,
   manager?: WorktreeManager,
   abandoned?: () => boolean,
+  storageUnitSink?: StorageUnitSink,
 ): Promise<ProvisionedWorktree> {
   const check = await run("git", ["-C", repoRoot, "rev-parse", "--is-inside-work-tree", "--is-bare-repository"], {
     timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS,
@@ -3366,10 +3373,11 @@ export async function provisionWorktree(
       const cause = err instanceof Error ? err.message : String(err);
       const cleanup = await teardownWorktree({
         repoRoot, worktreePath: real, branch, provider: "git", homeName: null,
-      }).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      }, undefined, undefined, manager, undefined, { storageUnitSink }).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
       throw new Error(cleanup ? `${cause} - and its worktree could not be removed: ${cleanup}` : cause);
     }
   }
+  storageUnitTouched(real, "created", storageUnitSink);
   return { path: real, branch, provider: "git", leaseId: null, baseSha: exactBase };
 }
 
@@ -3558,6 +3566,7 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  storageUnitSink?: StorageUnitSink;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
@@ -3749,6 +3758,7 @@ async function teardownOneWorktree(
       throw new Error(`git worktree remove failed: ${removed.stderr.trim() || `exit ${removed.code}`}`);
     }
   }
+  storageUnitTouched(worktreePath, "removed", extensions.storageUnitSink);
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
   if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {

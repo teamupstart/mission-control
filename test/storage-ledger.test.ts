@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { storageUnitKey } from "../src/server/storage-unit-key.ts";
+import { isCheckoutUnitKey, isPoolSlotKey, isUnitContainer, storageUnitKey } from "../src/server/storage-unit-key.ts";
 import { StorageLedger, type StorageUnit } from "../src/server/storage-ledger.ts";
 import { measurementFrom } from "../src/server/storage-usage.ts";
 
@@ -12,6 +12,22 @@ test("unit keys accept both home spellings and stop at each unit boundary", () =
     }
     assert.equal(storageUnitKey(roots, root), "");
     assert.equal(storageUnitKey(roots, root + "house/file"), null);
+  }
+});
+
+test("inventory containers, checkout events and persisted pool retries share unit boundaries", () => {
+  for (const key of ["worktree-pools", "worktree-pools/p", "worktrees", "check-worktrees", "backups"]) {
+    assert.ok(isUnitContainer(key), key);
+    assert.equal(isCheckoutUnitKey(key), false, key);
+  }
+  for (const key of ["worktree-pools/p/1", "worktrees/task", "check-worktrees/check"]) {
+    assert.ok(isCheckoutUnitKey(key), key);
+    assert.equal(isUnitContainer(key), false, key);
+  }
+  assert.ok(isPoolSlotKey("worktree-pools/p/1"));
+  for (const key of ["backups/database", "worktree-pools/p/", "worktree-pools//1", "worktree-pools/../1", "worktree-pools/p/.", "worktree-pools/p/1/repo", "constructor/file"]) {
+    assert.equal(isCheckoutUnitKey(key), false, key);
+    assert.equal(isPoolSlotKey(key), false, key);
   }
 });
 

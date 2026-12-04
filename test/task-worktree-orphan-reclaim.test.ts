@@ -1,3 +1,4 @@
+import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import { after, test, type TestContext } from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -44,8 +45,9 @@ function removeWithoutArchive(
   digest: string | undefined,
   occupied: (path: string) => Promise<string | null>,
   remove?: (path: string) => Promise<void>,
+  storageUnitSink?: StorageUnitSink,
 ) {
-  return removeOrphanedTaskCheckout(ref, slot, digest, occupied, (_aside, _commonDir, finish) => finish(), remove);
+  return removeOrphanedTaskCheckout(ref, slot, digest, occupied, (_aside, _commonDir, finish) => finish(), remove, storageUnitSink);
 }
 
 let sequence = 0;
@@ -1203,6 +1205,8 @@ test("a nested repository inside a regenerable ignored directory holds the orpha
 
 test("the removal guard computes local-only files from the set-aside bytes and can refuse", async (t) => {
   const { w, ref, digest } = await boundary(t);
+  const events: string[][] = [];
+  const storageUnitSink: StorageUnitSink = { touched(path, reason) { events.push([path, reason]); } };
   let found: string[] = [];
   let guardSaw = "";
   await assert.rejects(removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async (aside, commonDir) => {
@@ -1210,15 +1214,18 @@ test("the removal guard computes local-only files from the set-aside bytes and c
     const proof = await proveOrphanedContent({ ref, commonDir, contentPath: aside, fetchRemote: false, pullRequest: () => null });
     found = proof.kind === "orphaned" ? proof.localOnly.map((file) => file.path) : [];
     throw new Error("the archive of this checkout's local-only files could not be verified");
-  }), /could not be verified/);
+  }, undefined, storageUnitSink), /could not be verified/);
   assert.notEqual(guardSaw, w.path, "the guard ran on the set-aside directory");
   assert.deepEqual(found, ["notes.md"]);
   assert.equal(readFileSync(join(w.path, "notes.md"), "utf8"), "archived work\n", "restored to its slot");
 
   // A guard that returns without letting the delete run is a refusal too.
-  await assert.rejects(removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async () => {}),
+  await assert.rejects(removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async () => {}, undefined, storageUnitSink),
     /removal was not attempted/);
   assert.ok(existsSync(join(w.path, "notes.md")));
+  assert.deepEqual(events, []);
+  assert.equal(await removeWithoutArchive(ref, w.path, digest, async () => null, undefined, storageUnitSink), "removed");
+  assert.deepEqual(events, [[w.path, "removed"]]);
 });
 
 test("local-only files are not deleted by a daemon whose archive library cannot hold them", async (t) => {

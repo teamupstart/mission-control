@@ -50,6 +50,8 @@ import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
+import { RecoveryDiffWorker } from "./recovery/worker.ts";
+import { ManagedReturnCoordinator } from "./recovery/return.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
@@ -930,7 +932,26 @@ onArchivesPruned = (keys) => {
 // at that field's own declaration in `routes.ts` rather than listed here - an inventory kept in
 // this comment goes stale the next time a dependency is added, which is exactly how
 // `focusTerminals` came to be missing from it.
+// Recovery diffs for explicitly ended managed episodes: capture, expiry and Restore. The
+// first pass reconciles attempts a previous daemon left before it sweeps expired items.
+// `RECOVERY_POLL_MS` exists for browser tests, like `WORKFLOW_SWEEP_MS`.
+const recovery = new RecoveryDiffWorker();
+recovery.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
+// Guarded return of those checkouts once their recovery evidence is verified. It shares the
+// task cleanup queue's per-repository serialization and holds wherever the provider cannot
+// prove write exclusion, which on ordinary storage is every checkout.
+const managedReturns = new ManagedReturnCoordinator({
+  ...checkoutStorage,
+  worktrees,
+  evidence: recovery,
+  enqueue: (key, repoRoots, run) => tasks.enqueueManagedReturn(key, repoRoots, run),
+  publishTask: (task, displaced) => registry.publishPersistedTask(task, displaced),
+});
+managedReturns.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
+
 const app = buildApp({
+  recovery,
+  managedReturns,
   sessionTransfers,
   registry,
   reviews,
@@ -1322,6 +1343,8 @@ async function shutdown(): Promise<void> {
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
   await retentionObserver.stop();
+  await managedReturns.stop();
+  await recovery.stop();
   // Owed closures are durable, so stopping the sweep loses nothing: the next daemon picks up
   // any recurring mission run whose agent it has not yet observed leave.
   await tasks.stop();

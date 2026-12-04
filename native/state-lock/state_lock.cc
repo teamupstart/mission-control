@@ -24,11 +24,14 @@
 #if defined(__APPLE__)
 #include <signal.h>
 #include <libproc.h>
+#include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
 
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <map>
 #include <set>
 #include <new>
@@ -411,6 +414,34 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   handle->active = false;
   return Undefined(env);
+}
+
+#include "checkout_watch.h"
+
+// libuv can report ENOSYS for COPYFILE_FICLONE_FORCE on APFS. Select the
+// source by its held descriptor so a pathname swap cannot supply this byte view.
+napi_value CloneFileView(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  int32_t fd;
+  std::string destination;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0 ||
+      !ReadString(env, argv[1], &destination) || destination.find('\0') != std::string::npos) {
+    return ThrowTypeError(env, "cloneFileView requires a file descriptor and a destination");
+  }
+  bool cloned = false;
+#if defined(__APPLE__)
+  int result;
+  do { result = fclonefileat(fd, AT_FDCWD, destination.c_str(), 0); } while (result < 0 && errno == EINTR);
+  if (result < 0 && errno != ENOTSUP && errno != EXDEV && errno != ENOSYS && errno != ENOTTY && errno != EINVAL) {
+    return ThrowSystemError(env, "ECLONE", std::string("could not clone transcript: ") + std::strerror(errno));
+  }
+  cloned = result == 0;
+#endif
+  napi_value value;
+  napi_get_boolean(env, cloned, &value);
+  return value;
 }
 
 // Node's link() follows symlinks on Darwin. linkat with flags=0 preserves the
@@ -1375,6 +1406,11 @@ NAPI_MODULE_INIT() {
       {"hostTimeUs", nullptr, HostTimeUs, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"acquire", nullptr, AcquireStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"release", nullptr, ReleaseStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openCheckoutWatch", nullptr, OpenCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchCheckoutPath", nullptr, WatchCheckoutPath, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"checkoutWatchRevision", nullptr, CheckoutWatchRevision, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"closeCheckoutWatch", nullptr, CloseCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"cloneFileView", nullptr, CloneFileView, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"linkSymlinkNoReplace", nullptr, LinkSymlinkNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"exchangePaths", nullptr, ExchangePaths, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},

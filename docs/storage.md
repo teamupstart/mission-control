@@ -54,9 +54,10 @@ these files. Synthesized speech stays in memory.
 
 Measuring walks every file, which on a machine with large pools is millions of files and can
 take minutes. A state directory reached through a symlink is resolved first, so the walk measures
-what the link points at; symlinks inside it are never followed. When a walk finishes, the backup
-folder is summed again on the spot, so a copy captured while the walk was elsewhere is counted
-in the measurement it publishes. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
+what the link points at; symlinks inside it are never followed. The walk-only view re-sums the backup folder at completion to include late arrivals.
+The ledger saves the backup allocation counted by `du`. A file found in the backup
+folder at completion may have already been counted under a hard link in Archives.
+A backup that arrived after `du` visited the folder is included at the next full walk. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
 starts and every six hours after that, and **Measure now** runs one on request. Nothing else starts
 a walk: not lost free space, which swap and every other program on the volume also cause, and not
 the age of the last measurement. A walk is millions of metadata reads, so it runs at the lowest
@@ -66,9 +67,9 @@ is installed it runs as plain `du`. With the preview off, between walks the meas
 by up to six hours, and so can the storage limit warning, which is judged against it. The page shows
 when the last measurement finished and how long it took, and keeps showing it while the next one
 runs. A walk that cannot read some entries reports that its sizes may be low; one that fails
-keeps the last good measurement. The backups category always reflects the copies the backup
-service lists now, so saving a lower backup limit shows in the totals at once, and slots a
-cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
+keeps the last good measurement. Between measurements the daemon adjusts the backups category when the backup
+service adds or prunes copies, so saving a lower backup limit updates the totals at once. With the
+preview off, slots a cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
 checked every minute. A new reading replaces the shown one once it has moved 64 MiB, and at once,
 however small the move, when it falls on the other side of the free-space floor, so the floor is
 judged on every check. Between walks, the backups figure moves by exactly what the kept copies
@@ -81,7 +82,11 @@ folder, such as a capture's temporary file, stays counted.
 With the Storage usage ledger preview enabled, Settings shows the saved allocated
 size immediately after restart, its age, and the next full check. After an orderly handoff, the daemon waits
 until six hours after the most recent walk started, with at least two minutes of
-startup grace. The ledger remembers its last adoption even after 200 newer attempts
+startup grace. Within a daemon run, a monotonic clock measures the interval from
+the start of each walk. At orderly shutdown, the daemon translates the remaining
+interval to the current wall clock so the next daemon inherits the same deadline.
+Walk history keeps the original start and finish timestamps.
+The ledger remembers its last adoption even after 200 newer attempts
 have replaced that walk in history. A newly created database gets its first check after
 two minutes. SQLite saves the scheduling baseline together with each ledger walk's
 start. The state-directory lock identifies each daemon launch. Only a baseline
@@ -99,11 +104,8 @@ If SQLite rejects a walk-only history insert, the daemon also attempts to save
 the observed start in `.storage-walk-start` in the state directory. This timestamp
 can restore the last observed start independently of the scheduling baseline.
 Measure again can start a check sooner. The saved size takes its age
-from the latest saved ledger update, including a measured slot removal. A removal
-observed after restart changes the status from “As of” to “Updated” and dates the
-reduced total to that removal. The last full check keeps its own time. Switching the preview
-off and on preserves known slot removals. A walk completed in walk-only mode
-can initialize the ledger once, with subsequent removals applied. The import saves
+from the latest saved ledger update. The last full check keeps its own time.
+Switching the preview on can initialize the ledger from a completed walk. The import saves
 the original walk times, so the six-hour schedule survives a restart. Only adoption
 or a saved unit change refreshes the age. If a check fails, Settings
 shows its error and keeps the time of the last walk that produced a measurement.
@@ -121,7 +123,9 @@ In both preview modes, each full walk resolves the configured state directory
 when it starts. If that directory is a symlink, retargeting it takes effect on the next
 walk. The history comparison and any later import use root files from the
 directory that walk measured.
-On activation, SQLite retains the displayed measurement and its age. If a nested
+When a walk finishes, the daemon records which figures it can retain on preview activation.
+A later inventory can seed ledger units only if they reproduce those figures. An unverified total stays in walk history.
+The preview uses the previous verified measurement if one exists. If a nested
 alias prevents unit import or the later root inventory changes the total or a
 category size, Settings uses that walk as its baseline. Backup capture and pruning
 replace only the allocation for `backups/database`, and checkout measurements update the total,
@@ -136,14 +140,34 @@ categories keep their running figures throughout.
 The next full check stays scheduled from the original walk start. If SQLite
 rejects the retained measurement, the preview stays active and still tries to
 import the units. If the units cannot be imported either, Settings shows the
-live measurement and a save error. A restart restores the last saved figures.
+live measurement and a save error. The next ledger flush and shutdown retry
+the latest pending snapshot. SQLite stores the resolved directory with
+both adopted units and retained measurements. Each view checks its own
+directory for removed slots, including after restart or a symlink change. After the
+configured symlink changes target, a slot lookup in the new target has no measured
+size until a unit walk or full check measures it there. Each newly sized checkout records its own measurement directory.
+Older measurements without a recorded directory keep their figures until a
+new walk supplies the directory. A partial walk of a different target can save only units it measured there.
+A subsequent walk can count a new slot at the same path.
 
-A partial walk keeps its low-size warning with the saved measurement across restart.
-A restored total shows the next scheduled check even when its walk history could
-not be written. A rejected start transaction in ledger mode leaves the schedule
+A saved partial measurement keeps its warning across restart. Settings shows
+the next scheduled check even if the last walk's history could not be written.
+If SQLite rejects a start transaction in ledger mode, the schedule stays
 anchored to the last walk that actually began.
 
-Every full walk logs its start and finish to `daemon.log`.
+A walk-only scan still publishes its figures if it could not inventory the root
+before running `du`. Its total remains in history and cannot seed the preview.
+A slot file can gain a hard link elsewhere even after its size was measured.
+When a slot disappears with a nonzero charge from a full walk, the ledger keeps that charge and its age
+until the next full walk accounts for any surviving links. A zero-byte slot can
+be forgotten immediately. With the preview off, Settings continues to subtract
+a missing slot from the walk-only display.
+
+Every full walk logs its start and finish to `daemon.log`. The log and history
+record elapsed milliseconds from a monotonic clock, so adjusting the system
+clock during a walk preserves its duration. Start and finish times use the system clock.
+Settings orders recorded walks by their SQLite sequence, so a clock correction
+between checks cannot cause a delayed response to put the old total back on screen.
 GET `/api/storage/reconciles` returns the newest 200 attempts, including failed
 and partial walks. The daemon records each start before launching the walk. Until
 completion, its finish time is null and its provisional outcome is failed. An
@@ -177,8 +201,31 @@ A walk that visits root files first applies the same rule when a shared inode
 cannot be traced to a root operand that `du` reported for that walk. The daemon
 also checks the root bytes left after subtracting the walked directories against
 the closing inventory. This catches a nested alias that disappears before the
-inventory. If a root file operand became a directory, its walked directory size
-is included when the bytes reconcile.
+inventory. If a root file operand became a directory, a descendant in the listing proves
+that `du` visited the directory. Without that evidence, history compares totals
+and Settings keeps its previous figures and age. A plain walk also compares each opening root file's identity and allocation
+with its closing value. This detects a shrinking file that offsets a hard link's
+change of attribution. If the same root files only grew and the plain walk's
+root allocation falls between the opening and closing sums, Settings saves the
+walked total and its measurement time even with an existing ledger. A plain
+walk can also refresh the total after a root file shrinks if the walked root
+remainder matches the closing allocation and unchanged-size files show no
+evidence of a temporary alias. Unit sizes keep their last verified values.
+When explicit operands omit a newly visible directory on the same filesystem,
+history records a failed check and Settings keeps its saved figures. The daemon
+compares inode identity and change times across the walk for top-level
+directories in either traversal and for explicit file operands. If an operand
+may have been swapped at its path, Settings keeps the prior figures and age.
+If this was the first walk, its reported bytes remain in history and Settings
+stays unmeasured. This also applies when the preview turns on during the walk.
+
+When the first usable walk has ambiguous attribution,
+the daemon commits its retained total and measurement time together with walk
+completion. A plain walk retains its measured directories. If explicit file
+operands make even the directory lines ambiguous, only the grand total is
+retained. Unattributed bytes appear under Everything else until a later walk
+can adopt individual units. A rejected retained write rolls back completion
+and the daemon records the failed attempt with its walked bytes and timing.
 A failed root-file inventory also uses this total-level comparison. With the
 preview on, Settings reports the inventory error and keeps the previous size and
 age. With the preview off, Settings publishes the walk-only measurement.
@@ -189,7 +236,7 @@ launching the walk.
 
 ### Live measurements with the storage ledger preview
 
-Creating, resetting or releasing a checkout queues a measurement of that checkout. Removing one drops its size immediately. Settings publishes changes together within five seconds. Under ordinary load these operations appear within about a minute. Backup capture and retention re-count the database backup directory. Multiple names for one file inside that directory count once. The minute check reads allocated blocks for database and other top-level files and checks directory modification times. A full walk still runs on its own schedule or through **Measure again**.
+Creating, resetting or releasing a checkout queues a measurement of that checkout. Removing an independently sized checkout drops its unit charge immediately. Settings publishes changes together within five seconds. Under ordinary load these operations appear within about a minute. Backup capture and retention re-count the database backup directory. Multiple names for one file inside that directory count once. The minute check reads allocated blocks for database and other top-level files and checks directory modification times. A full walk still runs on its own schedule or through **Measure again**.
 
 If the configured state directory is a symlink, checkout measurements and leased rotation follow its current target. A unit walk that finishes after the target changes is retried at the new target. If the target changes during a full check, Settings keeps the running figures and reports that the check failed.
 

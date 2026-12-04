@@ -490,6 +490,55 @@ test("a huge transcript cannot outgrow the verify prompt", () => {
   assert.match(p, /transcript since this item was delivered; truncated for length/);
 });
 
+test("the verifier clips only rendered transcripts over 60,000 characters", () => {
+  const heading = "## What the agent did (transcript since this item was delivered";
+  for (const length of [59_999, 60_000, 60_001]) {
+    const turn = (text: string, ts: number) => ({
+      id: String(ts), ts, role: "assistant" as const, tools: [], text,
+    });
+    const transcript = Array.from({ length: 34 }, (_, i) => turn("context ".repeat(215).trim(), i));
+    const prefix = transcript.map(({ text }) => `[assistant] ${text}`).join("\n\n") + "\n\n[assistant] ";
+    const last = "Final result".padStart(length - prefix.length, "x");
+    transcript.push(turn(last, transcript.length));
+    const rendered = prefix + last;
+    assert.equal(rendered.length, length);
+    const prompt = buildVerifyPrompt(verifyInput({ transcript, transcriptTruncated: false }));
+    if (length <= 60_000) {
+      assert.ok(prompt.includes(`${heading})\n${rendered}\n\n----- END UNTRUSTED EVIDENCE`));
+    } else {
+      const body = prompt.split(heading + "; truncated for length)\n")[1]?.split("\n\n----- END UNTRUSTED EVIDENCE")[0];
+      assert.ok(body?.includes(rendered.slice(0, 100)));
+      assert.ok(body?.endsWith(rendered.slice(-100)));
+      assert.ok(body?.includes("omitted"));
+      assert.ok(body && body.length <= 60_000);
+    }
+  }
+});
+
+test("short verifier transcripts retain every turn and the reader's truncation status", () => {
+  const transcript: VerifyInput["transcript"] = [
+    { id: "ask", ts: 1, role: "user", text: "Check CI.", tools: [] },
+    { id: "done", ts: 2, role: "assistant", text: "Passed.", tools: [] },
+  ];
+  for (const transcriptTruncated of [false, true]) {
+    const prompt = buildVerifyPrompt(verifyInput({ transcript, transcriptTruncated }));
+    const status = transcriptTruncated ? "; truncated for length" : "";
+    assert.ok(prompt.includes(
+      `## What the agent did (transcript since this item was delivered${status})\n[user] Check CI.\n\n[assistant] Passed.\n\n----- END UNTRUSTED EVIDENCE`,
+    ));
+  }
+});
+
+test("the verifier renders prose after character 1,800 in full when the transcript fits", () => {
+  const text = "Checking the run. ".padEnd(2_500, ".") + "CI green on ac61e0fe1.";
+  const transcript: VerifyInput["transcript"] = [
+    { id: "ci", ts: 1, role: "assistant", text, tools: [] },
+  ];
+  const prompt = buildVerifyPrompt(verifyInput({ transcript, transcriptTruncated: false }));
+  assert.ok(prompt.includes("## What the agent did (transcript since this item was delivered)\n[assistant] "
+    + text + "\n\n----- END UNTRUSTED EVIDENCE"));
+});
+
 test("an empty transcript says something different to each surface", () => {
   // De-duplicating the renderer collapsed two opposite claims onto one string. For the
   // reviewer, no turns means the transcript could not be read; for the verifier it means the

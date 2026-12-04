@@ -505,6 +505,16 @@ export class WorktreeStore {
     return Number(changed.changes) === 1;
   }
 
+  /**
+   * The return's reset and cleanup finished and the slot passed exact verification, so a resumed
+   * return has no cleanup left to run: it may only finish the accounting.
+   */
+  completeReturnCleanup(slotId: string, version: number): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = NULL
+      WHERE id = ? AND state = 'returning' AND version = ?`).run(slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
   /** The provider proved checkout never started, so the exact prior lease can retry as a normal return. */
   cancelReturnBeforeCheckout(prior: WorktreeSlotRow, returningVersion: number, now: number): boolean {
     if (prior.state !== "leased" && prior.state !== "quarantined") return false;
@@ -516,7 +526,27 @@ export class WorktreeStore {
     return Number(changed.changes) === 1;
   }
 
-  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null): WorktreeSlotRow | null {
+  /**
+   * Publish a returned slot as available. `receipt`, when given, runs in the same transaction with
+   * the released row (its `lastReleased*` fields name the exact lease), so a durable record of this
+   * release commits together with availability or not at all.
+   */
+  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null,
+    receipt?: (released: WorktreeSlotRow, db: DatabaseSync) => void): WorktreeSlotRow | null {
+    if (!receipt) return this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const released = this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+      if (released) receipt(released, this.db);
+      this.db.exec("COMMIT");
+      return released;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* the BEGIN never took */ }
+      throw error;
+    }
+  }
+
+  private completeReleaseRow(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET

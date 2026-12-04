@@ -9,7 +9,17 @@ import {
 import { featureEnabled } from "./feature-flags/index.ts";
 import { selectPinChangeDependencies } from "./plans/pin-change.ts";
 import { run } from "./util/exec.ts";
-import { getInspectorPr, managedCheckoutHeld } from "./db.ts";
+import {
+  getInspectorPr,
+  settledStackEpisodesForTask,
+  episodeHasOwnPullRequests,
+  managedCheckoutHeld,
+  resolveWorkEpisodeSiblingPrs,
+  stackHoldsTaskCompletion,
+  stackOwnershipConflictsForTask,
+  stackDecisionPrsForTask,
+  unresolvedSiblingPrsForTask,
+} from "./db.ts";
 import { parsePrUrl } from "./inspector/github.ts";
 import { resolveCommitTree } from "./workflows/commit-id.ts";
 import { WORKFLOW_RUN_TERMINAL_STATUSES } from "@shared/workflow.ts";
@@ -671,7 +681,11 @@ export interface TaskManagerStartupDeps {
 }
 
 interface TaskCleanupJob {
-  taskId: string;
+  /**
+   * The job's typed identity: `task:<id>` for a task's cleanup, `episode:<id>:<repo>` for a
+   * managed end obligation's guarded return. One key is queued or running at a time.
+   */
+  key: `task:${string}` | `episode:${string}`;
   repoKeys: readonly string[];
   run: () => Promise<void>;
 }
@@ -698,7 +712,7 @@ interface TaskCleanupJob {
 class TaskCleanupQueue {
   private pending: TaskCleanupJob[] = [];
   private activeRepoKeys = new Set<string>();
-  /** In-flight and queued jobs by task, so the same task cannot be enqueued twice. */
+  /** In-flight and queued jobs by key, so the same task or obligation cannot be enqueued twice. */
   private readonly enqueued = new Set<string>();
   private readonly idleWaiters: (() => void)[] = [];
 
@@ -716,8 +730,8 @@ class TaskCleanupQueue {
    * the queue as an acceptance.
    */
   enqueue(job: TaskCleanupJob): boolean {
-    if (this.enqueued.has(job.taskId)) return false;
-    this.enqueued.add(job.taskId);
+    if (this.enqueued.has(job.key)) return false;
+    this.enqueued.add(job.key);
     this.pending.push(job);
     this.drain();
     return true;
@@ -740,13 +754,13 @@ class TaskCleanupQueue {
       void job.run()
         .catch((error: unknown) => {
           console.error(
-            `[tasks] background cleanup failed for ${job.taskId}:`,
+            `[tasks] background cleanup failed for ${job.key}:`,
             error,
           );
         })
         .finally(() => {
           for (const key of job.repoKeys) this.activeRepoKeys.delete(key);
-          this.enqueued.delete(job.taskId);
+          this.enqueued.delete(job.key);
           this.drain();
           if (this.size === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
         });
@@ -824,6 +838,12 @@ interface CompletionInput {
    * agent nothing will ever revisit. See `completeTaskWithSessionClosure`.
    */
   closeSessionId?: string | null;
+  /**
+   * A stated completion: the operator (or a caller acting for them) concluded this task, so
+   * any same-session stacked pull request still open is resolved by that decision rather than
+   * left holding the task's dependents. Never set by a merge-driven completion.
+   */
+  resolvesStackedPrs?: boolean;
   /**
    * Durable state that must commit with this completion or not at all. `finishCompletion` runs
    * `persist` inside the same transaction as the task's status write, after every check, so a
@@ -1468,7 +1488,7 @@ export class TaskManager {
         continue;
       }
       this.cleanupQueue.enqueue({
-        taskId: t.id,
+        key: `task:${t.id}`,
         repoKeys: taskCleanupRepoKeys(t),
         run: async () => {
           // A queued job can wait minutes. Re-read instead of resurrecting the startup
@@ -1590,6 +1610,14 @@ export class TaskManager {
     // And the periodic backstop for the tasks that announcement cannot reach: whatever the
     // by-URL poller recorded this tick. No timer of its own - the poller's tick is it.
     this.subscriptions.push(registry.onPrMergesRecorded(() => this.reconcileMergedTasks()));
+    // A same-session stacked pull request merged or closed. Its task's agent may be here and
+    // idle with nothing else coming to touch it, so the live settle is asked for that session.
+    this.subscriptions.push(registry.onStackedPrsMoved((taskId) => {
+      const sessionId = this.registry.getTask(taskId)?.sessionId;
+      const session = sessionId ? this.registry.getSession(sessionId) : undefined;
+      if (session) this.settleIfEpisodeFinished(session);
+      this.reconcileMergedTasks();
+    }));
     // A pipeline task belongs to the provider run rather than to any one child agent.
     // The provider projection is therefore its durable completion authority, including
     // the boot-time restore of a run that finished while Mission Control was down.
@@ -2793,6 +2821,10 @@ export class TaskManager {
    * the primary repository was not one of the ones that changed.
    */
   private mergeOutcomeFor(t: Task): { outcome: string; url: string } | null {
+    // A stacked pull request this task's session also opened is still open, or the stack's base
+    // is disputed with another task: part of the work has not landed or owes an operator's
+    // decision, so no merge is yet the task's outcome (#1955).
+    if (stackHoldsTaskCompletion(t.id)) return null;
     const merged = this.mergedPrFor(t.id);
     if (t.extraRepos.length === 0) {
       return merged ? { outcome: `merged ${merged}`, url: merged } : null;
@@ -2826,6 +2858,7 @@ export class TaskManager {
     t: Task,
     binding: TaskWorkEpisodeBinding,
   ): { outcome: string; url: string } | null {
+    if (stackHoldsTaskCompletion(t.id)) return null;
     if (t.extraRepos.length === 0) {
       return binding.prUrl && binding.mergedAt !== null
         ? { outcome: `merged ${binding.prUrl}`, url: binding.prUrl }
@@ -3177,7 +3210,52 @@ export class TaskManager {
       );
       return;
     }
-    this.settleAgentGone(t.id, null);
+    this.settleAgentGone(t.id, null, t.kind === "chat" ? null : this.stackedHoldReason(t));
+  }
+
+  /**
+   * Why a task whose pull request merged is still waiting, when the reason is stacked pull
+   * requests its own session opened beside it - or null. Shown as the task's error once the
+   * agent is gone, so the operator sees exactly which pull requests are unowned and how to
+   * release the task: the hold lifts on its own when they merge or close, and Mark done
+   * resolves it now.
+   */
+  private stackedHoldReason(t: Task): string | null {
+    const conflicts = stackOwnershipConflictsForTask(t.id);
+    if (conflicts.length > 0) {
+      const named = conflicts.map((conflict) => {
+        const others = conflict.otherTaskIds.map((id) => {
+          const other = this.registry.getTask(id) ?? getDurableTask(id);
+          return other ? `"${other.title}"` : "another task";
+        });
+        return `${conflict.prUrl} (also tracked by ${others.join(", ")})`;
+      });
+      return `the agent's session ended while the base of the pull requests it stacked is also another task's own ` +
+        `pull request: ${named.join("; ")}. Which task owns it is an operator decision, so its merges do not ` +
+        "complete this task; Mark done resolves the stack hold for this task, and " +
+        "work that depends on this task still waits for its selected episode's verified delivery";
+    }
+    const open = unresolvedSiblingPrsForTask(t.id);
+    const merged = open.length > 0 ? this.mergedPrFor(t.id) : null;
+    const undecided = stackDecisionPrsForTask(t.id);
+    const decision = undecided.length > 0
+      ? `. ${undecided.join(", ")} came from a branch not built on the task's own, so whether it belongs to this task is your decision`
+      : "";
+    if (merged === null) {
+      // Nothing merged yet, but the session left a stack with an undecided pull request: say
+      // so, rather than the generic "no outcome", so the decision it owes is visible.
+      if (undecided.length === 0) return null;
+      // Its siblings may already have closed: the undecided primary is then all that is open.
+      const pending = open.length > 0 ? open.map((row) => row.prUrl) : undecided;
+      return `the agent's session ended while pull requests it opened are still open: ` +
+        `${pending.join(", ")}. The task completes when its work merges; ` +
+        "Mark done resolves the stack hold now, and work that depends on this task still waits for " +
+        "its selected episode's verified delivery" + decision;
+    }
+    return `the agent's session ended after ${merged} merged, while pull requests it also opened ` +
+      `are still open: ${open.map((row) => row.prUrl).join(", ")}. The task completes when they merge or close; ` +
+      "Mark done resolves the stack hold now, and work that depends on this task still waits for " +
+      "its selected episode's verified delivery" + decision;
   }
 
   /** The exact projected provider run this task prebound, or null when it has not appeared. */
@@ -3227,7 +3305,7 @@ export class TaskManager {
    * dispatch may have landed inside that window, and resurrecting the old snapshot would put
    * a `failed` row over live work.
    */
-  private settleAgentGone(taskId: string, scoutProblems: string[] | null): void {
+  private settleAgentGone(taskId: string, scoutProblems: string[] | null, stackedHold: string | null = null): void {
     const t = this.registry.getTask(taskId);
     if (!t || episodeForTask(t)) return;
     if (!isActiveTask(t.status)) return;
@@ -3248,7 +3326,9 @@ export class TaskManager {
       status: "failed",
       error: scoutProblems
         ? `the agent's session ended and this scout's report was not archived: ${scoutProblems.join("; ")}${kept}`
-        : `the agent's session ended with no outcome recorded${kept}`,
+        : stackedHold
+          ? `${stackedHold}${kept}`
+          : `the agent's session ended with no outcome recorded${kept}`,
       // A synthetic id carries the pid and the process start time, so this one can never
       // name a running agent again.
       sessionId: null,
@@ -3391,8 +3471,9 @@ export class TaskManager {
             branch: previousEdge?.branch ?? episode?.branch ?? null,
             prUrl: previousEdge?.prUrl ?? observedPr,
             selectedAt: previousEdge ? previousEdge.selectedAt : selectedAt,
+            // A merged primary does not satisfy an edge while a stacked sibling holds its task.
             satisfiedAt:
-              observedPr && session.prState === "merged"
+              observedPr && session.prState === "merged" && !stackHoldsTaskCompletion(target.id)
                 ? Date.now()
                 : previouslySatisfied ?? null,
           };
@@ -3449,7 +3530,8 @@ export class TaskManager {
               : mergedUrl ?? previousEdge?.prUrl ?? observedPr ?? binding?.prUrl ?? null,
             selectedAt: previousEdge ? previousEdge.selectedAt : selectedAt,
             satisfiedAt:
-              previousEdge?.satisfiedAt ?? (mergedUrl || (target.status !== "done" && observedPr && activeSession?.prState === "merged")
+              previousEdge?.satisfiedAt ?? (mergedUrl || (target.status !== "done" && observedPr && activeSession?.prState === "merged"
+                && !stackHoldsTaskCompletion(target.id))
                 ? Date.now()
                 : null),
           };
@@ -6498,6 +6580,7 @@ export class TaskManager {
       requireStopped,
       confirmIncompleteScout,
       inferredFrom: null,
+      resolvesStackedPrs: true,
     });
   }
 
@@ -6576,6 +6659,10 @@ export class TaskManager {
       }
       this.assertScoutCompletionUnchanged(id, input.requireStopped, before);
       if (input.finishGuard && !await input.finishGuard.verify()) return null;
+      // A stacked sibling can reopen while the archive is verified. Checked after the last await,
+      // so no merge-driven completion writes done past a hold that came back; a stated
+      // completion resolves the stack in its own transaction and is not held.
+      if (!input.resolvesStackedPrs && stackHoldsTaskCompletion(id)) return null;
       return this.finishCompletion(id, input);
     };
     return gate.withCompletion ? gate.withCompletion(id, complete) : complete();
@@ -6688,9 +6775,21 @@ export class TaskManager {
       if (episode.disposition) return null;
       if (episode.deliveryOutcome) return t;
     }
-    const join = input.joinCompletion;
     this.autoCompleted.delete(id);
     const now = Date.now();
+    // A stated completion is the operator's explicit resolution of any stacked pull request its
+    // session left open. It joins the completion's own transaction, so the task never reads done
+    // while the resolution it carries is unrecorded, and a refused or failed write leaves both
+    // the task and its open pull requests holding exactly as before.
+    const join = input.resolvesStackedPrs
+      ? {
+          persist: () => {
+            input.joinCompletion?.persist();
+            resolveWorkEpisodeSiblingPrs(id, now);
+          },
+          publish: () => input.joinCompletion?.publish(),
+        }
+      : input.joinCompletion;
     const updated: Task = {
       ...t,
       status: "done",
@@ -6764,7 +6863,15 @@ export class TaskManager {
       console.error("[writeback] enqueue on completion failed:", id, err);
     }
     const merged = this.mergeOutcomeFor(updated);
-    if (input.satisfyDependents || merged) this.satisfyDeclaredEdgesTo(id, now, merged?.url, !input.satisfyDependents);
+    // The operator's resolution of a stack whose primary landed is that stack's delivery. A
+    // follow-up prompt may since have re-pinned a dependent to an episode with no pull request
+    // of its own; that dependent is released on the stack's delivery. A dependent pinned to an
+    // episode that opened its own pull request still waits for that one, and nothing landed
+    // means nothing is released.
+    const stackLanded = input.resolvesStackedPrs ? this.stackDeliveryFor(id) : null;
+    if (input.satisfyDependents || merged || stackLanded) {
+      this.satisfyDeclaredEdgesTo(id, now, merged?.url ?? stackLanded ?? undefined, !input.satisfyDependents, stackLanded);
+    }
     return updated;
   }
 
@@ -6822,9 +6929,34 @@ export class TaskManager {
     // A retained, unmerged episode cannot borrow another episode's delivery. Legacy or
     // stale provenance without a surviving binding still uses the task's durable outcome.
     if (!bound) return fallback;
-    const source = this.registry.getTask(dependency.taskId) ?? getDurableTask(dependency.taskId);
+    return this.episodeDelivery(dependency.taskId, bound);
+  }
+
+  /**
+   * What a settled same-session stack delivered, for an operator's stated completion: the
+   * merged pull request of the stack's episode, read through the same merge quorum as any
+   * dependency (`episodeDelivery`), so a changed secondary repository still has to land.
+   * Null when no settled stack episode delivered.
+   */
+  private stackDeliveryFor(taskId: string): string | null {
+    const bindings = [taskWorkEpisodeForTask(taskId), ...historicalTaskWorkEpisodeBindingsForTask(taskId)];
+    for (const episodeId of settledStackEpisodesForTask(taskId)) {
+      const bound = bindings.find((binding) => binding?.episodeId === episodeId);
+      const delivered = bound ? this.episodeDelivery(taskId, bound) : null;
+      if (delivered) return delivered;
+    }
+    return null;
+  }
+
+  /**
+   * The pull request one bound episode of a task delivered, under the task's merge quorum:
+   * every changed repository's pull request merged, then the primary's URL (or a merged
+   * secondary's when the primary repository was unchanged). Null while the quorum holds.
+   */
+  private episodeDelivery(taskId: string, bound: TaskWorkEpisodeBinding): string | null {
+    const source = this.registry.getTask(taskId) ?? getDurableTask(taskId);
     if (source && source.extraRepos.length > 0) {
-      const secondary = workEpisodeRepoPrsForTask(dependency.taskId).filter(row =>
+      const secondary = workEpisodeRepoPrsForTask(taskId).filter(row =>
         row.episodeId === bound.episodeId && row.sessionId === bound.sessionId);
       const quorum = taskMergeQuorum(source, ref => {
         const row = secondary.find(row => row.repoRoot === ref.repoRoot);
@@ -6839,11 +6971,17 @@ export class TaskManager {
     if (bound.mergedAt !== null && bound.prUrl) return bound.prUrl;
     // The primary can be unchanged. Once the task quorum passes, a merged secondary
     // belonging to this same episode is delivery evidence for its dependent as well.
-    return workEpisodeRepoPrsForTask(dependency.taskId).find((row) =>
+    return workEpisodeRepoPrsForTask(taskId).find((row) =>
       row.episodeId === bound.episodeId && row.sessionId === bound.sessionId && row.mergedAt !== null)?.prUrl ?? null;
   }
 
-  private satisfyDeclaredEdgesTo(taskId: string, at: number, prUrl?: string, verifyEpisode = false): void {
+  private satisfyDeclaredEdgesTo(
+    taskId: string,
+    at: number,
+    prUrl?: string,
+    verifyEpisode = false,
+    prlessEpisodeDelivery: string | null = null,
+  ): void {
     for (const task of this.registry.listTasks()) {
       let changed = false;
       const dependencies = task.dependencies.map((dependency) => {
@@ -6854,7 +6992,9 @@ export class TaskManager {
         ) {
           return dependency;
         }
-        const verifiedUrl = verifyEpisode && prUrl ? this.mergeUrlForDependency(dependency, prUrl) : prUrl;
+        let verifiedUrl = verifyEpisode && prUrl ? this.mergeUrlForDependency(dependency, prUrl) : prUrl;
+        if (verifiedUrl === null && prlessEpisodeDelivery !== null && dependency.episodeId !== null &&
+          !episodeHasOwnPullRequests(dependency.episodeId, taskId)) verifiedUrl = prlessEpisodeDelivery;
         if (verifiedUrl === null) return dependency;
         changed = true;
         return { ...dependency, satisfiedAt: at, prUrl: verifiedUrl ?? dependency.prUrl };
@@ -7975,7 +8115,7 @@ export class TaskManager {
       resolve = r;
     });
     const accepted = this.cleanupQueue.enqueue({
-      taskId: request.taskId,
+      key: `task:${request.taskId}`,
       repoKeys: taskCleanupRepoKeys(task),
       run: async () => {
         // Queue position is never authorization. A job can wait minutes behind a busy
@@ -7997,6 +8137,16 @@ export class TaskManager {
     });
     if (!accepted) return { kind: "not-queued" };
     return settled;
+  }
+
+  /**
+   * Run one managed end obligation's guarded return through the same repository-serialized
+   * queue as task cleanup. Its repository keys come from the obligation's persisted repository,
+   * canonicalized the same way, so a return and a task cleanup on one repository never overlap.
+   * Returns false when this obligation is already queued or running.
+   */
+  enqueueManagedReturn(key: `episode:${string}`, repoRoots: readonly string[], run: () => Promise<void>): boolean {
+    return this.cleanupQueue.enqueue({ key, repoKeys: [...new Set(repoRoots.map(canonicalWorktreePath))], run });
   }
 
   /** Queued plus in-flight background cleanups, so retention can bound how many it adds. */

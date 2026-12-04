@@ -915,13 +915,22 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
-export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
+  claude: "claude-sonnet-5-5",
+  codex: providerModelDefault("codex", "balanced"),
 };
+
+export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.
@@ -5055,6 +5064,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     workingTreeStatusTruncated: boolean;
     transcript: WorkflowTranscriptMessage[];
     transcriptAnchor: number | null;
+    /** Opaque file identity and prefix proof for resuming this submission's frozen window. */
+    transcriptSeal?: { file: string; prefix: string } | null;
     transcriptTruncated: boolean;
     /** Bytes from older retained turns dropped to keep newest transcript evidence in budget. */
     transcriptOmittedHeadBytes?: number;

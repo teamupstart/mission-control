@@ -1,0 +1,135 @@
+// The inbox's figures and the Board's column counts, derived from the one inbox fold and the one
+// Board ordering. Today the Board header reads its column count through `boardColumnCount` (in
+// `columns.ts`), the rule `boardColumnCounts` here applies to every column. The title bar, the
+// Needs you header's per-session dots and the desktop tray are their planned consumers
+// (docs/plans/inbox-title-bar/), not yet wired.
+//
+// Browser-safe and React-free, so the daemon can compute the same numbers from the same code.
+
+import type { Session } from "../types.ts";
+import {
+  boardColumnCount,
+  orderBoard,
+  type BoardColumnCount,
+  type BoardOrderInputs,
+  type FleetColumnId,
+} from "./columns.ts";
+import type { AttentionFold } from "./fold.ts";
+import { questionWait } from "./questions.ts";
+import type { Tone } from "./tone.ts";
+
+/** One session's share of the counted asks: the input the planned Needs you header dots read. */
+export interface SessionAsks {
+  /** This session's blocking asks, as `InboxFigures.blocking` defines them. */
+  blocking: number;
+  /** This session's message-mode questions its agent is still working past. */
+  stillWorking: number;
+}
+
+export interface InboxFigures {
+  /**
+   * One per counted action: the `total` of the fold the caller built. Every question and plan
+   * form counts 1, and every other non-report row counts 1.
+   */
+  asks: number;
+  /**
+   * `asks - stillWorking`: every counted ask except the message-mode questions whose agent is
+   * still working past them. So it includes a question its agent waits on inside its tool call
+   * and a filed plan form, even while that session is confirmed working, a message-mode question
+   * whose agent has stopped, and every ask that is not a question.
+   */
+  blocking: number;
+  /** Questions whose agent keeps working past them (`questionWait` reads `working`). */
+  stillWorking: number;
+  /** Agent reports waiting to be read: the fold's `toRead`. Never part of `asks`. */
+  unreadReports: number;
+  /** Snoozed asks, which `asks` never counts. 0 unless the caller passes the count. */
+  snoozed: number;
+  /**
+   * The asks each session holds, by session id. Only sessions holding at least one ask are
+   * present. A row with no session of its own (an ensemble gate, a pipeline halt) is in `asks`
+   * and in no session's share. A pipeline lifecycle row is in the share of every session of its
+   * task, so the shares are a per-session reading, not a partition of `asks`.
+   */
+  bySession: ReadonlyMap<string, SessionAsks>;
+}
+
+export interface InboxFiguresOptions {
+  /** How many questions are snoozed, reported as `snoozed`. */
+  snoozedQuestions?: number;
+}
+
+/**
+ * The inbox's figures from a fold the caller already built. `asks` is that fold's `total`, so
+ * whatever the fold left out (a dismissal, a category that is off) is left out here too, and
+ * `blocking + stillWorking === asks` always holds. Everything else is read from the fold's rows as
+ * the fold resolved them: a question row's `residentPaused` and a pipeline row's `sessionIds`, so
+ * no caller can hand the figures a different fleet or pause than the fold was built from.
+ */
+export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions = {}): InboxFigures {
+  const bySession = new Map<string, SessionAsks>();
+  const add = (sessionId: string, working: boolean) => {
+    const share = bySession.get(sessionId) ?? { blocking: 0, stillWorking: 0 };
+    if (working) share.stillWorking += 1;
+    else share.blocking += 1;
+    bySession.set(sessionId, share);
+  };
+  let stillWorking = 0;
+  for (const item of fold.items) {
+    switch (item.kind) {
+      case "session_reviews": {
+        // The pause the fold ordered this row by, so a question reads here as it was ordered.
+        const agent = { ...item.session, residentPaused: item.residentPaused };
+        for (const review of item.reviews) {
+          const working = questionWait(review, agent) === "working";
+          if (working) stillWorking += 1;
+          add(item.session.id, working);
+        }
+        break;
+      }
+      case "session_control_request":
+      case "session_dialog":
+      case "session_blocked":
+      case "session_stuck":
+        add(item.session.id, false);
+        break;
+      case "pipeline_commission":
+        for (const sessionId of item.sessionIds) add(sessionId, false);
+        break;
+      case "ensemble_decision":
+      case "pipeline_halt":
+      case "parked_finalization":
+      case "agent_reports":
+        break;
+    }
+  }
+  return {
+    asks: fold.total,
+    blocking: fold.total - stillWorking,
+    stillWorking,
+    unreadReports: fold.toRead,
+    snoozed: options.snoozedQuestions ?? 0,
+    bySession,
+  };
+}
+
+/** Every tone column, and the Blocked column when the placement gives it a column of its own. */
+export type BoardColumnCounts = Record<Tone, BoardColumnCount> & { blocked?: BoardColumnCount };
+
+/**
+ * Each Board column's counts over `sessions`, placed exactly as the Board places them
+ * (`orderSessions`). The caller decides which sessions to pass: the whole placed fleet gives
+ * whole-fleet counts whatever the Board is filtered to. `sessions + blockedLane` is always the
+ * column's length in the order.
+ */
+export function boardColumnCounts(
+  sessions: readonly Session[],
+  orderInputs: BoardOrderInputs = {},
+): BoardColumnCounts {
+  const order = orderBoard(sessions, orderInputs);
+  const counts: Partial<Record<FleetColumnId, BoardColumnCount>> = {};
+  for (const column of order.columns) counts[column.id] = boardColumnCount(column, order.blockedPlacement);
+  // `orderSessions` returns a column for every tone, empty ones included (`groupByTone`), so
+  // every tone key is set above.
+  return counts as BoardColumnCounts;
+}

@@ -3,15 +3,16 @@ import type { Session } from "@shared/types.ts";
 import { workflowRunParkedOnSession, type WorkflowRunSummary } from "@shared/workflow.ts";
 import {
   hasOpenStallTask, isIdleStall, legacyStallFingerprint, openStallQueueCount, stallFingerprint,
-  workflowOwnsNextMove, type Stall,
+  workflowOwnsNextMove, type ObservedStall, type Stall,
 } from "@shared/stall.ts";
 import { fetchAwayStalls } from "./api.ts";
 
 /** Matches useAwayMode's cadence, and the daemon's own poll - a faster read finds nothing new. */
 const POLL_MS = 5000;
 
+export type { ObservedStall } from "@shared/stall.ts";
+
 /** Shared empty array, so "no stalls" is one stable reference across renders. */
-export type ObservedStall = Stall & { legacy?: true };
 const NONE: ObservedStall[] = [];
 
 /** Bind an older daemon's response to the session episode observed when its poll started. */

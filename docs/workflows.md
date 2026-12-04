@@ -125,9 +125,13 @@ to a local `.md` Blob, and both imports store the document unchanged after deriv
 name from the first level-one heading or the filename. Download URLs are revoked after the
 click. Duplicate creates a new Persona rather than editing the source.
 
-Each saved Persona shows the provider and model its reviews use by default. Resolution is:
-the Persona's provider override or the app-wide provider; then the Persona's model override,
-`MISSION_WORKFLOW_PERSONA_MODEL`, or that provider's balanced default. A stored provider id
+### Persona routing
+
+Each saved Persona shows the provider and model its reviews use by default. A Persona's
+provider override takes precedence over the app-wide provider. Its model override takes
+precedence over the daemon's `MISSION_WORKFLOW_PERSONA_MODEL`. If neither supplies a model,
+the review uses the selected provider's [shipped Persona default](configuration.md).
+A stored provider id
 unknown to an older build is reported and falls back through the shared provider ladder.
 Each attempt is a fresh, tool-less provider call. The actual provider and model are recorded
 on the attempt so history never has to re-resolve them from current settings.
@@ -354,13 +358,10 @@ the newer version to adopt the updated policy.
 The current version of every built-in workflow keeps its previous version's graph, guidance,
 policies and binding defaults, and drops only the pinned provider and model. That version is
 No-Mistakes Review v24, General Review v4, Bug Fix Review v4, Plan Validation v4, Local Plan
-Validation v2 and Documentation Review v3. Each judge resolves through the Persona ladder when
-it runs, so the app-wide provider choice applies, and a model a provider later retires is
-replaced by changing a setting rather than by publishing a version. Built-in Personas carry
-no provider or model of their own and refuse edits, so in a built-in workflow the judges
-follow the app-wide provider, `MISSION_WORKFLOW_PERSONA_MODEL`, or that provider's balanced
-default. To route one judge differently, duplicate the workflow and set a node override, or
-point the node at your own Persona. Bindings pinned to an
+Validation v2 and Documentation Review v3. Built-in Personas are read-only and carry no provider or model
+override. Their judges use [Persona routing](#persona-routing) at run time. To route one
+judge differently, duplicate the workflow and set a node override, or point the node at
+your own Persona. Bindings pinned to an
 earlier version keep its Codex routing. Codex retired `gpt-6-sol` for ChatGPT-account sign-in,
 so a run on an earlier version fails with `ProviderFailure: The 'gpt-6-sol' model is not
 supported when using Codex with a ChatGPT account.` until its task is rebound to the current
@@ -1229,6 +1230,38 @@ decisions and rationale, repository HEAD and diff, transcript evidence, reposito
 and prior Persona feedback. Confirmed workflow packets are matched to the transcript turn at
 their durable delivery byte anchor and excluded from both transcript evidence and human decisions,
 including after a daemon restart. A later human turn that repeats the same text remains evidence.
+Capture freezes the transcript window at a byte offset. Progress and tool events appended
+after that offset stay outside the review, including when capture retries a repository seal.
+A worker establishes the initial file identity, byte offset, and prefix hash together.
+It opens the transcript without blocking and checks that the descriptor is a regular
+file before reading it. A FIFO at the initial open fails with a file-type diagnostic.
+It uses a filesystem clone when available. Without cloning, the worker hashes the fixed range on the open descriptor
+in bounded blocks and corroborates it across growth.
+An edit to the range invalidates the proof across retries. The review window and delivery anchors use only their requested ranges. Capture checks
+the blocks they read against the full prefix proof without writing a second transcript.
+Both attempts use the original checkout seal and repository evidence fingerprint. When
+the workflow needs no repository artifact, capture reads repository evidence before the
+transcript and compares it again afterward. Capture guards the closing checkout
+comparison even when the transcript is quiet. It watches material paths, the refs
+that supply HEAD, and directories where a new untracked file would change the
+inventory. Directory notifications trigger a material inventory comparison so rotating
+an ignored log can leave the capture valid. Directory changes during the closing
+comparison can trigger up to two additional scans. If the directory changes during
+the last of those scans, the candidate fails with an unverifiable inventory diagnostic.
+Each guard watches up to 128 paths. If the checkout exceeds that budget
+or the host runs out of watches, a worker compares the complete checkout revision
+again at handoff. If appends continue, the worker also checks the frozen transcript
+bytes. The daemon checks the current owner, checkout path, and transcript revision
+when it receives the worker's receipt. After the last checkout comparison, the
+selected transcript revision must match the verified clone or pass a fixed-range
+proof across that comparison. Later progress
+stays outside the frozen window. A session with no local checkout can
+review its transcript and registered evidence when the workflow needs no repository access.
+Its snapshot has no repository tree or publication.
+A restarted capture uses the saved offset and proof. For an older checkpoint with only an
+offset, the retained turns must match before the daemon adds a proof.
+If both seals fail their stability checks, the failure identifies the changed input for each attempt.
+
 A run FREEZES its intent when it is created. Its review contract is the session's durable
 objective, falling back to the latest prompt only when no objective exists. The compact goal
 and human decisions are frozen beside it. Steering such as "continue" or "create pr" does not

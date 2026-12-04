@@ -58,7 +58,9 @@ import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
 import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { inboxFigures } from "@shared/inbox/index.ts";
+import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
+import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
+import type { InboxOpen } from "./lib/inbox-split.ts";
 import { setInboxCategory } from "./lib/inbox-categories.ts";
 import { fitTopbar, observeTopbar } from "./topbarLadder.ts";
 import type { ActionBarHandle } from "./components/ActionBar.tsx";
@@ -557,7 +559,21 @@ export function App(): React.JSX.Element {
   }, []);
   // The entry point can ask for initial focus on a conversation's question. The inbox still
   // renders the live attention fold.
-  const [inbox, setInbox] = useState<{ focusSessionId: string | null } | null>(null);
+  const [inbox, setInbox] = useState<InboxOpen | null>(null);
+  // The `inbox-title-bar` preview: the title-bar Inbox mark, the `i` key, and the per-session
+  // entry points (the conversation's question badge and Answer, the Residents drawer's ask row)
+  // opening Inbox on their item instead of the review modal. This is the one switch the modal's
+  // retirement removes.
+  const inboxTitleBar = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  /** Open Inbox on one session's item: a session-targeted open (`initialSplitKey`). */
+  const openInboxOn = useCallback((sessionId: string, reviewId?: string) => {
+    setInbox({ focusSessionId: sessionId, sessionTargeted: true, ...(reviewId ? { focusItemId: reviewId } : {}) });
+  }, []);
+  /** Where a per-session entry point goes: Inbox on its item under the preview, else the review modal. */
+  const openSessionAsks = useCallback((sessionId: string, reviewId?: string) => {
+    if (inboxTitleBar) openInboxOn(sessionId, reviewId);
+    else setReviewSessionId(sessionId);
+  }, [inboxTitleBar, openInboxOn, setReviewSessionId]);
   // The agent report open on screen in the inbox, if any. Held here rather than in a card so there
   // is one answer to "which report is open", which a later voice layer binds "reply" and "mark
   // read" to. Opening a report records that it was opened (once) and never marks it read.
@@ -2527,8 +2543,8 @@ export function App(): React.JSX.Element {
    */
   const openResidentReview = useCallback((sessionId: string): void => {
     setResidentDrawerSelected(sessionId);
-    setReviewSessionId(sessionId);
-  }, [setReviewSessionId]);
+    openSessionAsks(sessionId);
+  }, [openSessionAsks]);
   /** Close the drawer, pinned or not: a pinned drawer closed is no longer pinned. */
   const closeResidentDrawer = useCallback((): void => {
     setResidentDrawerOpen(false);
@@ -3343,20 +3359,14 @@ export function App(): React.JSX.Element {
   const noteInboxReplyBox = useCallback((sessionId: string, present: boolean) => {
     setInboxReplyBoxes((boxes) => withInboxReplyBox(boxes, sessionId, present));
   }, []);
-  const attention = useMemo(
+  // The full fold's input, or null while the inbox is held (its dismissals, or under the preview
+  // its snoozes, are not known yet). Kept apart from the fold so the `need you` tooltip can fold
+  // the same input with every category on to name why a Needs you session counts no ask.
+  const attentionInput = useMemo<AttentionInput | null>(
     () =>
       attentionDismissals.dismissed === null || (inboxRules && attentionSnoozes.snoozes === null)
-        // Held, but under the same rule as the full fold: "Agent reports are listed in the inbox"
-        // off lists and counts no report here either, and a muted author's reports are left out.
-        // Under the preview the categories decide instead, and mutes hide nothing.
-        ? inboxRules
-          ? foldWhileDismissalsUnknown(reports, sessions, undefined, { categories: inboxCategories, inboxRules: true })
-          : foldWhileDismissalsUnknown(
-            alertSettings.reportsInInbox ? reports : undefined,
-            sessions,
-            mutedReportAuthors,
-          )
-        : foldAttention({
+        ? null
+        : {
             sessions,
             reviews: answerableReviews,
             residentRuns,
@@ -3381,7 +3391,7 @@ export function App(): React.JSX.Element {
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
-          }),
+          },
     [
       sessions,
       answerableReviews,
@@ -3401,13 +3411,68 @@ export function App(): React.JSX.Element {
       attentionSnoozes.snoozes,
     ],
   );
+  const attention = useMemo(
+    () =>
+      attentionInput === null
+        // Held, but under the same rule as the full fold: "Agent reports are listed in the inbox"
+        // off lists and counts no report here either, and a muted author's reports are left out.
+        // Under the preview the categories decide instead, and mutes hide nothing.
+        ? inboxRules
+          ? foldWhileDismissalsUnknown(reports, sessions, undefined, { categories: inboxCategories, inboxRules: true })
+          : foldWhileDismissalsUnknown(
+            alertSettings.reportsInInbox ? reports : undefined,
+            sessions,
+            mutedReportAuthors,
+          )
+        : foldAttention(attentionInput),
+    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors],
+  );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
   const inboxRulesControls = useMemo(
     () => ({ onRemindLater: attentionSnoozes.snooze, onShowNow: attentionSnoozes.showNow }),
     [attentionSnoozes.snooze, attentionSnoozes.showNow],
   );
-  const snoozedFigure = inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }).snoozed : snoozed.length;
+  // Under the preview, the one `inboxFigures` the title bar reads: the Inbox mark's badge, ring
+  // and neutral count, and the Needs you header's dots (its per-session shares).
+  const titleBarFigures = useMemo(
+    () => (inboxRules ? inboxFigures(attention, { snoozedQuestions: snoozed.length }) : null),
+    [inboxRules, attention, snoozed.length],
+  );
+  const snoozedFigure = titleBarFigures ? titleBarFigures.snoozed : snoozed.length;
+  // Under the preview, `need you` and `working` are the Board's own Needs you and Working columns
+  // over the whole fleet: every session, unfiltered and with drawer residents in, placed with the
+  // same inputs as `stalledDrawn`, so a search or the drawer never changes them.
+  const titleBarCounts = useMemo(
+    () => (inboxRules
+      ? titleBarBubbles(sessions, {
+          held: heldIds,
+          groupByRepo,
+          pipelineCommissionById,
+          pipelineRunByKey,
+          pinnedResidents,
+          blockedPlacement,
+          awaiting: awaitingIds,
+          stalls: stalledById,
+        })
+      : null),
+    [inboxRules, sessions, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey, pinnedResidents,
+      blockedPlacement, awaitingIds, stalledById],
+  );
+  // The `need you` tooltip: what it counts, and why a Needs you session adds no ask, from the
+  // fold's own inputs. While the inbox is held the hold is the one cause it names.
+  const needYouTip = useMemo(() => {
+    if (!titleBarCounts || !titleBarFigures) return undefined;
+    const gaps = attentionInput === null
+      ? NO_NEED_YOU_GAPS
+      : needYouGaps(
+          titleBarCounts.needYouIds,
+          titleBarFigures.bySession,
+          () => foldAttention({ ...attentionInput, categories: undefined }),
+          new Set(snoozed.map((entry) => entry.session.id)),
+        );
+    return needYouTooltip({ needYou: titleBarCounts.needYou, filtered: fleetQuery !== "", held: attentionHeld, gaps });
+  }, [titleBarCounts, titleBarFigures, attentionInput, attentionHeld, snoozed, fleetQuery]);
   const reportsById = useMemo(() => new Map(reports.map((report) => [report.id, report])), [reports]);
   // The band's report as the window's state moves on: followed to its replacement, and gone once
   // a Reports row lists it (`pinnedToShow`).
@@ -4054,7 +4119,8 @@ export function App(): React.JSX.Element {
     detailSession,
     residentVisitors: placement.visitors,
     onOpenResident: openResidentDetail,
-    onOpenReviews: setReviewSessionId,
+    onOpenReviews: openSessionAsks,
+    askShares: titleBarFigures?.bySession ?? null,
     onOpenFiles: setFilesSessionId,
     onOpenFile: openSessionFile,
     onOpenFilePath: openSessionPath,
@@ -4403,6 +4469,25 @@ export function App(): React.JSX.Element {
       if (chord === bindings.residentsDock && !typing && !renamingId && !overlaysRef.current.anyOpen) {
         e.preventDefault();
         residentActionsRef.current.toggleSurface();
+        return;
+      }
+      // `i` toggles the Inbox (the `inbox-title-bar` preview), from every page, as the title-bar
+      // mark it stands for does. It stands down while typing, while renaming, and under any other
+      // overlay; `onlyOpen` is the Sitrep chord's pattern, which lets it close its own. In a
+      // conversation it opens on that session's first pending item (a session-targeted open);
+      // with none open it opens untargeted, as the mark does. `e` is unchanged.
+      if (
+        inboxTitleBar && chord === bindings.inbox && route.page !== "voice-card" && !typing && !renamingId &&
+        overlaysRef.current.onlyOpen(OVERLAY_IDS.attention)
+      ) {
+        e.preventDefault();
+        if (overlaysRef.current.anyOpen) {
+          setInbox(null);
+          return;
+        }
+        const conversationId = route.page === "fleet" ? residentKeysRef.current.detailId : null;
+        if (conversationId) openInboxOn(conversationId);
+        else setInbox({ focusSessionId: null });
         return;
       }
       // ⌥1 … ⌥9 open live resident N's detail, from any page and in both placements, in the
@@ -5009,7 +5094,7 @@ export function App(): React.JSX.Element {
     // session event AND left the handler a paint behind the keycaps it has to agree with. The
     // jump arm reads `cardShortcutsRef`, which a layout effect keeps in step with the commit.
     // No `focusSession` or `boardColumns` entry: both are read through the effect events above.
-  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems]);
+  }, [visible, foldedIds, selectedId, selected, consoleZone, boardOpen, boardDetailOpen, allSessionsRail, renamingId, bindings, layout, ensureFiles, openDispatch, setReviewSessionId, requestFilesTab, requestConversationTab, requestWorkflowsTab, showFleetActionError, openDiff, route.page, navigate, focusReaderRail, focusReaderBody, closeLineDrawer, hasAnswers, hasOtherInboxItems, inboxTitleBar, openInboxOn]);
 
   // Run the chord the board's overview had to open a detail for. Deferred for the same
   // reason as the reply focus below - the action bar it drives mounts on the render this
@@ -5293,8 +5378,18 @@ export function App(): React.JSX.Element {
           connected={connected}
           keepAwake={keepAwakeStatus}
           sessions={sessions.length}
-          attention={counts.attention}
-          working={counts.working}
+          attention={titleBarCounts ? titleBarCounts.needYou : counts.attention}
+          working={titleBarCounts ? titleBarCounts.working : counts.working}
+          {...(needYouTip !== undefined ? { needYouTip } : {})}
+          {...(titleBarFigures
+            ? {
+                // Held exactly when the fold it counts is held (`attentionInput` is null): unknown
+                // dismissals, or unknown snoozes under the preview. The Inbox it opens and the
+                // `need you` tooltip read the same predicate, so none of them claims an all-clear
+                // while the others say the inbox is held.
+                inboxMark: { figures: titleBarFigures, held: attentionHeld },
+              }
+            : {})}
           inbox={attention.total}
           snoozed={snoozedFigure}
           toRead={attention.toRead}
@@ -5966,6 +6061,9 @@ export function App(): React.JSX.Element {
                 <AttentionInbox
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
+                  {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
+                  sessionTargeted={inboxRules && inbox.sessionTargeted === true}
+                  titleBar={inboxRules}
                   snoozed={snoozed}
                   onDismiss={attentionDismissals.dismiss}
                   onClose={() => setInbox(null)}

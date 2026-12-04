@@ -3,7 +3,7 @@ import test from "node:test";
 import type { FlowSession } from "../src/mod/flows/routes.ts";
 import type { DaemonFetcher } from "../src/modv2/hooks/daemon.ts";
 import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
-import { NEEDS_REPO_LINE, fileTask, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
+import { NEEDS_REPO_LINE, NEEDS_REPO_TOOL_LINE, NO_FACTS, fetchChipFacts, fileTask, loadChipFacts, progressLine } from "../src/modv2/hooks/launcher-routes.ts";
 
 const SESSION: FlowSession = { sessionId: "s-1", cwd: "/tmp/outside" };
 const TASK: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now" };
@@ -52,6 +52,27 @@ test("an unknown repository on the retry keeps the draft and asks for another", 
     line: "unknown repository nope. Press Tab to type another repo.",
     draftId: "d-1",
   });
+});
+
+test("a kind's choices the daemon could not give are unknown to a proposal, and empty on the chip", async () => {
+  // The helper answers any other path from its `update` queue: here, the options route.
+  const down = daemon({ update: [{ status: 500, body: { error: "boom" } }, { status: 500, body: { error: "boom" } }] });
+  assert.equal(await fetchChipFacts(down.fetcher, SESSION, "ship"), null, "a summary without the choices would name the wrong After work");
+  assert.deepEqual(await loadChipFacts(down.fetcher, SESSION, "ship"), NO_FACTS);
+  assert.match(down.calls[0]!.path, /dispatch-options/);
+});
+
+test("a refusal for Claude says what to ask the person, never which key to press", async () => {
+  const missing = daemon({
+    create: [{ status: 200, body: summary("d-2", "") }],
+    confirm: [{ status: 400, body: { error: "the task needs a repo" } }],
+  });
+  assert.deepEqual(await fileTask(missing.fetcher, SESSION, TASK, "add a flag", undefined, () => undefined, "tool"), { ok: false, line: NEEDS_REPO_TOOL_LINE, draftId: "d-2" });
+  const unknown = daemon({ create: [{ status: 400, body: { error: "unknown repository nope" } }] });
+  const refused = await fileTask(unknown.fetcher, SESSION, { ...TASK, repo: "nope" }, "add a flag", undefined, () => undefined, "tool");
+  assert.equal(refused.ok, false);
+  assert.equal(refused.line, "unknown repository nope. Nothing was created. Ask the person which repository, then make the first call again with `repo`.");
+  assert.doesNotMatch(refused.line, /Tab/);
 });
 
 test("filing says what it is starting once the daemon holds the draft, before it confirms", async () => {

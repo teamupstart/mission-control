@@ -8,10 +8,11 @@ import type { TaskKind } from "@shared/types.ts";
  * with the effects the wiring (`launcher.ts`) must carry out, so every rule is tested here without
  * either. See docs/plans/modv2-launcher/plan.md.
  *
- * Every way in ends in the same chip: a menu row or `/mission-dispatch {kind}` (`origin: "menu"`,
- * the prompt is the description) and Claude's `start_dispatch` call (`origin: "tool"`, the
- * description is the person's words the tool carried). `/mission-dispatch` alone opens the menu at
- * any point in the session. Free text only ever becomes the description; every other field is picked.
+ * A menu row or `/mission-dispatch {kind}` opens the chip (`origin: "menu"`, the prompt is the
+ * description). `/mission-dispatch` alone opens the menu at any point in the session. Claude's
+ * `start_dispatch` never opens a chip: the person confirmed in the conversation before its second
+ * call, so that call goes straight to filing (`origin: "tool"`), and the chip only shows the filing's
+ * progress. Free text only ever becomes the description; every other field is picked.
  */
 
 /** What the task will be, as far as the person or Claude has chosen. */
@@ -22,7 +23,7 @@ export interface TaskProposal {
   /** An After work workflow id, `"none"`, or `null` for the kind's default. */
   afterWork: string | null;
   when: DispatchIntent;
-  /** Claude's short title for the card and the toast (tool only). */
+  /** Claude's short title for the chip and the receipt (tool only). */
   title?: string;
   /** The person's words, unchanged (tool only; from the menu the prompt supplies them). */
   words?: string;
@@ -45,7 +46,7 @@ export type LauncherState =
    * `from` is the menu row the chip was picked from: Esc goes back to it, as v1's Back does. `draftId`
    * is a draft the daemon kept after refusing it for its repository, so the retry updates it in place.
    */
-  | { phase: "chip"; origin: Origin; task: TaskProposal; picker: boolean; error?: string; from?: number; draftId?: string }
+  | { phase: "chip"; origin: "menu"; task: TaskProposal; picker: boolean; error?: string; from?: number; draftId?: string }
   /**
    * The draft is being created and confirmed; input waits. `words` is the description sent.
    * `progress` is the step under way once the daemon has the draft (`Starting ...`); absent while
@@ -66,8 +67,12 @@ export type LauncherEvent =
   | { type: "arrow"; delta: 1 | -1; rowCount: number }
   /** A row was picked: by its digit, a click, or Enter on the highlight. `index` is its place in the menu. */
   | { type: "pick"; row: LauncherMenuRow; index?: number }
-  /** Claude's `start_dispatch` call. */
-  | { type: "propose"; task: TaskProposal }
+  /**
+   * Claude's confirmed `start_dispatch` call: the person approved it in the conversation, so it files
+   * at once. The wiring carries out the filing itself, inside the tool call, and reports `filed` or
+   * `refused`; a chip or a filing already under way refuses it before this is raised.
+   */
+  | { type: "toolFiling"; task: TaskProposal }
   /**
    * `/mission-dispatch`, at any point in the session: the menu, or with `kind` that kind's menu chip.
    * `words` (with a kind) goes into the prompt as the description, for the person to send.
@@ -78,11 +83,11 @@ export type LauncherEvent =
   | { type: "openPicker" }
   /** Esc: the picker closes first, then the chip (back to the menu, for a chip picked there). */
   | { type: "cancel" }
-  /** Enter on the chip. `words` is the prompt's text (menu) and is ignored for a tool proposal. */
+  /** Enter on the chip. `words` is the prompt's text. */
   | { type: "submit"; words: string }
   /** The daemon has the draft and is confirming it; `line` says what it is doing now. */
   | { type: "progress"; line: string }
-  /** The daemon filed the task; `line` is the receipt the person and Claude are told. */
+  /** The daemon filed the task; `line` is the receipt the person (and, for a tool filing, Claude) is told. */
   | { type: "filed"; line: string }
   /** The daemon refused; `line` is its sentence, shown as written. `draftId` is a draft it kept for the retry. */
   | { type: "refused"; line: string; draftId?: string }
@@ -107,8 +112,6 @@ export type LauncherEffect =
   | { type: "clearPrompt"; text: string }
   /** Leave the receipt in the conversation: a dim line of its own that the model never reads. */
   | { type: "log"; text: string }
-  /** Answer the waiting `start_dispatch` call. */
-  | { type: "answerTool"; line: string }
   | { type: "toast"; text: string };
 
 export interface Step {
@@ -117,9 +120,8 @@ export interface Step {
 }
 
 export const HIDDEN: LauncherState = { phase: "hidden" };
-export const TOOL_CANCELLED = "cancelled";
-/** Said to Claude when a proposal arrives while the person is already shaping a task. */
-export const TOOL_BUSY = "The person is already choosing a Mission Control task. Tell them to finish or press Esc on it, then ask again.";
+/** Said to Claude when a confirmed call arrives while the person is already shaping or filing a task. */
+export const TOOL_BUSY = "The person is already choosing a Mission Control task above the prompt. Nothing was created. Tell them to finish or press Esc on it, then confirm again.";
 export const EMPTY_DESCRIPTION_HINT = "Type what the task should do, then press Enter.";
 
 /** The state a session starts in: the menu is awaited only on a fresh start. */
@@ -128,11 +130,6 @@ export function initialState(freshStart: boolean): LauncherState {
 }
 
 const stay = (state: LauncherState): Step => ({ state, effects: [] });
-
-/** Leaving a chip answers a waiting tool call; a menu chip leaves quietly. */
-function leaveChip(origin: Origin, line: string, effects: LauncherEffect[] = []): Step {
-  return { state: HIDDEN, effects: origin === "tool" ? [...effects, { type: "answerTool", line }] : effects };
-}
 
 const dropping = (draftId: string | undefined): LauncherEffect[] => (draftId === undefined ? [] : [{ type: "dropDraft", draftId }]);
 
@@ -174,10 +171,10 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       return stay({ phase: "chip", origin: "menu", task: chipTask(row.kind, state.kept), picker: false, ...carried(event.index, undefined) });
     }
 
-    case "propose":
-      // One task at a time: a chip or a filing in progress keeps the keyboard.
-      if (state.phase === "chip" || state.phase === "filing") return { state, effects: [{ type: "answerTool", line: TOOL_BUSY }] };
-      return stay({ phase: "chip", origin: "tool", task: event.task, picker: false });
+    case "toolFiling":
+      // One task at a time: a chip or a filing in progress keeps the keyboard (the wiring refuses first).
+      if (chipOwnsKeys(state)) return stay(state);
+      return stay({ phase: "filing", origin: "tool", task: event.task, words: event.task.words ?? "" });
 
     case "summon": {
       // One task at a time: the wiring tells the person a chip or a filing already holds the keys.
@@ -203,19 +200,19 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
       if (state.phase === "chip" && state.picker) return stay({ ...state, picker: false });
       // Back: a chip picked from the menu returns to it, on its row, with its choices kept.
       if (state.phase === "chip" && state.from !== undefined) return { state: { phase: "menu", highlight: state.from, kept: state.task }, effects: dropping(state.draftId) };
-      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED, dropping(state.draftId));
+      if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
       if (state.phase === "menu") return stay(HIDDEN);
       return stay(state);
 
     case "submit": {
       if (state.phase !== "chip" || state.picker) return stay(state);
-      const words = state.origin === "tool" ? (state.task.words ?? "") : event.words.trim();
+      const words = event.words.trim();
       if (words === "") return stay({ ...state, error: EMPTY_DESCRIPTION_HINT });
       const file: LauncherEffect = { type: "file", task: state.task, words, ...carried(undefined, state.draftId) };
       return {
         state: { phase: "filing", origin: state.origin, task: state.task, words, ...carried(state.from, state.draftId) },
-        // A menu chip's words came from the prompt, which empties now; a refusal puts them back.
-        effects: state.origin === "menu" ? [{ type: "clearPrompt", text: words }, file] : [file],
+        // The words came from the prompt, which empties now; a refusal puts them back.
+        effects: [{ type: "clearPrompt", text: words }, file],
       };
     }
 
@@ -224,26 +221,33 @@ export function step(state: LauncherState, event: LauncherEvent): Step {
 
     case "filed":
       if (state.phase !== "filing") return stay(state);
-      // Claude says a tool proposal's receipt; a menu chip's stays in the conversation as a line.
-      return leaveChip(state.origin, event.line, [
-        ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }, { type: "log" as const, text: event.line }] : []),
-        { type: "toast", text: event.line },
-      ]);
+      // Claude says a tool filing's receipt; a menu chip's stays in the conversation as a line.
+      return {
+        state: HIDDEN,
+        effects: [
+          ...(state.origin === "menu" ? [{ type: "clearPrompt" as const, text: state.words }, { type: "log" as const, text: event.line }] : []),
+          { type: "toast", text: event.line },
+        ],
+      };
 
     case "refused": {
       if (state.phase !== "filing") return stay(state);
-      // Back to the chip with the sentence. A menu chip's words came from the prompt, which the
-      // submit emptied, so they go back there; a tool proposal still carries its own.
-      const effects: LauncherEffect[] = state.origin === "menu" ? [{ type: "fillPrompt", text: state.words }] : [];
-      return { state: { phase: "chip", origin: state.origin, task: state.task, picker: false, error: event.line, ...carried(state.from, event.draftId) }, effects };
+      // Claude tells the person a tool filing's refusal, which the tool answers; a draft kept for a
+      // retry on the chip has no chip to retry from, so it is dropped.
+      if (state.origin === "tool") return { state: HIDDEN, effects: dropping(event.draftId) };
+      // Back to the chip with the sentence. The words came from the prompt, which the submit
+      // emptied, so they go back there.
+      return {
+        state: { phase: "chip", origin: "menu", task: state.task, picker: false, error: event.line, ...carried(state.from, event.draftId) },
+        effects: [{ type: "fillPrompt", text: state.words }],
+      };
     }
 
     case "pickerFailed":
       return state.phase === "chip" ? stay({ ...state, picker: false, error: event.line }) : stay(state);
 
     case "ended":
-      if (state.phase === "chip") return leaveChip(state.origin, TOOL_CANCELLED, dropping(state.draftId));
-      if (state.phase === "filing") return leaveChip(state.origin, TOOL_CANCELLED);
+      if (state.phase === "chip") return { state: HIDDEN, effects: dropping(state.draftId) };
       return stay(HIDDEN);
   }
 }
@@ -319,9 +323,7 @@ export function decideKey(state: LauncherState, e: PromptKey, rows: readonly Lau
   if (e.key === "tab" && !e.shift) return { event: { type: "openPicker" }, take: true };
   if (e.key === "escape") return { event: { type: "cancel" }, take: true };
   if (e.key !== "return" || e.shift || e.action !== "chat:submit") return null;
-  // A tool proposal carries its own words, so Enter files it whatever the box holds.
-  if (state.origin === "tool") return { event: { type: "submit", words: "" }, take: true };
-  // A menu chip's Enter takes the box's text before the engine submits it, so no prompt enters and
+  // The chip's Enter takes the box's text before the engine submits it, so no prompt enters and
   // none is dropped (a dropped prompt reads as an error in the conversation).
   return { event: { type: "submit", words: "" }, take: true, withPromptText: true };
 }

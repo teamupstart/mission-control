@@ -38,10 +38,22 @@ export function chipFactsFrom(response: HomeDispatchOptionsResponse): ChipFacts 
   return { afterWork: optionsOf("after-work"), repos: optionsOf("repo") };
 }
 
-export async function loadChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts> {
+/** What the daemon offers for a kind, or `null` when it could not say. */
+export async function fetchChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts | null> {
   const answer = await fetchOptions(fetcher, session, { entry: "command", kind });
-  return answer.ok ? chipFactsFrom(answer.value) : NO_FACTS;
+  return answer.ok ? chipFactsFrom(answer.value) : null;
 }
+
+/** The chip's facts: none while the daemon cannot say, so the chip shows what it knows. */
+export async function loadChipFacts(fetcher: DaemonFetcher, session: FlowSession, kind: TaskKind): Promise<ChipFacts> {
+  return (await fetchChipFacts(fetcher, session, kind)) ?? NO_FACTS;
+}
+
+/**
+ * Said to Claude when the daemon could not list a kind's choices: a summary without them would name
+ * the wrong After work, so nothing is proposed.
+ */
+export const OPTIONS_UNAVAILABLE = "Mission Control did not answer with this task's choices, so nothing was proposed or created. Tell the person, and try again in a moment.";
 
 const baseName = (path: string): string => path.split("/").filter(Boolean).at(-1) ?? path;
 
@@ -65,6 +77,14 @@ export function progressLine(when: TaskProposal["when"], what: { title?: string;
 export type Filed = { ok: true; line: string } | { ok: false; line: string; draftId?: string };
 
 export const NEEDS_REPO_LINE = "This task needs a repo. Press Tab to choose or type one.";
+/** The same refusal said to Claude, which has no Tab to press: it asks the person instead. */
+export const NEEDS_REPO_TOOL_LINE = "This task needs a repo. Nothing was created. Ask the person which repository, then make the first call again with `repo`.";
+
+/**
+ * Who reads a refusal: the person at the chip, told which key retries, or Claude after a confirmed
+ * `start_dispatch` call, told what to ask the person.
+ */
+export type RefusalAudience = "chip" | "tool";
 
 type Failure = Extract<Outcome<unknown>, { ok: false }>;
 
@@ -73,10 +93,13 @@ export function isRepoRefusal(outcome: Failure): boolean {
   return outcome.kind === "refused" && (outcome.error === "the task needs a repo" || isRepoSelectorRefusal(outcome));
 }
 
-function refusal(outcome: Failure): string {
+function refusal(outcome: Failure, audience: RefusalAudience): string {
   if (outcome.kind !== "refused") return unreachableLine(outcome);
-  if (outcome.error === "the task needs a repo") return NEEDS_REPO_LINE;
-  return isRepoSelectorRefusal(outcome) ? `${outcome.error}. Press Tab to type another repo.` : unreachableLine(outcome);
+  if (outcome.error === "the task needs a repo") return audience === "chip" ? NEEDS_REPO_LINE : NEEDS_REPO_TOOL_LINE;
+  if (!isRepoSelectorRefusal(outcome)) return unreachableLine(outcome);
+  return audience === "chip"
+    ? `${outcome.error}. Press Tab to type another repo.`
+    : `${outcome.error}. Nothing was created. Ask the person which repository, then make the first call again with \`repo\`.`;
 }
 
 /**
@@ -102,6 +125,7 @@ async function draftFor(fetcher: DaemonFetcher, session: FlowSession, task: Task
 /**
  * Creates (or updates) the draft with its description and confirms it as `task.when` says.
  * `onProgress` hears `progressLine` once the daemon holds the draft, before it is confirmed.
+ * `audience` words a refusal for whoever retries it.
  */
 export async function fileTask(
   fetcher: DaemonFetcher,
@@ -110,9 +134,10 @@ export async function fileTask(
   words: string,
   draftId?: string,
   onProgress: (line: string) => void = () => undefined,
+  audience: RefusalAudience = "chip",
 ): Promise<Filed> {
   const drafted = await draftFor(fetcher, session, task, words, draftId);
-  if (!drafted.ok) return { ok: false, line: refusal(drafted), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }) };
+  if (!drafted.ok) return { ok: false, line: refusal(drafted, audience), ...(drafted.kept === undefined ? {} : { draftId: drafted.kept }) };
   const summary = drafted.value;
   const what = { ...(task.title === undefined ? {} : { title: task.title }), kind: summary.kind, repoRoot: summary.repoRoot };
   onProgress(progressLine(task.when, what));
@@ -123,8 +148,8 @@ export async function fileTask(
     return { ok: true, line: `${receiptLine(false, what)} It did not start: ${confirmed.error}` };
   }
   // A refusal about the repository keeps the draft, so the retry with another one updates it in place.
-  if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed), draftId: summary.draftId };
+  if (isRepoRefusal(confirmed)) return { ok: false, line: refusal(confirmed, audience), draftId: summary.draftId };
   // Nothing was filed: the draft is dropped so a retry starts clean. Best effort; it expires anyway.
   await confirmDraft(fetcher, session, summary.draftId, "cancel").catch(() => undefined);
-  return { ok: false, line: refusal(confirmed) };
+  return { ok: false, line: refusal(confirmed, audience) };
 }

@@ -96,13 +96,14 @@ test("a filing shows what was sent and its progress behind Claude Code's working
   assert.equal(texts(tool).filter((line) => line.includes("the retry test flakes")).length, 1, "a tool chip already shows its words once");
 });
 
-test("a tool chip shows Claude's title, the person's words and how much context Claude added", () => {
+test("a tool filing shows Claude's title and the person's words above its progress, and no keys", () => {
   const task: TaskProposal = { ...TASK, title: "Fix flaky retry test", words: "the retry test flakes", context: "poller.ts\nline 40\n" };
-  const tree = drawChip(UI, { phase: "chip", origin: "tool", task, picker: false }, FACTS, "mission-control");
+  const tree = drawChip(UI, { phase: "filing", origin: "tool", task, words: "the retry test flakes", progress: "Starting \"Fix flaky retry test\"…" }, FACTS, "mission-control");
   const lines = texts(tree);
   assert.ok(lines.includes("  Fix flaky retry test"));
   assert.ok(lines.includes('  "the retry test flakes"'));
-  assert.ok(lines.includes("  + context Claude added (2 lines) · ⇥ view"));
+  assert.ok(lines.includes(' Starting "Fix flaky retry test"…'));
+  assert.equal(lines.some((line) => line.includes("context Claude added") || line.includes("⏎")), false, "the person already confirmed in the conversation");
 });
 
 test("the picker lists only fields with a choice, and When always", () => {
@@ -113,15 +114,14 @@ test("the picker lists only fields with a choice, and When always", () => {
   assert.deepEqual(inRepo.at(-1)?.options, WHEN_OPTIONS);
   const outside = pickerFields(TASK, { afterWork: [{ value: "none", label: "None" }], repos: [{ value: "/a/web", label: "web" }] }, kinds);
   assert.deepEqual(outside.map((f) => f.key), ["kind", "repo", "when"], "one After work choice is no choice");
-  const tree = drawPicker(UI, inRepo, "poller.ts", () => undefined);
+  const tree = drawPicker(UI, inRepo, () => undefined);
   const selects = walk(tree).filter((el) => el.type === "Select");
   assert.equal(selects[0]?.props.autoFocus, true, "the keyboard lands on the first field");
-  assert.ok(texts(tree).includes("Context Claude added"));
 });
 
 test("the picker hands a pick back by field", () => {
   const picked: string[] = [];
-  const tree = drawPicker(UI, pickerFields(TASK, FACTS, [{ value: "bugfix", label: "Fix a bug" }]), undefined, (field, value) => picked.push(`${field}=${value}`));
+  const tree = drawPicker(UI, pickerFields(TASK, FACTS, [{ value: "bugfix", label: "Fix a bug" }]), (field, value) => picked.push(`${field}=${value}`));
   const when = walk(tree).find((el) => el.props.key === "picker:when")!;
   (when.props.onSelect as (v: string) => void)("backlog");
   assert.deepEqual(picked, ["when=backlog"]);
@@ -144,12 +144,10 @@ test("the receipt names the task by what it is, never by its id", () => {
   assert.equal(receiptLine(true, { title: "Fix flaky retry test", kind: "bugfix", repoRoot: "/w/mc" }), 'Started "Fix flaky retry test": Fix a bug in mc.');
 });
 
-test("a menu chip asks for its description in the kind's own words; a tool chip already has one", () => {
+test("a chip asks for its description in the kind's own words", () => {
   assert.equal(describePrompt("chat"), "Describe the task below");
   const menu = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false }, FACTS, "mission-control");
   assert.ok(texts(menu).includes(`  Describe the bug below · ${CHIP_KEYS_NOW}`));
-  const tool = drawChip(UI, { phase: "chip", origin: "tool", task: { ...TASK, words: "x" }, picker: false }, FACTS, "mission-control");
-  assert.ok(texts(tool).includes(`  ${CHIP_KEYS_NOW}`));
 });
 
 test("a chip picked from the menu offers Esc as back", () => {
@@ -165,7 +163,7 @@ test("outside a repository the picker offers a typed repo, and hands its text ba
   assert.deepEqual(repoEntryFor({ ...TASK, repo: "billing" }, listed, true), { label: "Other repo", value: "billing" });
   const picked: string[] = [];
   const fields = pickerFields(TASK, listed, [{ value: "bugfix", label: "Fix a bug" }]);
-  const tree = drawPicker(UI, fields, undefined, (field, value) => picked.push(`${field}=${value}`), repoEntryFor(TASK, listed, true));
+  const tree = drawPicker(UI, fields, (field, value) => picked.push(`${field}=${value}`), repoEntryFor(TASK, listed, true));
   const order = walk(tree).filter((el) => el.type === "Select" || el.type === "Input").map((el) => el.props.key);
   assert.deepEqual(order.slice(0, 3), ["picker:kind", "picker:repo", "picker:repo-text"], "the typed field follows the list");
   const input = walk(tree).find((el) => el.props.key === "picker:repo-text")!;

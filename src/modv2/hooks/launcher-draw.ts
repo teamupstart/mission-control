@@ -112,17 +112,11 @@ export function drawChip(
   const lines: unknown[] = [
     ui.Text({ key: "chip:summary", children: [ui.Text({ key: "chip:dot", color: "claude", children: "● " }), ui.Text({ key: "chip:what", bold: true, children: chipSummary(task, facts, repoName) })] }),
   ];
-  if (state.origin === "tool") {
-    if (task.title) lines.push(ui.Text({ key: "chip:title", bold: true, children: `  ${task.title}` }));
-    if (task.words) lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${task.words}"` }));
-    if (task.context) {
-      const count = task.context.split("\n").filter((line) => line.trim() !== "").length;
-      lines.push(ui.Text({ key: "chip:context", dimColor: true, children: `  + context Claude added (${count} line${count === 1 ? "" : "s"}) · ⇥ view` }));
-    }
-  }
   if (state.phase === "filing") {
-    // The prompt emptied at Enter, so the chip shows what was sent, as the conversation shows a prompt.
-    if (state.origin === "menu") lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${state.words}"` }));
+    // Claude's confirmed task carries its title; either way the chip shows the words sent, as the
+    // conversation shows a prompt (a menu chip's prompt emptied at Enter).
+    if (state.origin === "tool" && task.title) lines.push(ui.Text({ key: "chip:title", bold: true, children: `  ${task.title}` }));
+    if (state.words !== "") lines.push(ui.Text({ key: "chip:words", dimColor: true, wrap: "truncate-end", children: `  "${state.words}"` }));
     lines.push(drawProgress(ui, state.progress ?? CHIP_FILING));
     return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
   }
@@ -132,7 +126,7 @@ export function drawChip(
   const chosen = task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
   // A chip picked from the menu goes back to it on Esc, so its hint says back rather than cancel.
   const keys = state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
-  const ask = state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
+  const ask = `${describePrompt(task.kind)} · `;
   lines.push(ui.Text({ key: "chip:keys", dimColor: true, children: `  ${ask}${keys}` }));
   return ui.Box({ key: "launcher", flexDirection: "column", paddingX: 1, marginTop: 1, children: lines });
 }
@@ -202,7 +196,6 @@ export function repoEntryFor(task: TaskProposal, facts: ChipFacts, outsideRepo: 
 export function drawPicker(
   ui: LauncherElements,
   fields: readonly PickerField[],
-  context: string | undefined,
   onSelect: (field: PickerField["key"], value: string) => void,
   repoEntry: RepoEntry | null = null,
 ): unknown {
@@ -229,10 +222,6 @@ export function drawPicker(
       onInput: typed,
       onSubmit: typed,
     }));
-  }
-  if (context) {
-    children.push(ui.Text({ key: "picker:context-head", dimColor: true, children: "Context Claude added" }));
-    children.push(ui.Text({ key: "picker:context", wrap: "wrap", children: context }));
   }
   children.push(ui.Text({ key: "picker:hint", dimColor: true, children: PICKER_HINT }));
   return ui.Box({ key: "picker", flexDirection: "column", paddingX: 1, children });

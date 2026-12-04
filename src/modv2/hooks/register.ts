@@ -13,6 +13,7 @@ import {
   PICKER_PANE_ID,
   launcherKey,
   launcherPickerClosed,
+  launcherPromptSubmitted,
   launcherRegistered,
   launcherSubmit,
   launcherTool,
@@ -317,6 +318,8 @@ export function register(on: On, options: PluginOptions): void {
   on("prompt.submit", async ($, e, next) => {
     promptSeen = true;
     $.clock.now().then((at) => poller?.noteActivity(at), () => undefined);
+    // The person's own message after Claude proposed a task is their reply, which its confirm needs.
+    launcherPromptSubmitted(e);
     // A task chip from the menu takes the prompt as the task's description; a slash command never is one.
     const taken = e.command ? null : await launcherSubmit($, e.text);
     if (taken) return taken;
@@ -342,7 +345,7 @@ export function register(on: On, options: PluginOptions): void {
     return next(e);
   });
 
-  // The run comes after the person's permission, so only it opens the chip.
+  // The run comes after the person's permission: a first call proposes, a confirm files.
   on("tool.run", { tool: LAUNCHER_TOOL_ID }, async ($, e) => ({ result: await launcherTool($, e as unknown as Record<string, unknown>) }));
 
   on("turn.complete", async ($, e, next) => {

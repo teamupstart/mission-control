@@ -4,8 +4,6 @@ import { launcherMenuRows, type LauncherMenuRow } from "../src/shared/launcher-m
 import {
   EMPTY_DESCRIPTION_HINT,
   HIDDEN,
-  TOOL_BUSY,
-  TOOL_CANCELLED,
   canParkPrompt,
   chipOwnsKeys,
   initialState,
@@ -93,11 +91,23 @@ test("filing reports its progress, then leaves the receipt in the conversation a
   assert.deepEqual(run(chip, { type: "progress", line: "x" }), { state: chip, effects: [] }, "progress belongs to a filing");
 });
 
-test("a tool proposal's receipt goes to Claude and a toast, not the conversation", () => {
-  const proposed = run(HIDDEN, { type: "propose", task: PROPOSAL }).state;
-  const done = run(proposed, { type: "submit", words: "" }, { type: "filed", line: "Started" });
-  assert.equal(done.effects.some((effect) => effect.type === "log" || effect.type === "clearPrompt"), false);
-  assert.deepEqual(done.effects.slice(1), [{ type: "toast", text: "Started" }, { type: "answerTool", line: "Started" }]);
+test("a confirmed tool call goes straight to filing: no chip waits on the person, and the wiring files it", () => {
+  const filing = run(HIDDEN, { type: "toolFiling", task: PROPOSAL });
+  assert.deepEqual(filing, { state: { phase: "filing", origin: "tool", task: PROPOSAL, words: "the retry test flakes" }, effects: [] });
+  assert.deepEqual(run(MENU, { type: "toolFiling", task: PROPOSAL }).state.phase, "filing", "the person confirmed in the conversation, so it replaces a menu");
+  const progressed = run(filing.state, { type: "progress", line: "Starting \"Fix flaky retry test\"…" }).state;
+  assert.equal(progressed.phase === "filing" && progressed.progress, "Starting \"Fix flaky retry test\"…");
+});
+
+test("a tool filing's receipt goes to Claude (the tool answers it) and a toast, not the conversation", () => {
+  const done = run(HIDDEN, { type: "toolFiling", task: PROPOSAL }, { type: "filed", line: "Started" });
+  assert.deepEqual(done, { state: HIDDEN, effects: [{ type: "toast", text: "Started" }] });
+});
+
+test("a tool filing's refusal leaves no chip behind, and drops a draft kept for a chip retry", () => {
+  const refused = run(HIDDEN, { type: "toolFiling", task: PROPOSAL }, { type: "refused", line: "unknown repository nope", draftId: "d-9" });
+  assert.deepEqual(refused, { state: HIDDEN, effects: [{ type: "dropDraft", draftId: "d-9" }] });
+  assert.deepEqual(run(HIDDEN, { type: "toolFiling", task: PROPOSAL }, { type: "refused", line: "no" }), { state: HIDDEN, effects: [] });
 });
 
 test("a refusal returns to the chip with the daemon's sentence and puts the words back", () => {
@@ -107,25 +117,12 @@ test("a refusal returns to the chip with the daemon's sentence and puts the word
   assert.deepEqual(refused.effects.at(-1), { type: "fillPrompt", text: "add a flag" });
 });
 
-test("a tool proposal opens the same chip, files the person's words, and answers the tool", () => {
-  const chip = run(HIDDEN, { type: "propose", task: PROPOSAL }).state;
-  assert.deepEqual(chip, { phase: "chip", origin: "tool", task: PROPOSAL, picker: false });
-  const done = run(chip, { type: "submit", words: "" }, { type: "filed", line: "Started t2" });
-  assert.deepEqual(done.effects, [
-    { type: "file", task: PROPOSAL, words: "the retry test flakes" },
-    { type: "toast", text: "Started t2" },
-    { type: "answerTool", line: "Started t2" },
-  ]);
-  assert.deepEqual(run(chip, { type: "cancel" }).effects, [{ type: "answerTool", line: TOOL_CANCELLED }]);
-  assert.deepEqual(run(chip, { type: "ended" }).effects, [{ type: "answerTool", line: TOOL_CANCELLED }]);
-});
-
-test("a tool proposal over the menu replaces it, and over a chip is refused", () => {
-  assert.equal(run(MENU, { type: "propose", task: PROPOSAL }).state.phase, "chip");
+test("a confirmed tool call over the person's own chip or filing leaves it alone", () => {
   const chip = run(MENU, { type: "pick", row: row("kind", "plan") }).state;
-  const busy = run(chip, { type: "propose", task: PROPOSAL });
-  assert.deepEqual(busy.state, chip, "the person's chip stays");
-  assert.deepEqual(busy.effects, [{ type: "answerTool", line: TOOL_BUSY }]);
+  assert.deepEqual(run(chip, { type: "toolFiling", task: PROPOSAL }), { state: chip, effects: [] }, "the person's chip stays");
+  const filing = run(chip, { type: "submit", words: "plan it" }).state;
+  assert.deepEqual(run(filing, { type: "toolFiling", task: PROPOSAL }).state, filing);
+  assert.deepEqual(run(run(HIDDEN, { type: "toolFiling", task: PROPOSAL }).state, { type: "ended" }), { state: HIDDEN, effects: [] }, "an ended session drops a tool filing; the tool call answers for itself");
 });
 
 test("/mission-dispatch opens the menu at any point in the session, not only on a fresh start", () => {
@@ -188,9 +185,8 @@ test("the chip takes Tab, Esc and Enter; filing swallows Enter", () => {
   assert.deepEqual(decideKey(chip, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "submit", words: "" }, take: true, withPromptText: true }, "a menu chip's Enter takes the box's text, so no prompt is submitted or dropped");
   assert.equal(decideKey(chip, { key: "return", action: "chat:newline" }, ROWS), null);
   assert.equal(decideKey(chip, { key: "return", shift: true, action: "chat:submit" }, ROWS), null);
-  const proposed = run(HIDDEN, { type: "propose", task: PROPOSAL }).state;
-  assert.deepEqual(decideKey(proposed, { key: "return", action: "chat:submit" }, ROWS), { event: { type: "submit", words: "" }, take: true });
-  assert.equal(decideKey(proposed, { key: "return", action: "chat:newline" }, ROWS), null);
+  const toolFiling = run(HIDDEN, { type: "toolFiling", task: PROPOSAL }).state;
+  assert.deepEqual(decideKey(toolFiling, { key: "return" }, ROWS), { event: null, take: true }, "a tool filing swallows Enter as a menu filing does");
   const filing = run(chip, { type: "submit", words: "x" }).state;
   assert.deepEqual(decideKey(filing, { key: "return" }, ROWS), { event: null, take: true });
   assert.equal(chipOwnsKeys(chip), true);

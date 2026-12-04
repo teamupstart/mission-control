@@ -240,21 +240,90 @@ test("a refusal ends the progress with the daemon's sentence and puts the descri
   await ui.unmount();
 });
 
-test("Claude's start_dispatch opens the same chip with its title, words and context", async ($, on) => {
+test("Claude's first start_dispatch call answers at once with a summary and files nothing", async ($, on) => {
   const { clock, seen } = world(on, { ...REGISTRATION, offerLauncher: false });
   await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
   await clock.settle();
   expect(seen.tools).toEqual(["start_dispatch"]);
 
   // The kit's host has no permission stage after tool.call, so the run is raised as the engine would.
-  void $.tool.run({ tool: "mcp__mission-controller__start_dispatch", brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix", context: "poller.ts line 40" });
-  await clock.settle();
+  // The first call answers at once with the summary Claude tells the person: it never waits on
+  // them, because the engine ends a tool.run hook held past its budget (the bug this pins).
+  const proposed = await $.tool.run({ tool: TOOL, brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix", context: "poller.ts line 40" });
+  const summary = resultText(proposed);
+  expect(summary).toMatch(/^Not created yet\./);
+  expect(summary).toContain("Kind: Fix a bug (bugfix)");
+  expect(summary).toContain("Repo: mission-control");
+  expect(summary).toContain("After work: Bug Fix Review (the default for bugfix); other choices: None");
+  expect(summary).toContain("When: start now");
+  expect(summary).toContain('confirm: "mc-1"');
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
   const ui = await $.ui.mount(BAND);
-  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control · then Bug Fix Review/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /Fix flaky retry test/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /"the retry test flakes"/ })).toBeDefined();
-  expect(await ui.find({ type: "Text", text: /context Claude added \(1 line\)/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Fix a bug · mission-control/ })).toBeUndefined();
   await ui.unmount();
+});
+
+const TOOL = "mcp__mission-controller__start_dispatch";
+/** The engine beneath the mod enters a prompt the mod lets through: the person's reply to Claude. */
+const promptEnters = (on: On) => on("prompt.submit", (_, e) => ({ text: e.text }));
+/** The text a tool run answered with, however the kit wraps it. */
+const resultText = (answer: unknown): string => {
+  const result = (answer as { result?: unknown })?.result ?? answer;
+  return typeof result === "string" ? result : JSON.stringify(result);
+};
+
+test("a confirm files only after the person replied, inside the call, and answers with the receipt", async ($, on) => {
+  const holds = { "/dispatch/drafts/d1/confirm": gate() };
+  const { clock, seen } = world(on, REGISTRATION, { text: "" }, 0, holds);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, brief: "the retry test flakes", title: "Fix flaky retry test", kind: "bugfix", context: "poller.ts line 40" });
+
+  // Claude cannot approve its own proposal in the same turn.
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/has not replied/);
+  expect(seen.posts.some((post) => post.path === "/dispatch/drafts")).toBe(false);
+
+  await $.prompt.submit({ text: "yes, go ahead", origin: { kind: "composer" } });
+  await clock.settle();
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-0" }))).toMatch(/not the latest proposal/);
+
+  const confirmed = $.tool.run({ tool: TOOL, confirm: "mc-1" });
+  await holds["/dispatch/drafts/d1/confirm"].reached;
+  // While the daemon confirms, the chip shows the filing; there is nothing to press.
+  const ui = await $.ui.mount(BAND);
+  expect(await ui.find({ type: "Text", text: /Fix flaky retry test/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /Starting "Fix flaky retry test"…/ })).toBeDefined();
+  expect(await ui.find({ type: "Text", text: /⏎/ })).toBeUndefined();
+  holds["/dispatch/drafts/d1/confirm"].release();
+
+  expect(resultText(await confirmed)).toBe('Started "Fix flaky retry test": Fix a bug in mission-control.');
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", words: "the retry test flakes", context: "poller.ts line 40", intent: "now" });
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts/d1/confirm")?.body).toMatchObject({ choice: "start" });
+  expect(seen.toasts).toContain('Started "Fix flaky retry test": Fix a bug in mission-control.');
+  expect(await ui.find({ key: "chip:progress" })).toBeUndefined();
+  // A confirm files once: the code is spent.
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-1" }))).toMatch(/not the latest proposal/);
+  await ui.unmount();
+});
+
+test("a person's change is a fresh proposal: After work named by them is the one filed", async ($, on) => {
+  const { clock, seen } = world(on);
+  promptEnters(on);
+  await $.session.start({ cwd: "/work/mission-control", surface: "terminal", isInteractive: true });
+  await clock.settle();
+  await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix" });
+  await $.prompt.submit({ text: "no review this time", origin: { kind: "composer" } });
+  const changed = resultText(await $.tool.run({ tool: TOOL, brief: "the retry test flakes", kind: "bugfix", afterWork: "None" }));
+  expect(changed).toContain("After work: None; other choices: Bug Fix Review");
+  expect(changed).toContain('confirm: "mc-2"');
+  // The reply came before this proposal, so it does not approve it.
+  expect(resultText(await $.tool.run({ tool: TOOL, confirm: "mc-2" }))).toMatch(/has not replied/);
+  await $.prompt.submit({ text: "yes", origin: { kind: "composer" } });
+  await $.tool.run({ tool: TOOL, confirm: "mc-2" });
+  await clock.settle();
+  expect(seen.posts.find((post) => post.path === "/dispatch/drafts")?.body).toMatchObject({ kind: "bugfix", workflowId: "none" });
 });
 
 test("without the flag the daemon answers launcherMenu false and Claude gets no tool", async ($, on) => {

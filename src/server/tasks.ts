@@ -935,6 +935,7 @@ export interface TaskArchiveGate {
  */
 const DISABLED_REFUSAL =
   "task is disabled - Foreman will not schedule it (launch it yourself to override)";
+const RETAINED_TERMINAL_REFUSAL = "reclaim the retained terminal before starting this task";
 
 /**
  * Give a resolved edge the operator's stack/after-merge choice. An absent `mode` means
@@ -4171,7 +4172,7 @@ export class TaskManager {
       return { ok: false, error: RESIDENT_TASK_REFUSAL, task: t };
     }
     if (t.status === "backlog" || (t.status === "failed" && !t.worktreePath)) {
-      if (t.homeName) return { ok: false, error: "reclaim the retained terminal before retrying dispatch", task: t };
+      if (t.homeName) return { ok: false, error: RETAINED_TERMINAL_REFUSAL, task: t };
       if (!taskAllowsBacklog(t)) {
         return { ok: false, error: taskKindBacklogRefusal(t.kind), task: t };
       }
@@ -5446,6 +5447,7 @@ export class TaskManager {
     if (t.status !== "backlog") {
       return { ok: false, error: `task is ${t.status}, not in the backlog`, scope: "task" };
     }
+    if (t.homeName) return { ok: false, error: RETAINED_TERMINAL_REFUSAL, scope: "task" };
     if (!taskKindAllowsBacklog(t.kind)) {
       return { ok: false, error: taskKindBacklogRefusal(t.kind), scope: "task" };
     }

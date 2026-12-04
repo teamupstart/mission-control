@@ -106,6 +106,39 @@ test("a task that isn't in the backlog is refused", async () => {
   assert.match(res.error!, /not in the backlog/);
 });
 
+test("assignment refuses a backlog task whose terminal survived drain", async () => {
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-retained-terminal-");
+  gitIn(clone, "checkout", "-q", "--detach");
+  const task = mkTask({
+    repoRoot: clone,
+    homeName: "retained-home",
+    terminalResourceId: "multiplexer:tmux:retained-home",
+    worktreePath: join(clone, "retained-checkout"),
+  });
+  r.upsertTask(task);
+  let delivered = 0;
+  const options = {
+    paneReady,
+    reset: cleanReset,
+    inject: async () => {
+      delivered += 1;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  };
+
+  const result = await tasks.assign(task.id, sessionId, options);
+  assert.equal(result.ok, false);
+  assert.equal(result.scope, "task");
+  assert.match(result.error ?? "", /reclaim the retained terminal/);
+  assert.equal(delivered, 0);
+  assert.equal(r.getTask(task.id)?.sessionId, null);
+  assert.equal(r.getTask(task.id)?.terminalResourceId, task.terminalResourceId);
+
+  r.upsertTask({ ...r.getTask(task.id)!, homeName: null, terminalResourceId: null, worktreePath: null });
+  assert.equal((await tasks.assign(task.id, sessionId, options)).ok, true);
+  assert.equal(delivered, 1);
+});
+
 test("a pipeline task cannot be typed into an existing harness session", async () => {
   const { r, tasks, sessionId } = setup();
   r.upsertTask(mkTask({ kind: "pipeline", title: "Run the release pipeline" }));

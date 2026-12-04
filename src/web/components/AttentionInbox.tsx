@@ -13,7 +13,15 @@ import {
 import { PipelineActions } from "../pipelines/PipelineActions.tsx";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
 import type { AttentionDismissalKey } from "@shared/protocol.ts";
-import { attentionDismissalKeys, type AttentionFold, type AttentionItem } from "../lib/attention.ts";
+import {
+  attentionDismissalKeys,
+  reportDismissalKey,
+  stallRuleDismissalKey,
+  type AttentionFold,
+  type AttentionItem,
+} from "../lib/attention.ts";
+import type { AttentionSnoozeRule } from "@shared/protocol.ts";
+import type { ReviewSnoozeDelayId } from "@shared/review-snooze.ts";
 import { Overlay, OVERLAY_IDS } from "./Overlay.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { AgentDot, EnsembleProgressDots } from "./session-bits.tsx";
@@ -22,7 +30,7 @@ import { requestComposerFocus } from "../lib/composer-focus.ts";
 import { useWorkspacePaths, type SessionFilesController } from "../lib/sessionFiles.ts";
 import type { Session, ReviewItem } from "@shared/types.ts";
 import type { SnoozedQuestion } from "../lib/review-snooze.ts";
-import { SnoozedInboxRow } from "./ReviewSnooze.tsx";
+import { SnoozedInboxRow, SnoozedStuckInboxRow } from "./ReviewSnooze.tsx";
 import { ReportCard } from "./ReportCard.tsx";
 import { reportAuthorLabel, type ReplyTarget, type ReportItem } from "@shared/reports.ts";
 import type { ReportEntryControls, ReportPublishState } from "../lib/sessionReports.ts";
@@ -30,7 +38,7 @@ import { SessionControlRequestCard } from "./SessionControlRequestCard.tsx";
 import { activePaneDialog } from "@shared/session.ts";
 import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
-import { inboxSplitEntries, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
+import { inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
 import {
   PausedResidentsContext,
@@ -125,9 +133,24 @@ export type PinnedReport =
   | { status: "ready"; report: ReportItem }
   | { status: "failed" };
 
+/**
+ * The `inbox-title-bar` preview's controls. Present only while the flag is on: with it, a Stuck
+ * row's Dismiss is scoped to its rule, a Stuck row offers Remind me later, a report offers Dismiss
+ * by its root, and a mute no longer hides reports.
+ */
+export interface InboxRulesControls {
+  /** Snooze a Stuck row for the rule it shows. Resolves to why the daemon refused, or null. */
+  onRemindLater: (itemId: string, rule: AttentionSnoozeRule, delay: ReviewSnoozeDelayId) => Promise<string | null>;
+  /** Show now: clear a Stuck row's snooze. Resolves to why the daemon refused, or null. */
+  onShowNow: (itemId: string) => Promise<string | null>;
+}
+
 export function AttentionInbox({
   fold,
   focusSessionId,
+  focusItemId,
+  sessionTargeted = false,
+  titleBar = false,
   snoozed = [],
   onClose,
   onDismiss,
@@ -144,10 +167,20 @@ export function AttentionInbox({
   pinned = null,
   files,
   onOpenPath,
+  rules,
 }: {
   fold: AttentionFold;
   /** Session whose first visible question should receive focus when the inbox opens. */
   focusSessionId?: string | null;
+  /** The review an Answer stands for: a session-targeted open selects its row (`initialSplitKey`). */
+  focusItemId?: string;
+  /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
+  sessionTargeted?: boolean;
+  /**
+   * The `inbox-title-bar` preview: no question heading takes focus on open, and the split view
+   * focuses the one selection instead, the row at full width or the pane when it fills the Inbox.
+   */
+  titleBar?: boolean;
   /**
    * Questions the operator chose "Remind me later" on, listed in their own section after
    * everything that needs an answer now. Outside the fold and its `total` on purpose: nothing
@@ -192,15 +225,10 @@ export function AttentionInbox({
   files?: SessionFilesController;
   /** Open one checkout file in the session's Files tab. The inbox closes first, like every deep link. */
   onOpenPath?: (sessionId: string, path: string) => void;
+  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  rules?: InboxRulesControls;
 }): React.JSX.Element {
-  const [initialQuestionId] = useState(() => {
-    if (!focusSessionId) return;
-    for (const item of fold.items) {
-      if (item.kind === "session_reviews" && item.session.id === focusSessionId) {
-        return item.reviews[0]?.id;
-      }
-    }
-  });
+  const [initialQuestionId] = useState(() => initialQuestionFocusId(fold, focusSessionId ?? null, titleBar));
   const questionTitle = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => {
     const title = questionTitle.current;
@@ -287,10 +315,25 @@ export function AttentionInbox({
       return next;
     });
     const said = new Set(rowSays(item));
-    void onDismiss(attentionDismissalKeys(item)).then((error) => {
+    // Under the preview a Stuck row is dismissed for its rule, for good, rather than until it
+    // reports something new.
+    const keys = rules && item.kind === "session_stuck"
+      ? [stallRuleDismissalKey(item.session.id, item.stall.kind)]
+      : attentionDismissalKeys(item);
+    void onDismiss(keys).then((error) => {
       if (error) setRefused((current) => new Map(current).set(item.id, { error, said }));
     });
   };
+
+  // Under the preview, a report's Dismiss: its root, so later versions that replace it stay gone.
+  // A refusal shares the card's error line with a refused Mark read.
+  const dismissReport = rules
+    ? (report: ReportItem) => () => {
+        void onDismiss([reportDismissalKey(report.rootId)]).then((error) => {
+          if (error) setReadRefused((current) => new Map(current).set(report.id, error));
+        });
+      }
+    : undefined;
 
   // The report a notification opened, as its band draws it. The split pane draws the same card.
   const pinnedCard = (report: ReportItem) => (
@@ -334,6 +377,8 @@ export function AttentionInbox({
         onOpenPath={openPathAndLeave}
         onDismiss={dismiss(item)}
         onLeave={onClose}
+        rules={rules}
+        onDismissReport={dismissReport}
       />
       {saysNothingNew(item, refused.get(item.id)?.said) && (
         <p className="inbox-line inbox-error" role="alert">
@@ -351,7 +396,8 @@ export function AttentionInbox({
       onClick={markAllRead}
     />
   );
-  const emptyText = snoozed.length > 0
+  const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
+  const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
   const pinnedReport = pinned?.status === "ready" ? pinned.report : null;
@@ -387,7 +433,7 @@ export function AttentionInbox({
             {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
-          {snoozed.length > 0 && <span className="dim"> · {snoozed.length} snoozed</span>}
+          {snoozedCount > 0 && <span className="dim"> · {snoozedCount} snoozed</span>}
         </div>
         <Tooltip label="Close the inbox - nothing is resolved">
           <button className="btn btn-ghost" onClick={onClose}>
@@ -407,12 +453,17 @@ export function AttentionInbox({
       )}
       <InboxSplitView
         entries={splitEntries}
-        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId)}
+        initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
+          focusReviewId: focusItemId ?? null,
+          sessionTargeted,
+        })}
+        focusOnOpen={titleBar}
         openReportId={reports.openReportId}
         onToggleReport={reports.onToggle}
         renderEntry={(entry) => {
           if (entry.type === "item") return itemNode(entry.item);
           if (entry.type === "snoozed") return <SnoozedInboxRow review={entry.snoozed.review} session={entry.snoozed.session} />;
+          if (entry.type === "snoozedStuck") return <SnoozedStuckInboxRow row={entry.stuck} onShowNow={rules?.onShowNow} />;
           return (
             <section aria-label="Opened from a notification">
               {pinnedCard(entry.report)}
@@ -452,6 +503,7 @@ function splitHeading(entry: InboxSplitEntry): string {
 function SplitSubject({ entry }: { entry: InboxSplitEntry }): React.JSX.Element {
   if (entry.type === "item") return <ItemSubject item={entry.item} />;
   if (entry.type === "snoozed") return <span>{entry.snoozed.session.name || "(unnamed)"}</span>;
+  if (entry.type === "snoozedStuck") return <span>{entry.stuck.session.name || "(unnamed)"}</span>;
   return <span>{reportAuthorLabel(entry.report.author)}</span>;
 }
 
@@ -613,6 +665,8 @@ function InboxItem({
   files,
   onOpenPath,
   onLeave,
+  rules,
+  onDismissReport,
 }: {
   item: AttentionItem;
   initialQuestionId?: string;
@@ -635,6 +689,10 @@ function InboxItem({
   onOpenPath?: (sessionId: string, path: string) => void;
   /** Close the inbox, for the one row whose deep link is an `href` rather than a handler. */
   onLeave: () => void;
+  /** The `inbox-title-bar` preview's controls; absent while the flag is off. */
+  rules?: InboxRulesControls;
+  /** A report's Dismiss under the preview; absent while the flag is off. */
+  onDismissReport?: (report: ReportItem) => () => void;
 }): React.JSX.Element {
   const subjectView = useInboxSubject(item);
   const spokenView = useInboxSubject(item, "spoken");
@@ -656,6 +714,8 @@ function InboxItem({
           onComplete={onComplete}
           onDismiss={onDismiss}
           onReplyBox={onReplyBox ? (present) => onReplyBox(item.session.id, present) : undefined}
+          dismissForRule={rules !== undefined}
+          onRemindLater={rules && ((delay) => rules.onRemindLater(item.id, item.stall.kind, delay))}
         />
       );
     case "pipeline_commission":
@@ -892,9 +952,12 @@ function InboxItem({
               publishState={reports.publishStateFor(report)}
               onOpenArchive={() => reports.onOpenArchive(report)}
               error={readRefused.get(report.id) ?? null}
+              onDismiss={onDismissReport?.(report)}
+              mutesNotifyOnly={rules !== undefined}
             />
           ))}
         </section>
       );
   }
 }
+

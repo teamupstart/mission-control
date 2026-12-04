@@ -238,6 +238,7 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `inbox-title-bar` | opt-in preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
@@ -267,6 +268,7 @@ the tabs, and the list and pane stacking below 800 px.
 `e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
+`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` preview: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
 in every open window.
 `e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in

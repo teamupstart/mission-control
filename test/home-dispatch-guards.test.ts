@@ -114,13 +114,16 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
-  // Guarded checkout return adds POST /api/managed-episodes/:id/return, which refuses a request
-  // that is not a trusted loopback JSON request with 403.
+  // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
+  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
+  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
+  // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
+  // JSON request with 403.
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 523);
+  assert.equal(others.length, 526);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "8b839b083293ffb296935fd3c8bb45082d495a1be7186970135a102a88740fcf");
+    "1fe9d6fe74f81cfca48878423895c692b521da2f932165a074d1b0018d9c9ad1");
 });
 
 function sourceFiles(dir: string): string[] {

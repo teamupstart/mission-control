@@ -33,7 +33,22 @@ export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
+/**
+ * The one owner of the title-bar Inbox preview's id. Opt-in: it stays off until the operator
+ * turns it on, even with Enable all. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ */
+export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: INBOX_TITLE_BAR_FLAG_ID,
+    label: "Inbox in the title bar",
+    description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "read-write",
+    keywords: ["inbox", "badge", "title bar", "questions"],
+  },
   {
     id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
     label: "Failed task history in Sitrep",

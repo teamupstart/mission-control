@@ -55,6 +55,7 @@ import {
 import { unref } from "./util/timers.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { isRewordedRetry } from "./review-retry.ts";
+import { forgetSessionAttention, releaseAttentionSnoozes, snoozeSweepIntervalMs } from "./attention-snoozes.ts";
 
 /**
  * How often the daemon looks for snoozed questions that are due. A sweep rather than one timer
@@ -63,6 +64,12 @@ import { isRewordedRetry } from "./review-retry.ts";
  * shortest delay anyone can pick.
  */
 export const SNOOZE_SWEEP_MS = 15_000;
+
+/**
+ * The interval this daemon sweeps at: `MISSION_SNOOZE_SWEEP_MS` when set, read once at launch so a
+ * browser spec can wait out an expiry in seconds, otherwise `SNOOZE_SWEEP_MS`.
+ */
+const LAUNCH_SNOOZE_SWEEP_MS = snoozeSweepIntervalMs(SNOOZE_SWEEP_MS);
 
 /**
  * How close together two `request_input` asks from one session must arrive to be parallel calls
@@ -209,7 +216,16 @@ export class ReviewManager {
     // eviction timer. Keying on `state === "exited"` instead would settle a live agent's
     // question on one hiccuping sweep, and there is no way back from a terminal status.
     this.registry.subscribe((e) => {
-      if (e.type === "session_remove") this.orphanReviewsFor(e.id);
+      if (e.type === "session_remove") {
+        this.orphanReviewsFor(e.id);
+        // What the operator set aside for this session in the inbox goes with it: its Stuck
+        // snooze and its rule-scoped Stuck dismissals.
+        try {
+          forgetSessionAttention(e.id, () => this.registry.emitAttentionDismissalsChanged());
+        } catch (error) {
+          console.error(`Failed to forget the inbox rules of evicted session ${e.id}:`, error);
+        }
+      }
       if (e.type === "session_transfers" && e.changed?.state === "adopted") this.retryContinuations(e.changed.sourceSessionId);
       if (e.type === "session_upsert" && this.owedContinuationSessions.has(e.session.id)) {
         this.retryContinuations(e.session.id);
@@ -740,8 +756,16 @@ export class ReviewManager {
     return updated;
   }
 
-  /** Wake every snoozed question that is due. Returns the ones it brought back. */
+  /**
+   * Wake every snoozed question that is due, and clear every Stuck snooze that is due, announcing
+   * that once. Returns the questions it brought back.
+   */
   sweepSnoozed(now = Date.now()): ReviewItem[] {
+    try {
+      releaseAttentionSnoozes({ dueBy: now }, () => this.registry.emitAttentionDismissalsChanged());
+    } catch (error) {
+      console.error("Failed to bring back snoozed Stuck rows:", error);
+    }
     const woken: ReviewItem[] = [];
     for (const review of this.registry.snoozedReviews()) {
       if ((review.snooze?.until ?? 0) > now) continue;
@@ -756,11 +780,11 @@ export class ReviewManager {
   }
 
   /**
-   * Start bringing snoozed questions back on time. Sweeps once at once, so a reminder that fell
-   * due while the daemon was down is not held for another interval, then every `intervalMs`.
-   * Returns the stop.
+   * Start bringing snoozed questions and snoozed Stuck rows back on time. Sweeps once at once, so
+   * a reminder that fell due while the daemon was down is not held for another interval, then
+   * every `intervalMs` (`MISSION_SNOOZE_SWEEP_MS` when set at launch). Returns the stop.
    */
-  startSnoozeClock(intervalMs = SNOOZE_SWEEP_MS): () => void {
+  startSnoozeClock(intervalMs = LAUNCH_SNOOZE_SWEEP_MS): () => void {
     this.sweepSnoozed();
     const timer = unref(setInterval(() => this.sweepSnoozed(), intervalMs));
     return () => clearInterval(timer);

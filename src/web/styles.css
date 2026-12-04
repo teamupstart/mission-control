@@ -15981,6 +15981,109 @@ select:not([multiple]) option:focus-visible {
   background: var(--panel-2);
 }
 
+/* The title bar's Inbox mark (the `inbox-title-bar` preview): the bar's last control, a 30px
+   round button whose ring splits the asks into blocking (amber) and still working (blue), with
+   the action total badged at its top right and the unread reports at its bottom right. Never
+   compacted by the ladder: it has no words to shed, and the badges are what it is for. */
+.inbox-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.inbox-mark:hover {
+  background: var(--panel-2);
+}
+.inbox-mark:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+.inbox-mark-ring {
+  display: block;
+}
+.inbox-mark-track {
+  stroke: var(--border);
+}
+.inbox-mark-arc.is-blocking,
+.inbox-mark-held {
+  stroke: var(--attention);
+}
+.inbox-mark-arc.is-working {
+  stroke: var(--working);
+}
+.inbox-mark-glyph {
+  stroke: currentColor;
+}
+.inbox-mark-badge,
+.inbox-mark-reports {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.inbox-mark-badge {
+  top: -6px;
+  right: -8px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  background: var(--attention);
+  color: var(--bg);
+  font-size: 10.5px;
+}
+.inbox-mark-reports {
+  bottom: -5px;
+  right: -7px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border: 1px solid var(--bg);
+  background: var(--muted);
+  color: var(--bg);
+  font-size: 9px;
+}
+
+/* The Needs you header's ask dots: one per ask its sessions hold, amber for blocking and blue
+   for still working, the same split as the Inbox mark's ring. Beside the session pill, which
+   keeps the column's auto margin's job of holding the right edge. */
+.board-ask-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.board-ask-dots + .board-col-n {
+  margin-left: 6px;
+}
+.board-ask-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+.board-ask-dot.is-working {
+  background: var(--working);
+}
+.board-ask-more {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---- ensembles (list, detail, Best-of-N result, dispatch) ---- */
 /* The list+detail split mirrors `.workflow-runs`: a scrolling list, a scrolling reader. Wide
    content (patches, tables) scrolls inside its own container so the page never scrolls sideways. */
@@ -44430,3 +44533,11 @@ button.vi { cursor: pointer; }
 .headless-setup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
 .headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
 .headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }
+
+/* The `inbox-title-bar` preview's pointer from the alert popover to Settings > Inbox, in the
+   place of the "Agent reports are listed in the inbox" switch it replaces. */
+.alert-inbox-link {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 12px;
+}

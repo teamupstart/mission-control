@@ -69,7 +69,8 @@ test("only a complete measurement, a larger partial, or a confirmed removal chan
   for (const [outcome, expected] of [
     [result, 100], [{kind: "partial", bytes: 80, durationMs: 0}, 100],
     [{kind: "partial", bytes: 150, durationMs: 0}, 150], [{kind: "failed", durationMs: 0}, 150],
-    [{kind: "gone", durationMs: 0}, null],
+    [{kind: "gone", durationMs: 0}, 150], // The larger partial was never independently confirmed.
+    [{kind: "ok", bytes: 150, durationMs: 0}, 150], [{kind: "gone", durationMs: 0}, null],
   ] as const) {
     result = outcome;
     monitor.touched(path, "released");
@@ -81,7 +82,7 @@ test("only a complete measurement, a larger partial, or a confirmed removal chan
   monitor.setLedgerEnabled(false);
   monitor.touched(path, "created");
   t.mock.timers.tick(10_000);
-  assert.equal(walked.length, 5);
+  assert.equal(walked.length, 7);
 });
 
 test("removal cancels an in-flight measurement and discards a late result", async t => {

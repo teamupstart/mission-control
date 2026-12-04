@@ -345,6 +345,11 @@ function MeasureLine({
   const { usage } = health;
   let text: string;
   if (usage.measuring) text = "Measuring the state directory. This can take a few minutes on large pools.";
+  else if (usage.tracking?.mode === "ledger" && usage.measuredAt === null && usage.totalBytes !== null) {
+    text = usage.tracking.restored ? "Restored running estimate." : "Running estimate.";
+    if (usage.updatedAt != null) text += ` Updated ${relativeTime(usage.updatedAt, now)}.`;
+    text += " Measure now for a full check.";
+  }
   else if (usage.tracking?.mode === "ledger" && usage.measuredAt !== null && usage.updatedAt != null) {
     const age = relativeTime(usage.updatedAt, now);
     const check = usage.reconcile;
@@ -375,7 +380,7 @@ function MeasureLine({
     <div className="storage-measure" role="status">
       <span>{text}</span>
       {usage.error && <span className="storage-red">{usage.error}</span>}
-      <Tooltip label={usage.tracking?.mode === "ledger" ? "Walk the whole state directory now. Sizes stay current without it." : "Walk the state directory again and refresh every size"}>
+      <Tooltip label={usage.tracking?.mode === "ledger" ? "Walk the whole state directory now. Checkout and backup sizes update between full checks." : "Walk the state directory again and refresh every size"}>
         <button type="button" className="btn btn-ghost" disabled={usage.measuring} onClick={onMeasure}>
           {usage.measuring ? "Measuring…" : usage.measuredAt === null ? "Measure now" : "Measure again"}
         </button>

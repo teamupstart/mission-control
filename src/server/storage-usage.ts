@@ -656,6 +656,9 @@ export class StorageUsageMonitor {
   private record: StorageReconcile | null = null;
   private readonly pendingSlotRemovals = new Map<string, Map<string, number>>();
   private pendingListing: CompletedWalkListing | null = null;
+  // Advances only when a full walk produces a new walk-only display. Slot removals keep its backup baseline.
+  private plainWalkSequence = 0;
+  get walkOnlyRevision() { return this.plainWalkSequence; }
   private walkMeasurement: StorageMeasurement | null = null;
   private inactiveMeasurement: {measurement: StorageMeasurement; restored: boolean} | null = null;
   private restartUnitTimers?: (importing?: Promise<void>) => void;
@@ -905,7 +908,7 @@ export class StorageUsageMonitor {
       // unit. Only a standalone unit size can be retired independently.
       const charge = this.last?.slotBytes.get(key);
       const sized = this.ledger?.get(key);
-      if (!canForgetLedgerSlot(charge) && !(sized?.source === "unit-walk" && sized.bytes === charge)) return;
+      if (!canForgetLedgerSlot(charge) && !(sized?.source === "unit-walk" && sized.resolvedRoot === this.queue.root && sized.bytes === charge)) return;
     }
     if (lifecycle) {
       this.restored = false;
@@ -978,8 +981,13 @@ export class StorageUsageMonitor {
     } else {
       this.unsized.delete(key);
       const bytes = result.kind === "ok" ? result.bytes : Math.max(this.retained?.bytes(key) ?? previous?.bytes ?? 0, "bytes" in result ? result.bytes : 0);
-      this.ledger.set({key, bytes, source: "unit-walk", measuredAt, intervalMs, walkMs: result.durationMs,
-        resolvedRoot: result.kind === "ok" ? this.queue.root : previous?.resolvedRoot, topLevelDirectory: !key.includes("/")});
+      // The root certifies that a complete standalone walk established this exact charge.
+      // An incomplete walk may preserve that evidence, but cannot establish it for a new size.
+      const unchanged = previous?.bytes === bytes;
+      this.ledger.set({key, bytes, source: result.kind !== "ok" && unchanged ? previous.source : "unit-walk",
+        measuredAt, intervalMs, walkMs: result.durationMs,
+        resolvedRoot: result.kind === "ok" ? this.queue.root : unchanged ? previous.resolvedRoot : undefined,
+        topLevelDirectory: !key.includes("/")});
       this.refold(key, bytes);
     }
     // Save a newly owed retry and its interval before a restart can strand an idle slot.
@@ -1086,7 +1094,14 @@ export class StorageUsageMonitor {
     this.record = this.deps.store?.latestReconcile() ?? null;
     const adopted = this.deps.store?.lastAdoption() ?? null;
     this.ledger = new StorageLedger(entries, adopted?.resolvedRoot);
-    const unitUpdate = this.deps.store?.lastUnitUpdate() ?? null;
+    // Transfer uncommitted rows and tombstones into the active dirty set before folding.
+    // A failed retry then survives subsequent updates and another deactivation.
+    const pending = this.pendingUnitWrite;
+    if (pending) {
+      for (const unit of pending.changed) this.ledger.set(unit);
+      for (const key of pending.removedKeys) this.ledger.remove(key, pending.updatedAt ?? this.now());
+    }
+    const unitUpdate = pending?.updatedAt ?? this.deps.store?.lastUnitUpdate() ?? null;
     const retained = this.pendingRetainedWrite ?? this.deps.store?.readRetainedWalk();
     this.hasWalkBaseline = Boolean(adopted || retained || this.record?.detail.adoptionError);
     this.restored = Boolean(entries.length || retained || adopted || unitUpdate != null);
@@ -1180,13 +1195,13 @@ export class StorageUsageMonitor {
       // Reopening the ledger during a toggle does not predate this daemon if
       // the same measurement was already published live before deactivation.
       const inactive = this.inactiveMeasurement;
-      if (inactive && !inactive.restored && this.last?.measuredAt === inactive.measurement.measuredAt &&
-          this.last.resolvedRoot === inactive.measurement.resolvedRoot) this.restored = false;
+      const pending = this.pendingUnitWrite;
+      if (inactive && !inactive.restored && this.last?.resolvedRoot === inactive.measurement.resolvedRoot &&
+          (pending || this.last?.measuredAt === inactive.measurement.measuredAt)) this.restored = false;
       // Resume any unsaved slot removals. Clearing the old scheduling row is
       // only needed while walk-only mode can accept a walk without a history row.
       this.schedule.activateLedger();
-      if (this.pendingUnitWrite) {
-        const pending = this.pendingUnitWrite;
+      if (pending) {
         if (pending.resolvedRoot) this.rememberRemovedSlots(pending.resolvedRoot, pending.removedKeys, pending.updatedAt!);
         this.pendingUnitWrite = null;
       }
@@ -1203,7 +1218,7 @@ export class StorageUsageMonitor {
           else this.view = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
         }
       }
-      if (unitRemovals?.size) {
+      if (pending || unitRemovals?.size) {
         try { this.flush(); }
         catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }
       }
@@ -1549,8 +1564,11 @@ export class StorageUsageMonitor {
         if (observed && (!ambiguousLedgerWalk || fallback)) {
           for (const key of remeasured) this.pendingSlotRemovals.get(root)?.delete(key);
         }
+        if (!rootFilesFirst && observed) {
+          this.walkMeasurement = observed;
+          this.plainWalkSequence++;
+        }
         if (ambiguousLedgerWalk) {
-          if (!rootFilesFirst) this.walkMeasurement = observed;
           this.pendingListing = null;
           return;
         }
@@ -1558,7 +1576,6 @@ export class StorageUsageMonitor {
         // Keep the measured bytes with the evidence for importing them. The
         // walk-only display may independently subtract slots before activation.
         this.pendingListing = !rootFilesFirst && retainable ? {listing, measurement: retainable} : null;
-        if (!rootFilesFirst) this.walkMeasurement = observed;
         if (!this.ledger) this.view = observed;
         if (adoption && result?.kind === "adopt") {
           for (const entry of result.changed) {

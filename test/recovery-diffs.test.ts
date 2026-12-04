@@ -1574,3 +1574,31 @@ test("an unreachable origin holds capture with the verification failure even whe
   assert.deepEqual(snapshot(repo.checkout), before);
   assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
 });
+
+test("a reachable origin that advertises no default branch holds capture when the checkout has no upstream", async () => {
+  isolate();
+  const repo = recoveryRepo("no-default-branch", { upstream: false });
+  dirtyEverything(repo.checkout);
+  // origin answers, but its HEAD names a branch that does not exist, so it advertises no default.
+  git(repo.origin, "symbolic-ref", "HEAD", "refs/heads/missing");
+  assert.equal(git(repo.checkout, "ls-remote", "--symref", "origin", "HEAD"), "");
+  assert.notEqual(git(repo.checkout, "ls-remote", "origin", "refs/heads/main"), "");
+  assert.throws(() => git(repo.checkout, "config", "--get", "branch.task/no-default-branch.merge"));
+  const before = snapshot(repo.checkout);
+  const head = git(repo.checkout, "rev-parse", "HEAD");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.equal(view!.reason, "Could not verify origin's default branch.");
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.baseOid, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  assert.deepEqual(snapshot(repo.checkout), before);
+  assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
+});

@@ -90,7 +90,7 @@ export interface DiskUsageListing {
   partial: string | null;
 }
 
-type AggregateAttribution = {kind: "total-only"; refresh?: boolean} | {kind: "incomplete"; directory: string};
+type AggregateAttribution = {kind: "unverified-total"} | {kind: "total-only"; refresh?: boolean} | {kind: "incomplete"; directory: string};
 type RootAttribution = AccountedListing | AggregateAttribution;
 
 /** A directory listing alone is insufficient to attribute shared blocks to units. */
@@ -112,7 +112,7 @@ export interface StorageUsageDeps {
    * The allocated bytes beneath one directory right now, or null when it cannot be read. Used for
    * `SETTLED_AT_FINISH`. Defaults to a synchronous `lstat` sum that follows no symlink.
    */
-  directoryBytes?: (path: string) => number | null;
+  directoryBytes?: (path: string, requireUnambiguous?: boolean) => number | null;
   /** Allocated bytes of one top-level file, or null when it cannot be read. */
   fileBytes?: (path: string) => number | null;
   volume?: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
@@ -226,17 +226,17 @@ export type AccountedListing = Extract<ReturnType<typeof accountRoot>, {kind: "a
 function classifyDirectories(
   listing: DiskUsageListing, opening: ClosingInventory | null, closing: ClosingInventory, rootFilesFirst: boolean,
 ): RootAttribution {
-  const unverified = {kind: "total-only"} as const;
-  if (!opening) return unverified;
+  const totalOnly = {kind: "total-only"} as const;
+  if (!opening) return totalOnly;
   const lines = listing.directories;
   if (!rootFilesFirst) {
-    if (opening.externalLinks.size || closing.externalLinks.size || opening.files.size !== closing.files.size) return unverified;
+    if (opening.externalLinks.size || closing.externalLinks.size || opening.files.size !== closing.files.size) return totalOnly;
     let openingBytes = 0;
     let closingBytes = 0;
     for (const [name, bytes] of opening.files) {
       const after = closing.files.get(name);
-      if (after === undefined || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return unverified;
-      if (after < bytes) return unverified;
+      if (after === undefined || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return totalOnly;
+      if (after < bytes) return totalOnly;
       closingBytes += after;
       openingBytes += bytes;
     }
@@ -253,6 +253,7 @@ function classifyDirectories(
   }
   const directories = new Map(lines);
   const measuredRootFiles = new Map([["", opening.files.get("")!]]);
+  let ambiguousDirectory = false;
   const walkedParents = new Set<string>();
   for (const name of lines.keys()) {
     const slash = name.indexOf("/");
@@ -263,26 +264,26 @@ function classifyDirectories(
     if (closing.directories.has(name)) {
       // du prints an explicit operand for either type. A descendant line
       // proves it visited the replacement as a directory.
-      if (!walkedParents.has(name)) return unverified;
+      if (!walkedParents.has(name)) ambiguousDirectory = true;
     } else {
-      if (closing.fileInodes.get(name) !== inode) return unverified;
+      if (closing.fileInodes.get(name) !== inode) return {kind: "unverified-total"};
       // Equal endpoint inodes and sizes do not rule out a temporary rename.
       // In-place writes leave the parent unchanged; renaming an operand changes
       // both its inode change time and the containing directory.
       if (opening.rootChangedAt !== closing.rootChangedAt &&
-          opening.fileChangedAt.get(name) !== closing.fileChangedAt.get(name)) return unverified;
+          opening.fileChangedAt.get(name) !== closing.fileChangedAt.get(name)) return {kind: "unverified-total"};
       measuredRootFiles.set(name, lines.get(name)!);
       directories.delete(name);
     }
   }
   // Any additional closing root file may already have been charged inside a directory.
   for (const [name, bytes] of closing.files) {
-    if (name && bytes && !lines.has(name)) return unverified;
+    if (name && bytes && !lines.has(name)) return {kind: "unverified-total"};
   }
   for (const [name, inode] of closing.externalLinks) {
-    if (opening.fileInodes.get(name) !== inode || !lines.has(name)) return unverified;
+    if (opening.fileInodes.get(name) !== inode || !lines.has(name)) return {kind: "unverified-total"};
   }
-  return accountRoot({...listing, directories, measuredRootFiles}, closing.files);
+  return ambiguousDirectory ? totalOnly : accountRoot({...listing, directories, measuredRootFiles}, closing.files);
 }
 
 async function duListing(resolved: string, ledgerEnabled: boolean): Promise<WalkListing> {
@@ -419,6 +420,8 @@ function allocatedTreeBytes(path: string, requireUnambiguous = false): number | 
   }
 }
 
+export type SettledAllocation = {walkedBytes: number; closingBytes: number};
+
 /**
  * Replace each settled directory's size in a finished listing with what it holds now, moving its
  * ancestors (the root included) by the same difference so everything still adds up.
@@ -426,16 +429,22 @@ function allocatedTreeBytes(path: string, requireUnambiguous = false): number | 
 export function settleListing(
   listing: DiskUsageListing,
   root: string,
-  directoryBytes: (path: string) => number | null,
-  settled: readonly string[] = SETTLED_AT_FINISH,
-): DiskUsageListing {
+  directoryBytes: (path: string, requireUnambiguous?: boolean) => number | null,
+  forAdoption = false,
+) {
   const directories = new Map(listing.directories);
-  for (const rel of settled) {
+  const allocations = new Map<string, SettledAllocation>();
+  for (const rel of SETTLED_AT_FINISH) {
     // Absent from the listing: the folder did not exist when du passed its parent (the first
     // capture creates it), so it held nothing the walk counted. A folder still missing now
     // (`null`) is skipped.
     const listed = directories.get(rel) ?? 0;
-    const now = directoryBytes(join(root, rel));
+    const path = join(root, rel);
+    const closing = directoryBytes(path, forAdoption);
+    if (closing !== null) allocations.set(rel, {walkedBytes: listed, closingBytes: closing});
+    // An ambiguous hard link cannot update a unit. A plain scan still supplies
+    // the ordinary backup reading for the walk-only view on deactivation.
+    const now = closing ?? (forAdoption && listing.traversal !== "root-files-first" ? directoryBytes(path) : null);
     if (now === null || now === listed) continue;
     const delta = now - listed;
     directories.set(rel, now);
@@ -446,7 +455,7 @@ export function settleListing(
       if (size !== undefined) directories.set(ancestor, Math.max(0, size + delta));
     }
   }
-  return { ...listing, directories };
+  return { ...listing, directories, allocations };
 }
 
 async function volumeOf(root: string): Promise<Omit<StorageVolume, "checkedAt">> {
@@ -548,7 +557,7 @@ export class StorageUsageMonitor {
   private readonly inheritedBaseline: number | null;
   private stopped = false;
   private readonly listDirectories: (root: string) => Promise<WalkListing>;
-  private readonly directoryBytes: (path: string) => number | null;
+  private readonly directoryBytes: (path: string, requireUnambiguous?: boolean) => number | null;
   private readonly fileBytes: (path: string) => number | null;
   private readonly readVolume: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
   private readonly slotPresent: (path: string) => boolean;
@@ -556,6 +565,7 @@ export class StorageUsageMonitor {
 
   private ledger: StorageLedger | null = null;
   private pendingUnitWrite: (UnitChanges & {updatedAt: number | null}) | null = null;
+  private pendingRetainedWrite: {measurement: StorageMeasurement; updatedAt: number; error: string | null} | null = null;
   private pendingScheduleDeletion = false;
   private restored = false;
   private hasWalkBaseline = false;
@@ -629,7 +639,7 @@ export class StorageUsageMonitor {
     this.record = this.deps.store?.latestReconcile() ?? null;
     const adopted = this.deps.store?.lastAdoption() ?? null;
     const unitUpdate = this.deps.store?.lastUnitUpdate() ?? null;
-    const retained = this.deps.store?.readRetainedWalk();
+    const retained = this.pendingRetainedWrite ?? this.deps.store?.readRetainedWalk();
     this.hasWalkBaseline = Boolean(adopted || retained || this.record?.detail.adoptionError);
     this.showingRetainedWalk = Boolean(retained);
     this.restored = Boolean(entries.length || retained || adopted || unitUpdate != null);
@@ -657,13 +667,30 @@ export class StorageUsageMonitor {
 
   private retainWalk(measurement: StorageMeasurement, updatedAt: number) {
     this.displayRetainedWalk(measurement, updatedAt);
+    this.pendingRetainedWrite = {measurement, updatedAt, error: this.pendingRetainedWrite?.error ?? null};
     try {
-      this.deps.store?.saveRetainedWalk(measurement, updatedAt);
+      this.flushRetainedWalk();
       return true;
     } catch (error) {
-      this.error = `Could not save the retained storage measurement: ${errorMessage(error)}`;
-      console.warn(`[mission-control] ${this.error}`);
+      console.warn(`[mission-control] ${errorMessage(error)}`);
       return false;
+    }
+  }
+
+  private flushRetainedWalk() {
+    const pending = this.pendingRetainedWrite;
+    if (!pending) return;
+    try {
+      this.deps.store?.saveRetainedWalk(pending.measurement, pending.updatedAt);
+    } catch (error) {
+      pending.error = `Could not save the retained storage measurement: ${errorMessage(error)}`;
+      this.error = pending.error;
+      throw new Error(pending.error, {cause: error});
+    }
+    this.pendingRetainedWrite = null;
+    if (pending.error && this.error === pending.error) {
+      this.error = null;
+      this.changed();
     }
   }
 
@@ -761,6 +788,7 @@ export class StorageUsageMonitor {
           this.deps.store?.importRetainedWalk(imported.changedSince(), {
             startedAt, finishedAt: measurement.measuredAt, partial: measurement.partial,
           }, this.updatedAt);
+          this.pendingRetainedWrite = null;
           if (!retained) this.error = null; // The unit transaction saved the measurement.
           imported.markSaved();
           this.ledger = imported;
@@ -800,7 +828,7 @@ export class StorageUsageMonitor {
 
   private finishDeactivation() {
     try {
-      this.flushPendingUnits();
+      this.flush();
     } finally {
       if (this.pendingScheduleDeletion) {
         this.deps.store?.setScheduleBaseline(null);
@@ -809,18 +837,20 @@ export class StorageUsageMonitor {
     }
   }
 
-  private flushPendingUnits() {
-    const pending = this.pendingUnitWrite;
-    if (!pending) return;
-    this.deps.store?.writeUnits(pending.changed, pending.removedKeys, pending.updatedAt);
-    this.pendingUnitWrite = null;
-  }
-
   private flush() {
-    if (!this.ledger || !this.deps.store) return;
-    const { changed, removedKeys } = this.ledger.changedSince();
-    this.deps.store.writeUnits(changed, removedKeys, this.updatedAt);
-    this.ledger.markSaved();
+    try {
+      if (this.ledger && this.deps.store) {
+        const {changed, removedKeys} = this.ledger.changedSince();
+        this.deps.store.writeUnits(changed, removedKeys, this.updatedAt);
+        this.ledger.markSaved();
+      } else if (this.pendingUnitWrite) {
+        const {changed, removedKeys, updatedAt} = this.pendingUnitWrite;
+        this.deps.store?.writeUnits(changed, removedKeys, updatedAt);
+        this.pendingUnitWrite = null;
+      }
+    } finally {
+      this.flushRetainedWalk();
+    }
   }
 
   get root(): string {
@@ -947,13 +977,14 @@ export class StorageUsageMonitor {
         const accounted = attribution?.kind === "adoptable" ? attribution : null;
         const adoption = this.ledger && canPersist && accounted ? candidate : null;
         const root = listing.resolvedRoot ?? this.root;
-        const backupPath = join(root, "backups/database");
-        const backupBytes = adoption ? (this.deps.directoryBytes ?? allocatedTreeBytes)(backupPath, true) : null;
+        const rootFilesFirst = listing.traversal === "root-files-first";
+        const settled = !inventoryError && (adoption || !rootFilesFirst)
+          ? settleListing(accounted ?? listing, root, this.directoryBytes, Boolean(adoption)) : null;
         row.finishedAt = finished;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
         if (candidate && accounted) {
           // Keep history relative to du, but settle backup allocation alongside the live copy list.
-          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(accounted, started, finished, backupBytes);
+          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(accounted, started, finished, adoption ? settled?.allocations : undefined);
           row.detail = { ...row.detail, ...detail, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
@@ -970,28 +1001,25 @@ export class StorageUsageMonitor {
         }
         if (attribution?.kind === "incomplete") throw new Error(`The walk did not include the directory ${attribution.directory}.`);
         if (inventoryError !== undefined) throw new Error(inventoryError);
-        // A plain walk can supply the walk-only view after deactivation. Reuse
-        // the closing allocation when adoption already measured this directory.
-        const rootFilesFirst = listing.traversal === "root-files-first";
-        const settled = rootFilesFirst ? accounted ?? listing : settleListing(listing, root, path =>
-          path === backupPath && backupBytes !== null ? backupBytes : this.directoryBytes(path));
         const measurement = rootFilesFirst && (!this.ledger || !accounted) ? null : measurementFrom({
-          root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
+          root, listing: settled ?? accounted ?? listing, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
-        const ambiguousLedgerWalk = this.ledger && !listing.walkOnly && attribution?.kind === "total-only" ? attribution : null;
+        const ambiguousLedgerWalk = this.ledger && !listing.walkOnly &&
+          (attribution?.kind === "total-only" || attribution?.kind === "unverified-total") ? attribution : null;
+        const retainAggregate = ambiguousLedgerWalk?.kind === "total-only" && (!this.last || ambiguousLedgerWalk.refresh);
         // Stage slot changes so the retained SQLite snapshot and live view use
         // the same removals. A newer walk may find a reallocated slot.
         const remeasured: string[] = [];
         const removed: string[] = [];
         for (const [key, at] of this.pendingSlotRemovals) {
-          if (!ambiguousLedgerWalk && previouslyRemoved.get(key) === at && (!listing.partial || listing.directories.has(key))) {
+          if ((!ambiguousLedgerWalk || !rootFilesFirst) && previouslyRemoved.get(key) === at && (!listing.partial || listing.directories.has(key))) {
             remeasured.push(key);
           } else removed.push(key);
         }
         const observed = measurement && withoutSlots(measurement, removed);
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), partial: listing.partial};
-        } else if (ambiguousLedgerWalk && (!this.last || ambiguousLedgerWalk.refresh)) {
+        } else if (retainAggregate) {
           // Explicit file operands can masquerade as directories. Only the grand
           // total is proven in that traversal. Plain du also identifies directory sizes.
           const walked = measurementFrom({root, listing: rootFilesFirst
@@ -1006,13 +1034,18 @@ export class StorageUsageMonitor {
         this.finishWalkHistory(attemptId, row, result);
         row.detail.adopted = result?.kind === "adopt";
         this.record = row;
-        this.error = null;
+        // A committed adoption or retained result supersedes any older pending snapshot.
+        if (result && attemptId !== undefined) this.pendingRetainedWrite = null;
+        this.error = this.pendingRetainedWrite?.error ?? null;
         if (result?.kind === "retain") {
           const retained = result.measurement;
           if (attemptId !== undefined) this.displayRetainedWalk(retained, retained.measuredAt);
           else this.retainWalk(retained, retained.measuredAt);
           this.measurementRoot = root;
           this.restored = false;
+        }
+        if (observed && (!ambiguousLedgerWalk || retainAggregate)) {
+          for (const key of remeasured) this.pendingSlotRemovals.delete(key);
         }
         if (ambiguousLedgerWalk) {
           if (!rootFilesFirst) this.walkMeasurement = observed;
@@ -1022,7 +1055,6 @@ export class StorageUsageMonitor {
         if (!observed) return;
         this.measurementRoot = listing.resolvedRoot ?? walkRoot(this.root);
         this.pendingListing = rootFilesFirst ? null : listing;
-        for (const key of remeasured) this.pendingSlotRemovals.delete(key);
         if (!rootFilesFirst) this.walkMeasurement = observed;
         this.last = observed;
         if (adoption) {
@@ -1176,8 +1208,7 @@ export class StorageUsageMonitor {
       clearTimeout(legacyFirst);
       clearInterval(volumeLoop);
       try {
-        if (this.ledger) this.flush();
-        else this.flushPendingUnits();
+        this.flush();
       } catch (error) {
         console.warn("[mission-control] could not save pending storage ledger changes at shutdown", error);
       }

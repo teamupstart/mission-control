@@ -127,7 +127,10 @@ category size, Settings restores that measurement across restarts
 until the next ledger walk, scheduled from the original walk start. If SQLite
 rejects the retained measurement, the preview stays active and still tries to
 import the units. If the units cannot be imported either, Settings shows the
-live measurement and a save error. A restart restores the last saved figures.
+live measurement and a save error. The next ledger flush and shutdown retry
+the latest pending snapshot. This includes the reduced total and update time
+after a measured slot disappears. A subsequent plain walk can count a new slot
+at the same path. A restart restores the last saved figures.
 
 Every full walk logs its start and finish to daemon.log. GET
 A partial walk keeps its low-size warning with the saved measurement across restart.
@@ -178,7 +181,8 @@ walked total and its measurement time even with an existing ledger. Unit sizes
 keep their last verified values. When explicit operands omit a newly visible
 directory on the same filesystem, history records a failed check and Settings
 keeps its saved figures. A root operand whose name may have been swapped during
-the walk also leaves the prior figures and age in place.
+the walk also leaves the prior figures and age in place. If this was the first
+walk, its reported bytes remain in history and Settings stays unmeasured.
 
 When the first usable walk has ambiguous attribution,
 the daemon commits its retained total and measurement time together with walk

@@ -1,5 +1,5 @@
 import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
-import type { AccountedListing, StorageMeasurement } from "./storage-usage.ts";
+import type { AccountedListing, SettledAllocation, StorageMeasurement } from "./storage-usage.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
@@ -98,7 +98,7 @@ export class StorageLedger {
   }
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
-  adopt(listing: AccountedListing, started: number, finished = started, backupBytes: number | null = null) {
+  adopt(listing: AccountedListing, started: number, finished = started, settled?: ReadonlyMap<string, SettledAllocation>) {
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
     const walked = new Map<string, number>();
@@ -123,21 +123,20 @@ export class StorageLedger {
     const byCategory: Partial<Record<StorageCategoryId, number>> = {};
     const differences: { key: string; bytes: number }[] = [];
     const keys = new Set([...walked.keys(), ...rootFiles.keys(), ...this.units.keys()]);
-    const backupKey = "backups/database";
-    if (backupBytes !== null) keys.add(backupKey);
+    if (settled) for (const key of settled.keys()) keys.add(key);
     for (const key of keys) {
       const previous = this.units.get(key);
       const directoryBytes = key === "" ? undefined : walked.get(key);
       const slash = key.indexOf("/");
       const parentIsFile = slash !== -1 && rootFiles.has(key.slice(0, slash));
-      const closingBackup = key === backupKey ? backupBytes : null;
-      const adoptedBytes = parentIsFile ? undefined : closingBackup ?? rootFiles.get(key) ?? walked.get(key);
+      const allocation = settled?.get(key);
+      const adoptedBytes = parentIsFile ? undefined : allocation?.closingBytes ?? rootFiles.get(key) ?? walked.get(key);
       // Compare the directory and its children as walked, even if the ledger
       // will now adopt a replacement file and drop its former descendants.
       // When only the root aggregate is comparable, a saved directory's
       // walked size comes exclusively from du, even if lstat now finds a file.
-      const observedBytes = closingBackup !== null || (compareRootTogether && previous?.topLevelDirectory)
-        ? directoryBytes : directoryBytes ?? adoptedBytes;
+      const observedBytes = allocation?.walkedBytes ?? (compareRootTogether && previous?.topLevelDirectory
+        ? directoryBytes : directoryBytes ?? adoptedBytes);
       const file = key !== "" && rootFiles.has(key);
       // A known directory never contributes to the walked root-file remainder.
       const inRootGroup = compareRootTogether && !previous?.topLevelDirectory && directoryBytes === undefined &&
@@ -148,7 +147,7 @@ export class StorageLedger {
         if (inRootGroup) rootGroupComparable = false;
         continue;
       }
-      if (closingBackup !== null && closingBackup !== (directoryBytes ?? 0)) keptUnits++;
+      if (allocation && allocation.closingBytes !== allocation.walkedBytes) keptUnits++;
       else if (!file) adoptedUnits++;
       const delta = (observedBytes ?? 0) - (previous?.bytes ?? 0);
       if (inRootGroup) {

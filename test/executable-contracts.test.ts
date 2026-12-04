@@ -172,8 +172,8 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/workflows/check-identity.ts": [
     { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "resolved process-status utility" },
   ],
-  "src/server/workflows/publication-revision.ts": [
-    { operation: "execFileSync", command: "executable.path", contract: "locator-result", reason: "bounded checkout revision read using resolved Git at the publication claim" },
+  "src/server/workflows/checkout-revision.ts": [
+    { operation: "execFileSync", command: "gitPath", contract: "resolved-path-parameter", reason: "bounded capture and publication revision reads using Git resolved by the caller" },
   ],
   "src/server/workflows/repository-artifact/git.ts": [
     { operation: "execFile", command: "executable", contract: "resolved-path-parameter", reason: "locator-resolved Git reads checkout metadata with closed arguments" },
@@ -342,7 +342,7 @@ function validBoundaryCommand(boundary: ChildProcessBoundary): boolean {
     case "operator-command":
       return boundary.command === "runtime.command";
     case "resolved-path-parameter":
-      return ["executable", "options.command"].includes(boundary.command);
+      return ["executable", "options.command", "gitPath"].includes(boundary.command);
     case "test-provider":
       return boundary.command === "bin";
   }

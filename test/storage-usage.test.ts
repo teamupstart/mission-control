@@ -1155,6 +1155,58 @@ test("a forward wall-clock step during a ledger walk leaves six elapsed hours be
   assert.equal(store.latestReconcile()?.startedAt, firstStart + interval + offset);
 });
 
+test("an orderly restart preserves the remaining five hours after a forward wall-clock step", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 100_000});
+  const hour = 3600_000;
+  const schedule = {firstMeasureMs: 120_000, measureEveryMs: 6 * hour, volumeEveryMs: hour};
+  const db = openDb();
+  const store = new StorageLedgerStore(db, {previous: "earlier", current: "first"});
+  const starts: number[] = [];
+  const firstStart = Date.now();
+  let offset = 0;
+  const deps = {
+    root: ROOT, ledgerEnabled: true, onChange() {},
+    now: () => Date.now() + offset, monotonicNow: Date.now,
+    volume: async () => ({totalBytes: 100, freeBytes: 50}),
+    rootFiles: async () => new Map([["", 10]]),
+    listDirectories: async () => {
+      starts.push(Date.now() + offset);
+      if (starts.length === 1) {
+        t.mock.timers.tick(hour);
+        offset = 6 * hour;
+      }
+      return fixtureListing({directories: new Map([["", 10]]), partial: null});
+    },
+  };
+  const first = new StorageUsageMonitor({...deps, store});
+  const stopFirst = first.start(schedule);
+  await first.measure();
+  stopFirst();
+
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  const successor = new StorageLedgerStore(reopened, {previous: "first", current: "second"});
+  const restarted = new StorageUsageMonitor({...deps, store: successor});
+  const stop = restarted.start(schedule);
+  try {
+    const history = successor.latestReconcile()!;
+    assert.equal(history.startedAt, firstStart);
+    assert.equal(history.finishedAt, firstStart + 7 * hour);
+    assert.equal(history.durationMs, hour);
+    const due = history.finishedAt + 5 * hour;
+    assert.equal(restarted.usage().totalBytes, 10);
+    t.mock.timers.tick(5 * hour - 1);
+    assert.deepEqual(starts, [firstStart]);
+    t.mock.timers.tick(1);
+    assert.deepEqual(starts, [firstStart, due]);
+    await restarted.measure();
+    assert.equal(successor.latestReconcile()?.startedAt, due);
+    assert.equal(successor.latestReconcile()?.trigger, "scheduled");
+  } finally {
+    stop();
+    reopened.close();
+  }
+});
+
 test("importing a walk seeds the six-hour schedule across activation and restart", async t => {
   t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
   const store = new StorageLedgerStore(openDb());
@@ -1248,7 +1300,7 @@ for (const seeded of [false, true]) {
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
     const boot = (connection = db) => new StorageUsageMonitor({
-      root: ROOT, store: new StorageLedgerStore(connection), newStateDatabase: connection === db, ledgerEnabled: true, onChange() {},
+      root: ROOT, store: new StorageLedgerStore(connection), newStateDatabase: connection === db, ledgerEnabled: true, monotonicNow: Date.now, onChange() {},
       volume: async () => ({totalBytes: 100, freeBytes: 50}),
       rootFiles: async () => new Map([["", 24]]),
       listDirectories: async () => {
@@ -2016,7 +2068,7 @@ async function removeMeasuredSlotBeforeFlush(t: TestContext) {
   const store = new StorageLedgerStore(db);
   const slot = "worktree-pools/p/1";
   let present = true;
-  const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {}, slotPresent: () => present,
+  const deps = {root: ROOT, ledgerEnabled: true, store, monotonicNow: Date.now, onChange() {}, slotPresent: () => present,
     volume: async () => ({totalBytes: 100, freeBytes: 50}),
     rootFiles: async () => new Map([["", 0]]),
     listDirectories: async () => fixtureListing({
@@ -2697,7 +2749,7 @@ for (const scenario of ["failed", "failed with older history", "in-flight activa
     const store = new StorageLedgerStore(db);
     const release = deferred();
     let walks = 0;
-    const deps = {root: tempDir("unrecorded-storage-walk-"), onChange() {},
+    const deps = {root: tempDir("unrecorded-storage-walk-"), monotonicNow: Date.now, onChange() {},
       rootFiles: async () => new Map([["", 4]]),
       volume: async () => ({totalBytes: 100, freeBytes: 50}),
       listDirectories: async () => {
@@ -2969,7 +3021,7 @@ for (const readOnlyAtStartup of [true, false]) {
     const acquire = () => acquireStateOwnership({stateDir: root});
     const schedule = {firstMeasureMs: 120_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 60_000};
     let walks = 0;
-    const deps = {root, onChange() {}, rootFiles: async () => new Map([["", 0]]),
+    const deps = {root, monotonicNow: Date.now, onChange() {}, rootFiles: async () => new Map([["", 0]]),
       volume: async () => ({totalBytes: 1000, freeBytes: 500}),
       listDirectories: async () => {
         const bytes = ++walks * 24;
@@ -3953,7 +4005,7 @@ for (const scenario of ["listing", "adoption", "walk-only"]) {
     }
     let walks = 0;
     const deps = {
-      root: ROOT, ledgerEnabled: true, onChange() {},
+      root: ROOT, ledgerEnabled: true, monotonicNow: Date.now, onChange() {},
       volume: async () => ({totalBytes: 100, freeBytes: 50}),
       rootFiles: async () => new Map([["", 24]]),
       listDirectories: async () => {
@@ -4008,7 +4060,7 @@ test("rejected activation import restores the retained walk and its schedule on 
   const store = new StorageLedgerStore(db);
   let walks = 0;
   const deps = {
-    root: ROOT, onChange() {},
+    root: ROOT, monotonicNow: Date.now, onChange() {},
     volume: async () => ({totalBytes: 100, freeBytes: 50}),
     rootFiles: async () => new Map([["", 0]]),
     listDirectories: async () => {

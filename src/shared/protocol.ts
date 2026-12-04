@@ -7618,6 +7618,7 @@ const WorkflowContextSnapshotFields = z.object({
       omittedMiddleBytes: z.number().int().positive().optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
+    transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),
     transcriptOmittedHeadBytes: z.number().int().nonnegative().default(0),
     transcriptMiddleOmitted: z.boolean().default(false),

@@ -1241,9 +1241,13 @@ export class StorageUsageMonitor {
   }
 
   private schedulingBaseline(boot: number) {
-    if (this.lastWalkStartTick !== null) return this.lastMeasureStartedAt;
-    const floor = this.inheritedBaseline ?? (this.deps.newStateDatabase ? null : boot);
-    return floor === null ? this.lastMeasureStartedAt : Math.max(floor, this.lastMeasureStartedAt ?? floor);
+    if (this.lastWalkStartTick !== null) {
+      // Project the elapsed interval onto the wall clock the successor will read.
+      const elapsed = this.monotonicNow() - this.lastWalkStartTick;
+      return this.now() - Math.floor(elapsed);
+    }
+    if (this.inheritedBaseline !== null) return this.inheritedBaseline;
+    return this.deps.newStateDatabase ? this.lastMeasureStartedAt : Math.max(boot, this.lastMeasureStartedAt ?? boot);
   }
 
   /** Begin the schedule. Returns the function that stops it. */

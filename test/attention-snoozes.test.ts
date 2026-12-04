@@ -54,10 +54,15 @@ function setup() {
     tasks: {} as unknown as TaskManager,
     queues: {} as unknown as QueueManager,
   });
-  const call = async (method: "GET" | "POST" | "DELETE", path = "/api/attention/snoozes", body?: unknown) => {
+  const call = async (
+    method: "GET" | "POST" | "DELETE",
+    path = "/api/attention/snoozes",
+    body?: unknown,
+    headers: Record<string, string> = {},
+  ) => {
     const res = await app.request(path, {
       method,
-      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json", ...headers },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -124,6 +129,32 @@ test("with the flag on, a snooze is stored with the daemon's return time, replac
   // Nothing to clear announces nothing.
   await call("DELETE", "/api/attention/snoozes/stuck%3As-1");
   assert.equal(changes(), 3);
+  flag(false);
+});
+
+test("an identified agent can neither snooze a Stuck row nor bring one back", async () => {
+  clear();
+  flag(true);
+  const { call, changes } = setup();
+  const agents: Array<Record<string, string>> = [
+    { "x-harness-token": "machine-token" },
+    { "x-mission-operation-actor": "agent" },
+    { origin: "https://example.com" },
+  ];
+  for (const headers of agents) {
+    const posted = await call("POST", "/api/attention/snoozes", { itemId: "stuck:s-1", rule: "silent-working", delay: "1h" }, headers);
+    assert.equal(posted.status, 403, JSON.stringify(headers));
+  }
+  assert.deepEqual(snoozes.listAttentionSnoozes(), []);
+
+  // The operator's reminder stands against an agent's Show now.
+  assert.equal((await call("POST", "/api/attention/snoozes", { itemId: "stuck:s-1", rule: "silent-working", delay: "1h" })).status, 200);
+  for (const headers of agents) {
+    const shown = await call("DELETE", "/api/attention/snoozes/stuck%3As-1", undefined, headers);
+    assert.equal(shown.status, 403, JSON.stringify(headers));
+  }
+  assert.deepEqual(snoozes.listAttentionSnoozes().map((row) => row.itemId), ["stuck:s-1"]);
+  assert.equal(changes(), 1, "only the operator's write was announced");
   flag(false);
 });
 

@@ -876,9 +876,10 @@ export function foldAttention(input: AttentionInput): AttentionFold {
   const reportsByAuthor = new Map<string, ReportItem[]>();
   for (const report of input.reports ?? []) {
     if (!reportToRead(report) || input.mutedAuthors?.has(report.author.key)) continue;
-    // A report dismissed by its chain's root stays out, and so does every later version of it.
-    // It is not marked read: its conversation entry is unchanged.
-    if (isReportDismissed(report, input.dismissed ?? null)) continue;
+    // Under the preview, a report dismissed by its chain's root stays out, and so does every later
+    // version of it. It is not marked read: its conversation entry is unchanged. With the preview
+    // off a stored report dismissal is ignored, so turning the flag off restores the legacy list.
+    if (input.inboxRules && isReportDismissed(report, input.dismissed ?? null)) continue;
     const group = reportsByAuthor.get(report.author.key);
     if (group) group.push(report);
     else reportsByAuthor.set(report.author.key, [report]);

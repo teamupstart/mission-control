@@ -410,7 +410,9 @@ test.describe("A report dismissed", () => {
     await expect(listOption(inbox, second.title)).toHaveCount(0);
     // Not marked read: the daemon still holds it unread.
     const reports = await api<{ reports: ReportItem[] }>(daemon, `/api/sessions/${encodeURIComponent(session.id)}/reports`);
-    expect(reports.reports.find((r) => r.id === second.id)?.readAt ?? null).toBeNull();
+    const replacement = reports.reports.find((r) => r.id === second.id);
+    expect(replacement, "the replacement report is stored").toBeDefined();
+    expect(replacement!.readAt).toBeNull();
   });
 });
 

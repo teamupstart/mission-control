@@ -10200,7 +10200,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `attention_dismissals_changed`, which every window already refetches on.
   app.get("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) =>
     c.json({ snoozes: listAttentionSnoozes() }));
+  // Both writes are the operator's alone, by the test the question snooze routes use: an
+  // identified agent may neither hide a Stuck row nor cancel the operator's reminder.
+  const ONLY_THE_OPERATOR_STUCK = "Only the operator can set a Stuck row aside or bring it back";
   app.post("/api/attention/snoozes", requireFeature(INBOX_TITLE_BAR_FLAG_ID), async (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
     const parsed = await parseBody(c, SnoozeAttentionItemSchema);
     if (!parsed.ok) return parsed.res;
     const now = Date.now();
@@ -10215,6 +10219,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
   app.delete("/api/attention/snoozes/:itemId", requireFeature(INBOX_TITLE_BAR_FLAG_ID), (c) => {
+    if (reviewOperatorActor(c) !== "human") return c.json({ error: ONLY_THE_OPERATOR_STUCK }, 403);
     const cleared = releaseAttentionSnoozes({ itemId: c.req.param("itemId") }, () => registry.emitAttentionDismissalsChanged());
     return c.json({ ok: true, cleared });
   });

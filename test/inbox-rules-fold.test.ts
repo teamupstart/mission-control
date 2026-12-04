@@ -212,6 +212,15 @@ test("a report dismissed by its root stays out, with every later version that re
     );
     assert.equal(result.toRead, 1);
   }
+  // With the preview off a stored report dismissal is ignored: both versions list again.
+  for (const reports of [[first, other], [replacement, other]]) {
+    const legacy = foldAttention({ sessions: [], reviews: [], ensembles: [], reports, dismissed });
+    assert.deepEqual(
+      legacy.items.flatMap((item) => (item.kind === "agent_reports" ? item.reports.map((r) => r.id) : [])).sort(),
+      [reports[0]!.id, "r-9"].sort(),
+    );
+    assert.equal(legacy.toRead, 2);
+  }
 });
 
 test("under the preview mutes hide nothing: the app passes no mutedAuthors, and reports stay listed", () => {

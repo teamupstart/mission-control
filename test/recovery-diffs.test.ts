@@ -1067,6 +1067,31 @@ test("unpublished commits are preserved and restored exactly, even when they net
     assert.equal(git(destination, "log", "-1", "--format=%s", "HEAD"), "local only");
   });
 
+  await t.test("a tracked branch deleted from origin falls back to origin's default branch", async () => {
+    isolate();
+    const repo = recoveryRepo("tracked-deleted");
+    const branch = "task/tracked-deleted";
+    // origin's default branch moves to a shared commit; the task branch publishes one more on top.
+    writeFileSync(join(repo.checkout, "shared.txt"), "on origin's default branch\n");
+    git(repo.checkout, "add", "shared.txt");
+    git(repo.checkout, "commit", "-qm", "shared with main");
+    const shared = git(repo.checkout, "rev-parse", "HEAD");
+    git(repo.checkout, "push", "-q", "origin", "HEAD:main");
+    writeFileSync(join(repo.checkout, "task-only.txt"), "only on the tracked branch\n");
+    git(repo.checkout, "add", "task-only.txt");
+    git(repo.checkout, "commit", "-qm", "published to the task branch");
+    git(repo.checkout, "push", "-q");
+    // The tracked branch is deleted on origin; the local tracking configuration stays.
+    git(repo.repo, "push", "-q", "origin", "--delete", branch);
+    assert.equal(git(repo.checkout, "config", "--get", `branch.${branch}.merge`), `refs/heads/${branch}`);
+    assert.equal(git(repo.origin, "for-each-ref", `refs/heads/${branch}`), "");
+    assert.notEqual(shared, repo.base);
+    dirtyEverything(repo.checkout);
+    const { destination } = await roundTrip(repo, shared);
+    // The commit the deleted branch had published is unpublished again and comes back with HEAD.
+    assert.equal(git(destination, "log", "--format=%s", `${shared}..HEAD`), "local only\npublished to the task branch");
+  });
+
   await t.test("a commit and its revert alone", async () => {
     isolate();
     const repo = recoveryRepo("unpublished-revert");
@@ -1519,6 +1544,33 @@ test("a repository without an origin remote holds capture with the reason and le
   assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
   assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
   assert.deepEqual(inventory(join(root, "attempts")), []);
+  assert.deepEqual(snapshot(repo.checkout), before);
+  assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
+});
+
+test("an unreachable origin holds capture with the verification failure even when a local tracking ref exists", async () => {
+  isolate();
+  const repo = recoveryRepo("unreachable-origin");
+  dirtyEverything(repo.checkout);
+  const tracking = git(repo.checkout, "rev-parse", "refs/remotes/origin/task/unreachable-origin");
+  git(repo.repo, "remote", "set-url", "origin", join(repo.root, "missing-origin.git"));
+  const before = snapshot(repo.checkout);
+  const head = git(repo.checkout, "rev-parse", "HEAD");
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const { w, steps, root } = worker({ readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access });
+  await w.tick();
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "pending", JSON.stringify(view));
+  assert.match(view!.reason!, /^Could not verify origin: /);
+  assert.equal(view!.itemId, null);
+  assert.equal(view!.baseOid, null);
+  assert.equal(view!.expiresAt, null);
+  assert.equal(steps.includes("publish"), false);
+  assert.equal(captures(episode.episodeId).some(row => row.state === "published" || row.state === "empty"), false);
+  assert.equal(recoveryEvidence(episode.episodeId, repo.repo, episode.generation), null);
+  assert.deepEqual(inventory(join(root, "attempts")), []);
+  // The stale local tracking ref was not used as a base, and the source work is untouched.
+  assert.equal(git(repo.checkout, "rev-parse", "refs/remotes/origin/task/unreachable-origin"), tracking);
   assert.deepEqual(snapshot(repo.checkout), before);
   assert.equal(git(repo.checkout, "rev-parse", "HEAD"), head);
 });

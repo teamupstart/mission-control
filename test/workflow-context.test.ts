@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createRequire, syncBuiltinESMExports } from "node:module";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import threads, { type WorkerOptions } from "node:worker_threads";
 import { join } from "node:path";
 import { after } from "node:test";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
@@ -11,7 +12,7 @@ import { gitIn, seedGitRepo } from "./helpers/git-fixture.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { tempDir } from "./temp-root.mjs";
 
-ensureNativeStateLockAddon();
+const nativeAddon = ensureNativeStateLockAddon();
 const home = tempDir("mission-workflow-context-");
 process.env.MISSION_HOME = home;
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -34,6 +35,7 @@ const {
   readWorkflowContextRaw,
   reconcileWorkflowCoverage,
   reconcileWorkflowCriterionMappings,
+  selectTranscriptHandoff,
   workflowReviewDecision,
   workflowContextFingerprint,
   workflowIntentFingerprint,
@@ -44,6 +46,400 @@ const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-work
 const { forgetInjections, recordInjection } = await import("../src/server/injections.ts");
 const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 const { evaluateWorkflowEvidenceReadiness, WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
+
+test("the Darwin initial transcript clone reads the held descriptor after pathname replacement", { skip: process.platform !== "darwin" }, async t => {
+  const fs = (await import("node:fs")).default;
+  const { initialTranscriptCut } = await import("../src/server/transcript-boundary.ts");
+  const native = createRequire(import.meta.url)(ensureNativeStateLockAddon());
+  const dir = tempDir("descriptor-clone-");
+  const path = join(dir, "source");
+  writeFileSync(path, "held original");
+  const fd = fs.openSync(path, "r");
+  try {
+    if (!native.cloneFileView(fd, join(dir, "probe"))) return t.skip("fixture volume does not support cloning");
+  } finally { fs.closeSync(fd); }
+  const replacement = join(dir, "replacement");
+  writeFileSync(replacement, "new pathname contents");
+  let view: string | undefined;
+  const clone = t.mock.method(fs, "copyFileSync", (...[_src, dest, flags]: Parameters<typeof fs.copyFileSync>) => {
+    assert.equal(flags, fs.constants.COPYFILE_FICLONE_FORCE);
+    view = String(dest);
+    fs.renameSync(replacement, path);
+    throw Object.assign(new Error("use descriptor clone"), { code: "ENOSYS" });
+  });
+  const remove = fs.rmSync;
+  let bytes: string | undefined;
+  const cleanup = t.mock.method(fs, "rmSync", (...args: Parameters<typeof remove>) => {
+    if (view && fs.existsSync(view)) bytes = readFileSync(view, "utf8");
+    remove(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(initialTranscriptCut(path), { changed: "transcript file identity" });
+    assert.equal(readFileSync(path, "utf8"), "new pathname contents");
+    assert.equal(bytes, "held original");
+  } finally { cleanup.mock.restore(); clone.mock.restore(); syncBuiltinESMExports(); }
+});
+
+for (const fallback of [false, true]) test(`terminal checkout confirmation verifies a growing transcript with ${fallback ? "bounded copying" : "a successful clone response"}`, async t => {
+  const fs = (await import("node:fs")).default;
+  const copy = fs.copyFileSync;
+  // Supply the atomic-clone branch on non-reflink CI filesystems as well. All
+  // changes in this fixture occur after the injected copy completes.
+  const clone = t.mock.method(fs, "copyFileSync", (...[src, dst, flags]: Parameters<typeof fs.copyFileSync>) => {
+    assert.equal(flags, fs.constants.COPYFILE_FICLONE_FORCE);
+    if (fallback) throw Object.assign(new Error("clone unavailable"), { code: "ENOTSUP" });
+    try { copy(src, dst, flags); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (!["ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "ENOTTY", "EINVAL"].includes(code ?? "")) throw error;
+      copy(src, dst);
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { clone.mock.restore(); syncBuiltinESMExports(); });
+  const { confirmTranscriptCut, transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } =
+    await import("../src/server/transcript-boundary.ts");
+  const path = join(home, "terminal-cut.jsonl");
+  const original = "original window\n";
+  writeFileSync(path, original);
+  const offset = Buffer.byteLength(original);
+  const seal = { file: transcriptFileIdentity(path, transcriptSnapshot(path)!.fileId), prefix: transcriptBoundary(path, offset)!.proof };
+  const accepted = await confirmTranscriptCut(path, offset, seal, () => {
+    appendFileSync(path, "more progress\n");
+    return true;
+  });
+  assert.ok("version" in accepted);
+  assert.deepEqual(clone.mock.calls.map(call => [call.arguments[1].toString().split("/").at(-1), !call.error]),
+    [["selected", !fallback], ["confirmed", !fallback]]);
+  assert.deepEqual(await confirmTranscriptCut(path, offset, seal, () => {
+    writeFileSync(path, "modified window\nwith further progress after the cut\n");
+    return true;
+  }), { changed: "transcript prefix contents" });
+});
+
+for (const activity of ["checkout drift inside the worker comparison", "tracked edit during second copy", "rewrite behind second copy"] as const) {
+  test(`terminal checkout confirmation rejects ${activity}`, async t => {
+    const { confirmTranscriptCut, transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } =
+      await import("../src/server/transcript-boundary.ts");
+    const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+    const root = tempDir("terminal-checkout-");
+    seedGitRepo(root);
+    const stamp = () => publicationCheckoutRevision(root, [], performance.now() + 5_000);
+    const baseline = stamp();
+    assert.ok(baseline);
+    const path = join(home, "terminal-race.jsonl");
+    const offset = 3 * 65536;
+    writeFileSync(path, Buffer.alloc(offset, 65));
+    const seal = { file: transcriptFileIdentity(path, transcriptSnapshot(path)!.fileId), prefix: transcriptBoundary(path, offset)!.proof };
+    const fs = (await import("node:fs")).default;
+    let secondCopy = false;
+    const clone = t.mock.method(fs, "copyFileSync", (...[_src, dst]: Parameters<typeof fs.copyFileSync>) => {
+      secondCopy = String(dst).endsWith("/confirmed");
+      throw Object.assign(new Error("clone unavailable"), { code: "ENOTSUP" });
+    });
+    syncBuiltinESMExports();
+    t.after(() => { clone.mock.restore(); syncBuiltinESMExports(); });
+    const file = await (await import("node:fs/promises")).open(path, "r");
+    const prototype = Object.getPrototypeOf(file);
+    await file.close();
+    const read = prototype.read;
+    let injected = false;
+    t.mock.method(prototype, "read", async function (this: typeof file, ...args: unknown[]) {
+      const result = await read.apply(this, args);
+      if (secondCopy && !injected && args[3] === 0) {
+        assert.ok(result.bytesRead > 0 && result.bytesRead < offset);
+        injected = true;
+        if (activity === "tracked edit during second copy") writeFileSync(join(root, "keep.txt"), "late edit");
+        else {
+          const fd = fs.openSync(path, "r+");
+          try { fs.writeSync(fd, Buffer.from("B"), 0, 1, 0); } finally { fs.closeSync(fd); }
+          appendFileSync(path, "progress\n");
+        }
+      }
+      return result;
+    });
+    const cut = await confirmTranscriptCut(path, offset, seal, () => {
+      if (activity === "checkout drift inside the worker comparison") {
+        writeFileSync(join(root, "keep.txt"), "changed during worker confirmation");
+        injected = true;
+      } else appendFileSync(path, "progress\n");
+      return stamp() === baseline;
+    });
+    assert.ok(injected);
+    assert.deepEqual(cut, { changed: activity === "rewrite behind second copy"
+      ? "transcript prefix contents" : "checkout revision during transcript verification" });
+  });
+}
+
+test("terminal checkout confirmation returns a revision and a transcript proof for an unborn checkout", async () => {
+  const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const { transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const root = tempDir("unborn-terminal-checkout-");
+  gitIn(root, "init", "-q", "-b", "main");
+  writeFileSync(join(root, "staged.txt"), "staged before the first commit");
+  gitIn(root, "add", "staged.txt");
+  assert.equal(gitIn(root, "rev-parse", "--revs-only", "HEAD"), "");
+  const path = join(home, "unborn-confirmation.jsonl");
+  writeFileSync(path, "original\n");
+  const { fileId, size, version } = transcriptSnapshot(path)!;
+  const seal = { file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof };
+  const receipt = await captureCheckoutRevision(root, { standards: [], transcriptAnchor: size, transcriptSeal: seal },
+    AbortSignal.timeout(10_000), path, current => ({ version: current }));
+  assert.ok(receipt.revision);
+  assert.equal(receipt.changed, undefined);
+  assert.equal(receipt.version, version);
+});
+
+test("the initial transcript proof rejects a FIFO replacement with no writer", () => {
+  const dir = tempDir("fifo-transcript-");
+  const path = join(dir, "session.jsonl");
+  writeFileSync(path, "original\n");
+  execFileSync("mkfifo", [join(dir, "replacement")]);
+  renameSync(join(dir, "replacement"), path);
+  // A blocked open in the worker must not keep the test runner alive.
+  const module = new URL("../src/server/transcript-boundary.ts", import.meta.url).href;
+  const result = execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e",
+    `import { prepareInitialTranscriptCut } from ${JSON.stringify(module)};
+     console.log(JSON.stringify(await prepareInitialTranscriptCut(process.argv[1])));`, path],
+  { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" });
+  assert.deepEqual(JSON.parse(result), { changed: "transcript file type" });
+});
+
+test("terminal checkout confirmation verifies the cloned bytes at post-receipt admission", async t => {
+  const { confirmReceivedTranscript, transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } =
+    await import("../src/server/transcript-boundary.ts");
+  const fs = (await import("node:fs")).default;
+  const dir = tempDir("cloned-admission-");
+  const path = join(dir, "session.jsonl");
+  writeFileSync(path, "original\n");
+  const probe = fs.openSync(path, "r");
+  let nativeClone: boolean;
+  try { nativeClone = createRequire(import.meta.url)(nativeAddon).cloneFileView(probe, join(dir, "probe")); }
+  finally { fs.closeSync(probe); }
+  let simulated = false;
+  const copy = fs.copyFileSync;
+  const clone = t.mock.method(fs, "copyFileSync", (...[src, dst, flags]: Parameters<typeof copy>) => {
+    assert.equal(flags, fs.constants.COPYFILE_FICLONE_FORCE);
+    // Both writes happen outside this call. Supply the successful clone response
+    // on fixture volumes without reflink support, as well.
+    try { copy(src, dst, flags); }
+    catch (error) {
+      if (nativeClone || !["ENOTSUP", "EOPNOTSUPP", "EXDEV", "ENOSYS", "ENOTTY", "EINVAL"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      simulated = true;
+      copy(src, dst);
+    }
+  });
+  const operations: string[] = [];
+  const worker = t.mock.method(threads, "Worker", class extends threads.Worker {
+    constructor(file: string | URL, options: WorkerOptions) {
+      operations.push(options.workerData.operation);
+      super(file, options);
+    }
+  });
+  syncBuiltinESMExports();
+  t.after(() => { worker.mock.restore(); clone.mock.restore(); syncBuiltinESMExports(); });
+  const { fileId, size } = transcriptSnapshot(path)!;
+  const seal = { file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof };
+  const confirm = () => confirmReceivedTranscript(path, size, seal, offered => {
+    const live = transcriptSnapshot(path)!;
+    assert.equal(offered, live.version);
+    return { version: live.version, observedSize: live.size };
+  }, AbortSignal.timeout(10_000));
+  appendFileSync(path, "progress\n");
+  const { version } = transcriptSnapshot(path)!;
+  assert.deepEqual(await confirm(), { version, materialVersion: version });
+  let selections = 0;
+  const advanced = await confirmReceivedTranscript(path, size, seal, offered => {
+    if (++selections === 1) {
+      assert.equal(offered, version);
+      assert.equal(operations.at(-1), "copyProof");
+      appendFileSync(path, "progress during clone admission\n");
+    }
+    const live = transcriptSnapshot(path)!;
+    return { version: live.version, observedSize: live.size };
+  }, AbortSignal.timeout(10_000));
+  const newer = transcriptSnapshot(path)!.version;
+  assert.notEqual(newer, version);
+  assert.equal(selections, 2);
+  assert.deepEqual(advanced, { version: newer, materialVersion: newer });
+  const fd = fs.openSync(path, "r+");
+  try { fs.writeSync(fd, Buffer.from("modified"), 0, 8, 0); } finally { fs.closeSync(fd); }
+  appendFileSync(path, "later progress\n");
+  assert.equal(transcriptSnapshot(path)!.fileId, fileId);
+  assert.deepEqual(await confirm(), { changed: "transcript prefix contents" });
+  assert.equal(clone.mock.callCount(), 3);
+  assert.deepEqual(operations, ["copyProof", "copyProof", "admission", "copyProof"]);
+  t.diagnostic(simulated ? "Verified the successful clone response on a non-reflink volume." : "The worker hashed all three filesystem clones.");
+});
+
+test("long transcript capture verifies the window and delivery anchor with no temporary copy", async t => {
+  const { initialTranscriptCut, readFrozenTranscriptPrefix, transcriptBoundary } = await import("../src/server/transcript-boundary.ts");
+  const { claudeTranscript } = await import("../src/server/harness/claude/transcript.ts");
+  const messages = claudeTranscript.messages!;
+  const path = join(tempDir("bounded-transcript-"), "session.jsonl");
+  const record = (id: string, text: string) => JSON.stringify({ type: "user", uuid: id, message: { role: "user", content: text } }) + "\n";
+  const padding = Array.from({ length: 1200 }, (_, i) => record(String(i), "x".repeat(4096))).join("");
+  const opening = record("opening", "Original goal") + padding;
+  writeFileSync(path, opening + record("anchor", "Delivered workflow packet") + padding + record("last", "Final result"));
+  const fs = (await import("node:fs")).default;
+  const native = createRequire(import.meta.url).cache[nativeAddon]!;
+  const original = native.exports;
+  native.exports = Object.create(original, { cloneFileView: { value: () => false } });
+  const copy = t.mock.method(fs, "copyFileSync", (...args: Parameters<typeof fs.copyFileSync>) => {
+    assert.equal(args[2], fs.constants.COPYFILE_FICLONE_FORCE, "capture tried to copy the whole transcript");
+    throw Object.assign(new Error("no clone"), { code: "ENOTSUP" });
+  });
+  const files = (await import("node:fs/promises")).default;
+  const open = files.open;
+  const opens = t.mock.method(files, "open", (...args: Parameters<typeof open>) => {
+    assert.equal(args[0], path, "capture tried to create a temporary output file");
+    return open(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { opens.mock.restore(); copy.mock.restore(); native.exports = original; syncBuiltinESMExports(); });
+  const expected = transcriptBoundary(path)!;
+  const cut = initialTranscriptCut(path);
+  assert.ok("fileId" in cut);
+  assert.equal(copy.mock.callCount(), 1);
+  assert.equal(cut.proof, expected.proof);
+  appendFileSync(path, record("later", "Post-cut progress"));
+  const frozen = await readFrozenTranscriptPrefix(path, cut.offset, cut.fileId, view => ({
+    window: messages.window(view, 2, 2), delivered: messages.after(view, Buffer.byteLength(opening), 1),
+  }));
+  assert.ok("value" in frozen && frozen.value);
+  assert.equal(frozen.proof, expected.proof);
+  assert.ok(frozen.value.window.truncated);
+  assert.equal(frozen.value.window.messages[0]?.text, "Original goal");
+  assert.equal(frozen.value.window.messages.at(-1)?.text, "Final result");
+  assert.equal(frozen.value.delivered.messages[0]?.text, "Delivered workflow packet");
+
+  // A rewrite visible only to an anchored page must never be attributed to the
+  // matching full-prefix hash after the original bytes have been restored.
+  const anchor = Buffer.byteLength(opening);
+  const textAt = anchor + record("anchor", "Delivered workflow packet").indexOf("Delivered");
+  const writer = fs.openSync(path, "r+");
+  try {
+    for (const reread of [false, true]) {
+      const name = reread ? "rejects conflicting parser reads of a restored block" : "rejects an anchor that disagrees with the worker proof";
+      await t.test(name, async () => {
+        const mixed = await readFrozenTranscriptPrefix(path, cut.offset, cut.fileId, view => {
+          fs.writeSync(writer, Buffer.from("Altered!!"), 0, 9, textAt);
+          try { assert.equal(messages.after(view, anchor, 1).messages[0]?.text, "Altered!! workflow packet"); }
+          finally { fs.writeSync(writer, Buffer.from("Delivered"), 0, 9, textAt); }
+          if (reread) {
+            // The last block digest now matches the worker's proof. Both parser
+            // observations must agree before either can be admitted.
+            assert.equal(view.read(textAt, textAt + 9).toString(), "Delivered");
+          }
+          return "parsed packet";
+        });
+        assert.deepEqual(mixed, { changed: "transcript prefix contents" });
+        assert.equal(transcriptBoundary(path, cut.offset)?.proof, cut.proof);
+      });
+    }
+  } finally { fs.closeSync(writer); }
+});
+
+for (const rewrite of [false, true]) {
+  test(`terminal checkout confirmation without cloning verifies a post-receipt ${rewrite ? "rewrite and append" : "append"}`, async t => {
+    const { confirmReceivedTranscript, transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } =
+      await import("../src/server/transcript-boundary.ts");
+    const fs = (await import("node:fs")).default;
+    const require = createRequire(import.meta.url);
+    const native = require.cache[require.resolve(nativeAddon)]!;
+    const original = native.exports;
+    native.exports = Object.create(original, { cloneFileView: { value: () => false } });
+    const clone = t.mock.method(fs, "copyFileSync", () => { throw Object.assign(new Error("no clone"), { code: "ENOTSUP" }); });
+    syncBuiltinESMExports();
+    t.after(() => { native.exports = original; clone.mock.restore(); syncBuiltinESMExports(); });
+
+    const path = join(tempDir("portable-transcript-handoff-"), "session.jsonl");
+    writeFileSync(path, "original progress\n".repeat(15_000));
+    const { fileId, size, version } = transcriptSnapshot(path)!;
+    const seal = { file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof };
+    let offers = 0;
+    let selected: string | undefined;
+    const proof = await confirmReceivedTranscript(path, size, seal, offered => {
+      offers++;
+      assert.equal(offered, version);
+      if (rewrite) {
+        const fd = fs.openSync(path, "r+");
+        try { fs.writeSync(fd, Buffer.from("modified"), 0, 8, 0); } finally { fs.closeSync(fd); }
+      }
+      appendFileSync(path, "new progress\n");
+      const live = transcriptSnapshot(path)!;
+      selected = live.version;
+      return { version: live.version, observedSize: live.size };
+    }, AbortSignal.timeout(10_000));
+    assert.equal(clone.mock.callCount(), 1);
+    assert.equal(offers, 1);
+    assert.notEqual(selected, version);
+    assert.deepEqual(proof, rewrite ? { changed: "transcript prefix contents" } : { version: selected, materialVersion: version });
+  });
+}
+
+for (const activity of ["append", "checkout edit", "transcript rewrite"] as const) {
+  test(`terminal checkout confirmation covers ${activity} at the daemon handoff`, async () => {
+    const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+    const { transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+    const root = tempDir("checkout-handoff-");
+    seedGitRepo(root);
+    const path = join(home, "handoff.jsonl");
+    writeFileSync(path, "original\n");
+    const { size, fileId } = transcriptSnapshot(path)!;
+    const transcriptSeal = { file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof };
+    let handoffs = 0;
+    const result = await captureCheckoutRevision(root, { standards: [], transcriptAnchor: size, transcriptSeal },
+      AbortSignal.timeout(10_000), path, version => {
+        handoffs++;
+        appendFileSync(path, "progress\n");
+        if (activity === "checkout edit") writeFileSync(join(root, "keep.txt"), "changed during handoff");
+        if (activity === "transcript rewrite") writeFileSync(path, "modified\nprogress\n");
+        return { version };
+      });
+    assert.equal(handoffs, 1);
+    assert.ok(result.revision);
+    if (activity === "append") assert.ok(result.version && !result.changed);
+    else assert.equal(result.changed, activity === "checkout edit" ? "checkout revision during transcript verification" : "transcript prefix contents");
+  });
+}
+
+for (const activity of ["append", "transient rewrite"] as const) {
+  test(`terminal checkout confirmation verifies a large prefix off-thread during a handoff ${activity}`, async t => {
+    const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+    const fs = (await import("node:fs")).default;
+    const root = tempDir("prefix-handoff-");
+    seedGitRepo(root);
+    const path = join(home, "prefix-handoff.jsonl");
+    const original = '{"type":"assistant","message":{"role":"assistant","content":"Original"}}\n'.repeat(12_000);
+    writeFileSync(path, original);
+    const id = "terminal-handoff-session";
+    const registry = new Registry();
+    registry.applyDiscovery([{ syntheticId: id, agent: "claude", name: id, nameSource: "process", cwd: root,
+      gitRoot: root, gitBranch: "main", repoRoot: root, pid: 501, tty: id, terminals: [], startedAt: 1, transcriptPath: path }]);
+    const session = registry.getSession(id)!;
+    const { raw, boundary } = await readWorkflowContextRaw(registry, { sessionId: id, noteKey: noteKeyFor(session) } as WorkflowBinding);
+    let handoffs = 0;
+    const result = await captureCheckoutRevision(root, raw.evidence, AbortSignal.timeout(10_000), path, () => {
+      handoffs++;
+      if (activity === "transient rewrite") writeFileSync(path, original.replace("Original", "Modified"));
+      appendFileSync(path, "progress\n");
+      const guard = t.mock.method(fs, "readSync", () => assert.fail("daemon read the transcript prefix during handoff"));
+      syncBuiltinESMExports();
+      try { return selectTranscriptHandoff(session, boundary); }
+      finally {
+        guard.mock.restore();
+        syncBuiltinESMExports();
+        if (activity === "transient rewrite") writeFileSync(path, original);
+      }
+    });
+    assert.equal(handoffs, 1);
+    assert.ok(result.revision);
+    if (activity === "append") assert.ok(result.version && !result.changed);
+    else assert.equal(result.changed, "transcript revision during handoff");
+  });
+}
 
 test("a publication checkout revision detects content, inventory, index and HEAD changes", async () => {
   const { publicationCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
@@ -115,6 +511,37 @@ test("a publication checkout revision refuses HEAD drift during sampling", async
   }
   assert.equal(changed, true);
   assert.equal(factsReads, 2);
+});
+
+test("terminal checkout confirmation covers a dirty nested checkout with a fixed gitlink HEAD", async () => {
+  const { captureCheckoutRevision } = await import("../src/server/workflows/publication-revision.ts");
+  const { transcriptBoundary, transcriptFileIdentity, transcriptSnapshot } = await import("../src/server/transcript-boundary.ts");
+  const parent = tempDir("nested-capture-");
+  const source = tempDir("nested-origin-");
+  const nested = join(parent, "nested");
+  seedGitRepo(parent);
+  seedGitRepo(source);
+  gitIn(parent, "-c", "protocol.file.allow=always", "submodule", "add", source, "nested");
+  gitIn(parent, "commit", "-qm", "add nested checkout");
+  const head = gitIn(nested, "rev-parse", "HEAD");
+  const gitlink = gitIn(parent, "ls-files", "--stage", "nested");
+  const path = join(home, "nested-capture.jsonl");
+  writeFileSync(path, "original\n");
+  const { size, fileId } = transcriptSnapshot(path)!;
+  const evidence = { standards: [], transcriptAnchor: size, transcriptSeal: {
+    file: transcriptFileIdentity(path, fileId), prefix: transcriptBoundary(path, size)!.proof,
+  } };
+  writeFileSync(join(nested, "keep.txt"), "dirty A");
+  const capture = (edit: boolean) => captureCheckoutRevision(parent, evidence, AbortSignal.timeout(10_000), path, version => {
+    if (edit) writeFileSync(join(nested, "keep.txt"), "dirty B");
+    return { version };
+  });
+  const accepted = await capture(false);
+  assert.ok(accepted.revision && accepted.version && !accepted.changed);
+  const rejected = await capture(true);
+  assert.equal(rejected.changed, "checkout revision during transcript verification");
+  assert.equal(gitIn(nested, "rev-parse", "HEAD"), head);
+  assert.equal(gitIn(parent, "ls-files", "--stage", "nested"), gitlink);
 });
 
 test("a clean submodule publication revision refuses tracked or untracked nested edits", async () => {
@@ -641,6 +1068,24 @@ test("stable capture retries one changed boundary and blocks a second change", a
   assert.equal(reads, 2);
 });
 
+test("stable capture bounds inventory comparisons when directory notifications keep arriving", async () => {
+  const rejected: string[] = [];
+  const comparisons: number[] = [];
+  const captured = await captureStableWorkflowContext(async () => ({}), async () => false, undefined, {
+    guardCheckout: async () => {
+      let scans = 0;
+      return { revision: "opening", changed: () => false, needsComparison: () => true,
+        check: () => { assert.ok(++scans <= 3, "the candidate exceeded its scan budget"); return false; },
+        close: () => { comparisons.push(scans); } };
+    },
+    finalChange: () => false, confirmCut: async () => false, transcriptChanged: async () => false,
+    rejected: reason => rejected.push(reason),
+  });
+  assert.equal(captured, null);
+  assert.deepEqual(comparisons, [3, 3]);
+  assert.deepEqual(rejected, ["unverifiable checkout file inventory", "unverifiable checkout file inventory"]);
+});
+
 test("only the pinned CodeRabbit graph captures ignored YAML and includes it in boundary checks", async () => {
   const repo = join(home, "coderabbit-scope");mkdirSync(repo);
   const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" });
@@ -667,7 +1112,7 @@ test("only the pinned CodeRabbit graph captures ignored YAML and includes it in 
   assert.equal(await captureBoundaryChanged(registry, binding, enabled.boundary), false);
   writeFileSync(join(repo, ".coderabbit.yaml"), "reviews: {auto_review: {enabled: false}}\n");
   assert.equal(await captureBoundaryChanged(registry, binding, old.boundary), false);
-  assert.equal(await captureBoundaryChanged(registry, binding, enabled.boundary), true);
+  assert.equal(await captureBoundaryChanged(registry, binding, enabled.boundary), "repository evidence fingerprint");
   const refreshedOld = await readWorkflowContextRaw(registry, binding, [], [], null, oldGraph);
   assert.equal(refreshedOld.boundary.repositoryFingerprint, old.boundary.repositoryFingerprint);
   assert.equal(refreshedOld.context.evidence.contentTreeOid, enabled.context.evidence.contentTreeOid);
@@ -822,7 +1267,7 @@ test("repository capture fails closed and detects worktree evidence changes", as
 
   writeFileSync(join(repo, "file.txt"), "two\n");
 
-  assert.equal(await captureBoundaryChanged(registry, binding, captured.boundary), true);
+  assert.equal(await captureBoundaryChanged(registry, binding, captured.boundary), "repository evidence fingerprint");
 
   const dirtyCapture = await readWorkflowContextRaw(registry, binding);
   const dirtyProbe = await readWorkflowEvidenceProbe(registry, binding);
@@ -879,7 +1324,8 @@ test("repository capture fails closed and detects worktree evidence changes", as
       git("commit", "-m", filter);
       const original = "<!doctype html><title>Probe</title><p>First proof.</p>\r\n";
       writeFileSync(reportPath, original);
-      const baseline = (await readWorkflowContextRaw(registry, binding)).context.evidence;
+      const capturedReport = await readWorkflowContextRaw(registry, binding);
+      const baseline = capturedReport.context.evidence;
       const receipts = baseline.publication!.localArtifacts;
       assert.equal(receipts.length, 1);
       const unchanged = await readWorkflowEvidenceProbe(registry, binding, receipts);
@@ -888,6 +1334,7 @@ test("repository capture fails closed and detects worktree evidence changes", as
         "retained reports cannot be declared unchanged without reading their raw bytes");
       writeFileSync(reportPath, filter === "CRLF normalization"
         ? original.replace(/\r\n/g, "\n") : original.replace("First", "Other"));
+      assert.equal(await captureBoundaryChanged(registry, binding, capturedReport.boundary), "local report evidence");
       const changed = await readWorkflowEvidenceProbe(registry, binding, receipts);
       assert.equal(changed.contentTreeOid, unchanged.contentTreeOid, filter);
       assert.equal(changed.diffFingerprint, unchanged.diffFingerprint, filter);
@@ -924,7 +1371,7 @@ test("repository capture fails closed and detects worktree evidence changes", as
   assert.equal(capped.raw.evidence.workingTreeStatus.length, 500);
   assert.equal(capped.raw.evidence.workingTreeStatusTruncated, true);
   writeFileSync(join(repo, "z-after-status-cap.txt"), "");
-  assert.equal(await captureBoundaryChanged(registry, binding, capped.boundary), true);
+  assert.equal(await captureBoundaryChanged(registry, binding, capped.boundary), "repository evidence fingerprint");
 
   const missing = join(home, "not-a-repository");
   mkdirSync(missing);

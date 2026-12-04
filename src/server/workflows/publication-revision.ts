@@ -1,9 +1,11 @@
-import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { lstatSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { Worker } from "node:worker_threads";
+import type { TranscriptHandoff } from "../transcript-boundary.ts";
+import type { WorkflowContextSnapshot } from "@shared/workflow.ts";
+import { openCheckoutWatch } from "./checkout-watch.ts";
+import { readCheckoutRevision } from "./checkout-revision.ts";
 import { locateExecutableSync } from "../executables/locator.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
+
 export const PUBLICATION_REVISION_BUDGET_MS = 500;
 
 /**
@@ -14,67 +16,69 @@ export const PUBLICATION_REVISION_BUDGET_MS = 500;
  */
 export function publicationCheckoutRevision(checkout: string, retained: readonly { path: string }[],
   deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS, expectedHead?: string): string | null {
+  if (performance.now() >= deadline) return null;
+  const git = locateExecutableSync("git");
+  return git ? readCheckoutRevision(checkout, retained, deadline, git.path,
+    isolatedGitEnvironment({ PATH: git.env.PATH, GIT_OPTIONAL_LOCKS: "0" }), "publication", expectedHead) : null;
+}
+
+type CaptureEvidence = Pick<WorkflowContextSnapshot["evidence"], "standards" | "publication" | "coderabbit" | "transcriptAnchor" | "transcriptSeal">;
+type CaptureRevision = { revision: string | null; head?: string | null; inventory?: string; partialWatch?: boolean; version?: string; changed?: string };
+
+function captureRevisionInputs(checkout: string | null | undefined, evidence: CaptureEvidence) {
+  const git = checkout && locateExecutableSync("git");
+  if (!git) return null;
+  const retained: { path: string }[] = [...evidence.standards, ...(evidence.publication?.localArtifacts ?? [])];
+  if (evidence.coderabbit?.source) retained.push({ path: evidence.coderabbit.source });
+  return { gitPath: git.path, retained: retained.map(({ path }) => ({ path })),
+    env: isolatedGitEnvironment({ PATH: git.env.PATH, GIT_OPTIONAL_LOCKS: "0" }) };
+}
+
+/** Capture permits unborn and dirty nested checkouts. An explicitly absent checkout
+ * has no inventory, but its transcript must still be confirmed in the worker. */
+export async function captureCheckoutRevision(checkout: string | null | undefined, evidence: CaptureEvidence,
+  signal: AbortSignal, transcriptPath: string | null, handoff?: (version: string) => TranscriptHandoff,
+  accept?: (version: string) => TranscriptHandoff, watchId?: bigint | null): Promise<CaptureRevision> {
+  const inputs = captureRevisionInputs(checkout, evidence);
+  if (!inputs && (checkout !== null || !transcriptPath)) return { revision: null };
+  signal.throwIfAborted();
+  const needsWatch = watchId === undefined && checkout && transcriptPath;
+  let ownedWatch = needsWatch ? openCheckoutWatch() : undefined;
   try {
-    if (performance.now() >= deadline) return null;
-    const executable = locateExecutableSync("git");
-    if (!executable) return null;
-    const env = isolatedGitEnvironment({ PATH: executable.env.PATH, GIT_OPTIONAL_LOCKS: "0" });
-    const git = (cwd: string, args: string[]) => {
-      const timeout = Math.ceil(deadline - performance.now());
-      if (timeout <= 0) throw new Error("Publication revision timed out");
-      return execFileSync(executable.path, ["-c", "core.untrackedCache=false", "-c", "core.fsmonitor=false", "-C", cwd, ...args], {
-        env, stdio: ["ignore", "pipe", "pipe"], timeout, killSignal: "SIGKILL", maxBuffer: 4 * 1024 * 1024,
+    let receipt = await runCaptureWorker();
+    if (ownedWatch && receipt.partialWatch && !receipt.revision) {
+      ownedWatch.close();
+      ownedWatch = undefined;
+      receipt = await runCaptureWorker();
+    }
+    if (needsWatch && (!ownedWatch || receipt.partialWatch || ownedWatch.needsComparison()) && !receipt.changed) {
+      const closing = await captureCheckoutRevision(checkout, evidence, signal, null);
+      if (!closing.revision || closing.revision !== receipt.revision) return { ...receipt, changed: "checkout revision during transcript verification" };
+    }
+    return ownedWatch?.changed() ? { revision: receipt.revision, changed: "checkout revision during transcript verification" } : receipt;
+  } finally { ownedWatch?.close(); }
+
+  async function runCaptureWorker(): Promise<CaptureRevision> {
+    const worker = new Worker(new URL("./checkout-revision-worker.mjs", import.meta.url), {
+      execArgv: [],
+      workerData: {
+        checkout, ...inputs, watchId: watchId ?? ownedWatch?.id, handoff: Boolean(handoff), accept: Boolean(accept),
+        transcript: transcriptPath ? { path: transcriptPath, offset: evidence.transcriptAnchor, seal: evidence.transcriptSeal } : null,
+      },
+    });
+    const abort = () => { void worker.terminate(); };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await new Promise<CaptureRevision>((resolve, reject) => {
+        worker.on("message", (message: CaptureRevision | { handoff: string; accepting: boolean }) => {
+          if ("handoff" in message) {
+            try { worker.postMessage((message.accepting ? accept! : handoff!)(message.handoff)); }
+            catch (error) { abort(); reject(error); }
+          } else resolve(message);
+        });
+        worker.once("error", reject);
+        worker.once("exit", () => resolve({ revision: null, changed: "unverifiable terminal capture" }));
       });
-    };
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    const checkoutFacts = () => git(checkout, ["rev-parse", "--path-format=absolute", "--show-toplevel",
-      "--absolute-git-dir", "--git-common-dir", "--git-path", "index", "--git-path", "shallow", "HEAD"]);
-    const facts = checkoutFacts();
-    const fields = decoder.decode(facts).trimEnd().split("\n");
-    const [root, admin, common, index, shallow, head] = fields;
-    if (fields.length !== 6 || !root || !admin || !common || !index || !shallow ||
-        !head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head) ||
-        (expectedHead !== undefined && head !== expectedHead)) return null;
-    const inventory = git(root, ["ls-files", "-v", "--stage", "--others", "--exclude-standard", "-z"]);
-    const digest = createHash("sha256").update(facts).update(inventory);
-    const recordStat = (file: string) => {
-      const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-      digest.update(JSON.stringify([file, stat
-        ? [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeNs, stat.ctimeNs].map(String)
-        : null]));
-      return stat;
-    };
-    const paths = new Set(retained.map(item => item.path));
-    const records = decoder.decode(inventory).split("\0");
-    for (const record of records) {
-      if (!record) continue;
-      paths.add(record.startsWith("? ") ? record.slice(2) : record.slice(record.indexOf("\t") + 1));
-    }
-    const metadata = new Set([root, join(root, ".git"), admin, common, index, shallow,
-      join(admin, "HEAD"), join(common, "config"), join(admin, "config.worktree"),
-      join(common, "info", "attributes"), join(common, "info", "exclude")]);
-    for (const path of paths) {
-      if (performance.now() >= deadline) return null;
-      const file = join(root, path);
-      for (let parent = dirname(file); !metadata.has(parent); parent = dirname(parent)) {
-        if (dirname(parent) === parent) return null;
-        metadata.add(parent);
-      }
-      const stat = recordStat(file);
-      // A gitlink's HEAD can stay fixed while files inside it change. Only reuse a
-      // clean nested checkout. An uninitialized submodule would resolve to its parent.
-      if (stat?.isDirectory()) {
-        if (git(file, ["rev-parse", "--show-prefix"]).toString().trim()
-          || git(file, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=none"]).length) return null;
-        digest.update(git(file, ["rev-parse", "HEAD"]));
-      }
-    }
-    for (const file of metadata) {
-      if (performance.now() >= deadline) return null;
-      recordStat(file);
-    }
-    return checkoutFacts().equals(facts) && performance.now() < deadline ? digest.digest("hex") : null;
-  } catch {
-    return null;
+    } finally { signal.removeEventListener("abort", abort); }
   }
 }

@@ -18,8 +18,19 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 const NL = 0x0a; // "\n"
 
+/** A fixed-length byte source for parsers reading a verified workflow transcript. */
+export interface TranscriptByteView {
+  size: number;
+  read(start: number, end: number): Buffer;
+}
+export type TranscriptSource = string | TranscriptByteView;
+export function sourceSize(source: TranscriptSource) {
+  return typeof source === "string" ? statSync(source).size : source.size;
+}
+
 /** Read `[start, end)` of a file as bytes. Shorter than asked for at EOF; never throws past open. */
-export function readRange(path: string, start: number, end: number): Buffer {
+export function readRange(path: TranscriptSource, start: number, end: number): Buffer {
+  if (typeof path !== "string") return path.read(start, end);
   const len = Math.max(0, end - start);
   if (len === 0) return Buffer.alloc(0);
   const fd = openSync(path, "r");

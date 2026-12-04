@@ -2188,6 +2188,43 @@ test("an error publishing adopted units does not retry the committed walk comple
   assert.equal(monitor.usage().reconcile?.finishedAt, committed.finishedAt);
 });
 
+test("Storage reports zero walk duration after a backward clock correction, including after SQLite reopen", async () => {
+  const {StorageViewSchema} = await import("../src/shared/storage-health.ts");
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  let now = 2000;
+  const deps = {root: ROOT, ledgerEnabled: true, now: () => now, onChange() {},
+    rootFiles: async () => new Map([["", 24]]),
+    listDirectories: async () => {
+      now = 1000;
+      return fixtureListing({directories: new Map([["", 24]]), partial: null});
+    }};
+  const monitor = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(db)});
+  await monitor.measure();
+  const checkResponse = async (usage: InstanceType<typeof StorageUsageMonitor>, restored: boolean) => {
+    const storageHealth = new StorageHealthService({
+      backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => []}, usage, publish() {},
+    });
+    const response = await app({storageHealth}).request("/api/storage", {headers: HEADERS});
+    assert.equal(response.status, 200);
+    const view = StorageViewSchema.parse(await response.json()).health.usage;
+    assert.equal(view.tracking?.restored, restored);
+    assert.equal(view.totalBytes, 24);
+    assert.equal(view.measuredAt, 1000);
+    assert.equal(view.durationMs, 0);
+    assert.equal(view.reconcile?.startedAt, 2000);
+    assert.equal(view.reconcile?.finishedAt, 1000);
+    assert.equal(view.reconcile?.durationMs, 0);
+  };
+  await checkResponse(monitor, false);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    await checkResponse(new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened)}), true);
+  } finally {
+    reopened.close();
+  }
+});
+
 test("successful walk history reports elapsed time and signed and absolute drift in both flag modes", async () => {
   const { StorageReconcilesSchema } = await import("../src/shared/storage-health.ts");
   const db = openDb();

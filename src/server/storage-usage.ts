@@ -51,6 +51,11 @@ const SETTLED_AT_FINISH = ["backups/database"];
  */
 const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
 
+// Keep the recorded wall-clock times even if a clock correction moves the finish before the start.
+function walkDurationMs(startedAt: number, finishedAt: number): number {
+  return Math.max(0, finishedAt - startedAt);
+}
+
 export interface StorageMeasurement {
   /** Absent on measurements restored from before directory provenance was recorded. */
   resolvedRoot?: string;
@@ -677,7 +682,7 @@ export class StorageUsageMonitor {
     } else if (this.restored) {
       this.updatedAt = entries.reduce((at, e) => Math.max(at, e.measuredAt), Math.max(unitUpdate ?? 0, adopted?.finishedAt ?? 0));
       this.last = this.ledger.fold(adopted?.finishedAt ?? this.updatedAt,
-        adopted ? adopted.finishedAt - adopted.startedAt : 0, adopted?.partial);
+        adopted ? walkDurationMs(adopted.startedAt, adopted.finishedAt) : 0, adopted?.partial);
     } else {
       this.last = null;
       this.updatedAt = null;
@@ -722,7 +727,7 @@ export class StorageUsageMonitor {
   }
 
   private recordDuration() {
-    return this.record?.finishedAt == null ? null : this.record.finishedAt - this.record.startedAt;
+    return this.record?.finishedAt == null ? null : walkDurationMs(this.record.startedAt, this.record.finishedAt);
   }
 
   private async rootFileInventory(root = walkRoot(this.root)) {
@@ -1014,7 +1019,7 @@ export class StorageUsageMonitor {
           }
         }
         const finished = this.ledger ? this.now() : walkFinished;
-        const duration = Math.max(0, finished - started);
+        const duration = walkDurationMs(started, finished);
         // Decide against the live flag after async I/O. Only publish staged units
         // once both the history update and the adoption have committed.
         const baseline = this.ledger
@@ -1072,7 +1077,7 @@ export class StorageUsageMonitor {
         const observed = walkOnlyMeasurement && withoutSlots({...walkOnlyMeasurement, resolvedRoot: root}, removed, "walk-only");
         const retainDisplayed = accounted || (fallback && !this.ledger);
         const retainable = retainDisplayed && measurement ? {...measurement, resolvedRoot: root}
-          : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)} : null;
+          : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: walkDurationMs(started, walkFinished)} : null;
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), resolvedRoot: root, partial: listing.partial};
         } else if (this.ledger && retainable) {
@@ -1141,7 +1146,7 @@ export class StorageUsageMonitor {
         }
       } finally {
         this.ledger?.endWalk();
-        console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${(row.finishedAt ?? this.now())-started} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
+        console.info(`[mission-control] storage walk finished trigger=${trigger} outcome=${row.outcome} duration_ms=${walkDurationMs(started, row.finishedAt ?? this.now())} total_bytes=${row.walkedBytes} drift_bytes=${row.driftBytes} abs_drift_bytes=${row.absDriftBytes} kept_units=${row.detail.keptUnits} kept_delta_bytes=${row.detail.keptDeltaBytes}`);
         if (this.ledger) this.reschedule?.(false, !launched);
       }
     })().finally(() => {

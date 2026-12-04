@@ -311,6 +311,8 @@ test.describe("managed terminal", () => {
       await expect.poll(async () => (await api(daemon, "/api/sessions") as Session[]).find(s => s.id === id)?.managedEpisode?.observedPrState).toBe("open");
       pane.cleanup();
       await expect.poll(async () => (await api(daemon, "/api/managed-episodes")).some((row: { state: string }) => row.state === "recoverable")).toBe(true);
+      // Close the old dashboard so returning to the fleet hash loads the restarted daemon's history.
+      await page.goto("about:blank");
       await daemon.shutdown();
       // Seed retained history while the fixture daemon is stopped. Keep an older
       // ending session without departure proof so its Retry action remains available.

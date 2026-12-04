@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
@@ -108,6 +108,40 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
   await expect(checkout.getByRole("textbox", { name: "Restore destination" })).toHaveCount(0);
   await entry.screenshot({ path: test.info().outputPath("history-expired.png") });
+});
+
+test("open Session history moves an ended session's diff from pending to saved without a reload", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(120000);
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "managed-session-completion", enabled: true }, "PUT");
+  // Capture waits on the test reader until the spec releases it.
+  const gate = join(daemon.home, "hold-recovery-read");
+  writeFileSync(gate, "");
+  const session = await dispatch(daemon, "Pending then saved");
+  const episodeId = session.managedEpisode!.id;
+  const cwd = session.cwd!;
+  writeFileSync(join(cwd, "unfinished.txt"), "unfinished work\n");
+  await api(daemon, `/api/managed-episodes/${encodeURIComponent(episodeId)}/end`,
+    { expectedSessionId: session.id, expectedTaskId: session.task!.id, expectedDisposition: "Ended without shipping" });
+  const view = async () => (await api(daemon, "/api/managed-episodes") as ManagedEpisodeView[]).find(e => e.id === episodeId);
+  await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 60000 }).toBe("pending");
+
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await page.goto(daemon.baseURL);
+  const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Pending then saved" });
+  const checkout = entry.getByRole("group", { name: `Recovery for ${cwd}` });
+  await expect(checkout).toContainText("Held for guarded recovery · Recovery diff pending");
+  await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
+  // A marker on this document: a reload or navigation would drop it.
+  await page.evaluate(() => { (window as unknown as { recoveryNoReload?: boolean }).recoveryNoReload = true; });
+  let navigations = 0;
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
+
+  rmSync(gate);
+  await expect(checkout).toContainText("Held for guarded recovery · Recovery diff saved · Expires", { timeout: 60000 });
+  await expect(checkout.getByRole("button", { name: "Restore" })).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { recoveryNoReload?: boolean }).recoveryNoReload)).toBe(true);
+  expect(navigations).toBe(0);
+  await entry.screenshot({ path: test.info().outputPath("history-pending-to-saved.png") });
 });
 
 test("a recoverable session keeps its held checkout visible before any end request", async ({ dashboard: page, daemon }) => {

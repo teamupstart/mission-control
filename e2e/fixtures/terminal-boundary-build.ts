@@ -25,9 +25,19 @@ export async function buildTerminalBoundaryDaemon(root: string, id: string, wezt
           loader: "js", contents: 'export const supportsGuardedEpisodeReturn = ref => ref.role === "primary" || process.env.MC_E2E_ADMIT_SECONDARY_CHECKOUT === "1";',
         }));
         // The isolated test reader for recovery capture: it grants read access to exactly the
-        // requested checkout generation. Production has no detached-volume reader yet.
+        // requested checkout generation. Production has no detached-volume reader yet. While
+        // `hold-recovery-read` exists in MISSION_HOME the grant waits, so a spec can watch a
+        // diff stay pending and then let capture proceed.
         plugin.onLoad({ filter: /recovery\/read-access\.ts$/ }, () => ({
-          loader: "js", contents: "export const openRecoveryReadAccess = async r => ({ ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => true, release: () => {} });",
+          loader: "js", contents: [
+            'import { existsSync } from "node:fs";',
+            'import { join } from "node:path";',
+            'const held = () => !!process.env.MISSION_HOME && existsSync(join(process.env.MISSION_HOME, "hold-recovery-read"));',
+            "export const openRecoveryReadAccess = async r => {",
+            "  while (held()) await new Promise(resolve => setTimeout(resolve, 100));",
+            "  return { ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => true, release: () => {} };",
+            "};",
+          ].join("\n"),
         }));
       }
       plugin.onResolve({ filter: /\/(processes|proc-cwd)\.ts$/ }, (args) =>

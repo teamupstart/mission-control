@@ -133,7 +133,9 @@ test("Destroy removes an orphaned task slot after one acknowledgement, through i
   // The task still names the lease, so the domain lookup says it is referenced: Destroy must go
   // through the task's own cleanup rather than treating the lease as stale.
   const task = { view: null as WorktreeTaskView | null, reclaimed: 0 };
+  const removed: string[] = [];
   const { manager, lease, clone, slot } = await orphanedTaskSlot("mission-orphan-destroy-", {
+    storageUnitSink: {touched(path, reason) { if (reason === "removed") removed.push(path); }},
     ownerReferenced: async (reference) =>
       task.view?.resources.some((resource) => resource.leaseId === reference.leaseId) ?? false,
   });
@@ -159,6 +161,21 @@ test("Destroy removes an orphaned task slot after one acknowledgement, through i
   assert.equal(manager.store.slot(slot.id), null, "the row is gone, so the pool regains its capacity");
   assert.equal(existsSync(slot.path), false);
   assert.ok(existsSync(dirname(slot.path)), "only the exact slot path is removed");
+  assert.deepEqual(removed, [dirname(slot.path)]);
+});
+
+test("Destroy of an orphaned native slot emits no storage removal if settlement fails", async t => {
+  const removed: string[] = [];
+  const {manager, lease, slot} = await orphanedTaskSlot("mission-orphan-settlement-", {
+    storageUnitSink: {touched(path, reason) { if (reason === "removed") removed.push(path); }},
+  });
+  assert.equal((await manager.release(current(manager, lease), {ownerAuthorized: true})).outcome, "released");
+  t.mock.method(manager.store, "removePruned", () => false);
+  const result = await manager.removeSlot({slotId: slot.id, allowDirty: true, allowUnmerged: true, allowUnverifiable: true});
+  assert.deepEqual(result, {outcome: "outcomeUnknown", reason: "removed slot row could not be settled"});
+  assert.equal(existsSync(slot.path), false);
+  assert.equal(manager.store.slot(slot.id)?.state, "pruning");
+  assert.deepEqual(removed, []);
 });
 
 test("Destroy of the whole pool set empties a pool of orphaned slots", async () => {

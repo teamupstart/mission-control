@@ -128,3 +128,60 @@ test("a real stall, through the watchdog wired to telemetry as the daemon wires 
     await watchdog.stop();
   }
 });
+
+test("each finished storage reconcile captures bounded facts only when collection is enabled", async () => {
+  const {observeStorageReconcile} = await import("../src/server/telemetry/diagnostics.ts");
+  const {unfinishedReconcile} = await import("../src/server/storage-ledger-store.ts");
+  const row = unfinishedReconcile({startedAt: Date.now(), trigger: "manual", nextIntervalMs: 12 * 3600_000, nextIntervalHours: 12});
+  Object.assign(row, {finishedAt: row.startedAt + 30, durationMs: 30, outcome: "complete", walkedBytes: 500, absDriftBytes: 5});
+  assert.equal(observeStorageReconcile(1, row).kind, "disabled");
+  assert.deepEqual(journal(), []);
+  setTelemetryConfig({enabled: true});
+  assert.equal(observeStorageReconcile(1, row).kind, "accepted");
+  assert.equal(observeStorageReconcile(1, row).kind, "duplicate");
+  assert.equal(journal().length, 1);
+  assert.deepEqual(JSON.parse(journal()[0]!.facts_json), {duration_ms: 30, drift_bp: 100, units: 0,
+    units_kept: 0, unit_walks: 0, unit_walk_ms: 0, watcher: "off", trigger: "manual", outcome: "complete", interval_h: 12});
+
+  // A large shrink can leave more absolute drift than the walked total.
+  const shrink = {...row, finishedAt: row.startedAt + 60, absDriftBytes: 750, driftBytes: -750};
+  assert.equal(observeStorageReconcile(2, shrink).kind, "accepted");
+  const capped = journal().find(event => event.occurred_at === shrink.finishedAt);
+  assert.ok(capped);
+  assert.equal(JSON.parse(capped.facts_json).drift_bp, 10_000);
+});
+
+test("telemetry and reconcile history carry the selected back-off step with a scaled base interval", async t => {
+  const {storageWatchListing} = await import("./helpers/storage-watch-listing.ts");
+  const {StorageUsageMonitor} = await import("../src/server/storage-usage.ts");
+  const {StorageLedgerStore} = await import("../src/server/storage-ledger-store.ts");
+  const {observeStorageReconcile} = await import("../src/server/telemetry/diagnostics.ts");
+  const db = openDb();
+  const store = new StorageLedgerStore(db, {current: "scaled-interval", previous: null});
+  setTelemetryConfig({enabled: true});
+  let now = Date.now();
+  const monitor = new StorageUsageMonitor({root: tempDir("storage-step-"), store, ledgerEnabled: true,
+    reconciled: observeStorageReconcile, onChange() {},
+    listDirectories: async () => storageWatchListing({directories: new Map([["", 1024], ["update-downloads", 1024]]), partial: null}),
+    now: () => now, monotonicNow: () => now, directoryBytes: () => null,
+    createWatch: transition => ({state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}}),
+  });
+  const minute = 60_000;
+  t.after(monitor.start({firstMeasureMs: minute, measureEveryMs: minute, volumeEveryMs: minute}));
+  await monitor.checkVolume();
+  for (const [minutes, hours] of [[1, 6], [2, 12], [4, 24]] as const) {
+    now += minute;
+    await monitor.measure();
+    const row = store.latestReconcile()!;
+    assert.equal(row.detail.nextIntervalHours, hours);
+    assert.equal(row.detail.nextIntervalMs, minutes * minute);
+    assert.equal(monitor.usage().nextDueAt, row.startedAt + minutes * minute);
+    assert.ok(journal().some(event => JSON.parse(event.facts_json).interval_h === hours));
+  }
+  assert.equal(journal().length, 3);
+
+  // Before the step was recorded, history rows contained only the scheduled delay.
+  db.exec("UPDATE storage_reconciles SET detail_json = json_remove(detail_json, '$.nextIntervalHours')");
+  assert.equal(store.latestReconcile()!.detail.nextIntervalMs, 4 * minute);
+  assert.equal(store.latestReconcile()!.detail.nextIntervalHours, undefined);
+});

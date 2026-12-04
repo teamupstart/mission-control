@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { afterEach, test } from "node:test";
 import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
@@ -33,6 +34,7 @@ function acquired(
 }
 
 function harness(options: {
+  storageUnitSink?: WorktreeManagerDeps["storageUnitSink"];
   referenced?: Set<string>;
   occupancy?: Map<string, WorktreeOccupancy>;
   policy?: () => { enabled: boolean; maxSlots: number; setupArgv: readonly string[] | null };
@@ -41,6 +43,7 @@ function harness(options: {
 } = {}): WorktreeManager {
   const referenced = options.referenced ?? new Set<string>();
   const deps: Partial<WorktreeManagerDeps> = {
+    storageUnitSink: options.storageUnitSink,
     ownerReferenced: options.ownerReferenced ?? (async (reference) => referenced.has(reference.leaseId)),
     pause: async () => {},
     resolvePolicy: options.policy ?? (() => ({ enabled: true, maxSlots: 16, setupArgv: null })),
@@ -236,9 +239,10 @@ test("startup keeps safe available/quarantined states and rejects dirty availabi
   assert.equal(safe.store.slot(lease.slotId)?.version, version, "quarantine is not repeatedly transitioned");
 });
 
-test("startup removes only a pruning intent whose path and registration are both absent", async () => {
+test("startup removes only a pruning intent whose path and registration are both absent", async t => {
   const repository = repo("mission-reconcile-pruning-");
-  const manager = harness();
+  const events: string[][] = [];
+  const manager = harness({storageUnitSink: {touched(path, reason) { events.push([path, reason]); }}});
   const lease = acquired(
     await manager.acquire({
       repositoryPath: repository.clone,
@@ -250,9 +254,46 @@ test("startup removes only a pruning intent whose path and registration are both
     lease.slotId,
   );
   gitIn(repository.clone, "worktree", "remove", "--force", lease.path);
+  events.length = 0;
+  const raced = t.mock.method(manager.store, "removePruned", () => false);
+  await manager.reconcile();
+  assert.deepEqual(events, []);
+  assert.equal(manager.store.slot(lease.slotId)?.state, "pruning");
+  raced.mock.restore();
   await manager.reconcile();
   assert.equal(manager.store.slot(lease.slotId), null);
+  assert.deepEqual(events, [[dirname(lease.path), "removed"]]);
 });
+
+for (const mode of ["startup", "operator"] as const) {
+  test(`${mode} native removal keeps the slot charge when a dangling checkout link remains`, async t => {
+    const repository = repo("mission-prune-dangling-");
+    const events: string[][] = [];
+    const git = new NativeWorktreeGit();
+    const manager = harness({git, storageUnitSink: {touched(key, reason) { events.push([key, reason]); }}});
+    const lease = acquired(await manager.acquire({repositoryPath: repository.clone,
+      baseSha: repository.sha, owner: {kind: "task", key: "dangling-prune"}}));
+    assert.equal((await manager.release(lease)).outcome, "released");
+    events.length = 0;
+    if (mode === "startup") {
+      db.prepare("UPDATE worktree_slots SET state = 'pruning', version = version + 1 WHERE id = ?").run(lease.slotId);
+      gitIn(repository.clone, "worktree", "remove", "--force", lease.path);
+      symlinkSync(lease.path + "-missing", lease.path, "dir");
+      await manager.reconcile();
+    } else {
+      const list = git.list.bind(git);
+      t.mock.method(git, "list", async (...args: Parameters<typeof list>) => {
+        if (!existsSync(lease.path)) symlinkSync(lease.path + "-missing", lease.path, "dir");
+        return list(...args);
+      });
+      const slot = manager.store.slot(lease.slotId)!;
+      const result = await manager.removeSlot({slotId: slot.id, expectedVersion: slot.version, allowDirty: false, allowUnmerged: false});
+      assert.equal(result.outcome, "outcomeUnknown");
+    }
+    assert.equal(manager.store.slot(lease.slotId)?.state, "quarantined");
+    assert.deepEqual(events, []);
+  });
+}
 
 test("startup quarantines incomplete active identity instead of treating it as absent", async () => {
   const repository = repo("mission-reconcile-incomplete-identity-");

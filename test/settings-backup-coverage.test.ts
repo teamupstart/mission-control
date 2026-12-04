@@ -147,6 +147,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "storage.alerts",
       // Settings > Storage's size limit, free-space floor and idle-cache budget.
       "storage.limits",
+      "storage.poolSlotRetries",
       "taskSources",
       // Telemetry consent and the installation pseudonym. Both are `operational` with NO backup
       // domain: restoring either from another installation, or from before a withdrawal, could
@@ -215,6 +216,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.foremanLease.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.backlogPlan.classification.valueClass, "derived");

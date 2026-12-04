@@ -403,7 +403,8 @@ let db: DatabaseSync | undefined;
 // 111: record the pull requests a ship session created beside its primary (work_episode_sibling_prs).
 // 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
 // 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 113;
+// 114: bind individually measured storage units to the physical state directory they measured.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 114;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4408,6 +4409,7 @@ function createStorageLedgerTables(d: DatabaseSync): void {
 
 function migrate(d: DatabaseSync): void {
   if (databaseSchemaVersion(d) < 110) createStorageLedgerTables(d);
+  if (databaseSchemaVersion(d) < 114) addColumn(d, "storage_units", "resolved_root", "TEXT");
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {
@@ -19117,8 +19119,9 @@ export function hasAppConfig(entry: AppConfigEntry): boolean {
 /** Read a registered JSON-encoded config blob, or undefined when unset/corrupt JSON. */
 export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
+  db = openDb(),
 ): AppConfigValue<Entry> | undefined {
-  const r = openDb().prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
+  const r = db.prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
     | { value: string }
     | undefined;
   if (!r) return undefined;

@@ -1,3 +1,6 @@
+import type { TaskRepoRef } from "@shared/task-repos.ts";
+import { removeOrphanedTaskCheckout, type OrphanRemovalGuard } from "./orphaned-task-checkout.ts";
+import { storageUnitTouched, type StorageReason, type StorageUnitSink } from "../storage-unit-sink.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -235,6 +238,7 @@ interface SweepPolicy {
 }
 
 export interface WorktreeManagerDeps {
+  storageUnitSink?: StorageUnitSink;
   git: WorktreeGit;
   occupancy: (paths: readonly string[]) => Promise<Map<string, WorktreeOccupancy>>;
   resolvePolicy: (commonDirectory: string) => WorktreePolicy;
@@ -437,7 +441,7 @@ export const ORPHANED_SLOT_REASON =
 
 const ORPHAN_NOT_PHYSICAL = "orphaned slot path is not its exact physical directory";
 
-async function pathAbsent(path: string): Promise<boolean> {
+export async function pathAbsent(path: string): Promise<boolean> {
   try {
     await lstat(path);
     return false;
@@ -533,6 +537,19 @@ export function worktreeSweepIntervalMs(raw = envVar("WORKTREE_SWEEP_MS")): numb
  * New Git registrations serialize per repository because their metadata directory is shared.
  */
 export class WorktreeManager {
+  reportCheckoutChange(path: string, reason: StorageReason) {
+    storageUnitTouched(path, reason, this.deps.storageUnitSink);
+  }
+
+  async removeOrphanedTaskCheckout(
+    ref: TaskRepoRef, slotPath: string, expectedDigest: string | undefined,
+    occupied: (path: string) => Promise<string | null>, guard: OrphanRemovalGuard,
+  ) {
+    const result = await removeOrphanedTaskCheckout(ref, slotPath, expectedDigest, occupied, guard);
+    if (result === "removed") this.reportCheckoutChange(slotPath, "removed");
+    return result;
+  }
+
   readonly store: WorktreeStore;
   private readonly deps: WorktreeManagerDeps;
   private readonly db: DatabaseSync;
@@ -1524,6 +1541,7 @@ export class WorktreeManager {
           this.quarantine(reservation, "transition", "lease commit lost its slot compare-and-swap");
           return { outcome: "outcomeUnknown", reason: "lease commit could not be proven" };
         }
+        this.reportCheckoutChange(dirname(leased.path), created ? "created" : "reset");
         this.publish();
         if (input.awaitingDomainRecord) this.pendingDomainLeases.add(leaseId);
         return {
@@ -2204,6 +2222,7 @@ export class WorktreeManager {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
     if (!available) return { outcome: "outcomeUnknown", reason: "completed return could not be recorded" };
+    this.reportCheckoutChange(dirname(available.path), "released");
     this.logSlot(available, "released", "return reset positively verified");
     this.publish();
     return { outcome: "released" };
@@ -2370,6 +2389,7 @@ export class WorktreeManager {
     if (!this.store.removePruned(pruning.id, pruning.version)) {
       return { outcome: "outcomeUnknown", reason: "removed slot row could not be settled" };
     }
+    this.reportCheckoutChange(dirname(slot.path), "removed");
     this.logSlot(slot, "orphan_removed", "operator destroyed a slot Git no longer recognizes", orphaned);
     this.publish();
     return { outcome: "removed" };
@@ -2598,13 +2618,16 @@ export class WorktreeManager {
           continue;
         }
         const registration = registrationFor(listed.value, slot.path);
-        if (slot.state === "pruning" && !existsSync(slot.path) && !registration) {
+        if (slot.state === "pruning" && !registration) {
+          if (!(await pathAbsent(slot.path))) {
+            reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
+            continue;
+          }
           if (!this.store.removePruned(slot.id, slot.version)) errors.push(`slot ${slot.ordinal}: prune completion raced`);
-          else this.publish();
-          continue;
-        }
-        if (slot.state === "pruning" && existsSync(slot.path) && !registration) {
-          reject("state", "Git registration was removed but checkout files remain; inspect the files and use explicit Destroy to remove the unregistered checkout");
+          else {
+            this.reportCheckoutChange(dirname(slot.path), "removed");
+            this.publish();
+          }
           continue;
         }
         if (!existsSync(slot.path) || !registration) {
@@ -3138,13 +3161,14 @@ export class WorktreeManager {
       if (!after.ok) {
         return { outcome: "outcomeUnknown", reason: after.reason };
       }
-      if (existsSync(slot.path) || registrationFor(after.value, slot.path)) {
+      if (registrationFor(after.value, slot.path) || !(await pathAbsent(slot.path))) {
         this.quarantine(pruning, "transition", "worktree removal could not be verified");
         return { outcome: "outcomeUnknown", reason: "worktree removal could not be verified" };
       }
       if (!this.store.removePruned(pruning.id, pruning.version)) {
         return { outcome: "outcomeUnknown", reason: "removed worktree row could not be settled" };
       }
+      this.reportCheckoutChange(dirname(slot.path), "removed");
       this.publish();
       return { outcome: "removed" };
     });

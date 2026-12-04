@@ -66,6 +66,17 @@ let skinWriteTail = Promise.resolve();
  * later one: Subtitle then Expanding chip would keep only the subtitle after a reload.
  */
 let residentCardNameWriteTail = Promise.resolve();
+/**
+ * Inbox writes, saved in the order they were made for the same reason. Each category toggle sends
+ * the whole `inbox` object as it stood at that click, so an older request answered last would put
+ * back a category the operator had just changed.
+ */
+let inboxWriteTail = Promise.resolve();
+/**
+ * How long one inbox write may hold the queue. A request the daemon never answers is aborted and
+ * reported as refused, which rolls back the fields it still owns and releases the next write.
+ */
+export const INBOX_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Fetch just the skin into the live store after a daemon invalidation or reconnect. */
 export async function refreshUiSkin(): Promise<void> {
@@ -244,16 +255,20 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
   }
   commit(optimistic);
   // Serialize skin writes from this window so rapid clicks save in the order they were made, and
-  // resident name style writes for the same reason. A failed resident name write still releases
-  // the next one.
+  // resident name style and inbox writes for the same reason. A failed resident name or inbox
+  // write still releases the next one.
   const residentCardNames = skin === undefined && patch.residentCardNameStyles !== undefined;
+  const inbox = skin === undefined && !residentCardNames && patch.inbox !== undefined;
   const request = skin !== undefined
     ? skinWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(SKIN_REQUEST_TIMEOUT_MS)))
     : residentCardNames
       ? residentCardNameWriteTail.then(() => api.setUiConfig(patch))
-      : api.setUiConfig(patch);
+      : inbox
+        ? inboxWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(INBOX_REQUEST_TIMEOUT_MS)))
+        : api.setUiConfig(patch);
   if (skin !== undefined) skinWriteTail = request.then(() => {});
   if (residentCardNames) residentCardNameWriteTail = request.then(() => {}, () => {});
+  if (inbox) inboxWriteTail = request.then(() => {}, () => {});
   const res = await request;
   if (skin !== undefined) {
     pendingSkinWrites--;

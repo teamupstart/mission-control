@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { WORKTREE_POOLS_DIR } from "../config.ts";
@@ -38,6 +38,16 @@ function literalBareConfig(source: string): boolean | null {
   return bare ?? false;
 }
 
+/**
+ * The one synchronous Git boundary in this module: the located Git, its environment, a short
+ * timeout and a bounded output. Null when Git cannot be located.
+ */
+function runGitSync(args: string[], maxBuffer = 64 * 1024): SpawnSyncReturns<string> | null {
+  const executable = locateExecutableSync("git");
+  if (!executable) return null;
+  return spawnSync(executable.path, args, { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer });
+}
+
 /** Keep ordinary checkouts cheap; Git parses quoted, included, or unsupported configs. */
 function bareGitDirectory(dir: string): boolean | null {
   let source: string;
@@ -53,13 +63,11 @@ function bareGitDirectory(dir: string): boolean | null {
   const cacheable = !/^\s*\[\s*include/im.test(source);
   const cached = bareConfigCache.get(dir);
   if (cacheable && cached?.source === source) return cached.bare;
-  const executable = locateExecutableSync("git");
-  if (!executable) return null;
-  const result = spawnSync(executable.path, [
+  const result = runGitSync([
     `--git-dir=${dir}`, "config", "--file", join(dir, "config"), "--includes",
     "--type=bool", "--get", "core.bare",
-  ], { encoding: "utf8", env: executable.env, timeout: 4_000, maxBuffer: 64 * 1024 });
-  if (result.error || result.signal || (result.status !== 0 && result.status !== 1)) return null;
+  ]);
+  if (!result || result.error || result.signal || (result.status !== 0 && result.status !== 1)) return null;
   const value = result.stdout.trim();
   if (result.status === 0 && value !== "true" && value !== "false") return null;
   if (result.status === 1 && (value || result.stderr.trim())) return null;
@@ -229,6 +237,38 @@ export function worktreeRepositoryIdentity(
     repositoryName,
     poolPath: join(physicalPoolsDirectory, `${repositoryName}-${digest}`),
   };
+}
+
+/**
+ * Does the checkout's HEAD contain the tip of local branch `branch`? True when that branch's
+ * commit is an ancestor of (or equal to) HEAD, false when it is not, and null when Git cannot
+ * say: no Git, no such branch, not a repository, or a timeout. Callers treat null as "no".
+ */
+export function headContainsBranch(cwd: string | null, branch: string | null): boolean | null {
+  if (!cwd || !branch) return null;
+  const result = runGitSync(["-C", cwd, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "HEAD"]);
+  if (!result || result.error || result.signal) return null;
+  if (result.status === 0) return true;
+  return result.status === 1 ? false : null;
+}
+
+/**
+ * The URLs of every remote configured for the repository `cwd` is a checkout of, as Git
+ * itself reads them: quoting, escapes, comments and includes are Git's to decode, not ours.
+ * Null when `cwd` is not in a git checkout or Git cannot answer, so a caller can tell
+ * "no remotes" from "could not look".
+ */
+export function gitRemoteUrls(cwd: string | null): string[] | null {
+  if (!cwd || !resolveGitDir(cwd)) return null;
+  const result = runGitSync(["-C", cwd, "config", "-z", "--get-regexp", "^remote\\..*\\.url$"], 256 * 1024);
+  if (!result || result.error || result.signal) return null;
+  // Exit 1 is Git's "no such key": a checkout with no remotes.
+  if (result.status === 1) return [];
+  if (result.status !== 0) return null;
+  return result.stdout.split("\0").flatMap((entry) => {
+    const newline = entry.indexOf("\n");
+    return newline < 0 ? [] : [entry.slice(newline + 1)];
+  });
 }
 
 /**

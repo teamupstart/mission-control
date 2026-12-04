@@ -1319,6 +1319,8 @@ Existing rows without provenance still use their stored snoozable flag.
 Submit an input-review answer in the Mission Control desktop app to give it authority over
 the run's requirements. The daemon verifies the exact answer through the desktop before
 recording that authority. Other clients can still answer the question for the session.
+If the desktop app is connected to a standalone daemon, it asks before sending an
+answer to the session without recording it in workflow history.
 When the same run moves between sessions, both reviewers receive eligible answers recorded
 after the original freeze while the answering session was attached. Returning to a session
 keeps its earlier attached answers and excludes answers from the gap.
@@ -1329,6 +1331,9 @@ enter the decision and click **Record decision**. The app's
 own daemon verifies the click for the exact decision and run before writing it to the run history.
 A fresh resubmission applies the decision even when the checkout has stayed the same. Recording
 a decision neither starts a submission nor changes the run's repair allowance.
+An external result can refresh its review only from its original pinned commit and a clean
+checkout. If a decision changes after Persona review, the Inspector gate waits for fresh
+evaluation before completing the run.
 
 Runs from before snapshots existed keep their prior live prompt (falling back to the compact goal),
 without adopting the durable objective or its new provenance fields mid-run.

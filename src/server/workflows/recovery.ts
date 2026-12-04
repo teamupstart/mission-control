@@ -11,7 +11,7 @@ import {
   type WorkflowRunStatus,
   type WorkflowSubmission,
 } from "@shared/workflow.ts";
-import { workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
+import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, workflowRunPhaseRecognized, type WorkflowRunPhase } from "@shared/workflow-lifecycle.ts";
 
 type PhaseRecovery = "resume" | "decision" | "snapshot" | "repository" | "retry" | "dismiss";
 
@@ -160,7 +160,8 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   recovery.operations.push("cancel");
   if (!phaseKnown || !c.completionPolicy) return recovery;
   const policy = WORKFLOW_PHASE_RECOVERY[c.phase as WorkflowRunPhase];
-  const inspectorOnly = Boolean(c.gate && c.latest?.mode === "inspector_only");
+  const decisionRefresh = c.phase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE;
+  const inspectorOnly = !decisionRefresh && Boolean(c.gate && c.latest?.mode === "inspector_only");
   const withinBudget = c.round <= c.maxRepairRounds;
   if (c.gate && c.latest && withinBudget
     && (c.status === "waiting_for_new_head" || inspectorOnly)) {
@@ -213,7 +214,7 @@ export function projectWorkflowRecovery(c: WorkflowRecoveryContext): WorkflowRun
   if (c.status === "blocked" && policy === "dismiss") recovery.triage = "cancel";
   if (inspectorOnly) return recovery;
   const refusal = !active ? "The bound session is gone, so no further round can be prepared"
-    : c.external ? "An externally sourced run cannot take a manual round"
+    : c.external && !decisionRefresh ? "An externally sourced run cannot take a manual round"
     : !withinBudget ? "This run has used every repair round its binding allows"
     : !c.latest || !c.completionPolicy ? "The run's submission or immutable workflow version is unavailable"
     : null;

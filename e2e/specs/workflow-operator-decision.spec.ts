@@ -127,6 +127,37 @@ test("a trusted desktop click records the exact workflow decision once", async (
     await expect(answerField).toBeHidden();
     const answers = await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`);
     expect(answers).toEqual(expect.arrayContaining([expect.objectContaining({ reviewId: id, answer: response })]));
+
+    const unverified = await fetch(`${daemon.baseURL}/mcp/reviews`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-harness-token": readFileSync(join(daemon.home, "token"), "utf8").trim() },
+      body: JSON.stringify({ env: {}, sessionId: session.id, cwd: session.cwd, kind: "input",
+        title: "Report the recovery outcome", body: "Report what happened", workflowDecisionEligible: true }),
+    });
+    expect(unverified.ok).toBe(true);
+    const { id: unverifiedId } = await unverified.json();
+    const resolveUrl = `${daemon.baseURL}/api/reviews/${unverifiedId}/resolve`;
+    await page.route(resolveUrl, route => route.fulfill({ status: 409, json: {
+      code: "workflow_decision_channel_unavailable",
+      error: "This daemon cannot verify a workflow decision. You can still send the answer to the session.",
+    } }), { times: 1 });
+    await expect(async () => {
+      if (!(await inbox.isVisible())) await page.locator("button.pulse-seg", { hasText: "to answer" }).click({ timeout: 3000 });
+      await expect(inbox).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout: 30_000 });
+    await answerField.fill("Recovery completed.");
+    await inbox.getByRole("button", { name: "Send answer", exact: true }).click();
+    await expect(inbox.getByRole("alert")).toContainText("cannot verify a workflow decision");
+    await expect(answerField).toHaveValue("Recovery completed.");
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      await inbox.getByRole("region", { name: "Selected item" })
+        .screenshot({ path: join(artifactsDir("workflow-operator-decision"), "standalone-answer-choice.png") });
+    }
+    const send = page.waitForRequest(resolveUrl);
+    await inbox.getByRole("button", { name: "Send answer to session only" }).click();
+    expect((await send).postDataJSON()).not.toHaveProperty("workflowDecisionRequestId");
+    await expect(answerField).toBeHidden();
+    expect(await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`)).toEqual(answers);
   } finally {
     await app.close();
   }

@@ -475,7 +475,15 @@ for (const [producer, provenance] of [
         action: "answer", by: "human", response: "Yes, disable it everywhere.", workflowDecisionRequestId: requestId,
       }),
     });
-    assert.equal(unverified.status, 200, "the session still receives the ordinary answer");
+    assert.equal(unverified.status, 409);
+    assert.equal((await unverified.json()).code, "workflow_decision_channel_unavailable");
+    assert.equal(loadReview(unverifiedReview.id)?.status, "pending");
+    const ordinary = await standalone.request(`/api/reviews/${unverifiedReview.id}/resolve`, {
+      method: "POST",
+      headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
+      body: JSON.stringify({ action: "answer", response: "Yes, disable it everywhere." }),
+    });
+    assert.equal(ordinary.status, 200);
     const tampered = await app.request(`/api/reviews/${reviewId}/resolve`, {
       method: "POST",
       headers: { host: "127.0.0.1:7317", "content-type": "application/json" },
@@ -1277,13 +1285,25 @@ for (const orphanFirst of [false, true]) {
       captured: [originalAnswer, replacementAnswer, returnedAnswer],
       foreman: [originalAnswer, replacementAnswer, returnedAnswer],
     });
+    // An upgrade can find the reattachment event without an ordinal boundary.
+    const boundary = openDb().prepare(
+      "SELECT attached_at, recording_order FROM workflow_run_review_attachment_boundaries WHERE run_id = ?",
+    ).get(runId) as { attached_at: number; recording_order: number };
+    openDb().prepare("DELETE FROM workflow_run_review_attachment_boundaries WHERE run_id = ?").run(runId);
+    const laterAnswer = recordAnswer(sourceId, "after-legacy-return", returnAt + 1, "Keep the recovery log.");
+    const legacy = await app.request(`/api/sessions/${sourceId}/workflow-input-decisions`, { headers });
+    assert.equal(legacy.status, 200);
+    assert.deepEqual(await legacy.json(), [originalAnswer, replacementAnswer, laterAnswer]);
+    openDb().prepare(
+      "INSERT INTO workflow_run_review_attachment_boundaries (run_id, attached_at, recording_order) VALUES (?, ?, ?)",
+    ).run(runId, boundary.attached_at, boundary.recording_order);
 
     // Closing A's second attachment must not retain the answer from the earlier gap.
     await waitFor(() => h.store.getRun(runId)?.status === "waiting_for_session", "returned review did not finish");
     assert.ok(h.manager.reattach(h.binding.id, replacementId, returnAt).ok);
     const movedAgain = await app.request(`/api/sessions/${replacementId}/workflow-input-decisions`, { headers });
     assert.equal(movedAgain.status, 200);
-    assert.deepEqual(await movedAgain.json(), [originalAnswer, replacementAnswer, returnedAnswer]);
+    assert.deepEqual(await movedAgain.json(), [originalAnswer, replacementAnswer, returnedAnswer, laterAnswer]);
   });
 }
 

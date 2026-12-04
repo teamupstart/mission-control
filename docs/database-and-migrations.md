@@ -29,6 +29,8 @@ answer and attribution. Deleting a run or a review removes its links.
 recording order of the current attachment. The live history and the links saved at
 detachment use that same boundary, so returning to a session does not admit answers
 recorded during the gap.
+For a run reattached before the boundary was stored, the reader uses the latest
+`binding_reattached` event time. Answers at that timestamp lack proof they followed the move.
 
 `reviews.workflow_decision_verified` (schema 105) records whether the desktop verified
 the operator's answer. The daemon writes it with the review resolution. Existing answers

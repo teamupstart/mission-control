@@ -130,6 +130,7 @@ import {
 } from "@shared/workflow.ts";
 import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   WORKFLOW_RUN_PHASE_STATUSES,
   workflowResumption,
   workflowPreparationRecovery,
@@ -2792,10 +2793,11 @@ export class WorkflowManager {
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE;
     const activeGate = this.gateState(run);
     const activeGateSubmission = activeGate ? this.store.latestSubmission(run.id) : null;
     if (
-      activeGate
+      activeGate && !decisionRefresh
       && (
         run.status === "waiting_for_new_head"
         || activeGateSubmission?.mode === "inspector_only"
@@ -2809,10 +2811,12 @@ export class WorkflowManager {
     }
     const binding = this.store.getBinding(run.bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
-    if (externallySourced(run)) {
+    const key = manualWorkflowTriggerKey(binding.id, input.requestId);
+    const pinned = externallySourced(run) ? this.store.externalExpectationFor(run.id) : null;
+    if (externallySourced(run) && (!pinned || (!decisionRefresh
+      && this.store.submissionByTrigger(key)?.runId !== run.id))) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
-    const key = manualWorkflowTriggerKey(binding.id, input.requestId);
     if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
     this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const existing = this.store.submissionByTrigger(key);
@@ -2944,7 +2948,7 @@ export class WorkflowManager {
     // An explicit fresh-review request must not demand another code change first.
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
-    if (!input.resubmitUnchanged && !reviewUnchanged) {
+    if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
@@ -5374,23 +5378,28 @@ export class WorkflowManager {
           current: pinned,
         };
       }
-      if (existing.status !== "failed") {
+      const latest = this.store.latestSubmission(existingRun.id);
+      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) {
+        return this.resubmit(existingRun.id, { requestId: `external-decisions:${latest?.id ?? existing.id}` }, now);
+      }
+      const receipt = latest?.triggerSource === "manual" ? latest : existing;
+      if (receipt.status !== "failed") {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
       const resumed = this.store.resumeCapture(
         existingRun.id,
-        existing.id,
+        receipt.id,
         CAPTURE_RESUMABLE_PHASES,
         now,
       );
       if (!resumed) {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
@@ -5710,6 +5719,29 @@ export class WorkflowManager {
     eventPayload: WorkflowJson,
     now: number,
   ): WorkflowRun | null {
+    if (status === "completed") {
+      const current = this.store.getRun(run.id);
+      const binding = current ? this.store.getBinding(current.bindingId) : null;
+      const latest = this.store.latestSubmission(run.id);
+      const reviewed = latest?.mode === "inspector_only"
+        ? this.store.listSubmissions(run.id).findLast(submission => submission.mode !== "inspector_only")
+        : latest;
+      if (current && binding && latest && reviewed && !runIsTerminal(current)
+          && JSON.stringify(this.gateState(current)) === JSON.stringify(expectedState)) {
+        if (current.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return null;
+        const stale = this.operatorAnswersFreshness(current, binding, reviewed);
+        if (stale) {
+          const detail = { submissionId: latest.id, error: stale.message };
+          this.store.transact(() => {
+            this.store.appendEvent(run.id, "submission_operator_decisions_stale", { ...detail, submissionId: reviewed.id }, now);
+            this.store.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+              withInspectorGate(detail, expectedState), now);
+          });
+          this.publishRun(run.id);
+          return null;
+        }
+      }
+    }
     const updated = this.store.updateInspectorGate({
       runId: run.id,
       expectedState,
@@ -5845,6 +5877,7 @@ export class WorkflowManager {
     recoveryCheck?: PendingInspectorRecoveryCheck,
   ): Promise<void> {
     let run = this.store.getRun(runId);
+    if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
     let state = run ? this.gateState(run) : null;
     if (recoveryCheck && !state?.grantObservation?.verifiedHeadSha) return;
     const tiedObservation = observation && state?.lastObservedAt != null
@@ -8683,6 +8716,10 @@ export class WorkflowManager {
     beforeActivate?: (captured: WorkflowSubmission) => Promise<false | (() => boolean)>,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     // The root's durable boundary also covers Foreman capture and interrupted retries.
+    if (externallySourced(run)) {
+      expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
+      if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
+    }
     allowUnchanged ||= this.store.submissionRequiresFreshPublishedReview(submission.id);
     let candidate: WorkflowRepositoryArtifactCandidate | undefined;
     let releaseClaim = false;

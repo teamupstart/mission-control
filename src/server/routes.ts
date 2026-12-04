@@ -6507,10 +6507,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     }
     const { response, action } = parsed.data;
     const review = registry.getReview(id);
-    // An app attached to a standalone daemon still submits ordinary answers. Only a
-    // daemon with the private desktop channel can verify them for workflow decisions.
-    const decisionRequestId = deps.authorizeWorkflowDecision || process.parentPort
-      ? parsed.data.workflowDecisionRequestId : undefined;
+    const decisionRequestId = parsed.data.workflowDecisionRequestId;
+    if (decisionRequestId && !deps.authorizeWorkflowDecision && !process.parentPort) {
+      return c.json({ code: "workflow_decision_channel_unavailable",
+        error: "This daemon cannot verify a workflow decision. You can still send the answer to the session." }, 409);
+    }
     const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
       && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
       && by === "human" && trustedLoopbackJsonRequest(c) && !sessionControlCallerRefusal(c)

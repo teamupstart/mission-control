@@ -7263,7 +7263,11 @@ const operatorReviewAnswerInCurrentAttachment = `
     SELECT 1 FROM workflow_runs AS run JOIN workflow_bindings AS binding ON binding.id = run.binding_id
      LEFT JOIN workflow_run_review_attachment_boundaries AS boundary ON boundary.run_id = run.id
      WHERE run.id = :runId AND binding.state = 'active' AND binding.session_id = :sessionId
-       AND COALESCE(recorded.ordinal > boundary.recording_order, reviews.resolved_at > boundary.attached_at, 1)
+       AND COALESCE(recorded.ordinal > boundary.recording_order,
+         reviews.resolved_at > COALESCE(boundary.attached_at, (
+           SELECT ts FROM workflow_events WHERE run_id = run.id AND event_kind = 'binding_reattached'
+           ORDER BY id DESC LIMIT 1
+         )), 1)
   )
 `;
 

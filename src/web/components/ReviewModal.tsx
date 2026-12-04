@@ -192,6 +192,7 @@ export function ReviewCard({
   const setApproveFuture = (next: boolean) => updateDraft((d) => ({ ...d, approveFuture: next }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sendSessionOnly, setSendSessionOnly] = useState<(() => void) | null>(null);
   const [foremanOpen, setForemanOpen] = useState(false);
   // "Remind me later" opens a sheet in place of the answer form. Local to this mount on
   // purpose: closing the modal mid-choice drops the half-made snooze, never the draft answer.
@@ -285,10 +286,12 @@ export function ReviewCard({
     response: string | null,
     selections: PlanDecisionAnswer[] | null = null,
     voiceSubmitId?: string,
+    sessionOnly = false,
   ) {
+    setSendSessionOnly(null);
     let decisionRequestId: string | undefined;
     if (action === "answer" && response && review.kind === "input" && !selections?.every(answer => answer.chat)
-        && (review.workflowDecisionEligible ?? review.snoozable) && canAuthorizeWorkflowDecision()) {
+        && (review.workflowDecisionEligible ?? review.snoozable) && !sessionOnly && canAuthorizeWorkflowDecision()) {
       const requestId = crypto.randomUUID();
       if (!authorizeWorkflowDecision({ requestId, reviewId: review.id, decision: response })) {
         setErr("The desktop could not verify this answer. Try submitting it again.");
@@ -311,6 +314,9 @@ export function ReviewCard({
     setBusy(false);
     if (!r.ok) {
       setErr(r.error ?? "failed");
+      if (r.code === "workflow_decision_channel_unavailable") {
+        setSendSessionOnly(() => () => void resolve(action, response, selections, voiceSubmitId, true));
+      }
       return;
     }
     // Delivered: the draft has nothing left to come back for. A failed resolve keeps it.
@@ -526,7 +532,10 @@ export function ReviewCard({
       )}
       {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
-      {err && <p className="review-err">{err}</p>}
+      {err && <p className="review-err" role="alert">{err}</p>}
+      {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">
+        <button type="button" className="btn" disabled={busy} onClick={sendSessionOnly}>Send answer to session only</button>
+      </Tooltip>}
       {foremanOpen && foremanAvailable && foremanNote && (
         <ForemanRecommendationSidecar
           note={foremanNote}

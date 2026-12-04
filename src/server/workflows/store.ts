@@ -8035,7 +8035,7 @@ export class WorkflowStore {
     verifyOperatorAnswers?: () => void,
   ): ForemanCompletionStoreResult[] {
     return transaction(this.db, () => {
-      verifyOperatorAnswers?.();
+      let verifyNewClaim = verifyOperatorAnswers;
       const reservations: ForemanCompletionStoreResult[] = [];
       const deadline = performance.now() + remainingMs;
       const matches = (input: ForemanCompletionStoreInput) => performance.now() < deadline
@@ -8063,7 +8063,10 @@ export class WorkflowStore {
       }
       for (const input of inputs) {
         const reuse = eligible ? () => eligible.has(input) && (input !== inputs[0] || stillEligible(input)) : undefined;
-        const stored = this.claimForemanCompletion(input, reuse, deadline);
+        const stored = this.claimForemanCompletion(input, reuse, deadline, () => {
+          verifyNewClaim?.();
+          verifyNewClaim = undefined;
+        });
         if (!stored.result.claimed) {
           if (reservations.length) throw new Error("A sibling repository refused the shared Foreman completion");
           return [stored];
@@ -8083,6 +8086,7 @@ export class WorkflowStore {
     input: ForemanCompletionStoreInput,
     reusePublication?: () => boolean,
     deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
   ): ForemanCompletionStoreResult {
     return transaction(this.db, () => {
       const binding = input.binding;
@@ -8140,6 +8144,7 @@ export class WorkflowStore {
         };
       }
 
+      verifyOperatorAnswers?.();
       if (input.continuationStillMatches && !input.continuationStillMatches(deadline)) {
         throw new Error("Continuation evidence changed before handoff");
       }

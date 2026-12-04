@@ -732,11 +732,18 @@ test("Foreman rejects a decision change after the final read at the completion t
   assert.equal(d.registry.getQueue(d.sessionId)?.promptedConsumedGeneration, null);
 
   claims.mock.restore();
+  const accepted = t.mock.method(store, "claimForemanCompletions", claim);
   assert.equal(await tick(), true, "a fresh verdict can claim completion with the recorded answer");
   assert.equal(prompts.length, 2);
   assert.ok(prompts[1]!.includes(answer));
   assert.equal(responses[1]?.status, 200);
   assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision?.outcome, "workflow_claimed");
+  const [inputs, budget] = accepted.mock.calls[0]!.arguments;
+  accepted.mock.restore();
+  const replay = store.claimForemanCompletions(inputs, budget,
+    () => { throw new Error("A later decision changed the digest"); });
+  assert.equal(replay[0]?.result.claimed && replay[0].result.state, "already_claimed");
+  assert.equal([...store.runEventsOfKind(run.id, "workflow_completion_claimed")].length, 1);
 });
 
 for (const boundary of ["HTTP claim", "store transaction"] as const) {

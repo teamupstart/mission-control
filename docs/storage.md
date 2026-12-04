@@ -121,8 +121,8 @@ In both preview modes, each full walk resolves the configured state directory
 when it starts. If that directory is a symlink, retargeting it takes effect on the next
 walk. The history comparison and any later import use root files from the
 directory that walk measured.
-On activation, the daemon verifies a completed walk before retaining its
-measurement and age in SQLite. An unverified total stays in walk history.
+When a walk finishes, the daemon records which figures it can retain on preview activation.
+A later inventory can seed ledger units only if they reproduce those figures. An unverified total stays in walk history.
 The preview uses the previous verified measurement if one exists. If a nested
 alias prevents unit import or the later root inventory changes the total or a
 category size, Settings restores that measurement across restarts
@@ -140,10 +140,12 @@ A subsequent walk can count a new slot at the same path.
 
 A walk-only scan still publishes its figures if it could not inventory the root
 before running `du`. Its total remains in history and cannot seed the preview.
-When a plain scan may have charged a root file's shared blocks to a slot,
-removing that slot leaves the retained total and its age in place until the
-next walk. Smaller slots that could not contain the shared allocation can
-still be subtracted immediately.
+A slot can share blocks with a file anywhere in the state directory. The ledger
+subtracts a deleted slot immediately only when its last walk could account for
+the entire slot charge with unshared allocations. This check reads shallow
+checkout entries with a budget of 256 entries across the walk. For deeper
+checkouts, shared files, or older measurements without that evidence, Settings
+keeps the saved figures and their age until the next full walk.
 
 Every full walk logs its start and finish to daemon.log. GET
 A partial walk keeps its low-size warning with the saved measurement across restart.

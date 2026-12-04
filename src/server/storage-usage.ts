@@ -3,7 +3,7 @@ import { completedReconcile, unfinishedReconcile, type LedgerStore, type Reconci
 import { storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { lstat, readdir, statfs } from "node:fs/promises";
+import { lstat, opendir, readdir, statfs } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
   STORAGE_CATEGORIES,
@@ -85,6 +85,8 @@ export interface DiskUsageListing {
   /** The directory passed to du, kept for root file accounting on this listing. */
   resolvedRoot?: string;
   traversal?: "plain" | "root-files-first";
+  /** Slot charges accounted for entirely by exclusive blocks at walk completion. */
+  exclusiveSlots?: ReadonlySet<string>;
   /** Root blocks witnessed separately from directories by explicit du operands, including the root inode. */
   measuredRootFiles?: ReadonlyMap<string, number>;
   unreadable?: Set<string>;
@@ -103,7 +105,6 @@ export type WalkListing = AccountedListing | (DiskUsageListing & (
 
 interface CompletedWalkListing {
   listing: WalkListing;
-  verification: "verified" | "needs-inventory";
   measurement: StorageMeasurement;
 }
 
@@ -214,7 +215,7 @@ export function totalOnly(listing: DiskUsageListing, refresh = false) {
   // directories, so only their grand total can survive uncertain attribution.
   const fallback = listing.traversal === "root-files-first" || listing.measuredRootFiles
     ? {...listing, directories: new Map([["", listing.directories.get("")!]])} : listing;
-  return {kind: "total-only", fallback: measuredSizes(fallback), refresh} as const;
+  return {kind: "total-only", fallback: withSlotEvidence(measuredSizes(fallback), listing), refresh} as const;
 }
 
 export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
@@ -256,18 +257,9 @@ function classifyDirectories(
   }
   if (listing.traversal !== "root-files-first") {
     if (opening.externalLinks.size || closing.externalLinks.size) {
-      const aggregate = totalOnly(listing);
-      // A slot smaller than every shared allocation cannot contain its charge.
-      // du gives no inode breakdown for the remaining slots.
-      let smallest = Infinity;
-      for (const inventory of [opening, closing]) {
-        for (const name of inventory.externalLinks.keys()) {
-          const bytes = inventory.files.get(name)!;
-          if (bytes > 0) smallest = Math.min(smallest, bytes);
-        }
-      }
-      const uncertainSlots = [...aggregate.fallback.slotBytes].filter(([, bytes]) => bytes >= smallest).map(([key]) => key);
-      return {...aggregate, fallback: {...aggregate.fallback, uncertainSlots}};
+      const stableLinks = !listing.partial && opening.externalLinks.size === closing.externalLinks.size &&
+        [...opening.externalLinks].every(([name, inode]) => closing.externalLinks.get(name) === inode);
+      return totalOnly(listing, stableLinks);
     }
     if (opening.files.size !== closing.files.size) return totalOnly(listing);
     let shrank = false;
@@ -325,6 +317,37 @@ function classifyDirectories(
   return ambiguousDirectory ? totalOnly(listing) : accountRoot({...listing, directories, measuredRootFiles}, closing.files);
 }
 
+/** du deduplicates links across subtrees but its directory totals do not identify shared inodes.
+ * Certify small slots from shallow metadata only. Larger or unreadable checkouts wait for du. */
+async function exclusiveSlotCharges(root: string, directories: Map<string, number>, device: bigint) {
+  const exclusive = new Set<string>();
+  let remaining = 256;
+  async function exclusiveBytes(path: string, depth: number): Promise<number | null> {
+    if (remaining-- <= 0) return null;
+    const stat = await lstat(path, {bigint: true});
+    if (stat.dev !== device) return null;
+    let bytes = Number(stat.blocks * 512n);
+    if (!stat.isDirectory()) return depth < 2 && stat.nlink === 1n ? bytes : null;
+    if (depth === 0) return null;
+    for await (const entry of await opendir(path)) {
+      const child = await exclusiveBytes(join(path, entry.name), depth - 1);
+      if (child === null) return null;
+      bytes += child;
+    }
+    return bytes;
+  }
+  for (const [key, bytes] of directories) {
+    if (remaining <= 0) break;
+    if (!/^worktree-pools\/[^/]+\/[^/]+$/.test(key)) continue;
+    // Read the ordinal and its checkout's immediate entries only. Compare to
+    // the actual du line so a partial or changed allocation cannot qualify.
+    try {
+      if (await exclusiveBytes(join(root, key), 2) === bytes) exclusive.add(key);
+    } catch { /* A missing or unreadable slot has no proof of exclusivity. */ }
+  }
+  return exclusive;
+}
+
 async function duListing(resolved: string, ledgerEnabled: boolean): Promise<WalkListing> {
   const inventory = await rootInventory(resolved).catch(error => {
     if (ledgerEnabled) throw error;
@@ -362,6 +385,7 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Walk
   const listing: DiskUsageListing = {
     resolvedRoot: resolved,
     directories,
+    exclusiveSlots: inventory && result.code === 0 ? await exclusiveSlotCharges(resolved, directories, inventory.device) : undefined,
     traversal: rootFilesFirst ? "root-files-first" : "plain",
     unreadable: new Set(result.stderr.split("\n").flatMap(line => {
       const start = line.indexOf(resolved);
@@ -420,7 +444,7 @@ async function rootInventory(root: string) {
   for (const [inode, {name, remaining}] of links) {
     if (remaining > 0n) externalLinks.set(name, inode);
   }
-  return { files, directories, fileInodes, operandChangedAt, rootChangedAt: rootStat.ctimeNs, externalLinks };
+  return { device: rootStat.dev, files, directories, fileInodes, operandChangedAt, rootChangedAt: rootStat.ctimeNs, externalLinks };
 }
 
 function allocatedBytes(path: string): number | null {
@@ -553,6 +577,11 @@ function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string
     slotBytes,
     partial: listing.partial,
   };
+}
+
+function withSlotEvidence<T extends {slotBytes: Map<string, number>}>(measurement: T, listing: DiskUsageListing) {
+  const uncertainSlots = [...measurement.slotBytes.keys()].filter(key => !listing.exclusiveSlots?.has(key));
+  return {...measurement, uncertainSlots};
 }
 
 /** Apply a known deletion to the retained walk-only view as well as the live ledger. */
@@ -790,7 +819,7 @@ export class StorageUsageMonitor {
       const ledger = this.ledger!;
       this.inactiveMeasurement = null;
       const unitRemovals = this.pendingSlotRemovals.get(ledger.resolvedRoot ?? "");
-      if (unitRemovals) for (const [key, at] of unitRemovals) ledger.remove(key, at);
+      if (unitRemovals) for (const [key, at] of unitRemovals) ledger.removeExclusiveSlot(key, at);
       if (this.last) {
         const adjusted = this.applyPendingSlotRemovals(this.last, this.updatedAt ?? this.last.measuredAt);
         if (adjusted.measurement !== this.last) {
@@ -839,15 +868,10 @@ export class StorageUsageMonitor {
       attribution = await this.resolveAttribution(pending.listing);
     } catch (error) {
       // A failed second inventory cannot invalidate a total verified at walk completion.
-      if (pending.verification === "needs-inventory") throw error;
       console.warn("[mission-control] storage ledger initialization failed", error);
     }
     if (this.ledger !== ledger || this.pendingListing !== pending || this.running) return;
-    // Changes since completion can disqualify the current unit inventory without
-    // invalidating the aggregate verified when du finished.
-    if (pending.verification === "needs-inventory" && attribution?.kind !== "adoptable" && attribution?.kind !== "total-only") return;
-    const verified = pending.verification === "needs-inventory" && attribution?.kind === "total-only"
-      ? {...pending.measurement, uncertainSlots: attribution.fallback.uncertainSlots} : pending.measurement;
+    const verified = pending.measurement;
     const sameWalk = this.last?.measuredAt === verified.measuredAt && this.last.resolvedRoot === verified.resolvedRoot;
     const {measurement, updatedAt} = this.applyPendingSlotRemovals(verified,
       sameWalk ? Math.max(this.updatedAt ?? 0, verified.measuredAt) : verified.measuredAt);
@@ -861,7 +885,9 @@ export class StorageUsageMonitor {
     const folded = imported.fold(measurement.measuredAt, measurement.durationMs, measurement.partial);
     // Later root-file observations may only seed units if they reproduce the displayed walk.
     if (folded.totalBytes !== measurement.totalBytes ||
-        folded.categories.some((category, i) => category.bytes !== measurement.categories[i]?.bytes)) return;
+        folded.categories.some((category, i) => category.bytes !== measurement.categories[i]?.bytes) ||
+        folded.slotBytes.size !== measurement.slotBytes.size ||
+        [...folded.slotBytes].some(([key, bytes]) => measurement.slotBytes.get(key) !== bytes)) return;
     this.deps.store?.importRetainedWalk(imported.changedSince(), {
       startedAt, finishedAt: measurement.measuredAt, partial: measurement.partial, resolvedRoot: measurement.resolvedRoot,
     }, updatedAt);
@@ -1062,8 +1088,9 @@ export class StorageUsageMonitor {
         });
         const ambiguousLedgerWalk = this.ledger &&
           (attribution?.kind === "total-only" || attribution?.kind === "unverified-total") ? attribution : null;
-        const fallback = ambiguousLedgerWalk?.kind === "total-only" && (!this.last || ambiguousLedgerWalk.refresh)
-          ? ambiguousLedgerWalk.fallback : null;
+        // One eligibility decision for immediate retention and later activation.
+        const fallback = attribution?.kind === "total-only" && (row.ledgerBytes === null || attribution.refresh)
+          ? attribution.fallback : null;
         // Stage slot changes so the retained SQLite snapshot and live view use
         // the same removals. A newer walk may find a reallocated slot.
         const remeasured: string[] = [];
@@ -1074,14 +1101,13 @@ export class StorageUsageMonitor {
           } else removed.push(key);
         }
         const observed = measurement && withoutSlots({...measurement, resolvedRoot: root}, removed);
+        const retainDisplayed = accounted || (fallback && !this.ledger);
+        const retainable = retainDisplayed && measurement ? withSlotEvidence({...measurement, resolvedRoot: root}, listing)
+          : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)} : null;
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), resolvedRoot: root, partial: listing.partial};
-        } else if (fallback) {
-          const walked = {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)};
-          result = {kind: "retain", measurement: withoutSlots(walked, removed)};
-        } else if (this.ledger && accounted && observed) {
-          // An importable walk can finish after activation without a durable start row.
-          result = {kind: "retain", measurement: observed};
+        } else if (this.ledger && retainable) {
+          result = {kind: "retain", measurement: withoutSlots(retainable, removed)};
         }
         row.outcome = listing.partial ? "partial" : "complete";
         row = this.finishWalkHistory(attemptId, row, result);
@@ -1107,14 +1133,7 @@ export class StorageUsageMonitor {
         if (!observed || !measurement) return;
         // Keep the measured bytes with the evidence for importing them. The
         // walk-only display may independently subtract slots before activation.
-        this.pendingListing = null;
-        if (!rootFilesFirst && (!attribution || attribution.kind === "adoptable" || attribution.kind === "total-only")) {
-          this.pendingListing = {
-            verification: attribution ? "verified" : "needs-inventory", listing,
-            measurement: {...measurement, resolvedRoot: root,
-              uncertainSlots: attribution?.kind === "total-only" ? attribution.fallback.uncertainSlots : undefined},
-          };
-        }
+        this.pendingListing = !rootFilesFirst && retainable ? {listing, measurement: retainable} : null;
         if (!rootFilesFirst) this.walkMeasurement = observed;
         this.last = observed;
         if (adoption) {
@@ -1215,7 +1234,7 @@ export class StorageUsageMonitor {
       this.updatedAt = now;
       this.restored = false;
       if (this.ledger.resolvedRoot === last.resolvedRoot) {
-        for (const key of removed) this.ledger.remove(key, now);
+        for (const key of removed) this.ledger.removeExclusiveSlot(key, now);
       }
       if (this.showingRetainedWalk) this.retainWalk(withoutSlots(last, removed), now);
       else this.last = this.ledger.fold(last.measuredAt, last.durationMs, last.partial);

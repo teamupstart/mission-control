@@ -8,7 +8,7 @@ const count = z.number().int().nonnegative();
 const savedMeasurement = z.object({
   resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
   categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
-  uncertainSlots: z.array(z.string()).optional(),
+  exclusiveSlots: z.array(z.string()).optional(),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
@@ -58,22 +58,26 @@ export class StorageLedgerStore implements LedgerStore {
   readRetainedWalk() {
     const row = this.db.prepare("SELECT updated_at, measurement_json FROM storage_retained_walk WHERE singleton=1").get();
     if (!row) return null;
-    const measurement = savedMeasurement.parse(JSON.parse(String(row.measurement_json)));
+    const {exclusiveSlots, ...saved} = savedMeasurement.parse(JSON.parse(String(row.measurement_json)));
     // Older snapshots did not record which slot charges might be shared.
-    measurement.uncertainSlots ??= [...measurement.slotBytes.keys()];
+    const exclusive = new Set(exclusiveSlots);
+    const measurement = {...saved, uncertainSlots: [...saved.slotBytes.keys()].filter(key => !exclusive.has(key))};
     return {measurement, updatedAt: Number(row.updated_at)};
   }
 
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
-    const json = JSON.stringify({...measurement, uncertainSlots: measurement.uncertainSlots ?? [], slotBytes: [...measurement.slotBytes]});
+    const {uncertainSlots, ...figures} = measurement;
+    const uncertain = new Set(uncertainSlots ?? measurement.slotBytes.keys());
+    const exclusiveSlots = [...measurement.slotBytes.keys()].filter(key => !uncertain.has(key));
+    const json = JSON.stringify({...figures, exclusiveSlots, slotBytes: [...measurement.slotBytes]});
     this.db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(updatedAt, json);
   }
 
   readUnits(): StorageUnit[] {
     const rows = this.db.prepare(`SELECT key, bytes, measured_at AS measuredAt, source,
-      walk_ms AS walkMs, interval_ms AS intervalMs, d.key IS NOT NULL AS is_directory
-      FROM storage_units LEFT JOIN storage_top_level_directories d USING (key)`).all();
-    return rows.map(({is_directory, ...unit}) => ({...unit, topLevelDirectory: Boolean(is_directory)})) as unknown as StorageUnit[];
+      walk_ms AS walkMs, interval_ms AS intervalMs, d.key IS NOT NULL AS is_directory, s.key IS NOT NULL AS exclusive
+      FROM storage_units LEFT JOIN storage_top_level_directories d USING (key) LEFT JOIN storage_exclusive_slots s USING (key)`).all();
+    return rows.map(({is_directory, exclusive, ...unit}) => ({...unit, topLevelDirectory: Boolean(is_directory), ...(exclusive ? {exclusiveSlot: true} : {})})) as unknown as StorageUnit[];
   }
 
   lastUnitUpdate() {
@@ -107,9 +111,11 @@ export class StorageLedgerStore implements LedgerStore {
     const write = this.db.prepare("INSERT OR REPLACE INTO storage_units (key, bytes, measured_at, source, walk_ms, interval_ms) VALUES (?, ?, ?, ?, ?, ?)");
     const remove = this.db.prepare("DELETE FROM storage_units WHERE key = ?");
     const markDirectory = this.db.prepare("INSERT INTO storage_top_level_directories (key) VALUES (?)");
+    const markExclusive = this.db.prepare("INSERT INTO storage_exclusive_slots (key) VALUES (?)");
     for (const e of changed) {
-      // REPLACE also clears any previous directory marker through its foreign key.
+      // REPLACE clears the prior directory and exclusivity markers through their foreign keys.
       write.run(e.key, e.bytes, e.measuredAt, e.source, e.walkMs, e.intervalMs);
+      if (e.exclusiveSlot) markExclusive.run(e.key);
       if (e.topLevelDirectory) markDirectory.run(e.key);
     }
     for (const key of removedKeys) remove.run(key);

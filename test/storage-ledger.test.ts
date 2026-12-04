@@ -46,7 +46,7 @@ test("fold reproduces the full walk including pool and container remainders", ()
     backups: 20, "backups/database": 16, "app-src": 10, "app-src/src": 8});
   const files = new Map([["", 4], ["harness.db", 24]]);
   const ledger = new StorageLedger();
-  assert.equal(ledger.adopt(adoptable(walk, files), 1, 2).keptDeltaBytes, 0);
+  assert.equal(ledger.adopt(adoptable({...walk, exclusiveSlots: new Set(["worktree-pools/p/1"])}, files), 1, 2).keptDeltaBytes, 0);
   assert.deepEqual(ledger.fold(2,1), measurementFrom({listing: walk, root: "/state",
     fileBytes: path => files.get(path.slice(7)) ?? null, measuredAt: 2, durationMs: 1}));
 });

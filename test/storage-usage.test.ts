@@ -43,6 +43,8 @@ class StorageLedgerStore extends SqliteStorageLedgerStore {
 // These synthetic directory lines are known by construction. A fixture that
 // uses a real inventory with shared inodes can only compare the aggregate.
 function fixtureListing(listing: DiskUsageListing): WalkListing {
+  // These generated slot charges have no shared inodes.
+  listing = {...listing, exclusiveSlots: new Set([...listing.directories.keys()].filter(key => /^worktree-pools\/[^/]+\/[^/]+$/.test(key)))};
   return {...listing, kind: "pending", resolve: closing =>
     closing.externalLinks.size ? totalOnly(listing) : accountRoot(listing, closing.files)};
 }
@@ -2956,53 +2958,66 @@ for (const enabled of [false, true]) {
   });
 }
 
-test("removing a slot charged for a shared root file preserves the retained total and age on reopen", async t => {
-  const db = openDb();
-  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption; DELETE FROM storage_reconciles");
-  const root = tempDir("retained-slot-alias-");
-  const slot = join(root, "worktree-pools/p/1");
-  mkdirSync(slot, {recursive: true});
-  const shared = join(root, "shared");
-  writeFileSync(shared, Buffer.alloc(256 * 1024, 1));
-  linkSync(shared, join(slot, "alias"));
-  // Force du to visit the slot before the root file on every filesystem.
-  const bin = tempDir("slot-first-du-");
-  const sharedBytes = lstatSync(shared).blocks * 512;
-  writeFileSync(join(bin, "du"), [
-    "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
-    // Keep the real deduplicated total and select the slot-first subtree lines.
-    '/usr/bin/du -k -x -d 2 "$root/worktree-pools"',
-  ].join("\n"), {mode: 0o755});
-  const {executableLocator} = await import("../src/server/executables/locator.ts");
-  const resolve = executableLocator.resolveCommand.bind(executableLocator);
-  t.mock.method(executableLocator, "resolveCommand", (cmd: string) => resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
-  let now = 1000;
-  const deps = {root, onChange() {}, now: () => now};
-  const store = new StorageLedgerStore(db);
-  const monitor = new StorageUsageMonitor({...deps, store});
-  await monitor.measure();
-  const before = monitor.usage();
-  assert.ok(sharedBytes > 0 && monitor.slotBytes(slot)! >= sharedBytes);
-  await monitor.setLedgerEnabled(true);
-  assert.ok(store.readRetainedWalk());
-  now = 2000;
-  rmSync(slot, {recursive: true});
-  assert.equal(lstatSync(shared).nlink, 1);
-  monitor.forgetRemovedSlots();
-  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
-  try {
-    const successor = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
-    successor.forgetRemovedSlots();
-    reopened.exec("UPDATE storage_retained_walk SET measurement_json=json_remove(measurement_json, '$.uncertainSlots')");
-    const legacy = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
-    legacy.forgetRemovedSlots();
-    for (const usage of [monitor.usage(), successor.usage(), legacy.usage()]) {
-      assert.equal(usage.totalBytes, before.totalBytes);
-      assert.deepEqual(usage.categories, before.categories);
-      assert.equal(usage.updatedAt, before.measuredAt);
+for (const mode of ["retained root link", "retained Archives link", "adopted Archives link"]) {
+  test(`removing a slot charged for a shared file preserves the ${mode} total and age on reopen`, async t => {
+    const db = openDb();
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption; DELETE FROM storage_reconciles");
+    const root = tempDir("retained-slot-alias-");
+    const slot = join(root, "worktree-pools/p/1");
+    mkdirSync(slot, {recursive: true});
+    const archives = join(root, "archives");
+    mkdirSync(archives);
+    const shared = join(mode === "retained root link" ? root : archives, "shared");
+    writeFileSync(shared, Buffer.alloc(256 * 1024, 1));
+    linkSync(shared, join(slot, "alias"));
+    // Force du to visit the slot before the root file on every filesystem.
+    const bin = tempDir("slot-first-du-");
+    const sharedBytes = lstatSync(shared).blocks * 512;
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
+      // Keep the real deduplicated total and select the slot-first subtree lines.
+      '/usr/bin/du -k -x -d 2 "$root/worktree-pools"',
+      // Count Archives after the slot. Only the directory inode is charged there.
+      `printf '%s\\t%s/archives\\n' ${lstatSync(archives).blocks / 2} "$root"`,
+    ].join("\n"), {mode: 0o755});
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) => resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    let now = 1000;
+    const deps = {root, onChange() {}, now: () => now};
+    const store = new StorageLedgerStore(db);
+    const monitor = new StorageUsageMonitor({...deps, store, ledgerEnabled: mode === "adopted Archives link"});
+    await monitor.measure();
+    const before = monitor.usage();
+    assert.ok(sharedBytes > 0 && monitor.slotBytes(slot)! >= sharedBytes);
+    if (mode === "retained Archives link") {
+      // A later root file makes the units unimportable without changing the walked total.
+      writeFileSync(join(root, "later-file"), Buffer.alloc(8192, 1));
     }
-  } finally { reopened.close(); }
-});
+    await monitor.setLedgerEnabled(true);
+    assert.equal(Boolean(store.readRetainedWalk()), mode !== "adopted Archives link");
+    if (mode === "adopted Archives link") assert.equal(store.latestReconcile()?.detail.adopted, true);
+    const stop = monitor.start({firstMeasureMs: 120_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 60_000});
+    now = 2000;
+    rmSync(slot, {recursive: true});
+    assert.equal(lstatSync(shared).nlink, 1);
+    monitor.forgetRemovedSlots();
+    stop();
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const successor = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
+      successor.forgetRemovedSlots();
+      reopened.exec("UPDATE storage_retained_walk SET measurement_json=json_remove(measurement_json, '$.exclusiveSlots')");
+      const legacy = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
+      legacy.forgetRemovedSlots();
+      for (const usage of [monitor.usage(), successor.usage(), legacy.usage()]) {
+        assert.equal(usage.totalBytes, before.totalBytes);
+        assert.deepEqual(usage.categories, before.categories);
+        assert.equal(usage.updatedAt, before.measuredAt);
+      }
+    } finally { reopened.close(); }
+  });
+}
 
 for (const source of ["adopted units", "retained walk", "rejected retained walk", "retained walk retried on shutdown", "retained walk retried on flush", "retained write superseded by adoption"]) {
   test(`slot removal after restart from ${source} preserves the full-walk time`, async t => {
@@ -3111,7 +3126,7 @@ test("a newer retained plain walk includes a slot reallocated after an in-flight
   const monitor = new StorageUsageMonitor({...deps, store, slotPresent: () => present,
     listDirectories: async () => {
       const bytes = ++walk === 3 ? 75 : 50;
-      const listing = {directories: new Map([["", bytes + 10], ["worktree-pools", bytes], ["worktree-pools/p", bytes], [key, bytes]]), partial: null};
+      const listing = {exclusiveSlots: new Set([key]), directories: new Map([["", bytes + 10], ["worktree-pools", bytes], ["worktree-pools/p", bytes], [key, bytes]]), partial: null};
       if (walk === 1) return {...listing, ...accountRoot(listing, new Map([["", 10]]))};
       if (walk === 2) await release.promise;
       return {...listing, ...totalOnly(listing, true)};
@@ -3326,6 +3341,45 @@ test("disabling the preview during a walk publishes walk-only figures and finish
   assert.deepEqual(store.readUnits(), savedUnits);
   assert.deepEqual(store.lastAdoption(), adoption);
 });
+
+for (const comparison of ["unavailable", "aggregate only"]) {
+  test(`activation keeps the saved measurement when the completed walk comparison was ${comparison}`, async t => {
+    const db = openDb();
+    db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    let archives = 10;
+    const rootFiles = t.mock.fn(async () => new Map([["", 0]]));
+    const monitor = new StorageUsageMonitor({
+      root: ROOT, store, ledgerEnabled: true, now: () => now, onChange() {}, rootFiles,
+      listDirectories: async () => fixtureListing({directories: new Map([["", archives], ["archives", archives]]), partial: null}),
+    });
+    await monitor.measure();
+    const saved = store.lastAdoption();
+    await monitor.setLedgerEnabled(false);
+    now = 2000;
+    archives = 70;
+    rootFiles.mock.mockImplementationOnce(async () => {
+      if (comparison === "unavailable") throw new Error("closing inventory failed");
+      return new Map([["", 8]]);
+    });
+    await monitor.measure();
+    assert.equal(monitor.usage().totalBytes, 70);
+    assert.equal(store.latestReconcile()?.walkedBytes, 70);
+    const comparisons = rootFiles.mock.callCount();
+    await monitor.setLedgerEnabled(true);
+    assert.equal(rootFiles.mock.callCount(), comparisons);
+    assert.equal(store.readRetainedWalk(), null);
+    assert.deepEqual(store.lastAdoption(), saved);
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const restored = new StorageUsageMonitor({root: ROOT, ledgerEnabled: true, store: new StorageLedgerStore(reopened), onChange() {}}).usage();
+      assert.equal(restored.totalBytes, 10);
+      assert.equal(restored.updatedAt, 1000);
+      assert.equal(restored.measuredAt, 1000);
+    } finally { reopened.close(); }
+  });
+}
 
 test("disabling the preview during activation inventory leaves the completed walk in walk-only mode", async t => {
   const db = openDb();

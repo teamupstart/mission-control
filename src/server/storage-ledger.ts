@@ -11,6 +11,7 @@ export interface StorageUnit {
   intervalMs: number | null;
   /** The walk saw this key as a top-level directory, even if it later disappears. */
   topLevelDirectory?: boolean;
+  exclusiveSlot?: boolean;
 }
 
 function categoryOf(key: string): StorageCategoryId {
@@ -54,6 +55,12 @@ export class StorageLedger {
     this.dirty.add(key);
   }
 
+  removeExclusiveSlot(key: string, at: number) {
+    // Replay the tombstone across a live flag toggle even if the deletion already committed.
+    const unit = this.units.get(key);
+    if (!unit || unit.exclusiveSlot) this.remove(key, at);
+  }
+
   changedSince() {
     const changed: StorageUnit[] = [];
     const removedKeys: string[] = [];
@@ -80,17 +87,21 @@ export class StorageLedger {
     const sums = new Map<StorageCategoryId, number>();
     const pools = new Map<string, number>();
     const slotBytes = new Map<string, number>();
+    const uncertainSlots: string[] = [];
     let totalBytes = 0;
-    for (const { key, bytes } of this.entries()) {
+    for (const { key, bytes, exclusiveSlot } of this.entries()) {
       totalBytes += bytes;
       const category = categoryOf(key);
       sums.set(category, (sums.get(category) ?? 0) + bytes);
       const [prefix, pool, slot] = key.split("/");
       if (prefix !== "worktree-pools" || !pool) continue;
       pools.set(pool, (pools.get(pool) ?? 0) + bytes);
-      if (slot) slotBytes.set(key, bytes);
+      if (slot) {
+        slotBytes.set(key, bytes);
+        if (!exclusiveSlot) uncertainSlots.push(key);
+      }
     }
-    return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
+    return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(uncertainSlots.length && {uncertainSlots}), ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
       categories: STORAGE_CATEGORIES.map(({ id }) => ({ id, bytes: sums.get(id) ?? 0 })),
       pools: Array.from(pools, ([name, bytes]) => ({ name, bytes }))
         .sort((a,b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
@@ -167,6 +178,7 @@ export class StorageLedger {
       if (adoptedBytes === undefined) this.remove(key, finished);
       else this.set({ key, bytes: adoptedBytes, measuredAt: finished, source: "reconcile",
         topLevelDirectory: key !== "" && slash === -1 && !file,
+        exclusiveSlot: listing.exclusiveSlots?.has(key) === true && adoptedBytes === listing.directories.get(key),
         walkMs: local?.walkMs ?? null, intervalMs: local?.intervalMs ?? null });
     }
     if (compareRootTogether && rootGroupComparable) {

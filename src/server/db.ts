@@ -4288,6 +4288,9 @@ function createStorageLedgerTables(d: DatabaseSync): void {
       key TEXT PRIMARY KEY, bytes INTEGER NOT NULL, measured_at INTEGER NOT NULL,
       source TEXT NOT NULL, walk_ms INTEGER, interval_ms INTEGER
     );
+    CREATE TABLE IF NOT EXISTS storage_exclusive_slots (
+      key TEXT PRIMARY KEY REFERENCES storage_units(key) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS storage_top_level_directories (
       key TEXT PRIMARY KEY REFERENCES storage_units(key) ON DELETE CASCADE
     );

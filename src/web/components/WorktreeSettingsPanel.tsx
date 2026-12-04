@@ -398,6 +398,7 @@ function PoolRow({
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
+  const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const setupPreservationPending = needsSetupPreservation(repo.policy);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
@@ -475,7 +476,7 @@ function PoolRow({
           <Tooltip label="Reset provisioning to global defaults and keep existing preservation paths for review">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {sweepEnabled && <fieldset className="wt-argv">
+          {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
             {setupPreservationPending && <p className="settings-hint">
               The sweep is paused for this pool. Save the paths existing slots need for setup tools, or save an empty list if none are needed.

@@ -335,6 +335,71 @@ test("saving preservation paths waits for the active selective clean batch befor
   assert.deepEqual(await manager.release(interrupted.lease, { ownerAuthorized: true }), { outcome: "released" });
 });
 
+test("saving preservation paths waits for selective checkout to exit", async (t) => {
+  t.after(() => { deleteAppConfig(APP_CONFIG_ENTRIES.worktrees); });
+  const entered = deferred();
+  const exit = deferred();
+  const { origin, path, manager, lease } = await fixture(undefined, {
+    resolvePolicy: resolveWorktreePolicy,
+    git: new NativeWorktreeGit(async (command, args, options) => {
+      if (args[2] === "checkout") {
+        entered.resolve();
+        await exit.promise;
+      }
+      return run(command, args, options);
+    }),
+  });
+  const operations = new WorktreeOperationsService(manager, {
+    tasks: { get: () => null, reclaim: async () => ({ ok: true }) },
+    checks: new CheckLeaseManager(openDb(), { manager }),
+    checkRecovery: async () => "unknown",
+    notifyChanged: () => {},
+  });
+  const pool = manager.store.pool(lease.poolId)!;
+  put(path, ".tools/compiler", "keep the tool");
+  gitIn(origin, "commit", "--allow-empty", "-qm", "advance origin");
+  const returning = manager.release(lease);
+  await Promise.race([entered.promise, returning.then(result => assert.fail(JSON.stringify(result)))]);
+  const saving = operations.setConfig({ repositories: { [pool.gitCommonDirectory]: { preservePaths: [".tools"] } } });
+  try {
+    await Promise.resolve();
+    assert.equal(getWorktreesConfig().repositories[pool.gitCommonDirectory]?.preservePaths, undefined);
+  } finally {
+    exit.resolve();
+  }
+  await saving;
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), gitIn(origin, "rev-parse", "HEAD"));
+  const result = await returning;
+  assert.equal(result.outcome, "refused");
+  const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
+  assert.equal(retry.state, "active");
+  assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
+  assert.equal(readFileSync(join(path, ".tools/compiler"), "utf8"), "keep the tool");
+});
+
+test("a stale policy before checkout restores the original lease for retry", async (t) => {
+  let preservePaths: string[] = [];
+  const { origin, path, lease, manager } = await fixture(undefined, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, preservePaths }),
+  });
+  const original = manager.store.markReturning.bind(manager.store);
+  t.mock.method(manager.store, "markReturning", (...args: Parameters<typeof original>) => {
+    const pending = original(...args);
+    preservePaths = [".tools"];
+    return pending;
+  });
+  gitIn(origin, "commit", "--allow-empty", "-qm", "different return target");
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "refused");
+  assert.match(held.reason, /sweep policy changed/);
+  assert.equal(manager.store.slot(lease.slotId)?.state, "leased");
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), lease.baseSha);
+  const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
+  assert.equal(retry.state, "active");
+  assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), gitIn(origin, "rev-parse", "HEAD"));
+});
+
 test("an exact returning lease finishes selective cleanup after the sweep is turned off", async (t) => {
   let batches = 0;
   let detaches = 0;
@@ -481,6 +546,26 @@ test("paused sweep preserves ordinary setup tools through return and check reuse
   assert.equal(check.lease.slotId, lease.slotId);
   assert.equal(readFileSync(join(path, ".tools/compiler"), "utf8"), "installed");
   assert.equal(readFileSync(join(path, "node_modules/unpinned/diag.go"), "utf8"), "installed package Go");
+});
+
+test("a paused return leaves unreviewed ordinary setup tools until paths are confirmed", async () => {
+  let preservePaths: string[] | undefined;
+  const { origin, path, manager, lease } = await fixture(undefined, {
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null,
+      setupPreservationPending: preservePaths === undefined ? true : undefined, preservePaths }),
+  });
+  put(path, ".tools/compiler", "one-time setup");
+  gitIn(origin, "commit", "--allow-empty", "-qm", "different return target");
+  const held = await manager.release(lease);
+  assert.equal(held.outcome, "refused");
+  assert.match(held.reason, /paused.*ordinary untracked/);
+  assert.equal(manager.store.slot(lease.slotId)?.state, "leased");
+  assert.equal(gitIn(path, "rev-parse", "HEAD"), lease.baseSha);
+  preservePaths = [".tools"];
+  const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
+  assert.equal(retry.state, "active");
+  assert.deepEqual(await manager.release(retry.lease), { outcome: "released" });
+  assert.equal(readFileSync(join(path, ".tools/compiler"), "utf8"), "one-time setup");
 });
 
 for (const capacity of ["idle slot", "new slot"] as const) {

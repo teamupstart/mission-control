@@ -701,11 +701,10 @@ function capPatch(patch: string, budget: number): { patch: string; truncated: bo
  * selected artifact after one - because the two are the same operation and only one of
  * them can afford to get the flag wrong.
  */
-export async function resetWorktreeToCommit(worktreePath: string, commit: string, clean?: () => Promise<void>): Promise<void> {
+export async function resetWorktreeToCommit(worktreePath: string, commit: string): Promise<void> {
   const sha = requireSha("commit", commit);
   requireOk("git reset --hard", await git(worktreePath, ["reset", "--hard", sha]));
-  if (clean) await clean();
-  else requireOk("git clean -fd", await git(worktreePath, ["clean", "-fd"]));
+  requireOk("git clean -fd", await git(worktreePath, ["clean", "-fd"]));
   await verifyHeadIs(worktreePath, sha);
 }
 

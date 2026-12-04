@@ -6,6 +6,7 @@ import {
   type WorktreesConfigPatch,
 } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
+import { needsSetupPreservation } from "@shared/worktrees.ts";
 import { getAppConfig, inTransaction, openDb, setAppConfig } from "../db.ts";
 import { WorktreeStore } from "./store.ts";
 
@@ -94,6 +95,8 @@ export function restoreWorktreeSetupProtection(currentValue: unknown, restoredVa
   const current = WorktreesConfigSchema.parse(currentValue);
   const restored = WorktreesConfigSchema.parse(restoredValue);
   const repositories = { ...restored.repositories };
+  const unknownSetup = new Set(new WorktreeStore(openDb()).pools()
+    .filter(pool => !pool.setupHistoryKnown).map(pool => pool.gitCommonDirectory));
   const roots = new Set([...Object.keys(current.repositories), ...Object.keys(repositories)]);
   for (const root of roots) {
     const prior = current.repositories[root];
@@ -101,7 +104,9 @@ export function restoreWorktreeSetupProtection(currentValue: unknown, restoredVa
     const keptPaths = new Set(next?.preservePaths);
     const dropsProtection = prior?.preservePaths?.some(path => !keptPaths.has(path));
     const setupChanged = JSON.stringify(prior?.setupArgv) !== JSON.stringify(next?.setupArgv);
-    if (!prior?.setupPreservationPending && !dropsProtection && !setupChanged) continue;
+    const pending = needsSetupPreservation({ ...prior, setupArgv: prior?.setupArgv ?? null }) ||
+      (prior?.preservePaths === undefined && unknownSetup.has(root));
+    if (!pending && !dropsProtection && !setupChanged) continue;
     for (const path of prior?.preservePaths ?? []) keptPaths.add(path);
     repositories[root] = {
       ...next,

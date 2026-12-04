@@ -511,6 +511,7 @@ export class WorktreeOperationsService {
             // measures only the fixed paths it is about to show.
             diskBytes: null,
             quarantineReason: compact(entry.slot.quarantineReason),
+            ...(entry.slot.state === "returning" && entry.slot.returnCleanupIgnored !== null && { returnCleanupPending: true as const }),
             quarantinedAt: entry.slot.quarantinedAt,
             quarantineRecoverable: entry.slot.state === "quarantined"
               ? !orphaned && quarantineAutoRecoverable(entry.slot)

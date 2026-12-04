@@ -1,5 +1,5 @@
-// A settings write must wait for any selective clean using the previous paths
-// to exit. Queue at batch boundaries so a save can invalidate the next batch.
+// A settings write waits for the active selective checkout or cleanup batch.
+// Queue between commands so a save can invalidate the next mutation.
 let tail: Promise<unknown> = Promise.resolve();
 
 export function withWorktreeCleanupLock<T>(operation: () => T | Promise<T>): Promise<T> {

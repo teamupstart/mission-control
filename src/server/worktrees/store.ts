@@ -505,6 +505,17 @@ export class WorktreeStore {
     return Number(changed.changes) === 1;
   }
 
+  /** The provider proved checkout never started, so the exact prior lease can retry as a normal return. */
+  cancelReturnBeforeCheckout(prior: WorktreeSlotRow, returningVersion: number, now: number): boolean {
+    if (prior.state !== "leased" && prior.state !== "quarantined") return false;
+    const changed = this.db.prepare(`UPDATE worktree_slots SET state = ?, version = version + 1,
+      requested_head_sha = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND active_lease_id = ?
+        AND return_cleanup_ignored IS NULL`)
+      .run(prior.state, prior.requestedHeadSha, prior.lastError, now, prior.id, returningVersion, prior.activeLeaseId);
+    return Number(changed.changes) === 1;
+  }
+
   completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(

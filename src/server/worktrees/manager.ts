@@ -775,6 +775,7 @@ export class WorktreeManager {
         : "Pool sweep is off. Save preservation paths for the previously ignored output before retrying cleanup." })
       : preserveBeforeClean;
     return { ...progress, preservePaths, omittedPaths, preserveBeforeClean: preserveBeforeCleanOrHold,
+      holdOrdinaryCleanup: policy?.paused,
       installedProof: slot.depsInstalledRoots,
       policyBlocker: () => {
         const pool = this.store.poolForSlot(slot.id);
@@ -1391,7 +1392,11 @@ export class WorktreeManager {
                 () => this.occupancyBlocker(reservation.path), entries) : undefined));
         if (!mutation.ok) {
           if (mutation.kind === "sweepRefused") {
-            const reason = this.checkInputRefusal(reservation, leaseId, mutation.sweep, input.baseSha);
+            const resetHead = mutation.beforeCheckout ? undefined : input.baseSha;
+            if (sweepPolicy?.paused && !mutation.sweep.ok && mutation.sweep.category === "capacity") {
+              return deferPausedSlot(mutation.reason, resetHead);
+            }
+            const reason = this.checkInputRefusal(reservation, leaseId, mutation.sweep, resetHead);
             return { outcome: "outcomeUnknown", reason: reason ?? mutation.reason };
           }
           this.quarantineGitFailure(reservation, mutation, created ? "worktree creation failed" : "worktree reset failed");
@@ -2003,6 +2008,12 @@ export class WorktreeManager {
     }
     if (!reset.ok) {
       if (reset.kind === "sweepRefused") {
+        if (reset.beforeCheckout) {
+          if (!this.store.cancelReturnBeforeCheckout(slot, returning.version, this.deps.now())) {
+            return { outcome: "outcomeUnknown", reason: "unstarted return could not be cancelled" };
+          }
+          this.publish();
+        }
         return this.returnSweepRefusal(returning, reset.sweep, "beforeClean") ?? { outcome: "outcomeUnknown", reason: reset.reason };
       }
       this.quarantineGitFailure(returning, reset, "return reset failed");

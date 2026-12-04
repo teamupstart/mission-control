@@ -108,6 +108,7 @@ test("the sweep is on by default and disabling it reaches a second window", asyn
     data: { repositoryPath: daemon.repo, label: "sweep settings" },
   });
   expect(acquire.status()).toBe(201);
+  const lease = await acquire.json() as { path: string };
   await dashboard.goto(`${daemon.baseURL}/#/settings/feature-flags`);
   const peer = await context.newPage();
   await peer.goto(`${daemon.baseURL}/#/settings/worktrees`);
@@ -162,6 +163,24 @@ test("the sweep is on by default and disabling it reaches a second window", asyn
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-pressed", "false");
   await expect(paths).toHaveCount(0);
+  writeFileSync(join(lease.path, "setup-tool"), "installed");
+  withDaemonDb(daemon, db => {
+    expect(Number(db.prepare(`UPDATE worktree_slots SET state = 'returning', return_cleanup_ignored = '[]'
+      WHERE path = ? AND state = 'leased'`).run(lease.path).changes)).toBe(1);
+  });
+  await peer.reload();
+  if (await disclosure.getAttribute("aria-expanded") !== "true") await disclosure.click();
+  await expect(paths).toBeVisible();
+  await paths.fill("setup-tool");
+  await save.click();
+  await expect(save).toBeDisabled();
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  if (process.env.MC_E2E_EVIDENCE) {
+    const dir = artifactsDir("ignored-sweep");
+    mkdirSync(dir, { recursive: true });
+    await paths.scrollIntoViewIfNeeded();
+    await peer.screenshot({ path: join(dir, "opt-out-return-paths.png") });
+  }
   await toggle.click();
   await expect(paths).toBeVisible();
 });

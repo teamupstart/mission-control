@@ -23,6 +23,9 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one
@@ -235,7 +238,8 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
-| `pooled-ignored-sweep` | preview | Operator-controlled ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep-preview) |
+| `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
@@ -298,6 +302,11 @@ Continue in terminal carries the same episode, its delivery status and its Compl
 session later gains a task, its attached checkouts still pass through the provider admission check.
 Production checkout providers currently lack guarded recovery admission, so tasks with
 owned checkouts retain their existing completion and retention behavior.
+When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
+diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
+changes, or expired. **Restore** recreates the saved commits, staged changes and working files
+in a separate checkout. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions).
 
 When discovery reports a recorded runtime PID as a zombie, the process has exited.
 History can verify its departure while its parent still has to reap it. A verified host reboot also
@@ -351,3 +360,10 @@ which the daemon can compare with the PID the retired lock holder recorded for i
 Retry **Resume** or **Retry shutdown** in history. The daemon
 rechecks the live birth and every other possible child. When no independent evidence
 identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

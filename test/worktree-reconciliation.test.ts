@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, test } from "node:test";
+import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { openDb } from "../src/server/db.ts";
 import {
   WorktreeManager,
@@ -10,6 +11,7 @@ import {
 import { NativeWorktreeGit, type WorktreeGit } from "../src/server/worktrees/git.ts";
 import { run, type RunResult } from "../src/server/util/exec.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 
 const db = openDb();
@@ -139,7 +141,8 @@ test("startup quarantines stale leases and interrupted provisioning but defers u
   assert.match(unknown.store.pool(unknownLease.poolId)?.reconciliationError ?? "", /lsof timed out/);
 });
 
-test("startup completes only a returning intent whose reset result is positively proven", async () => {
+test("with the sweep off, startup completes a proven return despite a stale domain reference", async (t) => {
+  overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
   const repository = repo("mission-reconcile-returning-");
   const referenced = new Set<string>();
   const manager = harness({
@@ -189,6 +192,24 @@ test("startup completes only a returning intent whose reset result is positively
   );
   assert.equal(next.slotId, lease.slotId);
   assert.equal((await manager.release(next)).outcome, "released");
+});
+
+test("startup quarantines an interrupted return attached at its recorded target", async () => {
+  const repository = repo("mission-reconcile-returning-attached-");
+  const manager = harness();
+  const lease = acquired(await manager.acquire({
+    repositoryPath: repository.clone,
+    baseSha: repository.sha,
+    owner: { kind: "task", key: "task-returning-attached" },
+  }));
+  assert.ok(manager.store.markReturning(lease.slotId, lease.slotVersion, repository.sha, Date.now()));
+  gitIn(lease.path, "checkout", "-qb", "held-return");
+  await manager.reconcile();
+  const slot = manager.store.slot(lease.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot.activeLeaseId, lease.leaseId);
+  assert.match(slot.quarantineReason ?? "", /attached/);
+  assert.equal(gitIn(lease.path, "symbolic-ref", "--short", "HEAD"), "held-return");
 });
 
 test("startup keeps safe available/quarantined states and rejects dirty availability", async () => {

@@ -540,8 +540,10 @@ directive poll. The listener waits for outstanding speech boundaries that began 
 `POST /voice/listener/onset-check` as `{ id, reported }`. The physical onset determines
 whether the speech began before the deadline, even when the daemon processes it late.
 Automatic delivery waits for this check. If a grant that could have heard speech during the
-countdown is withdrawn, the daemon cancels the pending message, even if another grant has
-already been issued. A failed check or 30 seconds without confirmation also cancels it.
+countdown is withdrawn, the check fails, or five seconds pass without acknowledgement,
+the card reports a failed delivery and directs you to your transcript in Recently heard.
+This keeps an unheard Cancel from becoming an automatic send. Ordinary Always-on
+listening has no direct-hold grant and skips this check.
 If speech began during the countdown, delivery of the selected message waits for
 that segment's result. A bare “cancel” cancels that message even if recognition
 finishes after the countdown. If that follow-up exceeds the FluidAudio capture limit,

@@ -377,10 +377,12 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
 }
 
 napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1) {
-    return ThrowTypeError(env, "release requires one state ownership handle");
+  size_t argc = 2;
+  napi_value argv[2];
+  std::string released;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+      (argc == 2 && !ReadString(env, argv[1], &released))) {
+    return ThrowTypeError(env, "release requires a state ownership handle and optional handoff metadata");
   }
 
   bool tagged = false;
@@ -393,7 +395,9 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   if (!handle->active) return Undefined(env);
 
-  if (ftruncate(handle->fd, 0) != 0 || fsync(handle->fd) != 0) {
+  if (ftruncate(handle->fd, 0) != 0 ||
+      (!released.empty() && (lseek(handle->fd, 0, SEEK_SET) < 0 || !WriteAll(handle->fd, released))) ||
+      fsync(handle->fd) != 0) {
     return ThrowSystemError(
         env,
         "ELOCKRELEASE",

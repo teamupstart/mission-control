@@ -2,6 +2,7 @@ import { workingTreeStatusDigest, type RepositoryProbeEvidence } from "./reposit
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { captureCodeRabbitConfig, CODERABBIT_YAML } from "./coderabbit-config.ts";
+import { operatorAnswersDigest } from "./operator-answers.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -1176,6 +1177,7 @@ function sourceFingerprintFields(
       rationale: item.rationale,
       source: item.source,
     })),
+    ...(context.operatorAnswers?.length ? { operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers) } : {}),
     headSha: context.evidence.headSha,
     contentTreeOid: context.evidence.contentTreeOid ?? null,
     publication: context.evidence.publication ?? null,

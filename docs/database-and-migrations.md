@@ -393,6 +393,13 @@ states. A run that moves from `waiting_for_session` into an evidence-readiness s
 readiness branch from then on, so a readiness failure records a new streak there rather than
 clearing. Existing runs upgrade with no streak.
 
+### Same-session stacked pull requests
+
+Schema version 111 adds `work_episode_sibling_prs`: the pull requests a ship session's agent was
+observed creating in its current, task-bound work episode, so the task can wait on the ones beside
+its primary. The table is created empty on upgrade; nothing is backfilled. See
+[same-session stacks](inspector-and-shipping.md) for the behavior it records.
+
 ### Storage usage ledger
 
 Schema version 110 adds `storage_units`, keyed by relative accounting path with
@@ -426,7 +433,7 @@ Completion updates that same row and commits adopted units in one transaction. O
 
 ### Guarded managed checkout return
 
-Schema version 111 adds `managed_return_intents`, one write-ahead row per destructive
+Schema version 112 adds `managed_return_intents`, one write-ahead row per destructive
 attempt on an ended managed episode's checkout, and `managed_release_receipts`, the
 immutable record of a native pool release written with the slot's availability. It also
 adds `return_state`, `return_hold`, `returned_at` and `released_path` to

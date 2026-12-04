@@ -4900,10 +4900,13 @@ export class TaskManager {
         : this.personaProblem(kind, personaId);
       if (problem) return { ok: false, error: problem };
     }
-    // The repo set is replaced wholesale when named, and left alone otherwise. Safe to
-    // rebuild the entries from roots because the status guard above has already refused
-    // any patch that is not annotation on a task that left the backlog - so nothing here
-    // has a provisioned worktree to lose.
+    // A drained backlog task can still own checkouts. Both the repository roots and their
+    // order address the retained worktrees, so only a reclaimed task can replace them.
+    const changesRepositories = patch.extraRepoRoots !== undefined
+      || (patch.repoRoot !== undefined && patch.repoRoot !== t.repoRoot);
+    if (changesRepositories && taskRepoRefs(t).some((repo) => repo.worktreePath !== null || repo.worktreeLeaseId !== null)) {
+      return { ok: false, error: "reclaim the retained worktrees before editing the task's repositories" };
+    }
     const extraRepos =
       patch.extraRepoRoots === undefined
         ? t.extraRepos

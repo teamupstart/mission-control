@@ -264,6 +264,29 @@ test("an ordinary primary move on a multi-repo task still saves", async () => {
   assert.deepEqual(saved[0]?.extraRepos.map((e) => e.repoRoot), ["/repo/web"]);
 });
 
+test("repository edits preserve checkouts retained by a drained backlog task", async () => {
+  const retained = {
+    ...entry("/repo/web"), worktreePath: "/pool/web", provider: "mission" as const, worktreeLeaseId: "lease-web",
+  };
+  const task = mkTask({
+    id: "retained-repos", status: "backlog", repoRoot: "/repo/api", worktreePath: "/pool/api",
+    provider: "git", homeName: "retained-home", extraRepos: [retained],
+  });
+  const { manager, saved } = managerOver(task);
+
+  for (const patch of [{ extraRepoRoots: [] }, { extraRepoRoots: [retained.repoRoot] }, { repoRoot: "/repo/core" }]) {
+    const outcome = await manager.update(task.id, patch);
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.error ?? "", /reclaim the retained worktrees/);
+  }
+  assert.deepEqual(saved, [], "repository edits cannot detach the retained checkout or lease");
+
+  const annotated = await manager.update(task.id, { priority: "high" });
+  assert.equal(annotated.ok, true);
+  assert.equal(saved[0]?.priority, "high");
+  assert.deepEqual(saved[0]?.extraRepos, [retained]);
+});
+
 test("attaching the current primary as a secondary is refused from the other direction too", async () => {
   // The direction the route already covered, asserted here as well so the invariant is
   // pinned at the chokepoint every caller passes through rather than only at one door.

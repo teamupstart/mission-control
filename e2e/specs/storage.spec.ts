@@ -727,6 +727,38 @@ test("Settings offers a manual check after a ledger restart with no recoverable 
   await expect(dashboard.getByText(/^Updated/)).toBeVisible();
 });
 
+test("a delayed walk-only read cannot undo a live preview activation", async ({dashboard, daemon}) => {
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const release = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  let activated = false;
+  await dashboard.route("**/api/storage", async route => {
+    if (activated) return route.continue();
+    const response = await route.fetch();
+    held.resolve();
+    await release.promise;
+    return route.fulfill({response, headers: {...response.headers(), "x-storage-fixture": "held"}});
+  });
+  await dashboard.reload();
+  await held.promise;
+  activated = true;
+  try {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled: true},
+    })).ok()).toBeTruthy();
+    await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+    const landed = dashboard.waitForResponse(response => response.headers()["x-storage-fixture"] === "held");
+    release.resolve();
+    await landed;
+    await dashboard.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
+
 test("a restored measurement shows its next check when walk history is unavailable", async ({dashboard, daemon}) => {
   withDaemonDb(daemon, db => db.exec(`
     CREATE TRIGGER reject_first_history BEFORE INSERT ON storage_reconciles

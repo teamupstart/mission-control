@@ -112,10 +112,12 @@ export function useStorage(
     return next;
   }, []);
 
+  // A mode change invalidates reads started before the toggle, even if the walk time ties.
+  const mode = live?.usage.tracking?.mode;
   // `configRevision` moves when any window saves the backup config, and on every reconnect.
   useEffect(() => {
     void reload();
-  }, [reload, configRevision]);
+  }, [reload, configRevision, mode]);
 
   useEffect(() => {
     if (live) setHealth((shown) => mergeStorageHealth(shown, live));

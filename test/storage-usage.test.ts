@@ -44,7 +44,7 @@ class StorageLedgerStore extends SqliteStorageLedgerStore {
 // uses a real inventory with shared inodes can only compare the aggregate.
 function fixtureListing(listing: DiskUsageListing): WalkListing {
   return {...listing, kind: "pending", resolve: closing =>
-    closing.externalLinks.size ? {kind: "total-only"} : accountRoot(listing, closing.files)};
+    closing.externalLinks.size ? {kind: "total-only", fallback: listing} : accountRoot(listing, closing.files)};
 }
 
 const GIB = 1024 ** 3;
@@ -1254,6 +1254,59 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
   });
 }
 
+for (const seeded of [true, false]) {
+  test(`a temporary directory operand swap cannot persist an undercount with ${seeded ? "a saved" : "an empty"} ledger`, async t => {
+    const root = tempDir("ledger-directory-swap-");
+    const archives = join(root, "archives");
+    mkdirSync(archives);
+    writeFileSync(join(root, "shared"), Buffer.alloc(64 * 1024, 1));
+    linkSync(join(root, "shared"), join(archives, "alias"));
+    writeFileSync(join(archives, "payload"), Buffer.alloc(256 * 1024, 1));
+    const db = openDb();
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+    const monitor = new StorageUsageMonitor({...deps, store});
+    if (seeded) await monitor.measure();
+    const before = monitor.usage();
+    const units = store.readUnits();
+    const adoption = store.lastAdoption();
+
+    const bin = tempDir("ledger-directory-swap-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", "for dir do :; done", 'test "${dir##*/}" = archives',
+      'original="${0%/*}/original"', 'mv "$dir" "$original"', 'mkdir "$dir"',
+      '/usr/bin/du "$@"', 'rmdir "$dir"', 'mv "$original" "$dir"',
+    ].join("\n"), {mode: 0o755});
+    now = 2000;
+    await monitor.measure();
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, "complete");
+    assert.ok(row.walkedBytes! > 0 && row.walkedBytes! < lstatSync(join(archives, "payload")).blocks * 512);
+    assert.equal(row.ledgerBytes, before.totalBytes);
+    assert.equal(row.driftBytes, seeded ? row.walkedBytes! - before.totalBytes! : null);
+    assert.equal(row.absDriftBytes, seeded ? Math.abs(row.driftBytes!) : null);
+    assert.equal(row.detail.adopted, false);
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const saved = new StorageLedgerStore(reopened);
+      assert.deepEqual(saved.readUnits(), units);
+      assert.deepEqual(saved.lastAdoption(), adoption);
+      assert.equal(saved.readRetainedWalk(), null);
+      for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
+        assert.equal(usage.totalBytes, before.totalBytes);
+        assert.deepEqual(usage.categories, before.categories);
+        assert.equal(usage.updatedAt, before.updatedAt);
+      }
+    } finally { reopened.close(); }
+  });
+}
+
 test("only a walk with verified attribution can replace units, even when the root totals match", async () => {
   const db = openDb();
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
@@ -1263,7 +1316,7 @@ test("only a walk with verified attribution can replace units, even when the roo
     rootFiles: async () => { throw new Error("this walker already decided attribution"); },
     listDirectories: async () => {
       const listing = {directories: new Map([["", now], ["archives", now - 10]]), partial: null};
-      const attribution = now === 1000 ? accountRoot(listing, new Map([["", 10]])) : {kind: "total-only"} as const;
+      const attribution = now === 1000 ? accountRoot(listing, new Map([["", 10]])) : {kind: "total-only", fallback: listing} as const;
       return {...listing, ...attribution};
     },
   });
@@ -2819,7 +2872,7 @@ test("a newer retained plain walk includes a slot reallocated after an in-flight
       const listing = {directories: new Map([["", bytes + 10], ["worktree-pools", bytes], ["worktree-pools/p", bytes], [key, bytes]]), partial: null};
       if (walk === 1) return {...listing, ...accountRoot(listing, new Map([["", 10]]))};
       if (walk === 2) await release.promise;
-      return {...listing, kind: "total-only" as const, refresh: true};
+      return {...listing, kind: "total-only" as const, fallback: listing, refresh: true};
     },
   });
   await monitor.measure();

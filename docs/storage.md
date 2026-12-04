@@ -180,8 +180,9 @@ root allocation falls between the opening and closing sums, Settings saves the
 walked total and its measurement time even with an existing ledger. Unit sizes
 keep their last verified values. When explicit operands omit a newly visible
 directory on the same filesystem, history records a failed check and Settings
-keeps its saved figures. A root operand whose name may have been swapped during
-the walk also leaves the prior figures and age in place. If this was the first
+keeps its saved figures. For explicit file and directory operands, the daemon
+compares inode identity and change times across the walk. If an operand may
+have been swapped at its path, Settings keeps the prior figures and age. If this was the first
 walk, its reported bytes remain in history and Settings stays unmeasured.
 
 When the first usable walk has ambiguous attribution,

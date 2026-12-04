@@ -29,8 +29,12 @@ function adoptable(listing: DiskUsageListing, files: Map<string, number>, operan
 test("root attribution requires separate walk evidence when the closing allocation differs", () => {
   const walk = listing({"": 30, archives: 10});
   const files = new Map([["", 0], ["harness.db", 24]]);
-  assert.equal(accountRoot(walk, files).kind, "total-only");
-  assert.equal(accountRoot({...walk, measuredRootFiles: new Map([["harness.db", 24]])}, files).kind, "total-only");
+  const plain = accountRoot(walk, files);
+  assert.equal(plain.kind, "total-only");
+  assert.deepEqual(plain.fallback.directories, walk.directories);
+  const explicit = accountRoot({...walk, measuredRootFiles: new Map([["harness.db", 24]])}, files);
+  assert.equal(explicit.kind, "total-only");
+  assert.deepEqual(explicit.fallback.directories, new Map([["", 30]]));
   assert.equal(adoptable(walk, files, {"harness.db": 20}).comparison, "root-group");
 });
 

@@ -99,6 +99,8 @@ export class StorageLedger {
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
   adopt(listing: AccountedListing, started: number, finished = started, settled?: ReadonlyMap<string, SettledAllocation>) {
+    const sameDirectory = this.resolvedRoot === listing.resolvedRoot;
+    if (!sameDirectory) this.endWalk();
     this.resolvedRoot = listing.resolvedRoot;
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
@@ -142,8 +144,10 @@ export class StorageLedger {
       // A known directory never contributes to the walked root-file remainder.
       const inRootGroup = compareRootTogether && !previous?.topLevelDirectory && directoryBytes === undefined &&
         (rootFiles.has(key) || (observedBytes === undefined && slash === -1));
-      if (touched?.has(key) || (previous && previous.measuredAt > started) || (this.removed.get(key) ?? -1) >= started ||
-        (listing.partial && previous && (adoptedBytes === undefined || (listing.unreadable?.has(key) && adoptedBytes < previous.bytes)))) {
+      const local = sameDirectory ? previous : undefined;
+      const keepPartial = listing.partial && local && (adoptedBytes === undefined ||
+        (listing.unreadable?.has(key) && adoptedBytes < local.bytes));
+      if (keepPartial || touched?.has(key) || (local && local.measuredAt > started) || (this.removed.get(key) ?? -1) >= started) {
         if (!file) keptUnits++;
         if (inRootGroup) rootGroupComparable = false;
         continue;
@@ -163,7 +167,7 @@ export class StorageLedger {
       if (adoptedBytes === undefined) this.remove(key, finished);
       else this.set({ key, bytes: adoptedBytes, measuredAt: finished, source: "reconcile",
         topLevelDirectory: key !== "" && slash === -1 && !file,
-        walkMs: previous?.walkMs ?? null, intervalMs: previous?.intervalMs ?? null });
+        walkMs: local?.walkMs ?? null, intervalMs: local?.intervalMs ?? null });
     }
     if (compareRootTogether && rootGroupComparable) {
       // Compare the saved root group to du's remainder. Only the total is

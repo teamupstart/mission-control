@@ -55,6 +55,8 @@ const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
 export interface StorageMeasurement {
   /** Absent on measurements restored from before directory provenance was recorded. */
   resolvedRoot?: string;
+  /** Slots whose du total could include blocks still linked elsewhere. */
+  uncertainSlots?: string[];
   measuredAt: number;
   durationMs: number;
   totalBytes: number;
@@ -101,7 +103,8 @@ export type WalkListing = AccountedListing | (DiskUsageListing & (
 
 interface CompletedWalkListing {
   listing: WalkListing;
-  verifiedAtFinish: boolean;
+  verification: "verified" | "needs-inventory";
+  measurement: StorageMeasurement;
 }
 
 export interface StorageUsageDeps {
@@ -238,9 +241,8 @@ export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<st
 export type AccountedListing = Extract<ReturnType<typeof accountRoot>, {kind: "adoptable"}>;
 
 function classifyDirectories(
-  listing: DiskUsageListing, opening: ClosingInventory | null, closing: ClosingInventory,
+  listing: DiskUsageListing, opening: ClosingInventory, closing: ClosingInventory,
 ): RootAttribution {
-  if (!opening) return totalOnly(listing);
   const lines = listing.directories;
   for (const name of closing.directories.keys()) {
     if (listing.traversal === "root-files-first" && !opening.directories.has(name) && !opening.files.has(name)) return {kind: "incomplete", directory: name};
@@ -253,7 +255,21 @@ function classifyDirectories(
     if (closing.directories.get(name) !== inode || possiblyReplaced(name)) return {kind: "unverified-total"};
   }
   if (listing.traversal !== "root-files-first") {
-    if (opening.externalLinks.size || closing.externalLinks.size || opening.files.size !== closing.files.size) return totalOnly(listing);
+    if (opening.externalLinks.size || closing.externalLinks.size) {
+      const aggregate = totalOnly(listing);
+      // A slot smaller than every shared allocation cannot contain its charge.
+      // du gives no inode breakdown for the remaining slots.
+      let smallest = Infinity;
+      for (const inventory of [opening, closing]) {
+        for (const name of inventory.externalLinks.keys()) {
+          const bytes = inventory.files.get(name)!;
+          if (bytes > 0) smallest = Math.min(smallest, bytes);
+        }
+      }
+      const uncertainSlots = [...aggregate.fallback.slotBytes].filter(([, bytes]) => bytes >= smallest).map(([key]) => key);
+      return {...aggregate, fallback: {...aggregate.fallback, uncertainSlots}};
+    }
+    if (opening.files.size !== closing.files.size) return totalOnly(listing);
     let shrank = false;
     let unchangedFileTouched = false;
     let openingBytes = 0;
@@ -357,6 +373,7 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Walk
     // `du` exits 1 when it could not read some entries but still prints what it could.
     partial: result.code === 0 ? null : "Some files could not be read, so sizes may be low.",
   };
+  if (!inventory) return {...listing, kind: "unverified-total"};
   return {...listing, kind: "pending", resolve: closing => classifyDirectories(listing, inventory, closing)};
 }
 
@@ -546,12 +563,13 @@ function withoutSlots(measurement: StorageMeasurement, removed: readonly string[
   let freed = 0;
   for (const key of removed) {
     const bytes = slotBytes.get(key);
-    if (bytes === undefined) continue;
+    if (bytes === undefined || measurement.uncertainSlots?.includes(key)) continue;
     slotBytes.delete(key);
     freed += bytes;
     const pool = key.split("/")[1]!;
     byPool.set(pool, (byPool.get(pool) ?? 0) + bytes);
   }
+  if (slotBytes.size === measurement.slotBytes.size) return measurement;
   return {
     ...measurement,
     slotBytes,
@@ -741,7 +759,7 @@ export class StorageUsageMonitor {
       const retained = this.deps.store?.readRetainedWalk();
       if (retained) return {units: null, retainedBytes: retained.measurement.totalBytes};
       const saved = this.deps.store?.readUnits();
-      return saved?.length ? {units: new StorageLedger(saved), retainedBytes: null} : null;
+      return saved?.length ? {units: new StorageLedger(saved, this.deps.store?.lastAdoption()?.resolvedRoot), retainedBytes: null} : null;
     } catch (error) {
       console.warn("[mission-control] storage walk comparison failed", error);
       return null;
@@ -773,21 +791,20 @@ export class StorageUsageMonitor {
       this.inactiveMeasurement = null;
       const unitRemovals = this.pendingSlotRemovals.get(ledger.resolvedRoot ?? "");
       if (unitRemovals) for (const [key, at] of unitRemovals) ledger.remove(key, at);
-      const removals = this.pendingSlotRemovals.get(this.last?.resolvedRoot ?? "");
-      if (this.last && removals?.size) {
-        this.restored = false;
-        for (const at of removals.values()) this.updatedAt = Math.max(this.updatedAt ?? 0, at);
-        if (this.showingRetainedWalk) {
-          this.retainWalk(withoutSlots(this.last, [...removals.keys()]), this.updatedAt!);
-        } else {
-          this.last = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
+      if (this.last) {
+        const adjusted = this.applyPendingSlotRemovals(this.last, this.updatedAt ?? this.last.measuredAt);
+        if (adjusted.measurement !== this.last) {
+          this.restored = false;
+          this.updatedAt = adjusted.updatedAt;
+          if (this.showingRetainedWalk) this.retainWalk(adjusted.measurement, adjusted.updatedAt);
+          else this.last = ledger.fold(this.last.measuredAt, this.last.durationMs, this.last.partial);
         }
       }
       if (unitRemovals?.size) {
         try { this.flush(); }
         catch (error) { console.warn("[mission-control] storage ledger flush failed", error); }
       }
-      if (this.pendingListing && this.walkMeasurement) {
+      if (this.pendingListing) {
         importing = this.importCompletedWalk(ledger, this.pendingListing)
           .catch(error => console.warn("[mission-control] storage ledger initialization failed", error))
           .finally(() => this.changed());
@@ -822,22 +839,18 @@ export class StorageUsageMonitor {
       attribution = await this.resolveAttribution(pending.listing);
     } catch (error) {
       // A failed second inventory cannot invalidate a total verified at walk completion.
-      if (!pending.verifiedAtFinish) throw error;
+      if (pending.verification === "needs-inventory") throw error;
       console.warn("[mission-control] storage ledger initialization failed", error);
     }
     if (this.ledger !== ledger || this.pendingListing !== pending || this.running) return;
     // Changes since completion can disqualify the current unit inventory without
     // invalidating the aggregate verified when du finished.
-    if (!pending.verifiedAtFinish && (attribution?.kind === "unverified-total" || attribution?.kind === "incomplete")) return;
-    const measurement = this.walkMeasurement;
-    if (!measurement) return;
-    let updatedAt = measurement.measuredAt;
-    if (this.last?.measuredAt === measurement.measuredAt && this.last.resolvedRoot === measurement.resolvedRoot) {
-      updatedAt = Math.max(updatedAt, this.updatedAt ?? 0);
-    }
-    for (const at of this.pendingSlotRemovals.get(measurement.resolvedRoot ?? "")?.values() ?? []) {
-      updatedAt = Math.max(updatedAt, at);
-    }
+    if (pending.verification === "needs-inventory" && attribution?.kind !== "adoptable" && attribution?.kind !== "total-only") return;
+    const verified = pending.verification === "needs-inventory" && attribution?.kind === "total-only"
+      ? {...pending.measurement, uncertainSlots: attribution.fallback.uncertainSlots} : pending.measurement;
+    const sameWalk = this.last?.measuredAt === verified.measuredAt && this.last.resolvedRoot === verified.resolvedRoot;
+    const {measurement, updatedAt} = this.applyPendingSlotRemovals(verified,
+      sameWalk ? Math.max(this.updatedAt ?? 0, verified.measuredAt) : verified.measuredAt);
     this.restored = false;
     const retained = this.retainWalk(measurement, updatedAt);
     if (attribution?.kind !== "adoptable") return;
@@ -1091,9 +1104,17 @@ export class StorageUsageMonitor {
           this.pendingListing = null;
           return;
         }
-        if (!observed) return;
-        this.pendingListing = rootFilesFirst || attribution?.kind === "unverified-total" ? null :
-          {listing, verifiedAtFinish: attribution?.kind === "adoptable" || attribution?.kind === "total-only"};
+        if (!observed || !measurement) return;
+        // Keep the measured bytes with the evidence for importing them. The
+        // walk-only display may independently subtract slots before activation.
+        this.pendingListing = null;
+        if (!rootFilesFirst && (!attribution || attribution.kind === "adoptable" || attribution.kind === "total-only")) {
+          this.pendingListing = {
+            verification: attribution ? "verified" : "needs-inventory", listing,
+            measurement: {...measurement, resolvedRoot: root,
+              uncertainSlots: attribution?.kind === "total-only" ? attribution.fallback.uncertainSlots : undefined},
+          };
+        }
         if (!rootFilesFirst) this.walkMeasurement = observed;
         this.last = observed;
         if (adoption) {
@@ -1173,7 +1194,7 @@ export class StorageUsageMonitor {
     const removedFrom = (measurement: StorageMeasurement | null) => {
       if (!measurement?.resolvedRoot) return [];
       const root = measurement.resolvedRoot;
-      return [...measurement.slotBytes.keys()].filter(key => !this.slotPresent(join(root, key)));
+      return [...measurement.slotBytes.keys()].filter(key => !measurement.uncertainSlots?.includes(key) && !this.slotPresent(join(root, key)));
     };
     const removed = removedFrom(last);
     const walkRemoved = this.walkMeasurement === last ? removed : removedFrom(this.walkMeasurement);
@@ -1184,7 +1205,8 @@ export class StorageUsageMonitor {
       this.rememberRemovedSlots(this.inactiveMeasurement.resolvedRoot, inactiveRemoved, now);
       this.inactiveMeasurement = withoutSlots(this.inactiveMeasurement, inactiveRemoved);
     }
-    if (this.walkMeasurement && walkRemoved.length) {
+    if (this.walkMeasurement?.resolvedRoot && walkRemoved.length) {
+      if (this.pendingListing) this.rememberRemovedSlots(this.walkMeasurement.resolvedRoot, walkRemoved, now);
       this.walkMeasurement = withoutSlots(this.walkMeasurement, walkRemoved);
     }
     if (!last?.resolvedRoot || !removed.length) return;
@@ -1201,6 +1223,16 @@ export class StorageUsageMonitor {
       this.last = this.walkMeasurement;
     }
     this.changed();
+  }
+
+  private applyPendingSlotRemovals(original: StorageMeasurement, updatedAt: number) {
+    const removals = this.pendingSlotRemovals.get(original.resolvedRoot ?? "");
+    if (!removals) return {measurement: original, updatedAt};
+    const measurement = withoutSlots(original, [...removals.keys()]);
+    for (const [key, at] of removals) {
+      if (original.slotBytes.has(key) && !measurement.slotBytes.has(key)) updatedAt = Math.max(updatedAt, at);
+    }
+    return {measurement, updatedAt};
   }
 
   private rememberRemovedSlots(root: string, keys: string[], at: number) {

@@ -135,8 +135,15 @@ after a measured slot disappears. SQLite stores the resolved directory with
 both adopted units and retained measurements. Each view checks its own
 directory for removed slots, including after restart or a symlink change.
 Older measurements without a recorded directory keep their figures until a
-new walk supplies the directory. A subsequent walk can count a new slot at
-the same path.
+new walk supplies the directory. A partial walk of a different target can save only units it measured there.
+A subsequent walk can count a new slot at the same path.
+
+A walk-only scan still publishes its figures if it could not inventory the root
+before running `du`. Its total remains in history and cannot seed the preview.
+When a plain scan may have charged a root file's shared blocks to a slot,
+removing that slot leaves the retained total and its age in place until the
+next walk. Smaller slots that could not contain the shared allocation can
+still be subtracted immediately.
 
 Every full walk logs its start and finish to daemon.log. GET
 A partial walk keeps its low-size warning with the saved measurement across restart.

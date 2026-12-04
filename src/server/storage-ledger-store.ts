@@ -8,6 +8,7 @@ const count = z.number().int().nonnegative();
 const savedMeasurement = z.object({
   resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
   categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
+  uncertainSlots: z.array(z.string()).optional(),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
@@ -57,11 +58,14 @@ export class StorageLedgerStore implements LedgerStore {
   readRetainedWalk() {
     const row = this.db.prepare("SELECT updated_at, measurement_json FROM storage_retained_walk WHERE singleton=1").get();
     if (!row) return null;
-    return {measurement: savedMeasurement.parse(JSON.parse(String(row.measurement_json))), updatedAt: Number(row.updated_at)};
+    const measurement = savedMeasurement.parse(JSON.parse(String(row.measurement_json)));
+    // Older snapshots did not record which slot charges might be shared.
+    measurement.uncertainSlots ??= [...measurement.slotBytes.keys()];
+    return {measurement, updatedAt: Number(row.updated_at)};
   }
 
   saveRetainedWalk(measurement: StorageMeasurement, updatedAt: number) {
-    const json = JSON.stringify({...measurement, slotBytes: [...measurement.slotBytes]});
+    const json = JSON.stringify({...measurement, uncertainSlots: measurement.uncertainSlots ?? [], slotBytes: [...measurement.slotBytes]});
     this.db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(updatedAt, json);
   }
 

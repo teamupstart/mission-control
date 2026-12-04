@@ -592,6 +592,55 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   }
 });
 
+test("a partial walk after retargeting adopts only the new directory's units and slot", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption; DELETE FROM storage_reconciles");
+  const parent = tempDir("partial-retarget-");
+  const home = join(parent, "home");
+  const a = join(parent, "a");
+  const b = join(parent, "b");
+  const slot = "worktree-pools/p/1";
+  for (const target of [a, b]) {
+    mkdirSync(join(target, slot), {recursive: true});
+    writeFileSync(join(target, slot, "present"), "yes");
+  }
+  symlinkSync(a, home);
+  const held = deferred();
+  let now = 1000;
+  const store = new StorageLedgerStore(db);
+  const monitor = new StorageUsageMonitor({root: home, store, ledgerEnabled: true, now: () => now, onChange() {},
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => {
+      const root = realpathSync(home);
+      const seed = root === realpathSync(a);
+      const bytes = seed ? 4 : 12;
+      const directories = new Map([["", seed ? 84 : bytes], ["worktree-pools", bytes], ["worktree-pools/p", bytes], [slot, bytes]]);
+      if (seed) directories.set("archives", 80);
+      else await held.promise;
+      return fixtureListing({resolvedRoot: root, directories, partial: seed ? null : "permission denied"});
+    }});
+  await monitor.measure();
+  assert.equal(monitor.usage().totalBytes, 84);
+  rmSync(home);
+  symlinkSync(b, home);
+  now = 2000;
+  const walking = monitor.measure();
+  rmSync(join(a, slot), {recursive: true});
+  monitor.forgetRemovedSlots();
+  held.resolve();
+  await walking;
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.equal(saved.latestReconcile()?.outcome, "partial");
+    assert.equal(saved.lastAdoption()?.resolvedRoot, realpathSync(b));
+    assert.equal(saved.readUnits().some(unit => unit.key === "archives"), false);
+    const restored = new StorageUsageMonitor({root: home, store: saved, ledgerEnabled: true, onChange() {}});
+    assert.equal(restored.slotBytes(join(b, slot)), 12);
+    assert.equal(restored.usage().totalBytes, 12);
+    assert.equal(restored.usage().updatedAt, now);
+  } finally { reopened.close(); }
+});
+
 test("switching back to a plain walk checks its slots under its own directory", async () => {
   const db = openDb();
   db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption; DELETE FROM storage_reconciles");
@@ -638,7 +687,11 @@ for (const retained of [false, true]) {
     symlinkSync(first, home);
     writeFileSync(join(first, slot, "payload"), Buffer.alloc(64 * 1024, 1));
     writeFileSync(join(first, "shared"), Buffer.alloc(8192, 2));
-    if (retained) linkSync(join(first, "shared"), join(first, slot, "alias"));
+    if (retained) {
+      mkdirSync(join(first, "links"));
+      writeFileSync(join(first, "shared"), Buffer.alloc(256 * 1024, 2));
+      linkSync(join(first, "shared"), join(first, "links", "alias"));
+    }
     let now = 1000;
     const deps = {root: home, now: () => now, onChange() {}};
     const original = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(db), ledgerEnabled: !retained});
@@ -1352,7 +1405,7 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
 for (const {seeded, traversal} of [
   {seeded: true, traversal: "root-files-first"}, {seeded: false, traversal: "root-files-first"},
   {seeded: true, traversal: "plain"}, {seeded: false, traversal: "plain"}, {seeded: true, traversal: "mid-walk activation"},
-  {seeded: true, traversal: "post-walk activation"}, {seeded: false, traversal: "post-walk activation"},
+  {seeded: true, traversal: "missing opening inventory before activation"}, {seeded: true, traversal: "post-walk activation"}, {seeded: false, traversal: "post-walk activation"},
 ]) {
   const plain = traversal !== "root-files-first";
   test(`a temporary directory operand swap during ${traversal} cannot persist an undercount with ${seeded ? "a saved" : "an empty"} ledger`, async t => {
@@ -1380,11 +1433,13 @@ for (const {seeded, traversal} of [
       resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", "for dir do :; done", plain ? 'dir="$dir/archives"' : 'test "${dir##*/}" = archives',
+      ...(traversal.startsWith("missing opening") ? ['mv "${0%/*}/hidden-root" "${dir%/archives}"'] : []),
       'original="${0%/*}/original"', 'mv "$dir" "$original"', 'mkdir "$dir"',
       '/usr/bin/du "$@"', 'rmdir "$dir"', 'mv "$original" "$dir"',
     ].join("\n"), {mode: 0o755});
     now = 2000;
     if (traversal.endsWith("activation")) monitor.setLedgerEnabled(false);
+    if (traversal.startsWith("missing opening")) renameSync(root, join(bin, "hidden-root"));
     const walking = monitor.measure();
     if (traversal === "mid-walk activation") {
       assert.equal(monitor.usage().tracking?.mode, "walk-only");
@@ -1392,7 +1447,7 @@ for (const {seeded, traversal} of [
       await monitor.setLedgerEnabled(true);
     }
     await walking;
-    if (traversal === "post-walk activation") {
+    if (traversal === "post-walk activation" || traversal.startsWith("missing opening")) {
       assert.equal(monitor.usage().tracking?.mode, "walk-only");
       assert.equal(monitor.usage().totalBytes, store.latestReconcile()?.walkedBytes);
       await monitor.setLedgerEnabled(true);
@@ -2901,6 +2956,54 @@ for (const enabled of [false, true]) {
   });
 }
 
+test("removing a slot charged for a shared root file preserves the retained total and age on reopen", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption; DELETE FROM storage_reconciles");
+  const root = tempDir("retained-slot-alias-");
+  const slot = join(root, "worktree-pools/p/1");
+  mkdirSync(slot, {recursive: true});
+  const shared = join(root, "shared");
+  writeFileSync(shared, Buffer.alloc(256 * 1024, 1));
+  linkSync(shared, join(slot, "alias"));
+  // Force du to visit the slot before the root file on every filesystem.
+  const bin = tempDir("slot-first-du-");
+  const sharedBytes = lstatSync(shared).blocks * 512;
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
+    // Keep the real deduplicated total and select the slot-first subtree lines.
+    '/usr/bin/du -k -x -d 2 "$root/worktree-pools"',
+  ].join("\n"), {mode: 0o755});
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (cmd: string) => resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  let now = 1000;
+  const deps = {root, onChange() {}, now: () => now};
+  const store = new StorageLedgerStore(db);
+  const monitor = new StorageUsageMonitor({...deps, store});
+  await monitor.measure();
+  const before = monitor.usage();
+  assert.ok(sharedBytes > 0 && monitor.slotBytes(slot)! >= sharedBytes);
+  await monitor.setLedgerEnabled(true);
+  assert.ok(store.readRetainedWalk());
+  now = 2000;
+  rmSync(slot, {recursive: true});
+  assert.equal(lstatSync(shared).nlink, 1);
+  monitor.forgetRemovedSlots();
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const successor = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
+    successor.forgetRemovedSlots();
+    reopened.exec("UPDATE storage_retained_walk SET measurement_json=json_remove(measurement_json, '$.uncertainSlots')");
+    const legacy = new StorageUsageMonitor({...deps, store: new StorageLedgerStore(reopened), ledgerEnabled: true});
+    legacy.forgetRemovedSlots();
+    for (const usage of [monitor.usage(), successor.usage(), legacy.usage()]) {
+      assert.equal(usage.totalBytes, before.totalBytes);
+      assert.deepEqual(usage.categories, before.categories);
+      assert.equal(usage.updatedAt, before.measuredAt);
+    }
+  } finally { reopened.close(); }
+});
+
 for (const source of ["adopted units", "retained walk", "rejected retained walk", "retained walk retried on shutdown", "retained walk retried on flush", "retained write superseded by adoption"]) {
   test(`slot removal after restart from ${source} preserves the full-walk time`, async t => {
     t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
@@ -2914,8 +3017,10 @@ for (const source of ["adopted units", "retained walk", "rejected retained walk"
     const adopted = source === "adopted units";
     if (!adopted) {
       const file = join(root, "shared-file");
-      writeFileSync(file, Buffer.alloc(4096, 1));
-      linkSync(file, join(slot, "alias"));
+      // Keep the slot below the shared allocation, so its removal is attributable.
+      mkdirSync(join(root, "links"));
+      writeFileSync(file, Buffer.alloc(256 * 1024, 1));
+      linkSync(file, join(root, "links", "alias"));
     }
     const deps = {root, onChange() {}, volume: async () => ({totalBytes: 100, freeBytes: 50})};
     const first = new StorageUsageMonitor({...deps, store, ledgerEnabled: adopted});

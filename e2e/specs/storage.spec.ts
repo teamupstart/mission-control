@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import type { StorageView } from "../../src/shared/storage-health.ts";
 import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
 import { formatBytes } from "../../src/web/lib/format.ts";
@@ -988,12 +988,12 @@ test("preview activation after root-file growth restores the displayed walk and 
   await shoot(dashboard, "ledger-root-growth-restored");
 });
 
-test("preview activation with a nested hard link restores the walk-only total and age on restart", async ({dashboard, daemon}) => {
+async function removeSlotFromRetainedWalk(dashboard: Page, daemon: DaemonHandle, sharedSlot: boolean) {
   const file = join(daemon.home, "linked-allocation");
   const nested = join(daemon.home, "linked-directory");
   mkdirSync(nested);
-  writeFileSync(file, Buffer.alloc(256 * 1024, 1));
-  linkSync(file, join(nested, "alias"));
+  writeFileSync(file, Buffer.alloc(sharedSlot ? 256 * 1024 : 8 * MIB, 1));
+
   const acquired = await dashboard.request.post(daemon.baseURL + "/api/worktrees/manual/acquire", {
     data: {repositoryPath: daemon.repo, label: "retained slot"},
   });
@@ -1002,6 +1002,13 @@ test("preview activation with a nested hard link restores the walk-only total an
   expect((await dashboard.request.post(daemon.baseURL + "/api/worktrees/manual/return", {
     data: {leaseId: slot.leaseId},
   })).ok()).toBe(true);
+  if (sharedSlot) {
+    appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nslot-alias\nslot-cache\n");
+    linkSync(file, join(slot.path, "slot-alias"));
+    writeFileSync(join(slot.path, "slot-cache"), Buffer.alloc(MIB, 2));
+  } else {
+    linkSync(file, join(nested, "alias"));
+  }
   const usage = async () => {
     const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
     expect(response.ok()).toBeTruthy();
@@ -1015,6 +1022,12 @@ test("preview activation with a nested hard link restores the walk-only total an
     data: {kind: "flag", id: "storage-ledger", enabled: true},
   })).ok()).toBeTruthy();
   await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  if (sharedSlot) {
+    const snapshot = withDaemonDb(daemon, db => db.prepare("SELECT measurement_json FROM storage_retained_walk").get());
+    const retained = JSON.parse(String(snapshot?.measurement_json));
+    const key = relative(daemon.home, dirname(slot.path));
+    expect(retained.uncertainSlots).toContain(key);
+  }
   await daemon.shutdown();
   await daemon.restart();
   await dashboard.reload();
@@ -1024,7 +1037,7 @@ test("preview activation with a nested hard link restores the walk-only total an
     reconcile: {startedAt: before.startedAt, nextDueAt: before.startedAt + 6 * 3600_000},
   });
   await dashboard.getByText(/^As of .*from before the daemon restarted/).scrollIntoViewIfNeeded();
-  await shoot(dashboard, "ledger-hard-link-restored");
+  if (!sharedSlot) await shoot(dashboard, "ledger-hard-link-restored");
 
   const inventory = await (await dashboard.request.get(daemon.baseURL + "/api/worktrees")).json() as WorktreeInventory;
   const idle = inventory.repositories.flatMap(repo => repo.slots).find(entry => entry.path === slot.path)!;
@@ -1032,12 +1045,32 @@ test("preview activation with a nested hard link restores the walk-only total an
     data: {action: "destroy", target: {kind: "slot", slotId: idle.id}},
   });
   expect(preview.ok()).toBe(true);
-  withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER reject_slot_snapshot BEFORE INSERT ON storage_retained_walk
+  if (!sharedSlot) withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER reject_slot_snapshot BEFORE INSERT ON storage_retained_walk
     BEGIN SELECT RAISE(ABORT, 'slot snapshot rejected'); END`));
   const executed = await dashboard.request.post(daemon.baseURL + "/api/worktrees/actions/execute", {
     data: {token: (await preview.json()).token, acknowledgements: []},
   });
   expect(executed.status()).toBe(202);
+  return {before, usage, nested, file, slot};
+}
+
+test("Storage preserves the total and age after deleting a slot with shared blocks", async ({dashboard, daemon}) => {
+  const {before, usage, file, slot} = await removeSlotFromRetainedWalk(dashboard, daemon, true);
+  await expect.poll(() => existsSync(slot.path)).toBe(false);
+  expect(existsSync(file)).toBe(true);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  const age = dashboard.getByText(/^As of .*from before the daemon restarted/);
+  await expect(age).toBeVisible();
+  expect(await usage()).toMatchObject({totalBytes: before.totalBytes, categories: before.categories,
+    updatedAt: before.measuredAt, measuredAt: before.measuredAt});
+  await age.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-shared-slot-removal-restored");
+});
+
+test("preview activation with a nested hard link restores the walk-only total and age on restart", async ({dashboard, daemon}) => {
+  const {before, usage, nested} = await removeSlotFromRetainedWalk(dashboard, daemon, false);
   await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
   const corrected = await usage();
   expect(corrected.totalBytes).toBeLessThan(before.totalBytes);

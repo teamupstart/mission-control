@@ -1,3 +1,4 @@
+import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
@@ -30,6 +31,14 @@ export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as c
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: ENTERPRISE_PACKAGES_FLAG,
+    label: "Enterprise package recommendations",
+    description: "Show your organization’s recommended packages and installation guides under each coding agent in Setup.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["setup", "packages", "harness", "enterprise"],
+  },
   {
     id: "managed-session-completion",
     label: "Managed session completion",

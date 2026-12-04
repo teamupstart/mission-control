@@ -1162,6 +1162,12 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
           const dir = await this.namespace("digests", false);
           const current = dir ? lstatSync(join(dir, digest), { bigint: true, throwIfNoEntry: false }) : undefined;
           if (current?.dev !== stat?.dev || current?.ino !== stat?.ino || (current && !files)) unavailable();
+          // No dir means the namespace itself is confirmed absent. Lookup errors and foreign entries threw above.
+          const missing = current ? null : this.ownership.recordMissingPublication(digest);
+          if (missing !== null) {
+            if (missing) workflowLog("warn", { event: "repository_digest_missing" });
+            return "missing" as const;
+          }
           if (dir && current && files) {
             const parent = await fs.open(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
             try {
@@ -1180,6 +1186,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
         if (!existing && !stat) unavailable();
         return ticket;
       });
+      if (detached === "missing") return false;
       return detached ? await this.drainRemoval(detached) : false;
     } catch (error) {
       this.ownership.recordDeletionFailure(digest, error, ticket ?? undefined);

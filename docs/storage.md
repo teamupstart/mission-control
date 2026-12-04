@@ -172,7 +172,15 @@ inventory. If a root file operand became a directory, a descendant in the listin
 that `du` visited the directory. Without that evidence, history compares totals
 and Settings keeps its previous figures and age. A plain walk also compares each opening root file's identity and allocation
 with its closing value. This detects a shrinking file that offsets a hard link's
-change of attribution. When the first usable walk has ambiguous attribution,
+change of attribution. If the same root files only grew and the plain walk's
+root allocation falls between the opening and closing sums, Settings saves the
+walked total and its measurement time even with an existing ledger. Unit sizes
+keep their last verified values. When explicit operands omit a newly visible
+directory on the same filesystem, history records a failed check and Settings
+keeps its saved figures. A root operand whose name may have been swapped during
+the walk also leaves the prior figures and age in place.
+
+When the first usable walk has ambiguous attribution,
 the daemon commits its retained total and measurement time together with walk
 completion. A plain walk retains its measured directories. If explicit file
 operands make even the directory lines ambiguous, only the grand total is

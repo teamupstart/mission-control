@@ -5,6 +5,7 @@ import { chmodSync, readFileSync, realpathSync, linkSync, lstatSync, mkdirSync, 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test, type TestContext } from "node:test";
+import type { DiskUsageListing, WalkListing } from "../src/server/storage-usage.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
@@ -30,13 +31,20 @@ const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { StorageHealthService } = await import("../src/server/storage-health.ts");
 const { getStorageLimitsConfig, setStorageLimitsConfig } = await import("../src/server/storage-limits.ts");
-const { measurementFrom, parseDiskUsage, settleListing, StorageUsageMonitor, throttledDuCommand } = await import("../src/server/storage-usage.ts");
+const { accountRoot, measurementFrom, parseDiskUsage, settleListing, StorageUsageMonitor, throttledDuCommand } = await import("../src/server/storage-usage.ts");
 
 const { StorageLedgerStore: SqliteStorageLedgerStore } = await import("../src/server/storage-ledger-store.ts");
 class StorageLedgerStore extends SqliteStorageLedgerStore {
   constructor(db: DatabaseSync, generations = {current: "test", previous: "test"}) {
     super(db, generations);
   }
+}
+
+// These synthetic directory lines are known by construction. A fixture that
+// uses a real inventory with shared inodes can only compare the aggregate.
+function fixtureListing(listing: DiskUsageListing): WalkListing {
+  return {...listing, kind: "pending", resolve: closing =>
+    closing.externalLinks.size ? {kind: "total-only"} : accountRoot(listing, closing.files)};
 }
 
 const GIB = 1024 ** 3;
@@ -110,7 +118,7 @@ function monitor(listing: () => Promise<Map<string, number>>, extra: Partial<Con
   let changes = 0;
   const usage = new StorageUsageMonitor({
     root: ROOT,
-    listDirectories: async () => ({ directories: await listing(), partial: null }),
+    listDirectories: async () => fixtureListing({ directories: await listing(), partial: null }),
     fileBytes: () => null,
     volume: async () => ({ totalBytes: 500 * GIB, freeBytes: 40 * GIB }),
     now: () => 1_000,
@@ -173,7 +181,7 @@ test("a slot recorded through a symlinked home is still matched to its measured 
   mkdirSync(join(real, "worktree-pools", "web-0123456789abcdef", "1", "web"), { recursive: true });
   const usage = new StorageUsageMonitor({
     root: real,
-    listDirectories: async () => ({
+    listDirectories: async () => fixtureListing({
       directories: new Map([["", GIB], ["worktree-pools/web-0123456789abcdef/1", GIB / 2]]),
       partial: null,
     }),
@@ -189,7 +197,7 @@ test("the volume reading moves only once free space has moved by 64 MiB", async 
   let changes = 0;
   const usage = new StorageUsageMonitor({
     root: ROOT,
-    listDirectories: async () => ({ directories: new Map([["", GIB]]), partial: null }),
+    listDirectories: async () => fixtureListing({ directories: new Map([["", GIB]]), partial: null }),
     volume: async () => ({ totalBytes: 500 * GIB, freeBytes: free }),
     onChange: () => { changes += 1; },
   });
@@ -215,7 +223,7 @@ test("lost free space and age never start a walk between the scheduled ones", as
     root: ROOT,
     listDirectories: async () => {
       walks += 1;
-      return { directories: new Map([["", GIB]]), partial: null };
+      return fixtureListing({ directories: new Map([["", GIB]]), partial: null });
     },
     volume: async () => ({ totalBytes: 500 * GIB, freeBytes: free }),
     volumeThresholds: () => [10 * GIB],
@@ -264,7 +272,7 @@ test("a reading that crosses the free-space floor is taken at once, however smal
   let changes = 0;
   const usage = new StorageUsageMonitor({
     root: ROOT,
-    listDirectories: async () => ({ directories: new Map([["", GIB]]), partial: null }),
+    listDirectories: async () => fixtureListing({ directories: new Map([["", GIB]]), partial: null }),
     volume: async () => ({ totalBytes: 500 * GIB, freeBytes: free }),
     volumeThresholds: () => [10 * GIB],
     onChange: () => { changes += 1; },
@@ -367,7 +375,7 @@ test("a backup captured while the walk runs is in the measurement it publishes, 
         partial: null,
       };
       kept = 2 * GIB; // the capture lands after du's visit, before the walk ends
-      return listing;
+      return fixtureListing(listing);
     },
     directoryBytes: (path) => (path === `${ROOT}/backups/database` ? kept : null),
     fileBytes: () => null,
@@ -398,7 +406,7 @@ test("ledger settles backup allocation while history records the walked bytes", 
   let backups = 10;
   const monitor = new StorageUsageMonitor({
     root: ROOT, store, ledgerEnabled: true, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 40], ["backups", 10], ["backups/database", 10]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 40], ["backups", 10], ["backups/database", 10]]), partial: null}),
     directoryBytes: () => backups, rootFiles: async () => new Map([["", 30]]),
   });
   await monitor.measure();
@@ -573,11 +581,11 @@ test("reopened SQLite keeps vanished directory loss separate from root growth in
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
   const deps = {root: ROOT, now: () => 20, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 30]]), measuredRootFiles: new Map([["harness.db", 30]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 30]]), measuredRootFiles: new Map([["harness.db", 30]]), partial: null}),
     rootFiles: async () => new Map([["", 0], ["harness.db", 35]]),
   };
   const seed = new StorageUsageMonitor({...deps, store, ledgerEnabled: true, now: () => 10,
-    listDirectories: async () => ({directories: new Map([["", 30], ["exports", 10]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 30], ["exports", 10]]), partial: null}),
     rootFiles: async () => new Map([["", 0], ["harness.db", 20]]),
   });
   await seed.measure();
@@ -923,7 +931,7 @@ test("importing a walk seeds the six-hour schedule across activation and restart
   const boot = (enabled: boolean) => {
     const usage = new StorageUsageMonitor({ root: ROOT, ledgerEnabled: enabled, store,
       rootFiles: async () => new Map([["", 10]]), volume: async () => ({totalBytes: 100, freeBytes: 50}),
-      listDirectories: async () => { walks++; if (walks === 1) t.mock.timers.tick(37); return {directories: new Map([["",10]]), partial: null}; },
+      listDirectories: async () => { walks++; if (walks === 1) t.mock.timers.tick(37); return fixtureListing({directories: new Map([["",10]]), partial: null}); },
       onChange() {} });
     const stop = usage.start({ firstMeasureMs: 120_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 60_000 });
     return {usage, stop};
@@ -975,7 +983,7 @@ test("removing a slot during the walk keeps it removed and records the differenc
   const slot = "worktree-pools/p/1";
   const directories = new Map([["", 50], ["worktree-pools", 50], ["worktree-pools/p", 50], [slot, 40]]);
   const usage = new StorageUsageMonitor({ root: ROOT, ledgerEnabled: true, store,
-    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => ({directories, partial: null}),
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => fixtureListing({directories, partial: null}),
     onChange() {}, slotPresent: () => present });
   await usage.measure();
   assert.equal(usage.usage().totalBytes, 50);
@@ -1013,7 +1021,7 @@ for (const seeded of [false, true]) {
       rootFiles: async () => new Map([["", 24]]),
       listDirectories: async () => {
         if (++calls === (seeded ? 2 : 1)) await pending;
-        return {directories: new Map([["", 24]]), partial: null};
+        return fixtureListing({directories: new Map([["", 24]]), partial: null});
       },
     });
     const first = boot();
@@ -1065,7 +1073,7 @@ test("failed and walk-only attempts leave the saved total and its age at the ado
     listDirectories: async () => {
       now += 10;
       if (fail) throw new Error("fixture walk failed");
-      return {directories: new Map([["", enabled ? 24 : 80]]), partial: null};
+      return fixtureListing({directories: new Map([["", enabled ? 24 : 80]]), partial: null});
     },
   });
   const first = boot(true);
@@ -1097,7 +1105,7 @@ test("history pruning preserves the seeded six-hour schedule and adopted measure
     listDirectories: async () => {
       walks++;
       if (walks === 1) t.mock.timers.tick(10);
-      return {directories: new Map([["", 24]]), partial: null};
+      return fixtureListing({directories: new Map([["", 24]]), partial: null});
     },
   };
   await new StorageUsageMonitor(deps).measure();
@@ -1163,10 +1171,11 @@ test("a full walk charges root hard links once, including a link shared with a n
   }
 });
 
-for (const traversal of ["plain du", "plain du with a transient alias", "plain du with an offsetting shrink", "root-files-first du"]) {
+for (const traversal of ["plain du", "plain du with a transient alias", "plain du with an offsetting shrink", "root-files-first du", "root-files-first du with a swapped operand"]) {
   const shrink = traversal === "plain du with an offsetting shrink";
   const transient = shrink || traversal === "plain du with a transient alias";
-  const rootFirst = traversal === "root-files-first du";
+  const swap = traversal.endsWith("swapped operand");
+  const rootFirst = traversal.startsWith("root-files-first");
   test(`a root hard link appearing during ${traversal} preserves the saved ledger on reopen`, async t => {
     const root = tempDir("ledger-new-alias-");
     const file = join(root, "root-file");
@@ -1200,6 +1209,10 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
         '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
         ...(transient ? ['unlink "$root/archives/alias"'] : []),
         ...(shrink ? [': > "$root/shrinking"'] : []),
+      ] : swap ? [
+        'test "${root##*/}" = archives', 'file="${root%/*}/root-file"', 'original="${0%/*}/original"',
+        'mv "$file" "$original"', 'dd if=/dev/zero of="$file" bs=1024 count=64 2>/dev/null',
+        '/usr/bin/du "$@"', 'mv -f "$original" "$file"',
       ] : [
         // The last operand is Archives. Its new inode has no root operand in "$@".
         'test "${root##*/}" = archives',
@@ -1210,7 +1223,7 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
     ].join("\n"), {mode: 0o755});
     now = 2000;
     await monitor.measure();
-    assert.equal(lstatSync(rootFirst ? join(root, "new-root-file") : file).nlink, transient ? 1 : 2);
+    assert.equal(lstatSync(rootFirst && !swap ? join(root, "new-root-file") : file).nlink, transient ? 1 : 2);
     assert.equal(monitor.usage().error, null);
     const row = store.latestReconcile()!;
     assert.equal(row.outcome, "complete");
@@ -1236,6 +1249,74 @@ for (const traversal of ["plain du", "plain du with a transient alias", "plain d
     } finally { reopened.close(); }
   });
 }
+
+test("only a walk with verified attribution can replace units, even when the root totals match", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  const monitor = new StorageUsageMonitor({root: ROOT, ledgerEnabled: true, store, now: () => now, onChange() {},
+    rootFiles: async () => { throw new Error("this walker already decided attribution"); },
+    listDirectories: async () => {
+      const listing = {directories: new Map([["", now], ["archives", now - 10]]), partial: null};
+      const attribution = now === 1000 ? accountRoot(listing, new Map([["", 10]])) : {kind: "total-only"} as const;
+      return {...listing, ...attribution};
+    },
+  });
+  await monitor.measure();
+  assert.equal(store.latestReconcile()?.detail.adopted, true);
+  const saved = store.readUnits();
+  now = 2000;
+  await monitor.measure();
+  const row = store.latestReconcile()!;
+  assert.equal(row.outcome, "complete");
+  assert.equal(row.detail.adopted, false);
+  assert.equal(row.driftBytes, 1000);
+  assert.deepEqual(store.readUnits(), saved);
+  assert.equal(monitor.usage().updatedAt, 1000);
+});
+
+test("root-files-first du rejects a newly visible directory outside its operands", async t => {
+  const root = tempDir("ledger-missing-operand-");
+  mkdirSync(join(root, "links"));
+  writeFileSync(join(root, "file"), Buffer.alloc(8192, 1));
+  linkSync(join(root, "file"), join(root, "links", "alias"));
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+  const monitor = new StorageUsageMonitor({...deps, store});
+  await monitor.measure();
+  const before = monitor.usage();
+  const units = store.readUnits();
+  const bin = tempDir("ledger-missing-operand-bin-");
+  const {executableLocator} = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for last do :; done", 'test "${last##*/}" = links',
+    'mkdir "${last%/*}/archives"', 'dd if=/dev/zero of="${last%/*}/archives/data" bs=1024 count=64 2>/dev/null',
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  now = 2000;
+  await monitor.measure();
+  const row = store.latestReconcile()!;
+  assert.equal(row.outcome, "failed");
+  assert.equal(row.detail.adopted, false);
+  assert.equal(row.finishedAt, now);
+  assert.match(monitor.usage().error ?? "", /archives/);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.deepEqual(saved.readUnits(), units);
+    assert.equal(saved.readRetainedWalk(), null);
+    const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
+    assert.equal(restored.totalBytes, before.totalBytes);
+    assert.equal(restored.updatedAt, before.updatedAt);
+  } finally { reopened.close(); }
+});
 
 test("explicit root operands distinguish post-walk shrinkage from walked drift", async t => {
   const root = tempDir("ledger-explicit-drift-");
@@ -1354,17 +1435,18 @@ for (const timing of ["before", "after", "after the first"]) {
   });
 }
 
-for (const reject of [false, true]) {
-  test(`ambiguous first plain walk ${reject ? "rolls back a rejected retained write" : "retains its walked total and age"} after root-file growth`, async t => {
+for (const scenario of ["first", "rejection", "refresh"]) {
+  const reject = scenario === "rejection";
+  const refresh = scenario === "refresh";
+  test(`ambiguous ${refresh ? "newer" : "first"} plain walk ${reject ? "rolls back a rejected retained write" : "retains its walked total and age"} after root-file growth`, async t => {
     const root = tempDir("ledger-first-growth-");
     const file = join(root, "harness.db");
     writeFileSync(file, Buffer.alloc(8192, 1));
-    const expected = (lstatSync(root).blocks + lstatSync(file).blocks) * 512;
+    const initial = (lstatSync(root).blocks + lstatSync(file).blocks) * 512;
     const bin = tempDir("ledger-first-growth-bin-");
     const {executableLocator} = await import("../src/server/executables/locator.ts");
     const resolve = executableLocator.resolveCommand.bind(executableLocator);
-    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
-      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
       'dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null',
@@ -1375,7 +1457,17 @@ for (const reject of [false, true]) {
     let now = 1000;
     const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
     const monitor = new StorageUsageMonitor({...deps, store});
-    assert.equal(monitor.usage().totalBytes, null);
+    if (refresh) {
+      await monitor.measure();
+      assert.equal(monitor.usage().totalBytes, initial);
+      writeFileSync(join(root, "new-data"), Buffer.alloc(16 * 1024, 1));
+      now = 2000;
+    }
+    const units = store.readUnits();
+    const adoption = store.lastAdoption();
+    const expected = (lstatSync(root).blocks + lstatSync(file).blocks + (refresh ? lstatSync(join(root, "new-data")).blocks : 0)) * 512;
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
     const reader = new DatabaseSync(join(stateHome, "harness.db"), {readOnly: true});
     const readerStore = new StorageLedgerStore(reader);
     const visibleFinishes: Array<number | null | undefined> = [];
@@ -1397,13 +1489,13 @@ for (const reject of [false, true]) {
     assert.equal(row.outcome, reject ? "failed" : "complete");
     assert.equal(row.walkedBytes, expected);
     assert.equal(row.detail.adopted, false);
-    assert.equal(row.driftBytes, null);
+    assert.equal(row.driftBytes, refresh ? expected - initial : null);
     now = 5000;
     const reopened = new DatabaseSync(join(stateHome, "harness.db"));
     try {
       const saved = new StorageLedgerStore(reopened);
-      assert.deepEqual(saved.readUnits(), []);
-      assert.equal(saved.lastAdoption(), null);
+      assert.deepEqual(saved.readUnits(), units);
+      assert.deepEqual(saved.lastAdoption(), adoption);
       if (reject) {
         assert.match(monitor.usage().error ?? "", /retained completion rejected/);
         assert.equal(saved.readRetainedWalk(), null);
@@ -1414,8 +1506,8 @@ for (const reject of [false, true]) {
       }
       for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
         assert.equal(usage.totalBytes, expected);
-        assert.equal(usage.measuredAt, 1000);
-        assert.equal(usage.updatedAt, 1000);
+        assert.equal(usage.measuredAt, refresh ? 2000 : 1000);
+        assert.equal(usage.updatedAt, refresh ? 2000 : 1000);
         assert.equal(usage.categories.reduce((sum, c) => sum + c.bytes, 0), expected);
       }
       assert.equal(saved.readRetainedWalk()?.measurement.totalBytes, expected);
@@ -1445,7 +1537,7 @@ test("walk-only history excludes drift from moving a shared inode's charge to it
   // Supply the legal du traversal that visits archives/alias first, independent
   // of platform readdir order. Use the real closing hard-link inventory.
   let growth = 0;
-  const off = new StorageUsageMonitor({root, store, onChange() {}, listDirectories: async () => ({
+  const off = new StorageUsageMonitor({root, store, onChange() {}, listDirectories: async () => fixtureListing({
     directories: new Map([["", total + growth], ["archives", directory + shared + growth]]),
     walkOnly: true, partial: null,
   })});
@@ -1529,7 +1621,7 @@ test("live storage flag toggles preserve slot removal in the display and SQLite 
       rootFiles: async () => new Map([["", 0]]), slotPresent: () => present,
       listDirectories: async () => {
         walks++;
-        return {directories: new Map([["", 10 + slotSize], ["worktree-pools", 10 + slotSize], ["worktree-pools/p", 10 + slotSize], [slot, slotSize]]), partial: null};
+        return fixtureListing({directories: new Map([["", 10 + slotSize], ["worktree-pools", 10 + slotSize], ["worktree-pools/p", 10 + slotSize], [slot, slotSize]]), partial: null});
       }};
     const monitor = new StorageUsageMonitor(deps);
     await monitor.measure();
@@ -1573,7 +1665,7 @@ test("reactivation applies a removal observed before the first walk of a restart
   const slot = "worktree-pools/p/1";
   let now = 1000;
   const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {}, now: () => now, slotPresent: () => false,
-    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => ({
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => fixtureListing({
       directories: new Map([["", 50], ["worktree-pools", 50], ["worktree-pools/p", 50], [slot, 40]]), partial: null,
     })};
   await new StorageUsageMonitor(deps).measure();
@@ -1598,7 +1690,7 @@ async function removeMeasuredSlotBeforeFlush(t: TestContext) {
   const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {}, slotPresent: () => present,
     volume: async () => ({totalBytes: 100, freeBytes: 50}),
     rootFiles: async () => new Map([["", 0]]),
-    listDirectories: async () => ({
+    listDirectories: async () => fixtureListing({
       directories: new Map([["", 50], ["worktree-pools", 50], ["worktree-pools/p", 50], [slot, 40]]), partial: null,
     })};
   const monitor = new StorageUsageMonitor(deps);
@@ -1764,7 +1856,7 @@ test("the history adoption marker follows the unit write committed with the atte
   const store = new StorageLedgerStore(db);
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, now: () => 1000,
     onChange() {}, rootFiles: async () => new Map([["", 0]]),
-    listDirectories: async () => ({directories: new Map([["", 10], ["archives", 10]]), partial: null})});
+    listDirectories: async () => fixtureListing({directories: new Map([["", 10], ["archives", 10]]), partial: null})});
   await monitor.measure();
   const seed = store.latestReconcile()!;
   const archives = store.readUnits().find(unit => unit.key === "archives")!;
@@ -1807,7 +1899,7 @@ test("successful walk history reports elapsed time and signed and absolute drift
     rootFiles: async () => new Map([["", 0]]),
     listDirectories: async () => {
       now += 37;
-      return {directories: new Map([["", archives + uploads], ["archives", archives], ["uploads", uploads]]), partial: null};
+      return fixtureListing({directories: new Map([["", archives + uploads], ["archives", archives], ["uploads", uploads]]), partial: null});
     },
   });
   await monitor.measure();
@@ -2022,8 +2114,8 @@ for (const outcome of ["complete", "partial"]) {
       listDirectories: async () => {
         const bytes = now;
         now += 35;
-        return {directories: new Map([["", bytes], ["archives", bytes]]),
-          partial: bytes === 2000 && outcome === "partial" ? "unreadable entry" : null};
+        return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]),
+          partial: bytes === 2000 && outcome === "partial" ? "unreadable entry" : null});
       },
     });
     await monitor.measure();
@@ -2076,7 +2168,7 @@ test("walk-only baseline read failure publishes the new total and completes hist
   const read = t.mock.method(store, "readUnits", () => { throw new Error("baseline unavailable"); });
   const monitor = new StorageUsageMonitor({
     root: ROOT, store, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 345]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 345]]), partial: null}),
   });
   await monitor.measure();
   assert.equal(read.mock.callCount(), 1);
@@ -2102,14 +2194,14 @@ for (const prior of [false, true]) {
     const deps = {root, store, onChange() {}, rootFiles: async () => new Map([["", 24]]),
       volume: async () => ({totalBytes: 100, freeBytes: 50})};
     if (prior) {
-      const earlier = new StorageUsageMonitor({...deps, ledgerEnabled: true, listDirectories: async () => listing});
+      const earlier = new StorageUsageMonitor({...deps, ledgerEnabled: true, listDirectories: async () => fixtureListing(listing)});
       await earlier.measure();
       t.mock.timers.tick(3600_000);
     }
     let walks = 0;
     const monitor = new StorageUsageMonitor({...deps, listDirectories: async () => {
       if (++walks === 1) throw new Error("walk failed after history insert");
-      return listing;
+      return fixtureListing(listing);
     }});
     const interval = 6 * 3600_000;
     const stop = monitor.start({firstMeasureMs: 120_000, measureEveryMs: interval, volumeEveryMs: 60_000});
@@ -2159,12 +2251,12 @@ for (const scenario of ["failed", "failed with older history", "in-flight activa
           await release.promise;
           if (!activateDuringWalk) throw new Error("directory listing failed");
         }
-        return {walkOnly: walks === 1, directories: new Map([["", 24], ["archives", 20]]), partial: null};
+        return fixtureListing({walkOnly: walks === 1, directories: new Map([["", 24], ["archives", 20]]), partial: null});
       },
     };
     const earlierStart = Date.now();
     if (priorHistory) {
-      const earlier = new StorageUsageMonitor({...deps, store, listDirectories: async () => ({
+      const earlier = new StorageUsageMonitor({...deps, store, listDirectories: async () => fixtureListing({
         directories: new Map([["", 4]]), partial: null,
       })});
       await earlier.measure();
@@ -2253,11 +2345,11 @@ for (const history of ["empty SQLite history", "older SQLite history", "older SQ
       volume: async () => ({totalBytes: 100, freeBytes: 50}),
       listDirectories: async () => {
         if (++walks === 1) throw new Error("listing failed");
-        return {directories: new Map([["", 24]]), partial: null};
+        return fixtureListing({directories: new Map([["", 24]]), partial: null});
       }};
     if (prior) {
       const earlier = new StorageUsageMonitor({...deps, ledgerEnabled: true, store: new StorageLedgerStore(db),
-        listDirectories: async () => ({directories: new Map([["", 24]]), partial: null})});
+        listDirectories: async () => fixtureListing({directories: new Map([["", 24]]), partial: null})});
       await earlier.measure();
       assert.equal(new StorageLedgerStore(db).scheduleBaseline(), olderStart);
       t.mock.timers.tick(5 * 3600_000);
@@ -2331,7 +2423,7 @@ test("abrupt restart ignores the same owner's stale baseline after live deactiva
     volume: async () => ({totalBytes: 1000, freeBytes: 500}),
     listDirectories: async () => {
       const bytes = ++walks * 24;
-      return {directories: new Map([["", bytes], ["archives", bytes]]), partial: null};
+      return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
     }};
   const store = new StorageLedgerStore(db, {previous: "first", current: "departed"});
   const first = new StorageUsageMonitor({...deps, store});
@@ -2427,7 +2519,7 @@ for (const readOnlyAtStartup of [true, false]) {
       volume: async () => ({totalBytes: 1000, freeBytes: 500}),
       listDirectories: async () => {
         const bytes = ++walks * 24;
-        return {directories: new Map([["", bytes], ["archives", bytes]]), partial: null};
+        return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
       }};
     const first = acquire();
     const seed = new SqliteStorageLedgerStore(db, first.generations);
@@ -2508,7 +2600,7 @@ for (const enabled of [false, true]) {
       rootFiles: async () => new Map([["", 0]]),
       listDirectories: async () => {
         const bytes = ++calls * 100;
-        return {directories: new Map([["", bytes], ["archives", bytes]]), partial: null};
+        return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
       },
     });
     await monitor.measure();
@@ -2544,7 +2636,7 @@ test("rejected scheduling write rolls back the ledger walk start and preserves t
   db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
   let now = 1000;
-  const listDirectories = t.mock.fn(async () => ({directories: new Map([["", 80], ["archives", 80]]), partial: null}));
+  const listDirectories = t.mock.fn(async () => fixtureListing({directories: new Map([["", 80], ["archives", 80]]), partial: null}));
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, onChange() {},
     now: () => now, listDirectories, rootFiles: async () => new Map([["", 0]])});
   await monitor.measure();
@@ -2580,7 +2672,7 @@ for (const enabled of [false, true]) {
     let now = 1000;
     const monitor = new StorageUsageMonitor({
       root: ROOT, store, ledgerEnabled: enabled, now: () => now, onChange() {},
-      listDirectories: async () => ({directories: new Map([["", bytes], ["archives", bytes]]), partial: null}),
+      listDirectories: async () => fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null}),
       rootFiles: async () => new Map([["", 0]]),
     });
     await monitor.measure();
@@ -2689,7 +2781,7 @@ test("SQLite adoption replaces a walked directory and its child with the closing
   let replacement = false;
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, onChange() {},
     now: () => replacement ? 2000 : 1000,
-    listDirectories: async () => ({partial: null, measuredRootFiles: new Map([["harness.db", replacement ? 18 : 20]]), directories: new Map([
+    listDirectories: async () => fixtureListing({partial: null, measuredRootFiles: new Map([["harness.db", replacement ? 18 : 20]]), directories: new Map([
       ["", 30], ["backups", replacement ? 12 : 10], ["backups/database", replacement ? 8 : 7],
     ])}),
     rootFiles: async () => replacement ? new Map([["", 0], ["harness.db", 20], ["backups", 5]])
@@ -2823,7 +2915,7 @@ test("disabling the preview during a walk publishes walk-only figures and finish
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, now: () => now, onChange() {},
     listDirectories: async () => {
       if (seeded) await release.promise;
-      return {measuredRootFiles: new Map([["harness.db", seeded ? 22 : 20]]), directories: new Map([["", seeded ? 34 : 30], ["archives", seeded ? 12 : 10]]), partial: null};
+      return fixtureListing({measuredRootFiles: new Map([["harness.db", seeded ? 22 : 20]]), directories: new Map([["", seeded ? 34 : 30], ["archives", seeded ? 12 : 10]]), partial: null});
     },
     // du saw a directory each time. Only the second closing inventory sees its replacement file.
     rootFiles: async () => seeded ? new Map([["", 0], ["harness.db", 20], ["archives", 5]])
@@ -2877,7 +2969,7 @@ test("disabling the preview during activation inventory leaves the completed wal
   const rootFiles = t.mock.fn(async () => new Map([["", 8]]));
   const monitor = new StorageUsageMonitor({
     root: ROOT, store, ledgerEnabled: true, now: () => now, onChange() {}, rootFiles,
-    listDirectories: async () => ({directories: new Map([["", archives + 8], ["archives", archives]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", archives + 8], ["archives", archives]]), partial: null}),
   });
   await monitor.measure();
   const savedUnits = store.readUnits();
@@ -2921,7 +3013,7 @@ test("activation inventory completing during a newer full walk leaves adoption t
   let now = 1000;
   let bytes = 20;
   const listing = () => ({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
-  const listDirectories = t.mock.fn(async () => listing());
+  const listDirectories = t.mock.fn(async () => fixtureListing(listing()));
   const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, rootFiles, listDirectories, now: () => now, onChange() {}});
   await monitor.measure();
   const savedUnits = store.readUnits();
@@ -2943,7 +3035,7 @@ test("activation inventory completing during a newer full walk leaves adoption t
   const releaseWalk = deferred();
   listDirectories.mock.mockImplementationOnce(async () => {
     await releaseWalk.promise;
-    return listing();
+    return fixtureListing(listing());
   });
   now = 3000;
   bytes = 96;
@@ -2988,7 +3080,7 @@ test("rejected activation inventory retains the completed walk across restart an
   let now = 2000;
   const monitor = new StorageUsageMonitor({
     root: ROOT, store, now: () => now, onChange() {}, rootFiles,
-    listDirectories: async () => ({directories: new Map([["", 48], ["archives", 48]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 48], ["archives", 48]]), partial: null}),
   });
   await monitor.measure();
   const walk = monitor.usage();
@@ -3032,7 +3124,7 @@ test("activation during an importable walk adopts the original history attempt a
     rootFiles: async () => new Map([["", 8]]),
     listDirectories: async () => {
       await release.promise;
-      return {walkOnly: true, directories: new Map([["", 48], ["archives", 40]]), partial: null};
+      return fixtureListing({walkOnly: true, directories: new Map([["", 48], ["archives", 40]]), partial: null});
     }});
   const walking = monitor.measure();
   const attempt = db.prepare("SELECT id, finished_at FROM storage_reconciles").get()!;
@@ -3166,7 +3258,7 @@ for (const enabled of [false, true]) {
       listDirectories: async () => {
         const bytes = ++listings === 1 ? 80 : 40;
         if (listings === 2) now += 100;
-        return {directories: new Map([["", bytes], ["archives", bytes]]), partial: null};
+        return fixtureListing({directories: new Map([["", bytes], ["archives", bytes]]), partial: null});
       },
     };
     const monitor = new StorageUsageMonitor({...deps, ledgerEnabled: true});
@@ -3221,7 +3313,7 @@ for (const scenario of ["listing", "adoption", "walk-only"]) {
       rootFiles: async () => new Map([["", 24]]),
       listDirectories: async () => {
         if (++walks === 1 && scenario === "listing") throw new Error("first walk failed");
-        return {directories: new Map([["", 24]]), partial: null};
+        return fixtureListing({directories: new Map([["", 24]]), partial: null});
       },
     };
     const first = new StorageUsageMonitor({...deps, store, newStateDatabase: true, ledgerEnabled: scenario !== "walk-only"});
@@ -3276,7 +3368,7 @@ test("rejected activation import restores the retained walk and its schedule on 
     rootFiles: async () => new Map([["", 0]]),
     listDirectories: async () => {
       walks++;
-      return {directories: new Map([["", 128], ["archives", 128]]), partial: null};
+      return fixtureListing({directories: new Map([["", 128], ["archives", 128]]), partial: null});
     },
   };
   const monitor = new StorageUsageMonitor({...deps, store});
@@ -3385,7 +3477,7 @@ test("walk-only history compares a saved total even when it is zero and there ar
   db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
   const monitor = new StorageUsageMonitor({root: ROOT, store, onChange() {},
-    listDirectories: async () => ({directories: new Map([["", 40]]), partial: null}),
+    listDirectories: async () => fixtureListing({directories: new Map([["", 40]]), partial: null}),
   });
   for (const totalBytes of [0, 100]) {
     store.saveRetainedWalk({totalBytes, measuredAt: 1000, durationMs: 10, categories: [], pools: [],

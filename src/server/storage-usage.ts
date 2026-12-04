@@ -71,6 +71,8 @@ export interface StorageMeasurement {
 interface ClosingInventory {
   files: Map<string, number>;
   fileInodes: Map<string, string>;
+  rootChangedAt: bigint;
+  fileChangedAt: Map<string, bigint>;
   externalLinks: Map<string, string>;
   directories: ReadonlySet<string>;
 }
@@ -80,8 +82,6 @@ export interface DiskUsageListing {
   resolvedRoot?: string;
   walkOnly?: boolean;
   traversal?: "plain" | "root-files-first";
-  /** Classify the walk's directory lines for adoption using a later root inventory. */
-  classifyDirectories?: (closing: ClosingInventory) => Pick<DiskUsageListing, "directories" | "measuredRootFiles"> | null;
   /** Root blocks witnessed separately from directories by explicit du operands, including the root inode. */
   measuredRootFiles?: ReadonlyMap<string, number>;
   unreadable?: Set<string>;
@@ -89,6 +89,14 @@ export interface DiskUsageListing {
   directories: Map<string, number>;
   partial: string | null;
 }
+
+type AggregateAttribution = {kind: "total-only"; refresh?: boolean} | {kind: "incomplete"; directory: string};
+type RootAttribution = AccountedListing | AggregateAttribution;
+
+/** A directory listing alone is insufficient to attribute shared blocks to units. */
+export type WalkListing = AccountedListing | (DiskUsageListing & (
+  AggregateAttribution | {kind: "pending"; resolve(closing: ClosingInventory): RootAttribution}
+));
 
 export interface StorageUsageDeps {
   store?: LedgerStore;
@@ -99,7 +107,7 @@ export interface StorageUsageDeps {
   /** The state directory. */
   root: string;
   /** Lists directory sizes to `MEASURE_DEPTH` beneath `root`. Defaults to `du`. */
-  listDirectories?: (root: string) => Promise<DiskUsageListing>;
+  listDirectories?: (root: string) => Promise<WalkListing>;
   /**
    * The allocated bytes beneath one directory right now, or null when it cannot be read. Used for
    * `SETTLED_AT_FINISH`. Defaults to a synchronous `lstat` sum that follows no symlink.
@@ -184,11 +192,16 @@ export function throttledDuCommand(
 }
 
 /** Root files and directory lines are comparable only under the same classification. */
-export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
+function rootRemainder(listing: DiskUsageListing) {
   let walkedRootBytes = listing.directories.get("") ?? 0;
   for (const [name, bytes] of listing.directories) {
     if (name && !name.includes("/")) walkedRootBytes -= bytes;
   }
+  return walkedRootBytes;
+}
+
+export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
+  const walkedRootBytes = rootRemainder(listing);
   let closingRootBytes = 0;
   for (const [name, bytes] of rootFiles) {
     if (!name || !listing.directories.has(name)) closingRootBytes += bytes;
@@ -205,66 +218,74 @@ export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<st
   } else if (walkedRootBytes !== closingRootBytes) {
     return {kind: "total-only"} as const;
   }
-  return {kind: "adoptable", comparison,
-    ...listing, rootFiles, walkedRootBytes} as const;
+  return {...listing, kind: "adoptable", comparison, rootFiles, walkedRootBytes} as const;
 }
 
 export type AccountedListing = Extract<ReturnType<typeof accountRoot>, {kind: "adoptable"}>;
 
-function accountedListing(listing: DiskUsageListing, closing: ClosingInventory) {
-  const classified = listing.classifyDirectories ? listing.classifyDirectories(closing)
-    : (closing.externalLinks.size ? null : listing);
-  return classified ? accountRoot({...listing, ...classified}, closing.files) : {kind: "total-only"} as const;
-}
-
 function classifyDirectories(
-  lines: Map<string, number>, opening: ClosingInventory | null, closing: ClosingInventory, rootFilesFirst: boolean,
-) {
-  if (!opening || (!rootFilesFirst && opening.externalLinks.size)) return null;
-  // A second root file shrinking can mask a charge moved into a nested alias.
-  // Plain du supplies no individual file operands to resolve such a change.
+  listing: DiskUsageListing, opening: ClosingInventory | null, closing: ClosingInventory, rootFilesFirst: boolean,
+): RootAttribution {
+  const unverified = {kind: "total-only"} as const;
+  if (!opening) return unverified;
+  const lines = listing.directories;
   if (!rootFilesFirst) {
-    if (opening.files.size !== closing.files.size) return null;
+    if (opening.externalLinks.size || closing.externalLinks.size || opening.files.size !== closing.files.size) return unverified;
+    let openingBytes = 0;
+    let closingBytes = 0;
     for (const [name, bytes] of opening.files) {
-      if (closing.files.get(name) !== bytes || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return null;
+      const after = closing.files.get(name);
+      if (after === undefined || closing.fileInodes.get(name) !== opening.fileInodes.get(name)) return unverified;
+      if (after < bytes) return unverified;
+      closingBytes += after;
+      openingBytes += bytes;
     }
+    // Plain du covered the whole tree. If only allocations grew, and its root
+    // remainder includes their opening blocks, the walked total can be refreshed.
+    if (closingBytes > openingBytes) {
+      const walked = rootRemainder(listing);
+      return {kind: "total-only", refresh: !listing.partial && walked >= openingBytes && walked <= closingBytes};
+    }
+    return accountRoot(listing, closing.files);
   }
-  let directories = lines;
-  let measuredRootFiles: Map<string, number> | undefined;
-  if (rootFilesFirst) {
-    directories = new Map(lines);
-    measuredRootFiles = new Map([["", opening.files.get("")!]]);
-    const walkedParents = new Set<string>();
-    for (const name of lines.keys()) {
-      const slash = name.indexOf("/");
-      if (slash >= 0) walkedParents.add(name.slice(0, slash));
-    }
-    for (const [name, inode] of opening.fileInodes) {
-      if (!lines.has(name)) continue;
-      if (closing.directories.has(name)) {
-        // du prints an explicit operand for either type. A descendant line
-        // proves it visited the replacement as a directory.
-        if (!walkedParents.has(name)) return null;
-      } else {
-        if (closing.fileInodes.get(name) !== inode) return null;
-        measuredRootFiles.set(name, lines.get(name)!);
-        directories.delete(name);
-      }
+  for (const name of closing.directories) {
+    if (!opening.directories.has(name) && !opening.files.has(name)) return {kind: "incomplete", directory: name};
+  }
+  const directories = new Map(lines);
+  const measuredRootFiles = new Map([["", opening.files.get("")!]]);
+  const walkedParents = new Set<string>();
+  for (const name of lines.keys()) {
+    const slash = name.indexOf("/");
+    if (slash >= 0) walkedParents.add(name.slice(0, slash));
+  }
+  for (const [name, inode] of opening.fileInodes) {
+    if (!lines.has(name)) continue;
+    if (closing.directories.has(name)) {
+      // du prints an explicit operand for either type. A descendant line
+      // proves it visited the replacement as a directory.
+      if (!walkedParents.has(name)) return unverified;
+    } else {
+      if (closing.fileInodes.get(name) !== inode) return unverified;
+      // Equal endpoint inodes and sizes do not rule out a temporary rename.
+      // In-place writes leave the parent unchanged; renaming an operand changes
+      // both its inode change time and the containing directory.
+      if (opening.rootChangedAt !== closing.rootChangedAt &&
+          opening.fileChangedAt.get(name) !== closing.fileChangedAt.get(name)) return unverified;
+      measuredRootFiles.set(name, lines.get(name)!);
+      directories.delete(name);
     }
   }
   // Any additional closing root file may already have been charged inside a directory.
-  if (rootFilesFirst) {
-    for (const [name, bytes] of closing.files) {
-      if (name && bytes && !lines.has(name)) return null;
-    }
+  for (const [name, bytes] of closing.files) {
+    if (name && bytes && !lines.has(name)) return unverified;
   }
   for (const [name, inode] of closing.externalLinks) {
-    if (!rootFilesFirst || opening.fileInodes.get(name) !== inode || !lines.has(name)) return null;
+    if (opening.fileInodes.get(name) !== inode || !lines.has(name)) return unverified;
   }
-  return {directories, measuredRootFiles};
+  return accountRoot({...listing, directories, measuredRootFiles}, closing.files);
 }
 
-async function duListing(resolved: string, ledgerEnabled: boolean): Promise<DiskUsageListing> {
+async function duListing(resolved: string, ledgerEnabled: boolean): Promise<WalkListing> {
   const inventory = await rootInventory(resolved).catch(error => {
     if (ledgerEnabled) throw error;
     return null; // A failed comparison inventory must still allow the ordinary walk.
@@ -274,12 +295,7 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Disk
   let operands: string | string[] = resolved;
   if (ledgerEnabled && inventory?.externalLinks.size) {
     operands = [...inventory.files.keys()].filter(Boolean).map(name => join(resolved, name));
-    for (const name of inventory.directories) {
-      const path = join(resolved, name);
-      // A mount passed as an operand would defeat du -x at the home boundary.
-      const stat = await lstat(path, { bigint: true });
-      if (stat.dev === inventory.device) operands.push(path);
-    }
+    for (const name of inventory.directories) operands.push(join(resolved, name));
   }
   const command = throttledDuCommand(process.platform, operands);
   const result: RunResult = await run(
@@ -303,12 +319,11 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Disk
   if (!directories.has("")) {
     throw new Error(result.stderr.trim().split("\n")[0] || "du returned no total for the state directory.");
   }
-  return {
+  const listing: DiskUsageListing = {
     resolvedRoot: resolved,
     directories,
     walkOnly: !ledgerEnabled,
     traversal: rootFilesFirst ? "root-files-first" : "plain",
-    classifyDirectories: closing => classifyDirectories(directories, inventory, closing, rootFilesFirst),
     unreadable: new Set(result.stderr.split("\n").flatMap(line => {
       const start = line.indexOf(resolved);
       const end = line.lastIndexOf(": ");
@@ -319,6 +334,7 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Disk
     // `du` exits 1 when it could not read some entries but still prints what it could.
     partial: result.code === 0 ? null : "Some files could not be read, so sizes may be low.",
   };
+  return {...listing, kind: "pending", resolve: closing => classifyDirectories(listing, inventory, closing, rootFilesFirst)};
 }
 
 const databaseFiles = new Set<string>(STORAGE_CATEGORIES.find(category => category.id === "database")!.roots);
@@ -328,32 +344,34 @@ async function rootInventory(root: string) {
   const files = new Map<string, number>([["", Number(rootStat.blocks * 512n)]]);
   const directories = new Set<string>();
   const fileInodes = new Map<string, string>();
+  const fileChangedAt = new Map<string, bigint>();
   const links = new Map<string, {name: string; remaining: bigint}>();
-  const entries = await readdir(root, { withFileTypes: true });
+  const entries = await readdir(root);
   // Give the live database its blocks even if a differently named alias sorts first.
-  entries.sort((a, b) => Number(databaseFiles.has(b.name)) - Number(databaseFiles.has(a.name))
-    || a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      directories.add(entry.name);
-      continue;
-    }
+  entries.sort((a, b) => Number(databaseFiles.has(b)) - Number(databaseFiles.has(a))
+    || a.localeCompare(b));
+  for (const name of entries) {
     try {
-      const stat = await lstat(join(root, entry.name), { bigint: true });
-      if (stat.isDirectory()) continue;
+      const stat = await lstat(join(root, name), { bigint: true });
+      if (stat.isDirectory()) {
+        // An explicit mount operand would defeat du -x at the home boundary.
+        if (stat.dev === rootStat.dev) directories.add(name);
+        continue;
+      }
+      fileChangedAt.set(name, stat.ctimeNs);
       let bytes = Number(stat.blocks * 512n);
       const inode = `${stat.dev}:${stat.ino}`;
-      fileInodes.set(entry.name, inode);
+      fileInodes.set(name, inode);
       if (stat.nlink > 1n) {
         const group = links.get(inode);
         if (group) {
           bytes = 0;
           group.remaining--;
         } else {
-          links.set(inode, {name: entry.name, remaining: stat.nlink - 1n});
+          links.set(inode, {name, remaining: stat.nlink - 1n});
         }
       }
-      files.set(entry.name, bytes);
+      files.set(name, bytes);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
@@ -362,7 +380,7 @@ async function rootInventory(root: string) {
   for (const [inode, {name, remaining}] of links) {
     if (remaining > 0n) externalLinks.set(name, inode);
   }
-  return { files, directories, fileInodes, device: rootStat.dev, externalLinks };
+  return { files, directories, fileInodes, fileChangedAt, rootChangedAt: rootStat.ctimeNs, externalLinks };
 }
 
 function allocatedBytes(path: string): number | null {
@@ -529,7 +547,7 @@ export class StorageUsageMonitor {
   private observedWalk = false;
   private readonly inheritedBaseline: number | null;
   private stopped = false;
-  private readonly listDirectories: (root: string) => Promise<DiskUsageListing>;
+  private readonly listDirectories: (root: string) => Promise<WalkListing>;
   private readonly directoryBytes: (path: string) => number | null;
   private readonly fileBytes: (path: string) => number | null;
   private readonly readVolume: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
@@ -545,7 +563,7 @@ export class StorageUsageMonitor {
   private updatedAt: number | null = null;
   private record: StorageReconcile | null = null;
   private readonly pendingSlotRemovals = new Map<string, number>();
-  private pendingListing: DiskUsageListing | null = null;
+  private pendingListing: WalkListing | null = null;
   private walkMeasurement: StorageMeasurement | null = null;
   private measurementRoot: string;
   private inactiveSlotKeys: string[] = [];
@@ -656,9 +674,14 @@ export class StorageUsageMonitor {
   private async rootFileInventory(root = walkRoot(this.root)) {
     if (this.deps.rootFiles) return {
       files: await this.deps.rootFiles(root), externalLinks: new Map<string, string>(),
-      fileInodes: new Map<string, string>(), directories: new Set<string>(),
+      fileInodes: new Map<string, string>(), fileChangedAt: new Map<string, bigint>(), rootChangedAt: 0n, directories: new Set<string>(),
     };
     return rootInventory(root);
+  }
+
+  private async resolveAttribution(listing: WalkListing) {
+    if (listing.kind !== "pending") return listing;
+    return listing.resolve(await this.rootFileInventory(listing.resolvedRoot));
   }
 
   private savedBaseline() {
@@ -724,10 +747,9 @@ export class StorageUsageMonitor {
         const listing = this.pendingListing;
         const measurement = this.walkMeasurement;
         const retained = this.retainWalk(measurement, Math.max(this.updatedAt ?? 0, measurement.measuredAt));
-        importing = this.rootFileInventory(listing.resolvedRoot).then(inventory => {
+        importing = this.resolveAttribution(listing).then(accounted => {
           if (this.ledger !== ledger || this.pendingListing !== listing || this.running) return;
-          const accounted = accountedListing(listing, inventory);
-          if (accounted.kind === "total-only") return;
+          if (accounted.kind !== "adoptable") return;
           const imported = ledger.copy();
           const startedAt = measurement.measuredAt - measurement.durationMs;
           imported.adopt(accounted, startedAt, measurement.measuredAt);
@@ -903,11 +925,11 @@ export class StorageUsageMonitor {
         const walkFinished = this.now();
         row.walkedBytes = listing.directories.get("") ?? 0;
         const saved = this.ledger ? undefined : this.savedBaseline();
-        let inventory;
+        let attribution: RootAttribution | undefined;
         let inventoryError: string | undefined;
         if (this.ledger || saved?.units) {
           try {
-            inventory = await this.rootFileInventory(listing.resolvedRoot);
+            attribution = await this.resolveAttribution(listing);
           } catch (error) {
             if (this.ledger) inventoryError = errorMessage(error);
             else console.warn("[mission-control] storage walk comparison failed", error);
@@ -922,7 +944,6 @@ export class StorageUsageMonitor {
           : (saved === undefined ? this.savedBaseline() : saved);
         const candidate = baseline?.units;
         const canPersist = !this.deps.store || attemptId !== undefined;
-        const attribution = inventory && accountedListing(listing, inventory);
         const accounted = attribution?.kind === "adoptable" ? attribution : null;
         const adoption = this.ledger && canPersist && accounted ? candidate : null;
         const root = listing.resolvedRoot ?? this.root;
@@ -947,6 +968,7 @@ export class StorageUsageMonitor {
           row.driftBytes = row.walkedBytes - row.ledgerBytes;
           row.absDriftBytes = Math.abs(row.driftBytes);
         }
+        if (attribution?.kind === "incomplete") throw new Error(`The walk did not include the directory ${attribution.directory}.`);
         if (inventoryError !== undefined) throw new Error(inventoryError);
         // A plain walk can supply the walk-only view after deactivation. Reuse
         // the closing allocation when adoption already measured this directory.
@@ -956,7 +978,7 @@ export class StorageUsageMonitor {
         const measurement = rootFilesFirst && (!this.ledger || !accounted) ? null : measurementFrom({
           root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
-        const ambiguousLedgerWalk = this.ledger && !listing.walkOnly && attribution?.kind === "total-only";
+        const ambiguousLedgerWalk = this.ledger && !listing.walkOnly && attribution?.kind === "total-only" ? attribution : null;
         // Stage slot changes so the retained SQLite snapshot and live view use
         // the same removals. A newer walk may find a reallocated slot.
         const remeasured: string[] = [];
@@ -969,7 +991,7 @@ export class StorageUsageMonitor {
         const observed = measurement && withoutSlots(measurement, removed);
         if (adoption) {
           result = {kind: "adopt", ...adoption.changedSince(), partial: listing.partial};
-        } else if (ambiguousLedgerWalk && !this.last) {
+        } else if (ambiguousLedgerWalk && (!this.last || ambiguousLedgerWalk.refresh)) {
           // Explicit file operands can masquerade as directories. Only the grand
           // total is proven in that traversal. Plain du also identifies directory sizes.
           const walked = measurementFrom({root, listing: rootFilesFirst

@@ -823,9 +823,10 @@ test("storage ledger restores the measured total and check schedule across resta
   await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
 });
 
-for (const change of ["root-file growth", "replacement of a measured file operand"]) {
+for (const change of ["root-file growth", "growth on a later walk", "replacement of a measured file operand"]) {
   const rootFirst = change === "replacement of a measured file operand";
-  test(`Storage retains its first walked total and age after ${change}`, async ({dashboard, daemon}) => {
+  const refresh = change === "growth on a later walk";
+  test(`Storage retains its ${refresh ? "newer" : "first"} walked total and age after ${change}`, async ({dashboard, daemon}) => {
     const bin = tempDir("storage-first-walk-growth-");
     writeFileSync(join(bin, "du"), [
       "#!/bin/sh", "set -eu", "for root do :; done",
@@ -851,23 +852,31 @@ for (const change of ["root-file growth", "replacement of a measured file operan
     const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
     await dashboard.goto(daemon.baseURL + "/#/settings/storage");
     await dashboard.getByRole("button", {name: "Measure now"}).click();
+    if (refresh) {
+      await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+      const previous = await usage();
+      writeFileSync(join(daemon.home, "new-payload"), Buffer.alloc(previous.totalBytes! + 1024 * 1024, 1));
+      await dashboard.getByRole("button", {name: "Measure again"}).click();
+      await expect.poll(async () => (await usage()).totalBytes ?? 0).toBeGreaterThan(previous.totalBytes!);
+      expect((await usage()).updatedAt).toBeGreaterThan(previous.updatedAt!);
+    }
     await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
-    const first = await usage();
+    const measured = await usage();
     const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
     const {reconciles} = await history.json();
-    expect(reconciles).toHaveLength(1);
-    expect(first.totalBytes).toBeGreaterThan(0);
-    expect(reconciles[0]).toMatchObject({outcome: "complete", walkedBytes: first.totalBytes, detail: {adopted: false}});
+    expect(reconciles).toHaveLength(refresh ? 2 : 1);
+    expect(measured.totalBytes).toBeGreaterThan(0);
+    expect(reconciles[0]).toMatchObject({outcome: "complete", walkedBytes: measured.totalBytes, detail: {adopted: false}});
     await daemon.shutdown();
     await daemon.restart();
     await dashboard.reload();
     const age = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
     await expect(age).toBeVisible();
-    await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(first.totalBytes!)}`, {exact: true})).toBeVisible();
-    expect(await usage()).toMatchObject({totalBytes: first.totalBytes, measuredAt: first.measuredAt,
-      updatedAt: first.updatedAt, categories: first.categories, measuring: false});
+    await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(measured.totalBytes!)}`, {exact: true})).toBeVisible();
+    expect(await usage()).toMatchObject({totalBytes: measured.totalBytes, measuredAt: measured.measuredAt,
+      updatedAt: measured.updatedAt, categories: measured.categories, measuring: false});
     await age.scrollIntoViewIfNeeded();
-    await shoot(dashboard, rootFirst ? "ledger-first-root-operand-restored" : "ledger-first-ambiguous-restored");
+    await shoot(dashboard, refresh ? "ledger-newer-aggregate-restored" : rootFirst ? "ledger-first-root-operand-restored" : "ledger-first-ambiguous-restored");
   });
 }
 

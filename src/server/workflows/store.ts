@@ -9793,7 +9793,15 @@ export class WorkflowStore {
       // A check may still own a pooled worktree. Its normal completion and cleanup paths
       // must settle before the run can offer another submission.
       if (db.prepare("SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'running' LIMIT 1")
-        .get(submissionId)) return hold === null || Number(cancelled.changes) > 0 ? "draining" : null;
+        .get(submissionId)) {
+        if (unsentAction && waitingToDeliver && !db.prepare(
+          "SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'waiting' LIMIT 1",
+        ).get(submissionId)) {
+          // The action no longer owns the wait. The Check must settle through the running path.
+          this.setRunState(runId, "running", "persona_review", inspectorGateState(run) as unknown as WorkflowJson, now);
+        }
+        return unsentAction || hold === null || Number(cancelled.changes) > 0 ? "draining" : null;
+      }
       this.setSubmissionState(submissionId, "waiting_for_session", now);
       this.setRunState(runId, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
         withInspectorGate(detail, inspectorGateState(run)), now);

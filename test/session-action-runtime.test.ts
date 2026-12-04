@@ -1096,10 +1096,10 @@ test("an action activates as one waiting attempt, with no evaluator work and no 
   }
 });
 
-for (const boundary of ["queued behind a pause", "at the write guard"] as const) {
+for (const boundary of ["queued behind a pause", "while a Check is draining", "at the write guard"] as const) {
   test(`a late decision retires a Persona-dependent action ${boundary}`, async (t) => {
     let beforeWrite = () => {};
-    const upstreamJoin = boundary === "queued behind a pause";
+    const upstreamJoin = boundary !== "at the write guard";
     const h = await harness(`stale-action-${boundary.replaceAll(" ", "-")}`, {
       upstreamJoin, beforeInjectWrite: () => beforeWrite(),
     });
@@ -1123,7 +1123,7 @@ for (const boundary of ["queued behind a pause", "at the write guard"] as const)
         requestId: "a2345678-1234-4234-8234-123456789abc", decision: answer,
       }).ok);
     };
-    if (boundary === "queued behind a pause") {
+    if (upstreamJoin) {
       h.registry.setSessionPause(h.sessionId, {
         reason: "operator", phase: "frozen", since: Date.now(), interrupted: null, stopped: true,
       });
@@ -1139,10 +1139,23 @@ for (const boundary of ["queued behind a pause", "at the write guard"] as const)
     await waitFor(() => h.store.listDeliveries(run.id).some(delivery => delivery.kind === "session_action"),
       "the passing Persona did not prepare a downstream action");
     const [packet] = h.store.listDeliveries(run.id);
-    if (boundary === "queued behind a pause") {
+    if (upstreamJoin) {
       assert.equal(packet!.state, "prepared");
       record();
+      const checkId = `${submission.id}-parallel-check`;
+      if (boundary === "while a Check is draining") {
+        h.store.insertAttempt({ id: checkId, submissionId: submission.id, nodeId: "independent-check", attempt: 2,
+          state: "running", persona: null, inputFingerprint: "parallel-check", now: Date.now() });
+      }
       h.registry.setSessionPause(h.sessionId, null);
+      if (boundary === "while a Check is draining") {
+        await waitFor(() => h.store.getDelivery(packet!.id)?.state === "cancelled", "stale action was not retired");
+        assert.equal(h.store.getRun(run.id)?.status, "running");
+        const error = h.store.operatorDecisionRefreshReason(run.id, submission.id);
+        assert.ok(error);
+        h.store.finishAttempt(checkId, { state: "completed" }, Date.now());
+        assert.equal(h.store.holdSubmissionForOperatorDecisions(run.id, submission.id, error, Date.now()), "parked");
+      }
     }
     await waitFor(() => h.store.getRun(run.id)?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
       || h.injected.length > 0, "the stale action did not settle");

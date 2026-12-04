@@ -3181,13 +3181,23 @@ function IntentPane({
         meta={humanDecisionsSummary(intent)}
         tooltip="Show every decision a human recorded for this work, one row each"
       >
-        {context.humanDecisions.length === 0 ? (
+        {intent.decisionCount === 0 ? (
           <p className="wf-run-empty">None captured.</p>
         ) : context.humanDecisions.map((decision) => (
           <CapturedDecision
             key={`${decision.source.kind}:${decision.source.id}`}
             decision={decision}
           />
+        ))}
+        {context.operatorAnswers?.map((answer) => (
+          <div className="wf-run-decision" key={"reviewId" in answer ? `review:${answer.reviewId}` : `run:${answer.decisionId}`}>
+            <p className="wf-run-meta">
+              {"reviewId" in answer ? "Input review answer" : "Recorded on this run"}
+              {" · "}<time dateTime={new Date(answer.answeredAt).toISOString()}>{when(answer.answeredAt)}</time>
+            </p>
+            {"reviewId" in answer && <p>{answer.question}</p>}
+            <pre>{answer.answer}</pre>
+          </div>
         ))}
       </RunDisclosure>
       {intent.acceptanceCriterionCount > 0 && (

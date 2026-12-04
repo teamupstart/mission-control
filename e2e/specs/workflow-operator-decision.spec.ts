@@ -179,6 +179,21 @@ test("a trusted desktop click records the exact workflow decision once", async (
     });
     await page.goto(`${daemon.baseURL}/#/runs/${run.id}`);
     await expect(page.getByRole("button", { name: "Preview fresh evidence" })).toBeVisible();
+    const refreshed = await api(daemon, `${runPath}/resubmit`, { requestId: "capture-late-decisions" });
+    expect(refreshed.submission.context.operatorAnswers).toHaveLength(2);
+    await page.reload();
+    const intentTab = page.getByRole("tab", { name: /^Intent/ });
+    await expect(intentTab).toContainText(String(refreshed.submission.context.humanDecisions.length + 2));
+    await intentTab.click();
+    const intent = page.getByRole("tabpanel", { name: /^Intent/ });
+    await intent.locator("summary").filter({ hasText: "Human decisions and rationale" }).click();
+    await expect(intent.getByText(decision, { exact: true })).toBeVisible();
+    await expect(intent.getByText(response, { exact: true })).toBeVisible();
+    await expect(intent.getByText("Recorded on this run", { exact: false })).toBeVisible();
+    await expect(intent.getByText("Input review answer", { exact: false })).toBeVisible();
+    if (process.env.MC_E2E_EVIDENCE === "1") {
+      await intent.screenshot({ path: join(artifactsDir("workflow-operator-decision"), "captured-operator-decisions.png") });
+    }
   } finally {
     await app.close();
   }

@@ -12,7 +12,7 @@ export async function refreshUnitInventory(root: string, ledger: StorageLedger, 
   remove(key: string): void;
   changed(key: string): void;
   worktreeInventory?(keys: Set<string>): void;
-}) {
+}, container?: string) {
   const device = (await lstat(root)).dev;
   const snapshot = new Map(Array.from(ledger.entries(), unit => [unit.key, unit]));
   const unchanged = (key: string) => hooks.current() && snapshot.get(key) === ledger.get(key);
@@ -20,10 +20,11 @@ export async function refreshUnitInventory(root: string, ledger: StorageLedger, 
   async function inspect(parent: string) {
     const path = join(root, parent);
     const stat = await lstat(path);
+    if (!stat.isDirectory() || stat.dev !== device) return;
     const rebuilding = worktrees && isGitWorktreeRoot(parent);
     if (rebuilding) worktrees.add(parent);
     const previous = ledger.get(parent);
-    const shallowDue = rebuilding || startup || !previous || stat.mtimeMs > previous.measuredAt;
+    const shallowDue = parent === container || rebuilding || startup || !previous || stat.mtimeMs > previous.measuredAt;
     // Always inspect root files, backup directories and pool container mtimes.
     // An unchanged pool/worktree container needs no per-checkout stats.
     if (parent && parent !== "backups" && parent !== POOLS_ROOT && !shallowDue) return;
@@ -60,7 +61,7 @@ export async function refreshUnitInventory(root: string, ledger: StorageLedger, 
         if (entry.dev !== device) continue;
         if (rebuilding) worktrees.add(key);
         if (isUnitContainer(key)) {
-          await inspect(key);
+          if (container === undefined) await inspect(key);
         } else if (key !== "backups/database" && unchanged(key)) {
           const unit = ledger.get(key);
           // Git can leave an empty ordinal after removing the actual checkout.
@@ -78,6 +79,7 @@ export async function refreshUnitInventory(root: string, ledger: StorageLedger, 
       hooks.book(parent, remainder, true);
     }
   }
+  if (container !== undefined) { await inspect(container); return; }
   if (!startup) {
     await inspect("");
     if (worktrees && hooks.current()) hooks.worktreeInventory?.(worktrees);

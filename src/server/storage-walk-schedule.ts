@@ -1,3 +1,4 @@
+import { STORAGE_BASE_RECONCILE_MS, STORAGE_RECONCILE_HOURS } from "@shared/storage-health.ts";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -29,7 +30,14 @@ export class StorageWalkSchedule {
   private legacyLoop?: NodeJS.Timeout;
   startedAt: number | null = null;
   nextDueAt: number | null = null;
-  interval = 6 * 3600_000;
+  private baseInterval = STORAGE_BASE_RECONCILE_MS;
+  private step = 0;
+  get intervalHours() { return STORAGE_RECONCILE_HOURS[this.step]!; }
+  get interval() { return this.baseInterval * (this.intervalHours / STORAGE_RECONCILE_HOURS[0]); }
+
+  selectInterval(backOff: boolean) {
+    this.step = backOff ? Math.min(this.step + 1, STORAGE_RECONCILE_HOURS.length - 1) : 0;
+  }
 
   constructor(private readonly deps: ScheduleDeps) {
     try { this.inheritedBaseline = deps.store?.scheduleBaseline("previous") ?? null; }
@@ -101,7 +109,8 @@ export class StorageWalkSchedule {
   start(firstMeasureMs: number, interval: number) {
     this.boot = this.deps.now();
     this.firstMeasureMs = firstMeasureMs;
-    this.interval = interval;
+    this.baseInterval = interval;
+    this.step = 0;
     // The legacy timers stay anchored at startup across live flag changes.
     this.legacyFirst = setTimeout(() => { if (!this.deps.ledgerEnabled()) this.deps.measure("first"); }, firstMeasureMs);
     this.legacyLoop = setInterval(() => { if (!this.deps.ledgerEnabled()) this.deps.measure("scheduled"); }, interval);

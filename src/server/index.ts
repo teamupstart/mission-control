@@ -161,6 +161,7 @@ import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } fr
 import { StorageLedgerStore } from "./storage-ledger-store.ts";
 import { storageWarnAtBytes } from "@shared/storage-limits.ts";
 import { StorageUsageMonitor } from "./storage-usage.ts";
+import { STORAGE_BASE_RECONCILE_MS } from "@shared/storage-health.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
 import {
@@ -169,6 +170,7 @@ import {
   noteDaemonShuttingDown,
   observeDaemonStart,
   observeLoopStall,
+  observeStorageReconcile,
   observeSessionOperation,
   recheckOrganization,
   registerBuiltinTelemetry,
@@ -304,6 +306,7 @@ const databaseBackups = new DatabaseBackupService(database);
 // on the next line, before any measurement or volume check can finish and call back.
 const pacing = storagePacing(process.env.MISSION_STORAGE_PACE_DIVISOR);
 const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  reconciled: observeStorageReconcile,
   pacing,
   store: new StorageLedgerStore(database, stateOwnership.generations),
   newStateDatabase: databaseCreatedOnOpen(),
@@ -1113,7 +1116,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // read every minute, which is cheap and is what a low-space warning needs to be timely.
   stopStorageUsage = storageUsage.start({
     firstMeasureMs: 2 * 60 * 1_000,
-    measureEveryMs: 6 * 60 * 60 * 1_000,
+    measureEveryMs: STORAGE_BASE_RECONCILE_MS,
     volumeEveryMs: 60 * 1_000,
   });
   // Adopt every review the store still believes is running, so a daemon restart RESUMES a

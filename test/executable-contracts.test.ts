@@ -151,9 +151,6 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/standards.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git standards reader" },
   ],
-  "src/server/storage-unit-queue.ts": [
-    { operation: "execFile", command: "executable.path", contract: "locator-result", reason: "a single-directory du or its background launcher runs with the queue's cancellation signal and hard timeout" },
-  ],
   "src/server/terminal/herdr-client.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "Herdr path resolved by the catalog-backed status probe before server startup" },
   ],

@@ -28,6 +28,7 @@ import {
   type TelemetryEnvelope,
 } from "./telemetry.ts";
 import { WORK_UNIT_SPAN_ATTRIBUTE } from "./work-unit.ts";
+import { StorageReconcileHoursSchema } from "./storage-health.ts";
 // The shared registries, imported rather than restated. A telemetry schema that wrote out
 // "claude" | "codex" | "pi" would be a second source of truth for the harness list, and the
 // day a fourth one lands it would silently refuse every fact about it.
@@ -351,6 +352,23 @@ export const DAEMON_LOOP_STALL_EVENT = defineEvent({
     refAttributes: [],
     errorWhen: null,
   },
+});
+
+const storageCount = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+export const STORAGE_RECONCILED_EVENT = defineEvent({
+  name: "mission.storage.reconciled", version: 1, group: "daemon_lifecycle", priority: "diagnostic",
+  question: "How much drift and measurement work does storage reconciliation record?",
+  owner: "src/server/telemetry/diagnostics.ts", audience: AUDIENCE_ALL,
+  facts: z.object({
+    duration_ms: storageCount, drift_bp: storageCount.max(10000).nullable(), units: storageCount,
+    units_kept: storageCount, unit_walks: storageCount, unit_walk_ms: storageCount,
+    watcher: z.enum(["off", "unavailable", "live"]), trigger: z.enum(["first", "manual", "scheduled"]),
+    outcome: z.enum(["complete", "partial", "failed"]), interval_h: StorageReconcileHoursSchema,
+  }).strict(),
+  refKeys: [], ingress: null,
+  span: {name: "mission.storage.reconciled", kind: "internal", durationFactKey: "duration_ms",
+    attributes: ["watcher", "trigger", "outcome", "interval_h", "drift_bp", "units", "units_kept", "unit_walks", "unit_walk_ms"],
+    refAttributes: [], errorWhen: null},
 });
 
 /**
@@ -1107,6 +1125,7 @@ export const TELEMETRY_EVENTS: Record<string, TelemetryEventDefinition> = Object
     ...SOURCE_EVENTS,
     DAEMON_STARTED_EVENT,
     DAEMON_LOOP_STALL_EVENT,
+    STORAGE_RECONCILED_EVENT,
     TELEMETRY_PROBE_EVENT,
     TELEMETRY_CONTROL_EVENT,
     TELEMETRY_SETTINGS_OPENED_EVENT,

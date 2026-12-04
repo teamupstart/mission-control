@@ -373,6 +373,7 @@ function MeasureLine({
     ? "Not measured yet. Measure now or wait for the next full check."
     : "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
   else text = `Measured ${relativeTime(usage.measuredAt, now)}${usage.durationMs === null ? "" : `, in ${Math.max(1, Math.round(usage.durationMs / 1000))}s`}.`;
+  if (usage.tracking?.watcher === "unavailable") text += " File-change tracking is unavailable on this system, so sizes inside running checkouts refresh on a timer.";
   const pending = usage.tracking?.pendingUnits ?? 0;
   if (pending) text += ` Re-measuring ${pending} checkout${pending === 1 ? "" : "s"}.`;
   return (

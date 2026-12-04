@@ -4,6 +4,11 @@ export function storagePacing(value?: string) {
   const divisor = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 1;
   return {
     rotationMs: Math.max(1, 60_000 / divisor),
+    dirtyTickMs: Math.max(100, 1000 / divisor),
+    deadlineMs: 180_000 / divisor,
+    liveMaxIntervalMs: 3600_000 / divisor,
+    quietMs: 30_000 / divisor,
+    maxDirtyWaitMs: 120_000 / divisor,
     minimumIntervalMs: 120_000 / divisor,
     nearLimitIntervalMs: 240_000 / divisor,
     maxIntervalMs: 900_000 / divisor,

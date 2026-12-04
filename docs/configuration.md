@@ -617,4 +617,12 @@ Set `MISSION_VOICE_BACKEND` to `auto`, `fluidaudio` or `sherpa-onnx` to override
 the stored voice backend for the daemon process. The development launcher also
 accepts `--backend`. See [Voice addressing](voice.md) for model setup and file input.
 
-With the storage ledger preview enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals and storage-limit warning clearance period. The daemon reads this positive integer at startup. It defaults to 1. The full-check schedule, volume and directory inventory checks, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.
+## Storage ledger preview
+
+With the storage ledger preview enabled, `MISSION_STORAGE_PACE_DIVISOR` divides the unit-walk rests, leased-checkout rotation tick, per-unit intervals, file-change quiet and deadline timers, and storage-limit warning clearance period. The daemon reads this positive integer at startup. It defaults to 1. The full-check schedule, volume and directory inventory checks, five-second watcher reports, persistence and publish timers, and five-minute unit walk timeout keep their usual timing.
+
+With the storage ledger preview enabled, `MISSION_STORAGE_WATCH=off` selects
+timed rotation. The default enables recursive file-change tracking on macOS.
+`MISSION_STORAGE_WATCH=on` explicitly enables it on another platform, including
+for small test fixtures. On Linux Node implements recursive watching by
+traversing directories.

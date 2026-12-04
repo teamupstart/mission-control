@@ -366,7 +366,7 @@ test("older storage attempts and adoptions restore timing without a monotonic sa
   try {
     upgradeDatabaseToCurrentSchema(d);
     const store = new StorageLedgerStore(d, {current: "test", previous: null});
-    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000});
+    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000, nextIntervalHours: 6});
     d.exec(`ALTER TABLE storage_reconciles DROP COLUMN duration_ms;
       ALTER TABLE storage_ledger_adoption DROP COLUMN duration_ms;
       INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);

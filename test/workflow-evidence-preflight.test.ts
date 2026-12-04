@@ -841,7 +841,7 @@ test("operator deferral supersedes the held readiness snapshot without skipping 
   assert.equal(response.status, 201, await response.text());
   const cyclicEdit = await tasks.update(followUp.id, { dependencies: [dependency] });
   assert.equal(cyclicEdit.ok, false);
-  if (!cyclicEdit.ok) assert.match(cyclicEdit.error, /cycle/);
+  if (!cyclicEdit.ok) assert.match(cyclicEdit.error ?? "", /cycle/);
   assert.deepEqual(h.registry.getTask(followUp.id)?.dependencies, []);
   const visible = await app.request(`/api/tasks/${followUp.id}/deferred-criteria`);
   assert.match(await visible.text(), /SRE on call/);

@@ -122,7 +122,7 @@ describe("voice listener subprocess protocol and Swift microphone lifecycle", { 
         res.end(JSON.stringify({ accepted: true, protocol: daemonProtocol }));
         return;
       }
-      if (url.pathname === "/voice/listener/onset-check") onsetChecks.push(JSON.parse(body));
+      if (req.method === "POST" && url.pathname === "/voice/listener/onset-check") onsetChecks.push(JSON.parse(body));
       if (req.method === "POST" && url.pathname === "/voice/listener/speech") {
         const report = JSON.parse(body);
         speechReports.push({ ...report, revision: url.searchParams.get("revision") });

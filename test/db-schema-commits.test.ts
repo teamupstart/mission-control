@@ -77,6 +77,45 @@ test("schema 87 migrates expired review ownership independently of PR adoption",
   }
 });
 
+test("schema 102 migrates Goal amendment conversation keys and preserves prior workflow cutoffs", () => {
+  const { d } = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`
+      DROP TRIGGER freeze_goal_amendments_on_workflow_run;
+      DROP TABLE goal_amendment_proposals;
+      CREATE TABLE goal_amendment_proposals (
+        review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+        proposal TEXT NOT NULL, frozen_by_binding_id TEXT
+      );
+      CREATE INDEX idx_goal_amendments_unfrozen_note ON goal_amendment_proposals(json_extract(proposal, '$.noteKey'))
+        WHERE frozen_by_binding_id IS NULL;
+      INSERT INTO reviews (id, session_id, kind, title, body, status, created_at)
+        VALUES ('pending', 'sdk:voice', 'input', 'Amend the Goal?', 'Relay', 'pending', 1),
+               ('frozen', 'sdk:export', 'input', 'Amend the Goal?', 'Relay', 'pending', 1);
+      INSERT INTO goal_amendment_proposals VALUES
+        ('pending', '{"noteKey":"voice","instruction":"Use five minutes."}', NULL),
+        ('frozen', '{"noteKey":"export","instruction":"Export audio."}', 'first-binding');
+      PRAGMA user_version = 102;
+    `);
+    // A failed copy must leave the original proposal table intact so startup can retry.
+    d.exec(`UPDATE goal_amendment_proposals SET proposal = json_remove(proposal, '$.noteKey') WHERE review_id = 'pending'`);
+    assert.throws(() => upgradeDatabaseToCurrentSchema(d), /NOT NULL constraint failed.*note_key/);
+    assert.equal(d.prepare("SELECT count(*) AS n FROM goal_amendment_proposals").get()?.n, 2);
+    assert.equal(d.prepare("PRAGMA user_version").get()?.user_version, 102);
+    d.exec(`UPDATE goal_amendment_proposals SET proposal = json_set(proposal, '$.noteKey', 'voice') WHERE review_id = 'pending'`);
+    upgradeDatabaseToCurrentSchema(d);
+    const rows = d.prepare("SELECT note_key, proposal, frozen_by_binding_id FROM goal_amendment_proposals ORDER BY note_key").all();
+    assert.deepEqual(rows.map(row => [row.note_key, JSON.parse(String(row.proposal)), row.frozen_by_binding_id]), [
+      ["export", { instruction: "Export audio." }, "first-binding"],
+      ["voice", { instruction: "Use five minutes." }, null],
+    ]);
+    assert.deepEqual(d.prepare("PRAGMA index_info(idx_goal_amendments_unfrozen_note)").all().map(row => row.name), ["note_key"]);
+  } finally {
+    d.close();
+  }
+});
+
 test("a CREATE that fails leaves no part of the schema behind and reports SQLite's error", () => {
   const { d } = freshDatabase();
   // Near the end of the schema, after a hundred other tables: `CREATE TABLE IF NOT EXISTS`

@@ -915,13 +915,23 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
+const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
+  claude: "claude-sonnet-5-5",
+  codex: providerModelDefault("codex", "balanced"),
+};
+
 export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
 export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
   label: "Workflow Persona",
   envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
+  fallback: WORKFLOW_PERSONA_DEFAULTS.claude,
   blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
 };
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+  return { ...WORKFLOW_PERSONA_MODEL_SPEC, fallback: WORKFLOW_PERSONA_DEFAULTS[runner] };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.

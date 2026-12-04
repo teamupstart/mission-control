@@ -379,10 +379,10 @@ test("the per-run node disable toggle names its nodes, its direction, and its re
   }));
 });
 
-test("Persona model role names the working environment variable and balanced fallback", () => {
+test("Persona model role names the working environment variable and Claude fallback", () => {
   assert.equal(WORKFLOW_PERSONA_MODEL_ENV, "WORKFLOW_PERSONA_MODEL");
   assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.envVar, "MISSION_WORKFLOW_PERSONA_MODEL");
-  assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.fallback, "claude-sonnet-5");
+  assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.fallback, "claude-sonnet-5-5");
   assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.label, "Workflow Persona");
   assert.match(WORKFLOW_PERSONA_MODEL_SPEC.blurb, /individual Persona override wins/i);
 });

@@ -9,13 +9,10 @@ import type { ReviewExecution, ReviewExecutionPins } from "./types.ts";
 /**
  * Which runner and model judge one evaluator call, resolved at attempt time.
  *
- * This is `resolvePersonaExecution`'s ladder, deliberately re-expressed here from the same shared
- * helpers rather than imported from the Workflow module - the ensemble review path must not pull
- * the Workflow store into its graph, and the plan's rule is that the two SEMANTICS match, not that
- * the two modules couple. The precedence:
+ * Ensemble reviews share the Workflow Persona override order and use ensemble job defaults.
  *
  *  1. An explicit runner/model override wins - either the caller's own pin, or, absent that, the
- *     snapshotted Persona's overrides - resolved with the balanced Persona fallback.
+ *     snapshotted Persona's overrides - resolved with the provider's balanced fallback.
  *  2. Otherwise the `ensemble-comparison` job provider and model, whose ladder is the
  *     daemon's config -> env -> shipped-default one.
  *

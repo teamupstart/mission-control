@@ -28,7 +28,7 @@ import {
   type ResidentProfileSectionId,
 } from "@shared/residents.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
-import { personasForDisplay, type PersonaView } from "@shared/workflow.ts";
+import { personaChoiceLabel, personaChoicesForDisplay, type PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { AttachedRepoChips } from "../components/AttachedRepoChips.tsx";
 import { RepoCombobox } from "../components/RepoCombobox.tsx";
@@ -180,9 +180,13 @@ function IdentitySection({ draft, update, disabled, profileId = null }: Resident
 }
 
 function PersonaSection({ draft, update, personas, disabled, onCreatePersona }: ResidentEditorSectionProps): React.JSX.Element {
-  const live = personasForDisplay(personas).filter((persona) => persona.archivedAt === null);
-  const selected = personas.find((persona) => persona.id === draft.persona.personaId) ?? null;
-  const stranded = draft.persona.personaId && !live.some((persona) => persona.id === draft.persona.personaId);
+  const { personaId } = draft.persona;
+  // The same list every other Persona picker offers, keeping the profile's own choice when it has
+  // since been archived, or is a built-in shadowed by an operator Persona of the same name: the
+  // daemon still resolves a shadowed built-in by id, so the built-in Sidekick keeps its Persona.
+  const choices = personaChoicesForDisplay(personas, personaId ? [personaId] : []);
+  const selected = personas.find((persona) => persona.id === personaId) ?? null;
+  const listed = !personaId || choices.some(({ persona }) => persona.id === personaId);
   return (
     <div className="resident-fields">
       <label className="field">
@@ -200,14 +204,12 @@ function PersonaSection({ draft, update, personas, disabled, onCreatePersona }: 
             }}
           >
             <option value="">No Persona</option>
-            {stranded && (
-              <option value={draft.persona.personaId} disabled>
-                {selected ? `${selected.name} (archived)` : "A Persona that no longer exists"}
-              </option>
+            {!listed && (
+              <option value={personaId} disabled>A Persona that no longer exists</option>
             )}
-            {live.map((persona) => (
-              <option key={persona.id} value={persona.id}>
-                {persona.name}{persona.builtin ? " · built-in" : ""}
+            {choices.map(({ persona, retained }) => (
+              <option key={persona.id} value={persona.id} disabled={persona.archivedAt !== null}>
+                {personaChoiceLabel(persona, retained)}{persona.builtin && !retained ? " · built-in" : ""}
               </option>
             ))}
             {onCreatePersona && <option value={CREATE_PERSONA_OPTION}>＋ Create a new Persona…</option>}

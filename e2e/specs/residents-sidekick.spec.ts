@@ -11,13 +11,16 @@ import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { expect, test } from "../fixtures/test.ts";
 
 // The built-in Sidekick, the project manager on call: installed by the daemon on a fresh home
-// with no feature flag, opened read-only, duplicated to edit, answering to the reference name
-// "Sidekick", and launchable as shipped. No model tokens are spent: every agent binary is the
+// with no feature flag, opened read-only on the built-in Sidekick Persona with empty profile
+// instructions, duplicated to edit with that Persona carried over, answering to the reference
+// name "Sidekick", and launchable as shipped. No model tokens are spent: every agent binary is the
 // fake from `fixtures/fake-agents.ts`.
 
 const BUILTIN = "Sidekick";
 const COPY = `${BUILTIN} copy`;
 const SEED_OPENING = "You are the project manager on call.";
+const PERSONA_ID = "builtin:sidekick";
+const PERSONA_LABEL = `${BUILTIN} · built-in`;
 const EVIDENCE = artifactsDir("residents-sidekick");
 
 async function capture(target: Locator, name: string): Promise<void> {
@@ -56,7 +59,7 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   // No flag was switched on: Sidekick is listed under Built-in on a fresh install.
   const builtinRow = rail.getByRole("button").filter({ hasText: BUILTIN }).filter({ hasText: "built-in" });
   await expect(builtinRow).toHaveCount(1);
-  await expect(builtinRow).toContainText("no Persona · Claude Code · claude-sonnet-5-5");
+  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · claude-sonnet-5-5`);
 
   await builtinRow.click();
   const shipped = page.getByRole("region", { name: `Resident profile ${BUILTIN}` });
@@ -65,10 +68,15 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(shipped.getByRole("button", { name: "Save" })).toHaveCount(0);
   await expect(shipped.getByRole("button", { name: "Archive" })).toHaveCount(0);
   await expect(shipped.getByLabel("Name")).toBeDisabled();
+  // The role is the built-in Sidekick Persona; the profile's own instructions ship empty.
+  const persona = shipped.getByRole("combobox", { name: "Persona" });
+  await expect(persona).toBeDisabled();
+  await expect(persona).toHaveValue(PERSONA_ID);
+  await expect(persona.locator("option:checked")).toHaveText(PERSONA_LABEL);
+  await expect(shipped.locator(".resident-persona-blurb")).toHaveText(/^The project manager on call\./);
   const instructions = shipped.getByLabel("Profile instructions");
   await expect(instructions).toBeDisabled();
-  await expect(instructions).toHaveValue(new RegExp(SEED_OPENING));
-  await expect(instructions).toHaveValue(/use request input first to get authorization/);
+  await expect(instructions).toHaveValue("");
   await expect(shipped.getByRole("checkbox", { name: /Control other sessions/ })).toBeChecked();
   await expect(shipped.getByLabel("Spend per 24 hours (USD)", { exact: true })).toHaveValue("40");
   await capture(page.locator("main.residents-page"), "01-sidekick-read-only");
@@ -111,6 +119,16 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   const draft = page.getByRole("region", { name: "New resident profile" });
   await expect(draft.getByLabel("Name", { exact: true })).toHaveValue(COPY);
   await expect(draft.getByLabel("Name", { exact: true })).toBeEnabled();
+  // The copy starts with the Sidekick Persona and empty instructions of its own to write.
+  const draftPersona = draft.getByRole("combobox", { name: "Persona" });
+  await expect(draftPersona).toBeEnabled();
+  await expect(draftPersona).toHaveValue(PERSONA_ID);
+  await expect(draftPersona.getByRole("option", { name: PERSONA_LABEL })).toHaveCount(1);
+  const draftInstructions = draft.getByLabel("Profile instructions");
+  await expect(draftInstructions).toBeEnabled();
+  await expect(draftInstructions).toHaveValue("");
+  await draftInstructions.fill("Also watch the release branch.");
+  await capture(draft, "04a-copy-persona-and-instructions");
   const draftIdentity = draft.getByRole("region", { name: "Identity", exact: true });
   await expect(referenceNameOf(draftIdentity)).toHaveValue(BUILTIN);
   await expect(draftIdentity.locator(".voice-meter-bad")).toHaveText(`Sounds like "${BUILTIN}"`);
@@ -126,13 +144,66 @@ test("Sidekick ships out of the box, read-only, answering to Sidekick, and its c
   await expect(referenceNameOf(copyIdentity)).toHaveValue(BUILTIN);
   await expect(referenceNameOf(copyIdentity)).toBeEnabled();
   await expect(copyIdentity.locator(".voice-meter-bad")).toHaveText(`Sounds like "${BUILTIN}"`);
-  const stored = (await api<Array<{ name: string; builtin?: true; settings: { identity: { referenceName?: string } } }>>(
-    daemon, "/api/residents/profiles",
-  )).find((profile) => profile.name === COPY);
+  await expect(copy.getByRole("combobox", { name: "Persona" })).toHaveValue(PERSONA_ID);
+  await expect(copy.getByLabel("Profile instructions")).toHaveValue("Also watch the release branch.");
+  const stored = (await api<Array<{
+    name: string;
+    builtin?: true;
+    settings: { identity: { referenceName?: string }; persona: { personaId: string }; instructions: { markdown: string } };
+  }>>(daemon, "/api/residents/profiles")).find((profile) => profile.name === COPY);
   expect(stored?.builtin).toBeUndefined();
   expect(stored?.settings.identity.referenceName).toBe(BUILTIN);
+  expect(stored?.settings.persona.personaId).toBe(PERSONA_ID);
+  expect(stored?.settings.instructions.markdown).toBe("Also watch the release branch.");
   await capture(copyIdentity, "04b-copy-saved-with-warning");
   await expect(builtinRow).toHaveCount(1);
+});
+
+test("an operator Persona that already held the name Sidekick leaves the built-in Sidekick on its Persona", async ({
+  dashboard: page,
+  daemon,
+}) => {
+  test.setTimeout(120_000);
+  // An older build let an operator Persona reserve the name "Sidekick" before the built-in Persona
+  // shipped. Creating one now is refused, so seed it while the daemon is down, as an upgrade finds it.
+  await daemon.shutdown();
+  withDaemonDb(daemon, (db) => {
+    db.prepare(
+      `INSERT INTO personas (id, name, normalized_name, description, guidance_md, runner_id,
+         model_id, revision, archived_at, created_at, updated_at)
+       VALUES ('my-sidekick', 'Sidekick', 'sidekick', 'My own sidekick.', 'My own role.', NULL, NULL, 1, NULL, 1, 1)`,
+    ).run();
+  });
+  await daemon.restart();
+
+  await page.setViewportSize({ width: 1500, height: 1100 });
+  await page.goto(`${daemon.baseURL}/#/residents`);
+  const rail = page.getByRole("complementary", { name: "Resident profiles" });
+  const builtinRow = rail.getByRole("button").filter({ hasText: BUILTIN }).filter({ hasText: "built-in" });
+  await expect(builtinRow).toContainText(`${BUILTIN} · Claude Code · claude-sonnet-5-5`);
+  await builtinRow.click();
+  const shipped = page.getByRole("region", { name: `Resident profile ${BUILTIN}` });
+  const persona = shipped.getByRole("combobox", { name: "Persona" });
+  // The daemon resolves the built-in by id, so the editor keeps it selected and names the shadowing.
+  await expect(persona).toHaveValue(PERSONA_ID);
+  await expect(persona.locator("option:checked")).toHaveText(`${BUILTIN} (Built-in, shadowed by your Persona)`);
+  await expect(persona.getByRole("option", { name: "A Persona that no longer exists" })).toHaveCount(0);
+  await expect(shipped.locator(".resident-persona-blurb")).toHaveText(/^The project manager on call\./);
+  await capture(shipped, "08-shadowed-persona-kept");
+
+  // Duplicate to edit carries the built-in Persona; the operator's own Sidekick is a separate choice.
+  await shipped.getByRole("button", { name: "Duplicate to edit" }).click();
+  const draft = page.getByRole("region", { name: "New resident profile" });
+  const draftPersona = draft.getByRole("combobox", { name: "Persona" });
+  await expect(draftPersona).toBeEnabled();
+  await expect(draftPersona).toHaveValue(PERSONA_ID);
+  await expect(draftPersona.getByRole("option", { name: BUILTIN, exact: true })).toHaveCount(1);
+  await draft.getByLabel("Profile instructions").fill("Mine on top.");
+  await draft.getByRole("button", { name: "Save" }).click();
+  const copy = page.getByRole("region", { name: `Resident profile ${COPY}` });
+  await expect(copy).toContainText("Revision 1");
+  await expect(copy.getByRole("combobox", { name: "Persona" })).toHaveValue(PERSONA_ID);
+  await capture(copy, "09-shadowed-persona-duplicated");
 });
 
 test("a custom Project Manager profile stays listed and editable beside Sidekick", async ({ dashboard: page, daemon }) => {
@@ -197,7 +268,15 @@ test("a launched Sidekick runs on its pinned revision and its reference name rea
   await page.goto(`${daemon.baseURL}/#/fleet`);
   await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Sidekick/ }).first().click();
   const detail = page.locator(".console-detail");
-  await expect(page.getByRole("group", { name: `Resident ${BUILTIN}` })).toContainText("revision 1");
+  // The run pinned the Sidekick Persona: the resident band names it beside the revision.
+  await expect(page.getByRole("group", { name: `Resident ${BUILTIN}` })).toContainText(`${BUILTIN} · revision 1`);
+  const launched = withDaemonDb(daemon, (db) => db.prepare(
+    "SELECT persona_snapshot FROM resident_runs WHERE profile_id = 'builtin:sidekick' AND ended_at IS NULL",
+  ).get()) as { persona_snapshot: string } | undefined;
+  const snapshot = JSON.parse(launched?.persona_snapshot ?? "null") as { personaId: string; name: string; guidanceMarkdown: string } | null;
+  expect(snapshot?.personaId).toBe(PERSONA_ID);
+  expect(snapshot?.name).toBe(BUILTIN);
+  expect(snapshot?.guidanceMarkdown.startsWith(SEED_OPENING)).toBe(true);
   await expect(page.getByText(/what is in the backlog/).first()).toBeVisible({ timeout: 30_000 });
   await capture(detail, "06-sidekick-running");
 

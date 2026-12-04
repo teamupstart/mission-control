@@ -8,6 +8,9 @@ import { DispatchLayer } from "../src/web/components/DispatchModal.tsx";
 import { dispatchOpeningProblem, resolveDispatchOpening } from "../src/web/lib/dispatch-mode.ts";
 import { blankResidentDraft, residentDraftProblem } from "../src/web/residents/ResidentProfileEditor.tsx";
 import { residentProfileFact } from "../src/web/residents/ResidentsPage.tsx";
+import { RESIDENT_EDITOR_SECTIONS } from "../src/web/residents/editor-sections.tsx";
+import { BUILTIN_PERSONAS } from "../src/server/workflows/builtin-personas.ts";
+import { personaView } from "../src/server/workflows/personas.ts";
 import {
   chooseResidentAttachedRepos,
   chooseResidentRepo,
@@ -286,4 +289,33 @@ test("the attachment control stops offering attachments at the shared cap and ke
   const detach = /<button[^>]*aria-label="Detach repo: \/repos\/extra-0"[^>]*>/.exec(full)?.[0] ?? "";
   assert.ok(detach, "every attachment still renders");
   assert.doesNotMatch(detach, /disabled/, "and can still be detached");
+});
+
+test("the Persona field keeps a built-in that an operator Persona of the same name shadows, as every Persona picker does", () => {
+  const sidekick = personaView(BUILTIN_PERSONAS.find((persona) => persona.id === "builtin:sidekick")!);
+  // An operator Persona that took the name before the built-in shipped: it shadows the built-in in
+  // lists, while the daemon still resolves `builtin:sidekick` by id.
+  const mine = { ...sidekick, id: "mine", builtin: false, guidanceMarkdown: "My own Sidekick.", description: "Mine." };
+  const archived = { ...sidekick, id: "old", name: "Old Role", normalizedName: "old role", builtin: false, archivedAt: 5 };
+  const section = RESIDENT_EDITOR_SECTIONS.find((entry) => entry.id === "persona")!;
+  const render = (personaId: string) => renderToStaticMarkup(createElement(section.Body, {
+    draft: ResidentProfileRevisionSchema.parse({ identity: { name: "Sidekick" }, persona: { personaId } }),
+    update: () => {},
+    changeHarness: () => {},
+    personas: [mine, sidekick, archived],
+    disabled: false,
+  }));
+
+  const shadowed = render("builtin:sidekick");
+  assert.match(shadowed, /<option value="builtin:sidekick" selected="">Sidekick \(Built-in, shadowed by your Persona\)<\/option>/);
+  assert.match(shadowed, /<option value="mine">Sidekick<\/option>/, "the operator's own Sidekick is still a choice");
+  assert.doesNotMatch(shadowed, /no longer exists/);
+  assert.match(shadowed, /The project manager on call\./, "the built-in's description, not the shadowing Persona's");
+
+  const fresh = render("");
+  assert.doesNotMatch(fresh, /builtin:sidekick/, "a profile that never chose the built-in sees only the operator's copy");
+  assert.doesNotMatch(fresh, /Old Role/, "an archived Persona is offered to no profile that does not already use it");
+
+  assert.match(render("old"), /<option value="old" disabled="" selected="">Old Role \(Archived\)<\/option>/);
+  assert.match(render("gone"), /<option value="gone" disabled="" selected="">A Persona that no longer exists<\/option>/);
 });

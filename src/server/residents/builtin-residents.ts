@@ -1,4 +1,4 @@
-import { personaDescriptionFromMarkdown, personaNameFromMarkdown } from "@shared/workflow.ts";
+import { personaDescriptionFromMarkdown, personaNameFromMarkdown, type Persona } from "@shared/workflow.ts";
 import {
   BUILTIN_RESIDENT_PROFILE_ID_PREFIX,
   RESIDENT_LIMITS,
@@ -6,6 +6,7 @@ import {
   type ResidentProfileRevision,
   type ResidentProfileRevisionInput,
 } from "@shared/residents.ts";
+import { BUILTIN_PERSONAS, builtinPersonaId } from "../workflows/builtin-personas.ts";
 import { BUILTIN_RESIDENT_SOURCES } from "./builtin-residents.generated.ts";
 
 /**
@@ -23,25 +24,27 @@ import { BUILTIN_RESIDENT_SOURCES } from "./builtin-residents.generated.ts";
  * `builtin:` id, settings snapshots leave it out, and restore never archives it. Customizing one
  * is **Duplicate to edit**, which makes an ordinary profile.
  *
- * The instructions are the exact bytes of `residents/<slug>.md`; its first heading is the name
- * and the paragraph under it the description. A built-in whose instructions must be exactly
- * operator-supplied text, with no heading of their own, states `identity.name` and
- * `identity.description` here instead, and its document is the instructions alone. Every other
- * setting is stated here, beside the slug it belongs to. A slug with no entry here, or an entry
- * with no document, fails at load.
+ * A built-in's role comes from one of two places, never both:
+ * - A document, `residents/<slug>.md`, whose exact bytes are the instructions. Its first heading
+ *   is the name and the paragraph under it the description.
+ * - A shipped Persona, named by `persona` here. The built-in has no document and ships with empty
+ *   instructions, so its role is the Persona's guidance and whatever a duplicate's owner writes is
+ *   added after it. The Persona's name and description are the built-in's.
+ *
+ * Every other setting is stated here, beside the slug it belongs to. The slug is the durable half
+ * of the profile id either way. A document with no entry here, an entry with neither a document
+ * nor a Persona, an entry with both, or a Persona this build does not ship, fails at load.
  */
 export interface BuiltinResident {
   id: string;
   settings: ResidentProfileRevision;
 }
 
-/** Everything a built-in states besides the document. Sections omitted take schema defaults. */
+/** Everything a built-in states besides its role. Sections omitted take schema defaults. */
 type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions"> & {
-  /**
-   * `name` and `description`, when given, replace the ones read from the document's heading and
-   * first paragraph, so the document can be the instructions verbatim. Give both or neither.
-   */
-  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName"> & { name?: string; description?: string };
+  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
+  /** The slug of the shipped Persona (`personas/<slug>.md`) that is this built-in's role. */
+  persona?: string;
 };
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
@@ -64,13 +67,11 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
   },
   sidekick: {
     // The project manager on call. Settings follow Agent Shepherd, the closest built-in, except its MCP sources. Its
-    // document is the operator-supplied seed verbatim, so the name and description live here.
-    identity: {
-      name: "Sidekick",
-      description: "The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work.",
-      referenceName: "Sidekick",
-    },
-    // The operator chose all native sources: the seed tells Sidekick to use the MCP servers it has,
+    // role is the Sidekick Persona (`personas/sidekick.md`), so a duplicate starts from that Persona with
+    // instructions of its own to write.
+    persona: "sidekick",
+    identity: { referenceName: "Sidekick" },
+    // The operator chose all native sources: the Persona tells Sidekick to use the MCP servers it has,
     // claude.ai connectors included, and Claude Code handles their sign-in itself.
     mcp: { nativeSources: "all" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
@@ -89,33 +90,50 @@ export function builtinResidentProfileId(slug: string): string {
 export function builtinResidentsFrom(
   sources: readonly { slug: string; instructionsMarkdown: string }[],
   settings: Readonly<Record<string, BuiltinResidentSettings>>,
+  personas: readonly Persona[] = BUILTIN_PERSONAS,
 ): BuiltinResident[] {
-  const slugs = new Set(sources.map((source) => source.slug));
-  for (const slug of Object.keys(settings)) {
-    if (!slugs.has(slug)) throw new Error(`built-in resident settings name ${slug}, which has no residents/${slug}.md`);
+  const documents = new Map(sources.map((source) => [source.slug, source.instructionsMarkdown]));
+  for (const slug of documents.keys()) {
+    if (!settings[slug]) throw new Error(`residents/${slug}.md has no settings in builtin-residents.ts`);
   }
-  return sources.map((source) => {
-    const rest = settings[source.slug];
-    if (!rest) throw new Error(`residents/${source.slug}.md has no settings in builtin-residents.ts`);
-    const stated = rest.identity;
-    if ((stated?.name === undefined) !== (stated?.description === undefined)) {
-      throw new Error(`built-in resident ${source.slug} states only one of identity.name and identity.description`);
-    }
-    return {
-      id: builtinResidentProfileId(source.slug),
-      settings: NewResidentProfileSettingsSchema.parse({
-        ...rest,
-        identity: {
-          ...stated,
-          name: stated?.name ?? personaNameFromMarkdown(source.instructionsMarkdown, source.slug),
-          description: stated?.description
-            ?? personaDescriptionFromMarkdown(source.instructionsMarkdown, RESIDENT_LIMITS.descriptionLength),
-        },
-        persona: { personaId: "" },
-        instructions: { markdown: source.instructionsMarkdown },
-      }),
-    };
-  });
+  return Object.entries(settings)
+    .sort(([a], [b]) => a.localeCompare(b, "en-US"))
+    .map(([slug, { persona: personaSlug, identity, ...rest }]) => {
+      const document = documents.get(slug);
+      if (personaSlug !== undefined && document !== undefined) {
+        throw new Error(`built-in resident ${slug} names the Persona ${personaSlug} and also has residents/${slug}.md; choose one`);
+      }
+      const role = personaSlug === undefined
+        ? fromDocument(slug, document)
+        : fromPersona(slug, personaSlug, personas);
+      return {
+        id: builtinResidentProfileId(slug),
+        settings: NewResidentProfileSettingsSchema.parse({
+          ...rest,
+          identity: { ...identity, name: role.name, description: role.description },
+          persona: { personaId: role.personaId },
+          instructions: { markdown: role.instructions },
+        }),
+      };
+    });
+}
+
+type BuiltinRole = { name: string; description: string; personaId: string; instructions: string };
+
+function fromDocument(slug: string, document: string | undefined): BuiltinRole {
+  if (document === undefined) throw new Error(`built-in resident settings name ${slug}, which has no residents/${slug}.md and no Persona`);
+  return {
+    name: personaNameFromMarkdown(document, slug),
+    description: personaDescriptionFromMarkdown(document, RESIDENT_LIMITS.descriptionLength),
+    personaId: "",
+    instructions: document,
+  };
+}
+
+function fromPersona(slug: string, personaSlug: string, personas: readonly Persona[]): BuiltinRole {
+  const persona = personas.find((candidate) => candidate.id === builtinPersonaId(personaSlug));
+  if (!persona) throw new Error(`built-in resident ${slug} names the Persona ${personaSlug}, which has no personas/${personaSlug}.md`);
+  return { name: persona.name, description: persona.description, personaId: persona.id, instructions: "" };
 }
 
 export const BUILTIN_RESIDENTS: readonly BuiltinResident[] = builtinResidentsFrom(

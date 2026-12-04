@@ -15,13 +15,15 @@ generator, and commit the generated module. Never hand-edit it.
   description. The whole document becomes the profile's instructions.
 - Every other setting (harness, model, loop, authority) lives beside the document's slug in
   `src/server/residents/builtin-residents.ts`.
-- When the instructions must be exactly text the operator supplied, as Sidekick's are, the
-  document is that text alone, with no heading, and its entry in `builtin-residents.ts` states
-  `identity.name` and `identity.description` (both, never one).
+- A built-in whose role is a shipped Persona has no document here. Its entry in
+  `builtin-residents.ts` names the Persona's slug in `persona`, takes its name and description from
+  that Persona, and ships with empty instructions, so anything an operator adds to a duplicate
+  follows the Persona's guidance. The entry's slug is still the durable half of its id. Sidekick
+  is the one built-in shipped this way: its role is [`personas/sidekick.md`](../personas/sidekick.md).
 - Name the person a resident works for "the operator". A document is public: never put a
   personal name, handle or email address in one.
 
-The shipped documents are [Agent Shepherd](agent-shepherd.md),
-[Bug Fix Inspector](bug-fix-inspector.md) and [Sidekick](sidekick.md).
+The shipped documents are [Agent Shepherd](agent-shepherd.md) and
+[Bug Fix Inspector](bug-fix-inspector.md).
 
 See [docs/residents.md](../docs/residents.md#built-in-residents).

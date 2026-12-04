@@ -5,6 +5,8 @@ export const SessionControlAuthorizationSchema = z.object({
   requestId: z.string().guid(),
   sessionId: z.string().min(1).max(256),
   enabled: z.boolean(),
+  /** Present only on a click confirming this specific Goal amendment. */
+  goalAmendmentReviewId: z.uuid().optional(),
 }).strict();
 export type SessionControlAuthorization = z.infer<typeof SessionControlAuthorizationSchema>;
 
@@ -19,7 +21,7 @@ export interface SessionControlAuthorizationReply {
 }
 
 /** One operator click for one exact session-settings access choice. */
-export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true });
+export const SessionSettingsAuthorizationSchema = SessionControlAuthorizationSchema.omit({ sessionId: true, goalAmendmentReviewId: true });
 export type SessionSettingsAuthorization = z.infer<typeof SessionSettingsAuthorizationSchema>;
 
 export interface SessionSettingsAuthorizationMessage extends SessionSettingsAuthorization {

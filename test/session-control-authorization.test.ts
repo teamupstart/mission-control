@@ -2,22 +2,12 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { armSessionControlAuthorization, armSessionSettingsAuthorization, serveSessionControlAuthorization } from "../src/main/session-control-authorization.ts";
+import { armSessionControlAuthorization, armSessionSettingsAuthorization } from "../src/main/session-control-authorization.ts";
 import { sessionControlAuthorization, sessionSettingsAuthorization } from "../src/server/session-control-authorization.ts";
-import type { SessionControlAuthorizationMessage } from "../src/shared/session-control-authorization.ts";
-
-function channel() {
-  const child = Object.assign(new EventEmitter(), { postMessage: (data: unknown) => port.emit("message", { data }) });
-  const port = Object.assign(new EventEmitter(), {
-    postMessage: (data: unknown) => { posted.push(data as SessionControlAuthorizationMessage); child.emit("message", data); },
-  });
-  const posted: SessionControlAuthorizationMessage[] = [];
-  serveSessionControlAuthorization(child as never);
-  return { child, port, posted, authorize: sessionControlAuthorization(port as never) };
-}
+import { desktopAuthorizationChannel } from "./helpers/desktop-authorization-channel.ts";
 
 test("the private channel requires an exact, unexpired click and consumes it once", async () => {
-  const c = channel();
+  const c = desktopAuthorizationChannel();
   const input = { requestId: randomUUID(), sessionId: "sdk:controller", enabled: true };
   assert.equal(await c.authorize(input), false, "no operator click");
   for (const mismatch of [{ sessionId: "sdk:other" }, { enabled: false }]) {
@@ -39,12 +29,12 @@ test("desktop input is validated and daemon replacement clears pending clicks", 
     assert.equal(armSessionControlAuthorization(invalid), false);
   }
   assert.equal(armSessionControlAuthorization(input), true);
-  const replacement = channel();
+  const replacement = desktopAuthorizationChannel();
   assert.equal(await replacement.authorize(input), false);
 });
 
 test("session settings consumes only an exact desktop choice, never a session-control click", async () => {
-  const c = channel();
+  const c = desktopAuthorizationChannel();
   const authorize = sessionSettingsAuthorization(c.port as never);
   const input = { requestId: randomUUID(), enabled: false };
   assert.equal(armSessionControlAuthorization({ ...input, sessionId: "sdk:controller" }), true);

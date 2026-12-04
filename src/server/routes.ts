@@ -65,7 +65,8 @@ import { markReportRead, reportToRead, resolveMarkReadTarget, sessionAuthorKey, 
 import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
-import type { AuthorizeSessionControl, AuthorizeSessionSettings } from "./session-control-authorization.ts";
+import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
+import { sessionControlAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings } from "./session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import {
@@ -6471,7 +6472,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!complete) return c.json({ error: "Answer every decision first." }, 400);
     }
-    const result = resolveReview(id, parsed.data, by);
+    const review = registry.getReview(id);
+    const click = parsed.data.goalAmendmentClick;
+    const confirmed = !!(click && review && by === "human" && !sessionControlCallerRefusal(c)
+      && await (authorizeSessionControl ?? sessionControlAuthorization())({
+        requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
+      }));
+    const result = resolveReview(id, parsed.data, by, confirmed);
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 
@@ -6868,6 +6875,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!parsed.ok) return c.json({ error: parsed.error, pasted: false }, 400);
     const controller = sessionControlActor(c.req.raw)?.slice("session:".length);
     const origin = controller ? "session" : parsed.data.origin;
+    const edit = parsed.data.proposeGoalAmendment;
+    if (edit && !controller) return c.json({ error: "Only a verified controller can propose an amendment.", pasted: false }, 403);
+    const amendment = edit && controller ? proposeGoalAmendment(registry, session, controller, parsed.data.text, edit) : null;
+    if (typeof amendment === "string") return c.json({ error: amendment, pasted: false }, 409);
     // Before any delivery path, and carrying `pasted` for the same reason the 400 above
     // does: a refusal here is positive evidence that nothing reached the pane, which is
     // the one state the worker may cleanly re-queue from rather than escalate.
@@ -7041,7 +7052,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         session,
         text,
         undefined,
-        () => codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
+        () => (amendment && !amendmentDeliveryCurrent(registry, amendment) ? "The proposed amendment is stale." : null)
+          ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
       )
@@ -7096,6 +7108,15 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       actor: promptActor(origin, c.req.raw.headers),
       operationId: resolveOperationContext(c.req.raw.headers).operationId ?? undefined,
     });
+    if (r.ok && amendment && delegatedTurn) {
+      try {
+        if (!("submitVerified" in r && r.submitVerified) || !amendmentDeliveryCurrent(registry, amendment))
+          return c.json({ ...r, amendmentError: "Submission or target revision could not be verified. No confirmation was filed." });
+        return c.json({ ...r, amendmentReviewId: fileAmendment(reviews, amendment.proposal, delegatedTurn).id });
+      } catch (error) {
+        return c.json({ ...r, amendmentError: String(error) });
+      }
+    }
     return c.json(r, r.ok ? 200 : 500);
   });
 

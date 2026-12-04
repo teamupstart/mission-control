@@ -380,6 +380,7 @@ export class ReviewManager {
     body: string,
     incomingDecisions: PlanDecision[] | null = null,
     options: {
+      persistWith?: (review: ReviewItem) => void;
       snoozable?: boolean;
       now?: number;
       /**
@@ -474,6 +475,7 @@ export class ReviewManager {
         }
       }
       insertReview(review);
+      options.persistWith?.(review);
       for (const older of replaced) updateReviewStatus(older.id, "superseded", null, resolvedAt, null, null);
       // An open form this one revises is withdrawn by the one agent-withdrawal writer, inside
       // this transaction, so the operator never sees both cards and a failure leaves neither. It
@@ -1029,6 +1031,7 @@ export class ReviewManager {
      * published or any waiter is woken, so a failure leaves the review pending to retry.
      */
     persistWith?: () => void,
+    afterCommit?: () => void,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
     if (!cur) return null;
@@ -1049,7 +1052,7 @@ export class ReviewManager {
     // The schema already clears them on a dismiss; this covers the approve/reject actions
     // it does not, and holds whether or not the request came through that schema.
     const storedSelections = action === "answer" ? selections : null;
-    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith);
+    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, afterCommit);
   }
 
   /**
@@ -1176,11 +1179,13 @@ export class ReviewManager {
     resolvedBy: ReviewActor | null = null,
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
+    afterCommit?: () => void,
   ): ReviewItem {
     const resolvedAt = Date.now();
     const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
+    afterCommit?.();
     return this.publishSettled({ ...cur, status, response, resolvedAt, resolvedBy, selections });
   }
 

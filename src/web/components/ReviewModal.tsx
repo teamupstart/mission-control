@@ -1,3 +1,5 @@
+import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
@@ -206,6 +208,7 @@ export function ReviewCard({
   const question = review.kind === "input";
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
+  const goalAmendment = isGoalAmendmentReview(review);
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -287,6 +290,15 @@ export function ReviewCard({
   ) {
     setBusy(true);
     setErr(null);
+    let goalAmendmentClick: string | undefined;
+    if (goalAmendment && selections?.[0]?.selected.includes("confirm")) {
+      goalAmendmentClick = crypto.randomUUID();
+      if (!authorizeSessionControl({ sessionId: review.sessionId, requestId: goalAmendmentClick, enabled: true, goalAmendmentReviewId: review.id })) {
+        setBusy(false);
+        setErr("Confirm this Goal amendment in the Mission Control desktop app.");
+        return;
+      }
+    }
     const r = await api.resolveReview(
       review.id,
       action,
@@ -295,6 +307,7 @@ export function ReviewCard({
       // Granted only alongside an approval of this bundle, never with "Needs revision".
       action === "answer" && finalBundle && approveFuture && approvesFinalBundle(selections),
       voiceSubmitId,
+      goalAmendmentClick,
     );
     setBusy(false);
     if (!r.ok) {
@@ -379,7 +392,8 @@ export function ReviewCard({
           {(review.kind === "plan" || review.kind === "plan-decisions") && (
             <PlanView markdown={review.body} />
           )}
-          {review.kind === "input" && (
+          {goalAmendment && <div className="question" style={{ whiteSpace: "pre-wrap" }}>{review.body}</div>}
+          {review.kind === "input" && !goalAmendment && (
             <QuestionBody
               className="question"
               text={inputBody(review)}
@@ -412,7 +426,7 @@ export function ReviewCard({
           // form it draws. An option-carrying `input` also serves the product-issue
           // confirmation, which acts on the selection alone and would drop a note.
           allowNote={review.kind === "plan-decisions"}
-          allowChat
+          allowChat={!goalAmendment}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
           // `namePrefix` two option-carrying `input` reviews share a radio group and answering

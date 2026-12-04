@@ -389,7 +389,9 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 100;
+// 101: bind a delivered instruction and its target revision to an operator review.
+// 102: invalidate in-flight Goal amendment deliveries when a workflow starts on their conversation.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 102;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4365,6 +4367,10 @@ function migrate(d: DatabaseSync): void {
   // daemon restart exactly as long as its review does. `outcome` is written in the same
   // transaction as the review's resolution and never rewritten.
   d.exec(`
+    CREATE TABLE IF NOT EXISTS goal_amendment_proposals (
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      proposal TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS resident_instruction_proposals (
       review_id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -4533,6 +4539,29 @@ function migrate(d: DatabaseSync): void {
   // The marker commits with that insert and survives retention on this binding.
   d.exec(`CREATE TRIGGER IF NOT EXISTS workflow_binding_mark_run AFTER INSERT ON workflow_runs
     BEGIN UPDATE workflow_bindings SET has_run = 1 WHERE id = NEW.binding_id AND has_run = 0; END`);
+
+  // Deliveries for this Goal share a token until a run commits. Clearing it here also
+  // invalidates a delivery whose binding and run are deleted before the SDK returns.
+  addColumn(d, "session_goals", "amendment_delivery_token", "TEXT");
+  d.exec(`CREATE TRIGGER IF NOT EXISTS expire_goal_amendment_deliveries AFTER INSERT ON workflow_runs BEGIN
+    UPDATE session_goals SET amendment_delivery_token = NULL
+      WHERE note_key = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
+        AND amendment_delivery_token IS NOT NULL;
+  END`);
+
+  // Freeze open proposals in the same transaction as the run, even if its binding was
+  // installed after filing. Keep the binding id when reset or retention removes history.
+  addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
+  d.exec(`
+    CREATE INDEX IF NOT EXISTS idx_goal_amendments_unfrozen_note
+      ON goal_amendment_proposals(json_extract(proposal, '$.noteKey')) WHERE frozen_by_binding_id IS NULL;
+    CREATE TRIGGER IF NOT EXISTS freeze_goal_amendments_on_workflow_run AFTER INSERT ON workflow_runs BEGIN
+      UPDATE goal_amendment_proposals SET frozen_by_binding_id = NEW.binding_id
+      WHERE frozen_by_binding_id IS NULL
+        AND json_extract(proposal, '$.noteKey') = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
+        AND EXISTS (SELECT 1 FROM reviews WHERE reviews.id = goal_amendment_proposals.review_id AND status IN ('pending', 'snoozed'));
+    END;
+  `);
 
   // ---- The binding's repository dimension ---------------------------------------------
   //

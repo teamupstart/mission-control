@@ -2343,8 +2343,9 @@ export const api = {
     selections?: PlanDecisionAnswer[] | null,
     approveFutureBundles = false,
     voiceSubmitId?: string,
+    goalAmendmentClick?: string,
   ) =>
-    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId }),
+    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId, goalAmendmentClick }),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.

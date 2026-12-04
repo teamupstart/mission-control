@@ -5729,6 +5729,13 @@ export class WorkflowStore {
     return this.db.prepare("SELECT has_run FROM workflow_bindings WHERE id = ?").get(bindingId)?.has_run === 1;
   }
 
+  goalAmendmentBlockedByWorkflow(noteKey: string, capturedBindingIds: readonly string[] = []): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM workflow_bindings WHERE note_key = ? AND has_run = 1
+        AND (state = 'active' OR id IN (SELECT value FROM json_each(?))) LIMIT 1
+    `).get(noteKey, JSON.stringify(capturedBindingIds));
+  }
+
   latestRunForBinding(bindingId: string): WorkflowRun | null {
     const row = this.db.prepare(
       `SELECT * FROM workflow_runs WHERE binding_id = ? ORDER BY started_at DESC, id DESC LIMIT 1`,

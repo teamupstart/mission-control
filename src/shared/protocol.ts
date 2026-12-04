@@ -1108,6 +1108,7 @@ export type PlanDecisionAnswerInput = z.infer<typeof PlanDecisionAnswerSchema>;
  * answers stay out of the conversation the human is credited with.
  */
 export const ResolveReviewSchema = z.object({
+  goalAmendmentClick: z.uuid().optional(),
   voiceSubmitId: z.uuid().optional(),
   action: z.enum(["approve", "reject", "answer", "dismiss"]),
   response: z.string().nullable().optional().default(null),
@@ -5841,7 +5842,7 @@ export interface ForemanLeaseResult {
 }
 
 /** Cap on an item's intent: it gets typed into a pane, so it can't be unbounded. */
-const INTENT_MAX = 8000;
+export const INTENT_MAX = 8000;
 
 /**
  * Cap on one repo-relative path in a request. The OS won't hand out a longer one -
@@ -6244,7 +6245,12 @@ export const CONVERSATION_TEXT_MAX_LENGTH = 100_000;
  * types literally, where every embedded newline submits - so it cannot deliver a
  * multi-line intent or a bulleted gap list at all.
  */
+const GoalAmendmentEditSchema = z.object({
+  replaces: z.string().min(1).max(INTENT_MAX),
+  replacement: z.string().min(1).max(4000),
+}).strict();
 export const InjectPromptSchema = z.object({
+  proposeGoalAmendment: GoalAmendmentEditSchema.optional(),
   /** A one-send choice. Omit to check the command in the delivered words, false to suppress it. */
   answerAloud: z.boolean().optional(),
   /** Command classification before attachments, trimming, or clipboard edits changed the delivered text. */
@@ -10079,6 +10085,7 @@ export const SessionControlReadSchema = z.object({
 
 /** Fixed operations, never arbitrary URLs or caller-supplied actor attribution. */
 export const SessionControlActionSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("propose_goal_amendment"), edit: GoalAmendmentEditSchema, text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ action: z.literal("message"), text: z.string().min(1).max(CONVERSATION_TEXT_MAX_LENGTH) }).strict(),
   z.object({ action: z.literal("interrupt") }).strict(),
   z.object({ action: z.literal("select_option"), requestId: z.string().min(1), number: z.number().int().min(1).max(99), label: z.string().min(1) }).strict(),

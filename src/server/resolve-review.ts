@@ -1,3 +1,4 @@
+import { resolveGoalAmendment } from "./goal/relayed-amendment.ts";
 import type { ResolveReview } from "@shared/protocol.ts";
 import type { ReviewActor, ReviewItem, Session } from "@shared/types.ts";
 import { approvesFinalBundle } from "@shared/managed-plans.ts";
@@ -18,7 +19,7 @@ function planFailure(error: unknown): Result {
 /** Clicks and voice deadlines share a single synchronous review transaction. */
 export function createReviewResolver(registry: Registry, reviews: ReviewManager, residentInstructions: ResidentInstructionChanges | null,
   refuse: (session: Session, by: ReviewActor) => Refusal | null) {
-  return (id: string, resolution: ResolveReview, by: ReviewActor): Result => {
+  return (id: string, resolution: ResolveReview, by: ReviewActor, desktopConfirmed = false): Result => {
     // The fourth Foreman-marked write, and the one the phase plan left as a judgment call
     // on whether its session could be resolved cheaply. It can: a review record names its
     // `sessionId`, so this is two map lookups and no I/O.
@@ -33,6 +34,8 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
     if (refusal) {
       return { kind: "refused", error: refusal.error, status: refusal.status };
     }
+    const amendment = resolveGoalAmendment(registry, reviews, id, resolution, by, desktopConfirmed);
+    if (amendment) return amendment;
     // "Approve all future bundles for this task" is the operator's standing grant. Checked
     // before resolving, so a grant that cannot be kept leaves the question open to retry.
     // Only an answer that approves this bundle grants it: "Needs revision" with the box ticked

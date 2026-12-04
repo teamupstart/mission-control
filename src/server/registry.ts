@@ -4,6 +4,7 @@ import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffR
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { resolveFeatureFlag, sameFeatureFlagsConfig, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { featureEnabled, getFeatureFlagsConfig } from "./feature-flags/index.ts";
 import type { VoiceRouter } from "./voice/router.ts";
 import type { VoiceCard } from "@shared/voice-routing.ts";
@@ -13,6 +14,7 @@ import { voiceStateStore } from "./voice/state.ts";
 import { storedVoiceUi, voiceIndicatorVersion } from "./ui-config.ts";
 import { reportToRead, type ReportItem, type ReportMute } from "@shared/reports.ts";
 import { agentKeepsWorking, questionHoldsCompletion } from "@shared/async-input.ts";
+import { isInactiveGoalAmendment } from "./goal/relayed-amendment.ts";
 import { canonicalJson, type ShapingConfigView, type ShapingSignInView } from "@shared/shaping.ts";
 import { getShapingConfig } from "./shaping/index.ts";
 import { daemonShapingView } from "./shaping/revisions.ts";
@@ -128,7 +130,7 @@ import type {
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
 import { agentActive, hasBlocker, isAwaiting, reportBucket } from "@shared/session.ts";
-import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, hasOperatorHandoffHold, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
+import { GOAL_ACCEPTED_RATIONALE, GOAL_KEPT_AS_STEERING_RATIONALE, goalLine, hasOperatorHandoffHold, isGoalAmendmentReview, isHandoffReleaseOnlyGoal, resolvedSessionIntent, sessionIntentMatches } from "@shared/goal.ts";
 import { fullTaskTitle } from "@shared/title.ts";
 import { taskHasWorktrees, taskRepoPrSummaries, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import { isActiveTask, isTerminalTask } from "@shared/task-status.ts";
@@ -1755,8 +1757,13 @@ export class Registry extends EventEmitter {
     if (this.lastFeatureFlags && sameFeatureFlagsConfig(this.lastFeatureFlags, config)) return;
     const shapingWasOn = this.lastFeatureFlags ? resolveFeatureFlag("task-shaping", this.lastFeatureFlags) : null;
     const voiceWasOn = this.lastFeatureFlags && resolveFeatureFlag(VOICE_FLAG, this.lastFeatureFlags);
+    const amendmentsWereOn = this.lastFeatureFlags && resolveFeatureFlag(RELAYED_GOAL_FLAG, this.lastFeatureFlags);
     this.lastFeatureFlags = { ...config, overrides: { ...config.overrides } };
     this.emitEvent({ type: "feature_flags", config });
+    if (amendmentsWereOn !== resolveFeatureFlag(RELAYED_GOAL_FLAG, config)) {
+      const sessions = new Set(this.pendingReviews().filter(isGoalAmendmentReview).map(review => review.sessionId));
+      for (const id of sessions) this.refreshPendingCount(id);
+    }
     if (!voiceWasOn && resolveFeatureFlag(VOICE_FLAG, config)) this.emitVoiceIndicators(storedVoiceUi().indicators);
     if (shapingWasOn === false && resolveFeatureFlag("task-shaping", config)) this.republishShaping();
   }
@@ -1980,14 +1987,14 @@ export class Registry extends EventEmitter {
   }
 
   /** A restored SDK process may verify the same native conversation and work episode. */
-  operatorReplyIdentity(id: string): string | null {
-    return this.boundIdentity(id, true);
+  operatorReplyIdentity(id: string, episode: "live" | "recorded" = "live"): string | null {
+    return this.boundIdentity(id, true, episode);
   }
 
-  private boundIdentity(id: string, forReply: boolean): string | null {
+  private boundIdentity(id: string, forReply: boolean, source: "live" | "recorded" = "live"): string | null {
     const session = this.sessions.get(id);
     if (!session || session.state === "exited" || session.state === "stopping" || this.sessionResetInProgress(id)) return null;
-    const episode = this.workEpisodeForSession(id);
+    const episode = source === "recorded" ? this.recordedWorkEpisodeForSession(id) : this.workEpisodeForSession(id);
     if (!episode || episode.awaitingAgentRebind) return null;
     return JSON.stringify([forReply && session.runtime === "sdk" ? null : session.pid, session.agentSessionId, session.cwd, episode.episodeId, this.taskForSession(id, session.cwd)?.id ?? null]);
   }
@@ -2285,12 +2292,14 @@ export class Registry extends EventEmitter {
   beginSessionReset(id: string): void {
     if (this.sessionControlGrants.has(id)) this.setSessionControlEnabled(id, false);
     this.resettingSessionCounts.set(id, (this.resettingSessionCounts.get(id) ?? 0) + 1);
+    this.refreshPendingCount(id);
   }
 
   endSessionReset(id: string): void {
     const count = this.resettingSessionCounts.get(id);
     if (!count || count === 1) {
       this.resettingSessionCounts.delete(id);
+      this.refreshPendingCount(id);
       return;
     }
     this.resettingSessionCounts.set(id, count - 1);
@@ -2721,7 +2730,10 @@ export class Registry extends EventEmitter {
   }
 
   upsertWorkflowRun(run: WorkflowRunSummary): void {
+    const firstPublication = !this.workflowRuns.has(run.id);
     this.workflowRuns.set(run.id, run);
+    // The first run freezes the binding's Goal before the manager publishes it.
+    if (firstPublication) this.syncSessionsForGoal(run.noteKey);
     this.emitEvent({ type: "workflow_run_upsert", run });
   }
 
@@ -2734,12 +2746,23 @@ export class Registry extends EventEmitter {
   }
 
   upsertWorkflowBinding(binding: WorkflowBindingSummary): void {
+    const previous = this.workflowBindings.get(binding.id);
     this.workflowBindings.set(binding.id, binding);
+    const oldActiveKey = previous?.state === "active" ? previous.noteKey : null;
+    const activeKey = binding.state === "active" ? binding.noteKey : null;
+    if (activeKey !== oldActiveKey) {
+      if (oldActiveKey) this.syncSessionsForGoal(oldActiveKey);
+      if (activeKey) this.syncSessionsForGoal(activeKey);
+    }
     this.emitEvent({ type: "workflow_binding_upsert", binding });
   }
 
   removeWorkflowBinding(id: string): void {
-    if (this.workflowBindings.delete(id)) this.emitEvent({ type: "workflow_binding_remove", id });
+    const previous = this.workflowBindings.get(id);
+    if (!previous) return;
+    this.workflowBindings.delete(id);
+    if (previous.state === "active") this.syncSessionsForGoal(previous.noteKey);
+    this.emitEvent({ type: "workflow_binding_remove", id });
   }
 
   // ---- ensemble catalog ----
@@ -3429,7 +3452,7 @@ export class Registry extends EventEmitter {
       lastSeen: now,
       lastActivity: prev?.lastActivity ?? null,
       workCycle: undefined,
-      pendingReviews: this.countPending(d.syntheticId),
+      pendingReviews: prev?.pendingReviews ?? 0,
       openQuestions: this.countOpenQuestions(d.syntheticId),
       // Resolved below after `pipeline` is known. A first-seen provider worker is not in
       // `this.sessions` yet, so resolving here cannot follow its commission-to-task join.
@@ -3719,7 +3742,7 @@ export class Registry extends EventEmitter {
       lastSeen: now,
       lastActivity: null,
       workCycle: undefined,
-      pendingReviews: this.countPending(input.id),
+      pendingReviews: 0,
       openQuestions: this.countOpenQuestions(input.id),
       task: null,
       prUrl: null,
@@ -7081,6 +7104,11 @@ export class Registry extends EventEmitter {
   private storeSessionBinding(next: Session, cleared = false): void {
     const previous = this.sessions.get(next.id);
     this.sessions.set(next.id, next);
+    // A new binding can invalidate an outstanding proposal even at the same Goal revision.
+    // Episode and task changes already refresh the count in resyncSessionTask.
+    next.pendingReviews = previous && previous.agentSessionId === next.agentSessionId && previous.cwd === next.cwd
+      && previous.pid === next.pid && previous.state === next.state
+      ? previous.pendingReviews : this.countPending(next.id);
     if (cleared || previous?.agentSessionId || !next.agentSessionId) return;
     const identity = this.operatorReplyIdentity(next.id);
     if (!identity) return;
@@ -8112,7 +8140,7 @@ export class Registry extends EventEmitter {
   private countPending(sessionId: string): number {
     let n = 0;
     for (const r of this.reviews.values())
-      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r)) n++;
+      if (r.sessionId === sessionId && r.status === "pending" && !agentKeepsWorking(r) && !isInactiveGoalAmendment(this, r)) n++;
     return n;
   }
 
@@ -8135,7 +8163,7 @@ export class Registry extends EventEmitter {
    */
   completionHeldByQuestion(session: Pick<Session, "id" | "task">): boolean {
     if (session.task?.kind === "resident") return false;
-    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review));
+    return this.outstandingReviews(session.id).some((review) => questionHoldsCompletion(review) && !isInactiveGoalAmendment(this, review));
   }
 
   /** Make the whole committed batch visible before synchronous listeners can answer any member. */
@@ -8229,7 +8257,7 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message");
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !isInactiveGoalAmendment(this, review));
   }
 
   /**
@@ -9560,19 +9588,20 @@ export class Registry extends EventEmitter {
     const summary = this.taskSummaryFor(id, s.cwd);
     const workspace = this.workspaceFor(id, s.cwd, s.runtime);
     const name = this.emulatorDisplayName(s);
+    const pendingReviews = this.countPending(id);
     // The invite depends on the task's kind (see `foremanInviteFor`), so a chip that just
     // arrived or moved re-resolves it in the same frame.
     const foremanInvite = this.foremanInviteFor({ ...s, task: summary });
     if (
       !forcePublish && terminalsEqual(observed.terminals, s.terminals) &&
       (!s.managedEpisode || managedEpisode(s.managedEpisode.id)?.deliveryOutcome === s.managedEpisode.deliveryOutcome) &&
-      s.name === name &&
+      s.name === name && s.pendingReviews === pendingReviews &&
       JSON.stringify(s.task) === JSON.stringify(summary) &&
       s.foremanInvite === foremanInvite &&
       s.workspaceRoot === workspace.root &&
       JSON.stringify(s.workspace ?? null) === JSON.stringify(workspace.view)
     ) return;
-    const next = { ...s, name, task: summary, foremanInvite, workspaceRoot: workspace.root, workspace: workspace.view };
+    const next = { ...s, name, task: summary, pendingReviews, foremanInvite, workspaceRoot: workspace.root, workspace: workspace.view };
     this.sessions.set(id, next);
     this.emitSession(next);
   }
@@ -11562,6 +11591,26 @@ export class Registry extends EventEmitter {
     return !!session && isSessionGoalSteering(noteKeyFor(session), resolvedRevision, clampPrompt(text.trim()));
   }
 
+  /** Persist with the human's answer, then publish the committed Goal to its live sessions. */
+  prepareConfirmedAmendment(id: string, instruction: string, objective: string, sender: string, reviewId: string) {
+    const prev = this.getGoal(id)!;
+    const now = Date.now();
+    const revision = prev.promptRevision + 1;
+    const goal: SessionGoal = {
+      ...prev, ...recentPromptHistory(prev, { revision, digest: promptDigest(instruction), acceptedAt: now }),
+      text: goalLine(objective), source: "heuristic", objective, prompt: instruction, focus: goalLine(instruction),
+      rationale: `Operator confirmed instruction from ${sender} in review ${reviewId}.`,
+      relationship: "amend", objectiveVersion: prev.objectiveVersion + 1, promptRevision: revision,
+      resolvedPromptRevision: revision, pendingPrompts: [], latestPromptAcceptedAt: now, updatedAt: now, deliverableUpdatedAt: now,
+    };
+    delete goal.contextPending;
+    delete goal.contextPolicy;
+    return {
+      persist: () => upsertSessionGoal(goal),
+      publish: () => { this.goals.set(goal.noteKey, goal); this.syncSessionsForGoal(goal.noteKey); },
+    };
+  }
+
   /** Opening provenance is private to accepted-prompt capture, not part of SetGoal. */
   private mergeGoal(
     id: string,
@@ -11673,8 +11722,9 @@ export class Registry extends EventEmitter {
     for (const [id, s] of this.sessions) {
       if (noteKeyFor(s) !== key) continue;
       const summary = this.goalSummaryFor(s);
-      if (JSON.stringify(s.goal) === JSON.stringify(summary)) continue;
-      const next = { ...s, goal: summary };
+      const pendingReviews = this.countPending(id);
+      if (s.pendingReviews === pendingReviews && JSON.stringify(s.goal) === JSON.stringify(summary)) continue;
+      const next = { ...s, goal: summary, pendingReviews };
       this.sessions.set(id, next);
       this.emitSession(next);
     }

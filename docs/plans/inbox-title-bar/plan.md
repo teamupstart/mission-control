@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 20. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 20 correct gaps that
+Status: revision 21. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 21 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -61,6 +61,7 @@ reviews found, without changing any decision:
   pending item of any kind, as recorded, not only its first question. A session whose only
   ask is a control request listed below another session's row is verified (sections 5, 8 and
   Tests).
+- Parity with today's `total` holds only over known dismissals (sections 3 and Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -296,11 +297,11 @@ This table is the default state, with every category on.
 A session holding two questions and a plan form is one card in Needs you, adds 1 to
 `need you`, and adds 3 to the badge.
 
-**The count contract.** Under the flag, `asks` is the `total` of the preview fold: one per
-counted row, after the Inbox categories, the snoozes, the dismissals and the attribution rule
-(section 4) are applied. The badge, the ring, the Needs you dots, the **To answer** tab count
-and the daemon's `inbox.asks` all read this one figure. It differs from today's `total` in two
-named ways, and in no other:
+**The count contract,** over known dismissals. Under the flag, `asks` is the `total` of the
+preview fold: one per counted row, after the Inbox categories, the snoozes, the dismissals and
+the attribution rule (section 4) are applied. The badge, the ring, the Needs you dots, the
+**To answer** tab count and the daemon's `inbox.asks` all read this one figure. It differs
+from today's `total` in two named ways, and in no other:
 
 - A category that is off contributes nothing to any figure or tab.
 - A Stuck row set aside by a snooze or a dismissal adds 0, on any session, whatever its tone.
@@ -312,7 +313,8 @@ named ways, and in no other:
 
 So with every category on and no Stuck row snoozed or dismissed on any session, amber or not,
 `asks` equals today's `total`, pipeline rows included. With the flag off, today's `total` and
-its lapse are unchanged.
+its lapse are unchanged. A held fold promises no parity: one pending question with no control
+request gives a held `asks` of 0, against 1 over known dismissals (section 2).
 
 ### 3a. Inbox categories setting
 
@@ -731,7 +733,8 @@ flowchart LR
     dismissed, both over known dismissals. A held fixture, with a Needs you session holding a
     pending question and one control request on another session, gives `asks` 1, the control
     request alone, while the question's session still counts in `need you`, and the
-    `need you` tooltip names the hold.
+    `need you` tooltip names the hold. The question alone gives a held `asks` of 0, against 1
+    over known dismissals.
   - The daemon's held state: when its dismissals read throws, `inbox` carries the held fold's
     figures and `held: true`, and the desktop tooltip says the Inbox is held.
   - Attribution: an amber Needs you session whose only action is a Stuck row gives `asks` 1.

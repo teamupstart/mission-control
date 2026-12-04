@@ -199,7 +199,9 @@ Phase 1 has merged: `@shared/inbox` exists, `AttentionInput.categories` is accep
     dismissed fixture is still redrawn as Waiting on you and gives `total` 1. The test asserts
     both values: with every category on, this is the one difference source-plan section 3's
     count contract names between the preview fold's `asks` and today's `total`. With every
-    category on and nothing set aside, the two are equal.
+    category on and nothing set aside, the two are equal. These fixtures fold over known
+    dismissals. Held, through `foldWhileDismissalsUnknown`, a lone pending question gives
+    `asks` 0, against 1 over known dismissals.
   - The same contract on a session that is not amber, alongside the amber fixture above: a
     working session whose only item is a Stuck row gives `asks` 1 and a flag-off `total` of 1.
     Snoozing the row gives `asks` 0 while the flag-off `total` stays 1, because today has no

@@ -80,8 +80,8 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
     `{ asks, blocking, stillWorking, unreadReports, snoozed }` with
     `blocking + stillWorking === asks`. `asks` is the `total` of the fold the caller built. Under
     the flag that is the preview fold, so `asks` follows the source plan's count contract
-    (section 3): it equals today's `total` except for categories that are off and Stuck rows
-    set aside by a snooze or a dismissal, on any session, amber or not;
+    (section 3): over known dismissals, it equals today's `total` except for categories that
+    are off and Stuck rows set aside by a snooze or a dismissal, on any session, amber or not;
   - `orderSessions`, `fleetColumnOf` and `stalledInOrder`;
   - `boardColumnCounts(sessions, inputs)`, returning per-column session counts;
   - `InboxCategory` and `INBOX_CATEGORIES`.

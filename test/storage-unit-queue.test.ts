@@ -4,8 +4,11 @@ import { StorageUnitQueue, unitMeasurer, type UnitMeasurer, type UnitResult } fr
 import { StorageUsageMonitor } from "../src/server/storage-usage.ts";
 import { storageUnitTouched } from "../src/server/storage-unit-sink.ts";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
+// These rotation cases exercise the supported watcher-off configuration on every host.
+process.env.MISSION_STORAGE_WATCH = "off";
+
 import { deferred } from "./helpers/deferred.ts";
 
 test("lifecycle jumps the queue without shortening a slow change walk's cooldown", async t => {
@@ -182,8 +185,8 @@ test("unit subprocess with a valid total is partial on nonzero exit and failed o
   const root = tempDir("unit-exit-");
   const key = "worktrees/task";
   mkdirSync(join(root, key), {recursive: true});
-  const path = process.env.PATH;
-  process.env.PATH = [root, path].join(delimiter);
+  const override = process.env.MISSION_DU_BIN;
+  process.env.MISSION_DU_BIN = join(root, "du");
   try {
     const measure = unitMeasurer();
     for (const [termination, kind] of [["exit 1", "partial"], ["kill -KILL $$", "failed"]] as const) {
@@ -193,8 +196,8 @@ test("unit subprocess with a valid total is partial on nonzero exit and failed o
       assert.equal("bytes" in result ? result.bytes : undefined, kind === "partial" ? 24 * 1024 : undefined);
     }
   } finally {
-    if (path === undefined) delete process.env.PATH;
-    else process.env.PATH = path;
+    if (override === undefined) delete process.env.MISSION_DU_BIN;
+    else process.env.MISSION_DU_BIN = override;
   }
 });
 
@@ -499,3 +502,60 @@ for (const [label, failed, stdout] of [
     assert.deepEqual(await measure(root, "worktrees/task", new AbortController().signal), {kind: "failed", durationMs: 0});
   });
 }
+
+test("ten deadlines stop a change walk once and run largest first without a rest", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  const started: string[] = [];
+  const completed: string[] = [];
+  let end!: () => void;
+  let current!: AbortSignal;
+  const queue = new StorageUnitQueue({resolveRoot: () => "/", now: Date.now, changed() {},
+    rank: key => Number(key) || 0, result: key => { completed.push(key); },
+    async measure(_, key, signal) {
+      started.push(key);
+      current = signal;
+      await new Promise<void>(resolve => { end = resolve; signal.addEventListener("abort", resolve.bind(null, undefined), {once: true}); });
+      return {kind: "ok", bytes: 1, durationMs: 1};
+    },
+  });
+  const tick = async (ms: number) => {
+    await new Promise<void>(done => setImmediate(done));
+    t.mock.timers.tick(ms);
+    await new Promise<void>(done => setImmediate(done));
+  };
+  queue.request("slow", "change");
+  await tick(1);
+  queue.request("leased", "lifecycle");
+  for (let i = 1; i <= 10; i++) queue.request(String(i), "deadline");
+  assert.equal(current.aborted, true);
+  for (let i = 10; i > 0; i--) {
+    await tick(1);
+    assert.equal(started.at(-1), String(i));
+    end();
+  }
+  await tick(1001);
+  assert.equal(started.at(-1), "leased");
+  end();
+  await tick(1001);
+  assert.equal(started.at(-1), "slow");
+  queue.request("11", "deadline");
+  assert.equal(current.aborted, false);
+  end();
+  await tick(1);
+  end();
+  await tick(1);
+  assert.deepEqual(completed, ["10", "9", "8", "7", "6", "5", "4", "3", "2", "1", "leased", "slow", "11"]);
+});
+
+test("a timed-out deadline retries once at normal priority", async t => {
+  const priorities: Array<string | undefined> = [];
+  const queue = new StorageUnitQueue({resolveRoot: () => "/", now: Date.now, changed() {}, result() {},
+    async measure(_, __, ___, priority) {
+      priorities.push(priority);
+      return {kind: "failed", durationMs: 300_000};
+    },
+  });
+  queue.request("folder", "deadline");
+  await t.waitFor(() => assert.equal(queue.count, 0));
+  assert.deepEqual(priorities, [undefined, "normal"]);
+});

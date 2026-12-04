@@ -134,11 +134,11 @@ export class StorageHealthService {
       this.backupBaseline && measuredUsage.measuredAt !== null ? backupDiskBytes - this.backupBaseline.keptBytes : 0,
     );
     const volume = this.attempt("storage volume", () => this.deps.usage?.volume() ?? null, null);
-    const alerts = this.advanceAlerts(storageAlertConditions({ limits, totalBytes: usage.totalBytes, volume }), ledger);
+    const alerts = this.advanceAlerts(storageAlertConditions({ limits, unconfirmedUnits: usage.tracking?.unconfirmedUnits, totalBytes: usage.totalBytes, volume }), ledger);
 
     const problems = [
       ...backupFailedProblems(status),
-      ...storageAlertProblems({ limits, totalBytes: usage.totalBytes, volume, alerts }),
+      ...storageAlertProblems({ limits, unconfirmedUnits: usage.tracking?.unconfirmedUnits, totalBytes: usage.totalBytes, volume, alerts }),
     ];
     problems.sort((left, right) =>
       KIND_ORDER.get(left.kind)! - KIND_ORDER.get(right.kind)! || left.id.localeCompare(right.id));

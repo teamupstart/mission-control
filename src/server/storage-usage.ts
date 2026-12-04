@@ -1,16 +1,19 @@
+import { StorageWatch, type ChangeEstimate, type ChangeReport, type WatchState } from "./storage-watch.ts";
 import { measureUnit, StorageUnitQueue, storagePaceDivisor, type UnitMeasurer, type UnitResult } from "./storage-unit-queue.ts";
 import { refreshUnitInventory } from "./storage-unit-inventory.ts";
 import type { StorageReason } from "./storage-unit-sink.ts";
 import { priorityDuCommand } from "./storage-du.ts";
 import { categoryOf, StorageLedger, walkedUnitBytes } from "./storage-ledger.ts";
-import { unfinishedReconcile, type LedgerStore, type ReconcileAdoption, type UnitChanges } from "./storage-ledger-store.ts";
-import { MAX_UNIT_DEPTH, POOLS_ROOT, isCheckoutUnitKey, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
+import { unfinishedReconcile, type LedgerStore, type ReconcileAdoption, type ScheduledReconcile, type UnitChanges } from "./storage-ledger-store.ts";
+import { isUnitContainer, MAX_UNIT_DEPTH, POOLS_ROOT, isCheckoutUnitKey, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { lstat, readdir, statfs } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
   STORAGE_CATEGORIES,
+  STORAGE_BASE_RECONCILE_MS,
+  STORAGE_RECONCILE_HOURS,
   STORAGE_USAGE_POOL_LIMIT,
   type StorageReconcile,
   type StorageCategoryId,
@@ -53,6 +56,24 @@ const SETTLED_AT_FINISH = [DATABASE_BACKUP_UNIT];
  */
 const VOLUME_STEP_BYTES = 64 * 1024 * 1024;
 
+const MIN_UNIT_INTERVAL_MS = 2 * 60_000;
+const NEAR_LIMIT_INTERVAL_MS = 4 * 60_000;
+const MAX_DIRTY_WAIT_MS = 2 * 60_000;
+const RECONCILE_DRIFT_LIMIT_BYTES = 2 ** 30;
+const RECONCILE_DRIFT_LIMIT_FRACTION = 0.01;
+
+function significantUnitChange(deltaBytes: number, previousBytes: number) {
+  return deltaBytes > 0 && (deltaBytes >= 16 * 2 ** 20 || deltaBytes >= previousBytes / 100);
+}
+
+function resetsChangeInterval(change: ChangeEstimate, previousBytes: number) {
+  return change.burst || change.unsized || significantUnitChange(change.growthBytes + change.unbasedBytes, previousBytes);
+}
+
+function nearStorageThreshold(total: number, threshold: number, limit: number) {
+  return Math.abs(threshold - total) <= Math.max(2 ** 30, limit * 0.02);
+}
+
 export interface StorageMeasurement {
   measuredAt: number;
   durationMs: number;
@@ -93,7 +114,19 @@ export interface DiskUsageListing {
   partial: string | null;
 }
 
+interface PendingChange extends ChangeEstimate {
+  first: number;
+  latest: number;
+  clock?: number;
+  /** Allocation already published by partial walks since the last settled report. */
+  partial: number;
+  retryAt: number;
+  catchUp?: boolean;
+}
+
 export interface StorageUsageDeps {
+  createWatch?(transition: (state: WatchState) => void, report: (message: ChangeReport) => void): Pick<StorageWatch, "state" | "start" | "stop" | "walked">;
+  reconciled?(id: number, row: ScheduledReconcile): void;
   measureUnit?: UnitMeasurer;
   leasedUnitPaths?: () => string[];
   storageThresholds?: () => { warning: number; limit: number } | null;
@@ -516,16 +549,158 @@ export class StorageUsageMonitor {
   private inactiveSlotKeys: string[] = [];
   private reschedule?: (reset: boolean, rejectedStart?: boolean) => void;
   private nextDueAt: number | null = null;
-  private interval = 6 * 3600_000;
+  private baseInterval = STORAGE_BASE_RECONCILE_MS;
+  private reconcileStep = 0;
+  private get intervalHours() { return STORAGE_RECONCILE_HOURS[this.reconcileStep]!; }
+  private get interval() { return this.baseInterval * (this.intervalHours / STORAGE_RECONCILE_HOURS[0]); }
 
   private queue: StorageUnitQueue;
   private publishTimer?: NodeJS.Timeout;
+  private changeTimer?: NodeJS.Timeout;
+  private watchedRoot?: string;
   private rotation?: NodeJS.Timeout;
   private inventory?: Promise<void>;
   private retryPoolSlots = new Set<string>();
   private retryPoolSlotsDirty = false;
   private unsized = new Map<string, { measuredAt: number; intervalMs: number }>();
   private counts = {unitWalks: 0, unitWalkMs: 0, partialUnitWalks: 0, failedUnitWalks: 0};
+
+  private continuous = false;
+  private watch: Pick<StorageWatch, "state" | "start" | "stop" | "walked">;
+  private dirty = new Map<string, PendingChange>();
+  private unconfirmed = new Set<string>();
+
+  private wasLive = false;
+
+  private watchTransition(state: WatchState) {
+    const lost = this.wasLive;
+    this.wasLive = state === "live";
+    clearInterval(this.changeTimer);
+    if (state !== "live") {
+      this.continuous = false;
+      this.reconcileStep = 0;
+      this.dirty.clear();
+      if (lost && this.ledger && !this.stopped) {
+        this.rotate(true);
+        this.reschedule?.(false);
+      }
+      if (!this.ledger) this.unconfirmed.clear();
+    } else {
+      this.changeTimer = setInterval(() => this.checkDirty(), Math.max(100, 1000 / storagePaceDivisor()));
+      this.changeTimer.unref();
+      const roots = [this.root, this.queue.root];
+      const keys = new Set([...this.ledger!.entries()].filter(unit => unit.topLevelDirectory && !isUnitContainer(unit.key)).map(unit => unit.key));
+      for (const path of this.deps.leasedUnitPaths?.() ?? []) {
+        const key = storageUnitKey(roots, path);
+        if (key && isCheckoutUnitKey(key)) keys.add(key);
+      }
+      const now = this.now();
+      const mark = (key: string) => {
+        if (!this.dirty.has(key)) this.dirty.set(key, {first: now, latest: now, events: 0, burst: false,
+          catchUp: true, unsized: false, unbased: false, unbasedBytes: 0, growthBytes: 0, partial: 0, retryAt: 0});
+      };
+      for (const key of keys) mark(key);
+      const root = this.queue.root;
+      void readdir(root, {withFileTypes: true}).then(entries => {
+        if (this.watch.state !== "live" || this.stopped || this.queue.root !== root) return;
+        for (const entry of entries) if (entry.isDirectory() && !isUnitContainer(entry.name)) mark(entry.name);
+      }).catch(() => {});
+    }
+    this.changed();
+  }
+
+  private watchReport(report: ChangeReport) {
+    const ledger = this.ledger;
+    if (!ledger || this.stopped) return;
+    for (const container of report.containers) {
+      void refreshUnitInventory(this.queue.root, ledger, false, {
+        current: () => this.ledger === ledger && !this.stopped,
+        book: (key, bytes, directory) => this.book(key, bytes, directory),
+        remove: key => this.removeUnit(key), changed: () => {},
+      }, container).catch(() => {});
+    }
+    for (const [key, estimate] of report.units) {
+      const old = this.dirty.get(key);
+      const size = ledger.get(key)?.bytes ?? 0;
+      const accelerated = resetsChangeInterval(estimate, size);
+      this.dirty.set(key, {...estimate, first: old?.first ?? report.postedAt, latest: report.postedAt,
+        catchUp: old?.catchUp, clock: old?.clock, partial: old?.partial ?? 0, retryAt: accelerated ? 0 : old?.retryAt ?? 0});
+      if (!key.includes("/")) void this.checkRootFile(key, report.postedAt);
+    }
+    this.checkDirty(report.postedAt);
+  }
+
+  private async checkRootFile(key: string, postedAt: number) {
+    const root = this.queue.root;
+    const stat = await lstat(join(root, key)).catch(() => null);
+    if (!stat || stat.isDirectory() || this.queue.root !== root || this.dirty.get(key)?.latest !== postedAt) return;
+    if (stat.nlink > 1) await this.refreshInventory();
+    else this.book(key, stat.blocks * 512);
+    this.measured(key, postedAt);
+  }
+
+  private checkDirty(reportedAt = this.now()) {
+    if (!this.ledger || !this.dirty.size) return;
+    const now = this.now();
+    const pace = storagePaceDivisor();
+    const thresholds = this.deps.storageThresholds?.();
+    const total = this.last?.totalBytes ?? 0;
+    const next = thresholds && (total < thresholds.warning ? thresholds.warning : thresholds.limit);
+    let estimated = total;
+    for (const unit of this.dirty.values()) estimated += Math.max(0, unit.growthBytes + unit.unbasedBytes - unit.partial);
+    for (const [key, unit] of this.dirty) {
+      const entry = this.ledger.get(key);
+      const growth = unit.growthBytes + unit.unbasedBytes;
+      const candidate = next !== null && next !== undefined && (unit.burst || unit.unsized || growth > 0 && estimated >= next);
+      const reset = unit.catchUp || candidate || resetsChangeInterval(unit, entry?.bytes ?? 0);
+      if (!thresholds) unit.clock = undefined;
+      if (candidate && unit.events > 0) unit.clock ??= reportedAt;
+      if (unit.clock !== undefined && now - unit.clock >= 180_000 / pace && !this.unconfirmed.has(key)) {
+        if (unit.unbased || unit.burst || unit.unsized || !entry) this.unconfirmed.add(key);
+        else {
+          const bytes = entry.bytes + Math.max(0, unit.growthBytes - unit.partial);
+          if (bytes !== entry.bytes) {
+            this.ledger.set({...entry, bytes, measuredAt: now, source: "bookkeeping"});
+            this.refold(key, bytes);
+          }
+          this.watch.walked(key, unit.latest, "raised");
+          unit.growthBytes = unit.partial = 0;
+          unit.clock = undefined;
+        }
+        this.changed();
+      }
+      let interval = reset ? MIN_UNIT_INTERVAL_MS / pace : entry?.intervalMs ?? 0;
+      if (thresholds && next != null && nearStorageThreshold(estimated, next, thresholds.limit)) interval = Math.min(interval, NEAR_LIMIT_INTERVAL_MS / pace);
+      if (entry?.intervalMs != null && Math.ceil(interval) < entry.intervalMs && !unit.retryAt) {
+        this.ledger.set({...entry, intervalMs: Math.ceil(interval)});
+      }
+      if (now < unit.retryAt || (now - unit.latest < 30_000 / pace && now - unit.first < MAX_DIRTY_WAIT_MS / pace)) continue;
+      if (entry && interval > MIN_UNIT_INTERVAL_MS / pace && now - entry.measuredAt < interval) continue;
+      this.queue.request(key, candidate || (unit.catchUp && thresholds) || unit.clock !== undefined || this.unconfirmed.has(key) ? "deadline" : "change");
+    }
+  }
+
+  private measured(key: string, started: number) {
+    this.watch.walked(key, started, "measured");
+    const unit = this.dirty.get(key);
+    if (!unit || unit.latest <= started) {
+      this.dirty.delete(key);
+      this.unconfirmed.delete(key);
+    } else {
+      unit.catchUp = false;
+      unit.unbased = true;
+      unit.unbasedBytes += unit.growthBytes;
+      unit.growthBytes = unit.partial = 0;
+      unit.first = unit.latest;
+      if (unit.clock !== undefined && unit.clock <= started) {
+        this.unconfirmed.delete(key);
+        // A later report can still be waiting on this same walk. Preserve
+        // its deadline independently of when the earlier walk returned.
+        unit.clock = this.deps.storageThresholds?.() && (unit.unsized || unit.burst || unit.unbasedBytes > 0)
+          ? unit.latest : undefined;
+      }
+    }
+  }
 
   private publishSoon() {
     if (this.publishTimer || this.stopped || !this.ledger) return;
@@ -668,6 +843,8 @@ export class StorageUsageMonitor {
   }
 
   private removeUnit(key: string) {
+    this.dirty.delete(key);
+    this.unconfirmed.delete(key);
     this.queue.forget(key);
     this.clearPoolSlotRetry(key);
     this.unsized.delete(key);
@@ -707,11 +884,12 @@ export class StorageUsageMonitor {
     const thresholds = this.deps.storageThresholds?.();
     const total = this.last?.totalBytes ?? 0;
     const next = thresholds && (total < thresholds.warning ? thresholds.warning : thresholds.limit);
-    const near = thresholds && next != null && Math.abs(next - total) <= Math.max(2 ** 30, thresholds.limit * 0.02);
-    return (near ? 4 : 15) * 60_000 / storagePaceDivisor();
+    const near = thresholds && next != null && nearStorageThreshold(total, next, thresholds.limit);
+    const cap = near ? NEAR_LIMIT_INTERVAL_MS : (this.watch.state === "live" ? 60 : 15) * 60_000;
+    return cap / storagePaceDivisor();
   }
 
-  private finishUnit(key: string, result: UnitResult) {
+  private finishUnit(key: string, result: UnitResult, started: number) {
     if (!this.ledger) return;
     this.counts.unitWalks++;
     this.counts.unitWalkMs += result.durationMs;
@@ -722,15 +900,21 @@ export class StorageUsageMonitor {
     // A release can be the last event for an idle slot. Keep incomplete slot walks
     // eligible at their backed-off interval even after the lease disappears.
     if (result.kind === "ok") {
+      this.measured(key, started);
       this.clearPoolSlotRetry(key);
     }
     const previous = this.ledger.get(key);
-    const minimum = 120_000 / storagePaceDivisor();
+    const minimum = MIN_UNIT_INTERVAL_MS / storagePaceDivisor();
     const delta = result.kind === "ok" && previous ? Math.abs(previous.bytes - result.bytes) : Infinity;
-    const quiet = previous && delta < 16 * 2 ** 20 && (delta === 0 || delta < previous.bytes / 100);
+    const quiet = previous && !significantUnitChange(delta, previous.bytes);
     const oldInterval = this.unsized.get(key)?.intervalMs ?? previous?.intervalMs ?? minimum;
     const intervalMs = Math.ceil(result.kind !== "ok" || quiet ? Math.min(this.intervalCap(), oldInterval * 2) : minimum);
     const measuredAt = this.now();
+    const dirty = this.dirty.get(key);
+    if (dirty && result.kind !== "ok") {
+      dirty.retryAt = measuredAt + intervalMs;
+      if (result.kind === "partial") dirty.partial += Math.max(0, result.bytes - (previous?.bytes ?? 0));
+    }
     const needsWorktreeSize = this.last?.rebuildingWorktrees && categoryOf(key) === "worktrees" && this.retainedBytes(key) === undefined;
     if ((!previous && result.kind === "failed") || (needsWorktreeSize && result.kind !== "ok")) {
       this.unsized.set(key, {intervalMs, measuredAt});
@@ -748,7 +932,7 @@ export class StorageUsageMonitor {
 
   private requestDue(key: string, force = false) {
     const entry = this.unsized.get(key) ?? this.ledger?.get(key);
-    if (force || !entry || this.now() - entry.measuredAt >= Math.min(this.intervalCap(), entry.intervalMs ?? 120_000 / storagePaceDivisor())) {
+    if (force || !entry || this.now() - entry.measuredAt >= Math.min(this.intervalCap(), entry.intervalMs ?? MIN_UNIT_INTERVAL_MS / storagePaceDivisor())) {
       this.queue.request(key, "change");
     }
   }
@@ -783,7 +967,7 @@ export class StorageUsageMonitor {
           return;
         }
         if (startup && this.showingRetainedWalk && this.last?.slotBytes.has(key)) return;
-        this.requestDue(key);
+        if (this.watch.state !== "live" || !ledger.get(key)) this.requestDue(key);
       },
     }).catch(error => console.warn("[mission-control] storage inventory failed", error))
       .finally(() => {
@@ -808,6 +992,8 @@ export class StorageUsageMonitor {
   }
 
   constructor(private readonly deps: StorageUsageDeps) {
+    const createWatch = deps.createWatch ?? ((transition, report) => new StorageWatch(transition, report));
+    this.watch = createWatch(state => this.watchTransition(state), report => this.watchReport(report));
     this.listDirectories = deps.listDirectories ?? (root => duListing(walkRoot(root), this.ledger !== null));
     this.directoryBytes = deps.directoryBytes ?? allocatedTreeBytes;
     this.fileBytes = deps.fileBytes ?? allocatedBytes;
@@ -815,7 +1001,16 @@ export class StorageUsageMonitor {
     this.slotPresent = deps.slotPresent ?? slotDirectoryPresent;
     this.now = deps.now ?? Date.now;
     this.queue = new StorageUnitQueue({resolveRoot: () => walkRoot(deps.root), now: this.now, measure: deps.measureUnit ?? measureUnit,
-      result: (key, result) => this.finishUnit(key, result), skipped: key => this.clearPoolSlotRetry(key),
+      rank: (key, kind) => {
+        const unit = this.dirty.get(key);
+        if (unit?.burst || (unit?.unsized || unit?.catchUp) && kind === "deadline") return Number.MAX_SAFE_INTEGER;
+        if (unit?.unsized || unit?.catchUp) return Number.MAX_SAFE_INTEGER - 1;
+        return unit ? unit.growthBytes + unit.unbasedBytes : 0;
+      },
+      result: (key, result, started) => this.finishUnit(key, result, started), skipped: key => {
+        this.clearPoolSlotRetry(key);
+        this.dirty.delete(key);
+      },
       changed: () => this.publishSoon()});
     try { this.inheritedBaseline = deps.store?.scheduleBaseline("previous") ?? null; }
     catch (error) {
@@ -1123,7 +1318,7 @@ export class StorageUsageMonitor {
       root: this.deps.root,
       updatedAt: this.ledger ? this.updatedAt : undefined,
       nextDueAt: this.ledger ? this.nextDueAt : undefined,
-      tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: "off", pendingUnits: this.ledger ? this.queue.count : 0, unconfirmedUnits: 0 },
+      tracking: { mode: this.ledger ? "ledger" : "walk-only", restored: this.restored, watcher: this.watch.state, pendingUnits: this.ledger ? this.queue.count : 0, unconfirmedUnits: this.unconfirmed.size },
       reconcile: this.record && {
         startedAt: this.record.startedAt, finishedAt: this.record.finishedAt, durationMs: this.recordDuration(),
         outcome: this.record.outcome, trigger: this.record.trigger,
@@ -1156,9 +1351,21 @@ export class StorageUsageMonitor {
     }
   }
 
-  private finishWalkHistory(id: number | undefined, row: StorageReconcile, adoption?: ReconcileAdoption) {
+  private finishWalkHistory(id: number | undefined, row: ScheduledReconcile, adoption?: ReconcileAdoption) {
+    row.detail.watcher = this.watch.state;
+    const small = row.absDriftBytes !== null && row.absDriftBytes < RECONCILE_DRIFT_LIMIT_BYTES
+      && row.absDriftBytes < (row.walkedBytes ?? 0) * RECONCILE_DRIFT_LIMIT_FRACTION;
+    this.reconcileStep = adoption && this.continuous && small && row.outcome === "complete"
+      ? Math.min(this.reconcileStep + 1, STORAGE_RECONCILE_HOURS.length - 1) : 0;
+    this.continuous = this.watch.state === "live";
+    row.detail.nextIntervalMs = this.interval;
+    row.detail.nextIntervalHours = this.intervalHours;
     if (id !== undefined) {
-      this.writeWalkHistory(() => this.deps.store!.finishReconcile(id, row, adoption));
+      this.writeWalkHistory(() => {
+        this.deps.store!.finishReconcile(id, row, adoption);
+        try { this.deps.reconciled?.(id, row); }
+        catch (error) { console.warn("[mission-control] storage telemetry capture failed", error); }
+      });
     }
   }
 
@@ -1170,7 +1377,7 @@ export class StorageUsageMonitor {
     const startedWithLedger = this.ledger !== null;
     const previouslyRemoved = new Map(this.pendingSlotRemovals);
     this.running = (async () => {
-      const start = {startedAt: started, trigger, nextIntervalMs: this.interval};
+      const start = {startedAt: started, trigger, watcher: this.watch.state, nextIntervalMs: this.interval, nextIntervalHours: this.intervalHours};
       const row = unfinishedReconcile(start);
       if (this.ledger) {
         Object.assign(row.detail, this.counts);
@@ -1282,6 +1489,13 @@ export class StorageUsageMonitor {
         if (!rootFilesFirst) this.walkMeasurement = observed;
         this.last = observed;
         if (adoption) {
+          for (const entry of adoptionWrite!.changed) {
+            if (entry !== this.ledger?.get(entry.key) && entry.source === "reconcile") this.measured(entry.key, started);
+          }
+          for (const key of adoptionWrite!.removedKeys) {
+            this.dirty.delete(key);
+            this.unconfirmed.delete(key);
+          }
           adoption.markSaved();
           this.ledger = adoption;
           const folded = adoption.fold(finished, duration, listing.partial);
@@ -1366,6 +1580,8 @@ export class StorageUsageMonitor {
       this.restored = false;
     }
     for (const key of removed) {
+      this.dirty.delete(key);
+      this.unconfirmed.delete(key);
       this.ledger?.remove(key, now);
       if (!this.ledger || this.pendingListing || this.running) this.pendingSlotRemovals.set(key, now);
     }
@@ -1388,7 +1604,8 @@ export class StorageUsageMonitor {
 
   /** Begin the schedule. Returns the function that stops it. */
   start(schedule: { firstMeasureMs: number; measureEveryMs: number; volumeEveryMs: number }): () => void {
-    this.interval = schedule.measureEveryMs;
+    this.baseInterval = schedule.measureEveryMs;
+    this.reconcileStep = 0;
     const boot = this.now();
     let first: NodeJS.Timeout;
     let flushLoop: NodeJS.Timeout;
@@ -1404,13 +1621,26 @@ export class StorageUsageMonitor {
         activated = this.now();
         clearInterval(this.rotation);
         clearInterval(flushLoop);
+        if (!this.ledger) this.watch.stop();
         if (this.ledger) {
+          this.watchedRoot = this.queue.refreshRoot();
+          this.watch.start(this.watchedRoot);
           this.backupsChanged();
           // A restored release can still have the long interval from its last leased size.
           for (const key of this.retryPoolSlots) this.queue.request(key, "change");
           void this.refreshInventory(true);
           let firstRotation = true;
           this.rotation = setInterval(() => {
+            const root = this.queue.refreshRoot();
+            if (root !== this.watchedRoot) {
+              this.watch.stop();
+              this.watchedRoot = root;
+              this.watch.start(root);
+            }
+            if (this.watch.state === "live") {
+              for (const key of this.retryPoolSlots) this.requestDue(key);
+              return;
+            }
             this.rotate(firstRotation);
             firstRotation = false;
           }, Math.max(1, 60_000 / storagePaceDivisor()));
@@ -1440,6 +1670,7 @@ export class StorageUsageMonitor {
     return () => {
       if (this.stopped) return;
       this.stopped = true;
+      this.watch.stop();
       this.queue.clear();
       clearTimeout(this.publishTimer);
       clearInterval(this.rotation);

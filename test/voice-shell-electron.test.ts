@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { desktopVoiceEndpointPath } from "../src/shared/harness-runtime.mjs";
+import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { buildSync } from "esbuild";
@@ -353,9 +354,17 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
   let heldReport: ServerResponse | undefined;
   let interceptRelease: ((report: VoiceShellReport, res: ServerResponse) => boolean) | undefined;
   const publicRequests: { path?: string; credential: boolean }[] = [];
+  const trayStream = `/events?${REPORT_COUNTS_EVENT}=1`;
   const server = createServer((req, res) => {
     publicRequests.push({ path: req.url, credential: !!req.headers["x-harness-token"] });
-    res.end(JSON.stringify({ counts: { needsYou: 2 } }));
+    if (req.url !== trayStream) {
+      res.writeHead(404).end();
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(`event: ${REPORT_COUNTS_EVENT}\ndata: {"needsYou":2,"working":0,"idle":0,"backlog":0}\n\n`);
+    const ping = setInterval(() => res.write("event: ping\ndata: \n\n"), EVENT_STREAM_HEARTBEAT_MS);
+    res.once("close", () => clearInterval(ping));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -523,7 +532,7 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
     assert.equal(connects, 0);
     assert.equal(reports.length, 0);
     assert.equal(existsSync(join(root, "started")), false);
-    assert.ok(publicRequests.length && publicRequests.every(r => r.path === "/api/report" && !r.credential));
+    assert.deepEqual(publicRequests, [{ path: trayStream, credential: false }]);
   });
   writeFileSync(endpointFile, JSON.stringify(endpoint));
   await until(async () => !!events && (await read()).title === " 2");

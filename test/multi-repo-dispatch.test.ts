@@ -33,7 +33,7 @@ process.env.MISSION_CLAUDE_BIN = "/bin/echo";
 process.env.MISSION_PI_BIN = "/bin/echo";
 
 const { Registry } = await import("../src/server/registry.ts");
-const { Dispatcher, provisionWorktree } = await import("../src/server/dispatcher.ts");
+const { Dispatcher, provisionWorktree, teardownWorktree } = await import("../src/server/dispatcher.ts");
 const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
 const { WORKTREES_DIR } = await import("../src/server/config.ts");
 
@@ -391,9 +391,7 @@ test("cancelling a multi-repo task stops it pinning the trees it just handed bac
   // that still names its secondaries goes on sparing trees that are already back in their
   // pools - capacity the reaper can never see through, for as long as the row survives.
   //
-  // Real repos and real worktrees, because `cancel` reaches the module-level
-  // `teardownWorktree` rather than an injectable seam: stubbing it is not available here, and
-  // using it for real means this also covers the teardown LOOP reclaiming both trees.
+  // Use the real teardown dependency so cancellation must reclaim both trees.
   const { TaskManager } = await import("../src/server/tasks.ts");
   const api = mkRepo("cancel-api");
   const web = mkRepo("cancel-web");
@@ -432,6 +430,7 @@ test("cancelling a multi-repo task stops it pinning the trees it just handed bac
     // See `TaskManager.withCleanupReservation`.
     cleanupReservations: new Set<string>(),
     stopEmbeddedAgentBeforeReclaim: async () => {},
+    teardownWorktree,
     // Cancel stops any dependency claim the task's dispatch is waiting on; this one has none.
     worktrees: new WorktreeManager(),
   });

@@ -118,7 +118,7 @@ test("Storage shows backup config, status and kept copies, saves counts that pru
   await backUpNow.click();
   await expect.poll(() => copiesOnDisk(daemon, "manual").join()).not.toBe(first.join());
   await expect(manualRows).toHaveCount(1);
-  expect(copiesOnDisk(daemon, "manual")).toHaveLength(1);
+  await expect.poll(() => copiesOnDisk(daemon, "manual")).toHaveLength(1);
   await expect(scheduledRows).toHaveCount(2);
   await shoot(dashboard, "02-saved-and-backed-up");
 });
@@ -1222,7 +1222,7 @@ test("Settings keeps the preview active and reports a rejected retained measurem
   expect(await usage()).toMatchObject({totalBytes: saved.totalBytes, updatedAt: saved.updatedAt});
 });
 
-async function restartWithPacedSlotWalks(daemon: DaemonHandle) {
+async function restartWithPacedSlotWalks(daemon: DaemonHandle, watch?: "off" | "on") {
   const bin = tempDir("ledger-du-");
   const marker = join(bin, "hold");
   writeFileSync(join(bin, "du"), `#!/bin/sh
@@ -1236,7 +1236,7 @@ async function restartWithPacedSlotWalks(daemon: DaemonHandle) {
   exec /usr/bin/du "$@"
   `, {mode: 0o755});
   await daemon.shutdown();
-  await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_TEST_HOLD: marker, MISSION_STORAGE_PACE_DIVISOR: "60"});
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_TEST_HOLD: marker, ...(watch ? {MISSION_STORAGE_WATCH: watch} : {}), MISSION_STORAGE_PACE_DIVISOR: "60"});
   return marker;
 }
 
@@ -1385,7 +1385,7 @@ test("the daemon reports Git fallback dispatch and cancellation to Storage befor
 
 for (const retained of [false, true]) {
   test(`the ${retained ? "retained walk" : "storage ledger"} measures dispatch, leased growth and backups without a full walk`, async ({dashboard, daemon}) => {
-    const marker = await restartWithPacedSlotWalks(daemon);
+    const marker = await restartWithPacedSlotWalks(daemon, retained ? "off" : undefined);
     const api = dashboard.request;
     const url = daemon.baseURL;
     if (retained) {
@@ -1433,7 +1433,10 @@ for (const retained of [false, true]) {
         repoRoot: daemon.repo, title, intent: title, kind: "ship", agent: "claude", runtime: "sdk", workflowId: null,
       }});
       expect(dispatch.ok()).toBe(true);
-      await expect(dashboard.getByText(/Re-measuring 1 checkout\./)).toBeVisible();
+      // A live watcher can also have writes to daemon-owned folders queued behind the held slot.
+      const pending = (await health()).usage.tracking?.watcher === "live"
+        ? /Re-measuring [1-9]\d* checkouts?\./ : /Re-measuring 1 checkout\./;
+      await expect(dashboard.getByText(pending)).toBeVisible();
       await shoot(dashboard, retained ? "retained-pending-unit" : "ledger-pending-unit");
     } finally {
       rmSync(marker, {force: true});
@@ -1461,7 +1464,7 @@ for (const [scenario, title] of [
 ] as const) {
   test(title, async ({dashboard, daemon}) => {
     const failRelease = scenario !== "held";
-    const marker = await restartWithPacedSlotWalks(daemon);
+    const marker = await restartWithPacedSlotWalks(daemon, "off");
     const gate = failRelease && scenario !== "interrupted" ? marker + ".fail" : marker;
     if (!failRelease) writeFileSync(gate, "");
     const api = dashboard.request;
@@ -1609,4 +1612,56 @@ test("a Phase 1 retained walk updates existing Git worktrees and the warning wit
   expect(health.usage.totalBytes).toBe(health.usage.categories.reduce((sum, category) => sum + category.bytes, 0));
   expect(await history()).toBe(checks);
   await shoot(dashboard, "phase-one-upgrade-worktree-warning");
+});
+
+test("live file tracking sizes downloads, build outputs and renamed trees without a reconcile", async ({daemon, dashboard}) => {
+  test.setTimeout(115_000);
+  const marker = await restartWithPacedSlotWalks(daemon, "on");
+  const updates = join(daemon.home, "update-downloads");
+  mkdirSync(updates, {recursive: true});
+  const url = daemon.baseURL;
+  const api = dashboard.request;
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  await dashboard.goto(url + "/#/settings/storage");
+  const health = async () => ((await (await api.get(url + "/api/storage")).json()) as StorageView).health;
+  const history = async () => (await (await api.get(url + "/api/storage/reconciles")).json()).reconciles.length;
+  await expect.poll(async () => (await health()).usage.tracking?.watcher).toBe("live");
+  const walks = await history();
+  const acquired = await api.post(url + "/api/worktrees/manual/acquire", {data: {repositoryPath: daemon.repo, label: "watched checkout"}});
+  expect(acquired.ok()).toBe(true);
+  const {path} = await acquired.json();
+  const bytes = async (id: string) => (await health()).usage.categories.find(c => c.id === id)?.bytes ?? 0;
+  const pools = await bytes("pools");
+  writeFileSync(join(path, "build-output"), Buffer.alloc(18 * MIB, 1));
+  await expect.poll(() => bytes("pools"), {timeout: 30_000}).toBeGreaterThanOrEqual(pools + 18 * MIB);
+  const before = await bytes("updates");
+  writeFileSync(join(updates, "download"), Buffer.alloc(17 * MIB, 2));
+  await expect.poll(() => bytes("updates"), {timeout: 30_000}).toBeGreaterThanOrEqual(before + 17 * MIB);
+  await expect(dashboard.getByRole("row").filter({hasText: "App updates"})).toContainText(formatBytes(await bytes("updates")));
+  await shoot(dashboard, "live-app-download");
+  const tree = tempDir("ready-build-");
+  writeFileSync(join(tree, "bundle"), Buffer.alloc(20 * MIB, 3));
+  const prior = await bytes("pools");
+  expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: 1024 * MIB, warnAtPercent: 100}})).ok()).toBe(true);
+  writeFileSync(marker, "");
+  try {
+    renameSync(tree, join(path, "build-tree"));
+    await expect(dashboard.getByText(/Mission Control may be over your .* could not be measured yet/).first()).toBeVisible({timeout: 30_000});
+    await shoot(dashboard, "live-unconfirmed-warning");
+  } finally {
+    rmSync(marker, {force: true});
+  }
+  await expect.poll(() => bytes("pools"), {timeout: 30_000}).toBeGreaterThanOrEqual(prior + 20 * MIB);
+  await expect(dashboard.getByText(/could not be measured yet/)).toHaveCount(0);
+  expect(await history()).toBe(walks);
+});
+
+test("Storage explains timer-based checkout tracking when the platform watcher is unavailable", async ({daemon, dashboard}) => {
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  const health = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health;
+  await expect.poll(async () => (await health()).usage.tracking?.watcher).toBe(process.platform === "darwin" ? "live" : "unavailable");
+  await expect(dashboard.getByText(/File-change tracking is unavailable/)).toHaveCount(process.platform === "darwin" ? 0 : 1);
 });

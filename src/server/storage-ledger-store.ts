@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { StorageCategoryUsageSchema, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile } from "@shared/storage-health.ts";
+import { StorageCategoryUsageSchema, StoragePoolUsageSchema, StorageReconcileSchema, type StorageReconcile, type StorageReconcileHours } from "@shared/storage-health.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { getAppConfig, setAppConfig } from "./db.ts";
 import { isPoolSlotKey } from "./storage-unit-key.ts";
@@ -21,15 +21,18 @@ export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
 export type ReconcileAdoption = UnitChanges & Pick<Adoption, "partial">;
 
-type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger"> & { nextIntervalMs: number };
+export type ScheduledReconcile = StorageReconcile & { detail: { nextIntervalHours: StorageReconcileHours } };
+type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger">
+  & Pick<ScheduledReconcile["detail"], "nextIntervalMs" | "nextIntervalHours">
+  & { watcher?: StorageReconcile["detail"]["watcher"] };
 type WalkCompletion = Omit<StorageReconcile, "startedAt" | "trigger">;
 
-export function unfinishedReconcile({startedAt, trigger, nextIntervalMs}: WalkStart): StorageReconcile {
+export function unfinishedReconcile({startedAt, trigger, nextIntervalMs, nextIntervalHours, watcher = "off"}: WalkStart): ScheduledReconcile {
   return {
     startedAt, trigger, finishedAt: null, outcome: "failed", walkedBytes: null, ledgerBytes: null,
     driftBytes: null, absDriftBytes: null,
     detail: { adopted: false, adoptedUnits: 0, keptUnits: 0, keptDeltaBytes: 0, byCategory: {}, topUnits: [],
-      unitWalks: 0, unitWalkMs: 0, failedUnitWalks: 0, partialUnitWalks: 0, watcher: "off", nextIntervalMs },
+      unitWalks: 0, unitWalkMs: 0, failedUnitWalks: 0, partialUnitWalks: 0, watcher, nextIntervalMs, nextIntervalHours },
   };
 }
 

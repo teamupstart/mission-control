@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { run } from "./util/exec.ts";
 import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { priorityDuCommand } from "./storage-du.ts";
@@ -15,12 +15,9 @@ export type UnitMeasurer = (root: string, key: string, signal: AbortSignal, prio
 
 const UNIT_TIMEOUT_MS = 5 * 60_000;
 
-function runUnit(bin: string, args: string[], signal: AbortSignal, timeout: number) {
-  return new Promise<{ stdout: string; partial: boolean; failed: boolean }>(resolve => {
-    execFile(bin, args, {signal, timeout, killSignal: "SIGKILL"}, (error, stdout) => {
-      resolve({stdout, partial: Boolean(error), failed: !!error && (error.killed || typeof error.code !== "number")});
-    });
-  });
+async function runUnit(bin: string, args: string[], signal: AbortSignal, timeout: number) {
+  const result = await run(bin, args, {signal, timeoutMs: timeout, killSignal: "SIGKILL", env: {...process.env}});
+  return {stdout: result.stdout, partial: result.code !== 0, failed: result.outcomeUnknown || result.overflowed};
 }
 
 export function unitMeasurer(
@@ -53,17 +50,20 @@ export function unitMeasurer(
 }
 export const measureUnit = unitMeasurer();
 
-type Kind = "lifecycle" | "change";
+type Kind = "lifecycle" | "change" | "deadline";
+const urgency = {change: 0, lifecycle: 1, deadline: 2};
 export class StorageUnitQueue {
   private waiting = new Map<string, Kind>();
   private active?: { key: string; kind: Kind; controller: AbortController };
+  private stoppedOnce = new Set<string>();
   private timer?: NodeJS.Timeout;
   private coolUntil = 0;
   private lifecycleAt = 0;
   private resolvedRoot: string;
   constructor(private deps: {
     resolveRoot: () => string; now: () => number; measure: UnitMeasurer;
-    result(key: string, result: UnitResult): void; skipped?(key: string): void; changed(): void;
+    rank?(key: string, kind: Kind): number;
+    result(key: string, result: UnitResult, started: number): void; skipped?(key: string): void; changed(): void;
   }) { this.resolvedRoot = deps.resolveRoot(); }
 
   get count() { return new Set([...this.waiting.keys(), ...(this.active ? [this.active.key] : [])]).size; }
@@ -83,7 +83,15 @@ export class StorageUnitQueue {
   }
 
   request(key: string, kind: Kind) {
-    if (kind === "change" && (this.waiting.has(key) || this.active?.key === key)) return;
+    const pending = this.waiting.get(key);
+    if (pending && urgency[pending] >= urgency[kind]) return;
+    const active = this.active;
+    if (active?.key === key && kind !== "lifecycle" && urgency[active.kind] >= urgency[kind]) return;
+    if (kind === "deadline" && active?.kind === "change" && !active.controller.signal.aborted && !this.stoppedOnce.has(active.key)) {
+      this.stoppedOnce.add(active.key);
+      if (!this.waiting.has(active.key)) this.waiting.set(active.key, "change");
+      active.controller.abort();
+    }
     this.waiting.set(key, kind);
     this.schedule();
     this.deps.changed();
@@ -91,6 +99,7 @@ export class StorageUnitQueue {
 
   forget(key: string) {
     this.waiting.delete(key);
+    this.stoppedOnce.delete(key);
     if (this.active?.key === key) this.active.controller.abort();
     this.schedule();
   }
@@ -98,16 +107,22 @@ export class StorageUnitQueue {
   clear() {
     clearTimeout(this.timer);
     this.waiting.clear();
+    this.stoppedOnce.clear();
     this.active?.controller.abort();
     this.coolUntil = this.lifecycleAt = 0;
+  }
+
+  private nextRequest() {
+    return [...this.waiting].sort(([a, x], [b, y]) =>
+      urgency[y] - urgency[x] || (this.deps.rank?.(b, y) ?? 0) - (this.deps.rank?.(a, x) ?? 0))[0]!;
   }
 
   private schedule() {
     clearTimeout(this.timer);
     if (this.active || !this.waiting.size) return;
-    const [key, kind] = [...this.waiting].find(([, k]) => k === "lifecycle") ?? this.waiting.entries().next().value!;
-    const due = kind === "change" ? this.coolUntil : this.lifecycleAt;
-    this.timer = setTimeout(() => void this.walk(key, kind), Math.max(0, due - this.deps.now()));
+    const [, kind] = this.nextRequest();
+    const due = kind === "change" ? this.coolUntil : kind === "deadline" ? 0 : this.lifecycleAt;
+    this.timer = setTimeout(() => void this.walk(...this.nextRequest()), Math.max(0, due - this.deps.now()));
     this.timer.unref();
   }
 
@@ -118,11 +133,19 @@ export class StorageUnitQueue {
     this.active = {key, kind, controller};
     const started = this.deps.now();
     try {
-      const result = await this.deps.measure(root, key, controller.signal)
+      let result = await this.deps.measure(root, key, controller.signal)
         .catch((): UnitResult => ({kind: "failed", durationMs: Math.max(0, this.deps.now() - started)}));
+      if (kind === "deadline" && result?.kind === "failed" && result.durationMs >= UNIT_TIMEOUT_MS && !controller.signal.aborted) {
+        const firstDuration = result.durationMs;
+        const retryStarted = this.deps.now();
+        result = await this.deps.measure(root, key, controller.signal, "normal")
+          .catch((): UnitResult => ({kind: "failed", durationMs: Math.max(0, this.deps.now() - retryStarted)}));
+        if (result) result = {...result, durationMs: firstDuration + result.durationMs};
+      }
       // A symlink can switch while du is running, even without another request.
       if (!controller.signal.aborted && this.refreshRoot() === root) {
-        if (result) this.deps.result(key, result);
+        this.stoppedOnce.delete(key);
+        if (result) this.deps.result(key, result, started);
         else this.deps.skipped?.(key);
       }
     } finally {

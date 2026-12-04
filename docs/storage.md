@@ -193,7 +193,25 @@ Creating, resetting or releasing a checkout queues a measurement of that checkou
 
 If the configured state directory is a symlink, checkout measurements and leased rotation follow its current target. A unit walk that finishes after the target changes is retried at the new target. If the target changes during a full check, Settings keeps the running figures and reports that the check failed.
 
-On all platforms, a minute tick rotates through leased or provisioning slots, live session checkouts and live check worktrees. Each starts at two minutes. Small changes (under both 16 MiB and 1%) double its interval up to 15 minutes. Larger changes return it to two minutes. Within 1 GiB or 2% of the next storage threshold, whichever is larger, the cap is four minutes. A write from far below the warning point can take about 16 minutes plus queue time to appear. Lifecycle work goes first. Other walks rest for nine times the last walk duration, at least one second. A partial measurement can raise the running size. An unreadable checkout keeps its previous size. If a pool slot measurement fails or is partial, the daemon retries it at the backed-off interval even after release. When a native slot is released, the daemon records the measurement it owes before queueing it. A restart resumes outstanding measurements, including releases interrupted before their first result. The next complete measurement updates the idle-cache plan and clears the saved retry.
+With the storage ledger preview enabled, macOS reports changed paths to a worker.
+It batches events every five seconds. The daemon sizes the affected checkout or
+folder after 30 quiet seconds or two minutes of continuous activity, subject to
+its pacing interval. Large changes and bursts reset the interval. A watcher
+restart also queues the leased checkouts and top-level folders once because the
+stream cannot replay writes made while it was down. Without a live watcher the
+daemon resumes its timed rotation.
+
+Near a storage threshold, urgent measurements go first. After three minutes an
+outstanding measurement can contribute known net growth to the warning. A
+folder with uncertain growth instead raises a warning that the limit may have
+been crossed until the folder can be sized.
+
+Full checks start six hours apart. A complete check with absolute drift below
+both 1 GiB and 1% of the walked total doubles the interval to 12 and then 24
+hours if tracking stayed live since the previous check. A restart, loss of
+tracking, or a check outside those bounds restores the six-hour interval.
+
+Without a live watcher, a minute tick rotates through leased or provisioning slots, live session checkouts and live check worktrees. Each starts at two minutes. Small changes (under both 16 MiB and 1%) double its interval up to 15 minutes. Larger changes return it to two minutes. Within 1 GiB or 2% of the next storage threshold, whichever is larger, the cap is four minutes. A write from far below the warning point can take about 16 minutes plus queue time to appear. Lifecycle work goes first. Other walks rest for nine times the last walk duration, at least one second. A partial measurement can raise the running size. An unreadable checkout keeps its previous size. If a pool slot measurement fails or is partial, the daemon retries it at the backed-off interval even after release. When a native slot is released, the daemon records the measurement it owes before queueing it. A restart resumes outstanding measurements, including releases interrupted before their first result. The next complete measurement updates the idle-cache plan and clears the saved retry.
 
 Near a threshold a leased checkout normally shows changes in four to five minutes. For other top-level directories, a change to the directory itself queues a walk on its interval. Deeper changes that do not move its modification time wait for the next full check. Hard links between independently measured checkouts can be counted by both until that full check.
 

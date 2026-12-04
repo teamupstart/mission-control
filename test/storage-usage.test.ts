@@ -929,7 +929,7 @@ test("walk history is bounded, newest first and available with tracking off", as
   assert.equal(failed.outcome, "failed");
   assert.equal(failed.driftBytes, null);
   for (let i = 1; i <= 201; i++) {
-    const id = store.appendReconcile({startedAt: i, trigger: failed.trigger, nextIntervalMs: failed.detail.nextIntervalMs});
+    const id = store.appendReconcile({startedAt: i, trigger: failed.trigger, nextIntervalMs: failed.detail.nextIntervalMs, nextIntervalHours: 6});
     store.finishReconcile(id, {...failed, finishedAt: i});
   }
   const response = await app({storageUsage: usage}).request("/api/storage/reconciles", {headers: HEADERS});
@@ -1134,7 +1134,7 @@ test("history pruning preserves the seeded six-hour schedule and adopted measure
     detail: {...adopted.detail, adopted: false}};
   for (let i = 0; i < 200; i++) {
     t.mock.timers.tick(1000);
-    const id = store.appendReconcile({startedAt: Date.now(), trigger: later.trigger, nextIntervalMs: later.detail.nextIntervalMs});
+    const id = store.appendReconcile({startedAt: Date.now(), trigger: later.trigger, nextIntervalMs: later.detail.nextIntervalMs, nextIntervalHours: 6});
     store.finishReconcile(id, {...later, finishedAt: Date.now()});
   }
   assert.equal(store.listReconciles(201).length, 200);
@@ -1745,7 +1745,7 @@ test("the history adoption marker follows the unit write committed with the atte
   const archives = store.readUnits().find(unit => unit.key === "archives")!;
   const row = {...seed, startedAt: 2000, finishedAt: 2010, walkedBytes: 20};
   // Even a caller holding a completed record can only insert an unfinished start.
-  const start = {...row, nextIntervalMs: row.detail.nextIntervalMs};
+  const start = {...row, nextIntervalMs: row.detail.nextIntervalMs, nextIntervalHours: row.detail.nextIntervalHours!};
   const id = store.appendReconcile(start, true);
   const unfinished = store.latestReconcile()!;
   assert.equal(unfinished.finishedAt, null);
@@ -3738,3 +3738,43 @@ for (const retained of [false, true]) {
     assert.equal(store.listReconciles(200).length, fullWalks);
   });
 }
+
+test("combined file growth caps dirty intervals in the threshold band and promotes every growing unit at the crossing", async t => {
+  const root = tempDir("watch-threshold-band-");
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const minute = 60_000;
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1_000_000});
+  const keys = Array.from({length: 21}, (_, i) => "worktrees/slot-" + i);
+  const bytes = 2 * GIB;
+  for (const key of keys) mkdirSync(join(root, key), {recursive: true});
+  store.writeUnits(keys.map(key => ({key, bytes, source: "unit-walk", measuredAt: Date.now(),
+    walkMs: 10, intervalMs: 60 * minute})), [], Date.now());
+  const warning = keys.length * bytes + GIB + 150 * 2 ** 20;
+  let publish!: (report: import("../src/server/storage-watch.ts").ChangeReport) => void;
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+    storageThresholds: () => ({warning, limit: warning + GIB}),
+    measureUnit: async () => new Promise(() => {}),
+    createWatch(transition, report) {
+      publish = report;
+      return {state: "live", start: () => transition("live"), stop() {}, walked() {}};
+    },
+  });
+  t.after(monitor.start({firstMeasureMs: 60 * minute, measureEveryMs: 360 * minute, volumeEveryMs: 60 * minute}));
+  await monitor.checkVolume();
+  const send = (group: string[], growthBytes: number) => publish({type: "events", postedAt: Date.now(), containers: [],
+    units: group.map(key => [key, {events: 1, growthBytes, unbasedBytes: 0, unbased: false, burst: false, unsized: false}])});
+  const intervals = () => new Map(store.readUnits().map(unit => [unit.key, unit.intervalMs]));
+  send([keys[0]!], 15 * 2 ** 20);
+  t.mock.timers.tick(30_000);
+  assert.equal(intervals().get(keys[0]!), 60 * minute);
+  send(keys.slice(1, 20), 15 * 2 ** 20);
+  t.mock.timers.tick(30_000);
+  for (const key of keys.slice(0, 20)) assert.equal(intervals().get(key), 4 * minute);
+  assert.equal(intervals().get(keys[20]!), 60 * minute);
+  send([keys[20]!], GIB);
+  t.mock.timers.tick(30_000);
+  for (const key of keys) assert.equal(intervals().get(key), 2 * minute);
+  assert.equal(monitor.usage().tracking!.pendingUnits, keys.length);
+});

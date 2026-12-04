@@ -879,4 +879,5 @@ test("a reading uses the flags as they were when it started, even if one switche
     },
   }));
   assert.equal(on.rows.some((row) => row.family === "voice"), true);
+  assert.equal(on.flagsKey, setupReadingFlags((id) => id === "voice"));
 });

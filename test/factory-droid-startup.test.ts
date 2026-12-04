@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, copyFile, mkdir, readFile, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rename, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { readFactoryApiKey } from "../src/server/factory-droid/credentials.ts";
@@ -43,10 +43,13 @@ test("missing prerequisites and a disabled preview never start the binary", asyn
 
 test("credential lookup refuses symlinks and blanks", async () => {
   const options = await fixture("success");
-  await writeFile(options.keyPath, "   \n");
+  assert.equal(await readFactoryApiKey(options.stateDir), syntheticKey);
+  const target = join(options.stateDir, "droid-key");
+  await rename(options.keyPath, target);
+  await symlink(target, options.keyPath);
   assert.equal(await readFactoryApiKey(options.stateDir), null);
   await unlink(options.keyPath);
-  await symlink(options.binary, options.keyPath);
+  await writeFile(options.keyPath, "   \n", { mode: 0o600 });
   assert.equal(await readFactoryApiKey(options.stateDir), null);
 });
 

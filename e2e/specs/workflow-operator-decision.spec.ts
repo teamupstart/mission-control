@@ -137,10 +137,11 @@ test("a trusted desktop click records the exact workflow decision once", async (
     expect(unverified.ok).toBe(true);
     const { id: unverifiedId } = await unverified.json();
     const resolveUrl = `${daemon.baseURL}/api/reviews/${unverifiedId}/resolve`;
-    await page.route(resolveUrl, route => route.fulfill({ status: 409, json: {
+    const refuseVerification = () => page.route(resolveUrl, route => route.fulfill({ status: 409, json: {
       code: "workflow_decision_channel_unavailable",
       error: "This daemon cannot verify a workflow decision. You can still send the answer to the session.",
     } }), { times: 1 });
+    await refuseVerification();
     await expect(async () => {
       if (!(await inbox.isVisible())) await page.locator("button.pulse-seg", { hasText: "to answer" }).click({ timeout: 3000 });
       await expect(inbox).toBeVisible({ timeout: 3000 });
@@ -153,9 +154,17 @@ test("a trusted desktop click records the exact workflow decision once", async (
       await inbox.getByRole("region", { name: "Selected item" })
         .screenshot({ path: join(artifactsDir("workflow-operator-decision"), "standalone-answer-choice.png") });
     }
+    await answerField.fill("Recovery completed with a manual check.");
+    const sendToSession = inbox.getByRole("button", { name: "Send answer to session only" });
+    await expect(sendToSession).toHaveCount(0);
+    await refuseVerification();
+    await inbox.getByRole("button", { name: "Send answer", exact: true }).click();
+    await expect(sendToSession).toBeVisible();
     const send = page.waitForRequest(resolveUrl);
-    await inbox.getByRole("button", { name: "Send answer to session only" }).click();
-    expect((await send).postDataJSON()).not.toHaveProperty("workflowDecisionRequestId");
+    await sendToSession.click();
+    const sent = (await send).postDataJSON();
+    expect(sent).not.toHaveProperty("workflowDecisionRequestId");
+    expect(sent.response).toBe("Recovery completed with a manual check.");
     await expect(answerField).toBeHidden();
     expect(await api(daemon, `/api/sessions/${encodeURIComponent(session.id)}/workflow-input-decisions`)).toEqual(answers);
   } finally {

@@ -213,48 +213,57 @@ test("repeated and concurrent claims resolve to one binding, one run, and one fi
   await workflows.stop();
 });
 
-test("refreshing an external result reviews its original clean commit with the new decision", async () => {
-  seedVersion("decision-pin");
-  const registry = new Registry();
-  registry.applyDiscovery([discovered("decision-pin-session")]);
-  const state = { headSha: OTHER_HEAD, dirty: false, reads: 0 };
-  const manager = new WorkflowManager(registry, new PersonaManager(registry).store, {
-    readContextRaw: capture(state), boundaryChanged: async () => false,
-    compactContext: async raw => fallbackWorkflowContext(raw, null),
-  });
-  try {
-    const source = { kind: "ensemble" as const, sourceId: "ens-pin", resultId: "member-1" };
-    const bound = manager.ensureExternalBinding({ source, workflowVersionId: "v-decision-pin", sessionId: "decision-pin-session" });
-    assert.ok(bound.ok);
-    const { binding, claim } = bound.value;
-    const now = Date.now() - 1;
-    const { run, submission } = manager.store.createInitialSubmission(
-      { id: "decision-pin-run", binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
-        triggerKey: claim.sourceKey, now, externalExpectation: expectation },
-      { id: "decision-pin-submission", triggerSource: source.kind, triggerKey: claim.sourceKey, context: {}, evidence: {}, now },
-    );
-    manager.store.setSubmissionState(submission.id, "waiting_for_session");
-    manager.store.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
-      { submissionId: submission.id, error: "Decision changed" });
-    const recorded = manager.recordOperatorDecision(run.id, {
-      requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Keep verification on the original commit.",
+for (const [phase, entry] of [
+  [WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE, "source"],
+  ["persona_feedback", "source"],
+  ["persona_feedback", "manual"],
+] as const) {
+  test(`refreshing an external result in ${phase} via ${entry} reviews its original clean commit`, async () => {
+    const fixture = `decision-pin-${phase}-${entry}`;
+    seedVersion(fixture);
+    const registry = new Registry();
+    registry.applyDiscovery([discovered(fixture)]);
+    const state = { headSha: OTHER_HEAD, dirty: false, reads: 0 };
+    const manager = new WorkflowManager(registry, new PersonaManager(registry).store, {
+      readContextRaw: capture(state), boundaryChanged: async () => false,
+      compactContext: async raw => fallbackWorkflowContext(raw, null),
     });
-    assert.ok(recorded.ok);
-    const wrong = await manager.submitExternal(binding.id, { source, expectation });
-    assert.ok(!wrong.ok);
-    assert.equal(wrong.reason, "artifact_mismatch");
-    state.headSha = EXPECTED_HEAD;
-    const fresh = await manager.submitExternal(binding.id, { source, expectation });
-    assert.ok(fresh.ok);
-    assert.equal(fresh.value.submission.round, 2);
-    assert.equal(fresh.value.run.id, run.id);
-    const context = WorkflowContextSnapshotSchema.parse(fresh.value.submission.context);
-    assert.equal(context.evidence.headSha, EXPECTED_HEAD);
-    assert.deepEqual(context.operatorAnswers, [recorded.value]);
-  } finally {
-    await manager.stop();
-  }
-});
+    try {
+      const source = { kind: "ensemble" as const, sourceId: fixture, resultId: "member-1" };
+      const bound = manager.ensureExternalBinding({ source, workflowVersionId: `v-${fixture}`, sessionId: fixture });
+      assert.ok(bound.ok);
+      const { binding, claim } = bound.value;
+      const now = Date.now() - 1;
+      const { run, submission } = manager.store.createInitialSubmission(
+        { id: `${fixture}-run`, binding, intent: FIXTURE_RUN_INTENT, triggerSource: source.kind,
+          triggerKey: claim.sourceKey, now, externalExpectation: expectation },
+        { id: `${fixture}-submission`, triggerSource: source.kind, triggerKey: claim.sourceKey, context: {}, evidence: {}, now },
+      );
+      manager.store.setSubmissionState(submission.id, "waiting_for_session");
+      manager.store.setRunState(run.id, "waiting_for_session", phase, phase === "persona_feedback" ? null
+        : { submissionId: submission.id, error: "Decision changed" });
+      const recorded = manager.recordOperatorDecision(run.id, {
+        requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Keep verification on the original commit.",
+      });
+      assert.ok(recorded.ok);
+      const wrong = entry === "manual"
+        ? await manager.resubmit(run.id, { requestId: "refresh-after-feedback" })
+        : await manager.submitExternal(binding.id, { source, expectation });
+      assert.ok(!wrong.ok);
+      assert.equal(wrong.reason, "artifact_mismatch");
+      state.headSha = EXPECTED_HEAD;
+      const fresh = await manager.submitExternal(binding.id, { source, expectation });
+      assert.ok(fresh.ok);
+      assert.equal(fresh.value.submission.round, 2);
+      assert.equal(fresh.value.run.id, run.id);
+      const context = WorkflowContextSnapshotSchema.parse(fresh.value.submission.context);
+      assert.equal(context.evidence.headSha, EXPECTED_HEAD);
+      assert.deepEqual(context.operatorAnswers, [recorded.value]);
+    } finally {
+      await manager.stop();
+    }
+  });
+}
 
 test("an Ensemble hand-off puts its binding on the fleet stream", async () => {
   // What is at stake: this is a THIRD door onto arming a session, beside dispatch and the bind

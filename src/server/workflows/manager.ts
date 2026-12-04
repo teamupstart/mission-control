@@ -2115,6 +2115,12 @@ export class WorkflowManager {
     }
   }
 
+  private externalFeedbackDecisionsChanged(run: WorkflowRun, binding: WorkflowBinding, latest: WorkflowSubmission | null): boolean {
+    return run.status === "waiting_for_session" && run.currentPhase === "persona_feedback"
+      && latest?.status === "waiting_for_session"
+      && this.operatorAnswersFreshness(run, binding, latest)?.kind === "changed";
+  }
+
   /** Record a requirement decision on this run with no need for an open review. */
   recordOperatorDecision(runId: string, input: RecordWorkflowDecision, now = Date.now()): WorkflowRuntimeMutation<WorkflowOperatorAnswer> {
     const run = this.store.getRun(runId);
@@ -2801,7 +2807,11 @@ export class WorkflowManager {
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
-    const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE;
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    const external = externallySourced(run);
+    const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+      || (external && this.externalFeedbackDecisionsChanged(run, binding, this.store.latestSubmission(run.id)));
     const activeGate = this.gateState(run);
     const activeGateSubmission = activeGate ? this.store.latestSubmission(run.id) : null;
     if (
@@ -2817,8 +2827,6 @@ export class WorkflowManager {
         message: "GitHub Inspector-only repair resumes on a new head or through the confirmed full restart action",
       };
     }
-    const binding = this.store.getBinding(run.bindingId);
-    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
     const key = manualWorkflowTriggerKey(binding.id, input.requestId);
     let existing: WorkflowSubmission | null;
     if (input.captureSubmissionId !== undefined) {
@@ -2834,7 +2842,7 @@ export class WorkflowManager {
       if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
       existing = this.store.submissionByTrigger(key);
     }
-    if (externallySourced(run) && (!this.store.externalExpectationFor(run.id) || (!decisionRefresh
+    if (external && (!this.store.externalExpectationFor(run.id) || (!decisionRefresh
       && (existing?.runId !== run.id || existing.triggerSource !== "manual")))) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
@@ -5400,7 +5408,8 @@ export class WorkflowManager {
         };
       }
       const latest = this.store.latestSubmission(existingRun.id);
-      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) {
+      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+          || this.externalFeedbackDecisionsChanged(existingRun, binding, latest)) {
         return this.resubmit(existingRun.id, { requestId: `external-decisions:${latest?.id ?? existing.id}` }, now);
       }
       const receipt = latest?.triggerSource === "manual" ? latest : existing;

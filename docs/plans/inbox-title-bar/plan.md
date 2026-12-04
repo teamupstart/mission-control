@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 22. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 22 correct gaps that
+Status: revision 23. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 23 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a

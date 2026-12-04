@@ -126,9 +126,10 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
    With the flag off, nothing changes.
 
    Because the `to answer` segment goes, update Phase 2's `e2e/specs/inbox-rules.spec.ts` in
-   this phase. Its title-bar `to answer` assertions (Pipelines off, automatic expiry, Show now)
-   read the mark's amber badge instead, through its accessible name. Its **To answer** tab
-   assertions stay, so the Pipelines category and expiry coverage survives.
+   this phase. Its title-bar `to answer` assertions (Pipelines off, Reports off, automatic
+   expiry, Show now) read the mark's action total instead, through its accessible name. For
+   Reports off, that total is unchanged while the unread count drops. Its **To answer** tab
+   assertions stay, so the category and expiry coverage survives.
 
    Phase 4's `e2e/specs/inbox-daemon-figures.spec.ts` needs no migration: it compares the
    daemon's figure with the **To answer** tab, which this phase keeps.

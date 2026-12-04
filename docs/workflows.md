@@ -16,6 +16,9 @@ An orphaned or historical binding that cannot establish current ownership requir
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
+If the serialized result would fill the MCP stdio buffer, the tool returns
+`workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
+dashboard for its full detail and recovery actions.
 Command attempts in that detail carry bounded artifact descriptors, never full output bodies.
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the

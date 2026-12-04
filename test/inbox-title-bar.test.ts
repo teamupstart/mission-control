@@ -245,10 +245,12 @@ test("the title bar under the preview: the mark is the last control, and the thr
 
 test("the Inbox key's settings entry is offered only with the preview on", () => {
   const ids = (flags: Parameters<typeof settingsControls>[0]) => settingsControls(flags).map((control) => control.id);
-  // Off by default, and opt-in: `enableAll` alone does not turn it on, so neither offers the entry.
+  // Off with no choice and Enable all off, and off under a stored off even with Enable all on.
   assert.equal(ids({ enableAll: false, overrides: {} }).includes("keyboard-inbox"), false);
-  assert.equal(ids({ enableAll: true, overrides: {} }).includes("keyboard-inbox"), false);
   assert.equal(ids({ enableAll: false, overrides: { "inbox-title-bar": false } }).includes("keyboard-inbox"), false);
+  assert.equal(ids({ enableAll: true, overrides: { "inbox-title-bar": false } }).includes("keyboard-inbox"), false);
+  // An ordinary preview: Enable all (as Alpha updates sets it) offers the entry with no choice stored.
+  assert.equal(ids({ enableAll: true, overrides: {} }).includes("keyboard-inbox"), true);
   // On: the entry is searchable beside every other shortcut, none of which the flag hides.
   const keyboard = (all: string[]) => all.filter((id) => id.startsWith("keyboard-"));
   const on = keyboard(ids({ enableAll: false, overrides: { "inbox-title-bar": true } }));

@@ -198,6 +198,69 @@ async function openResident(page: Page, profile: ResidentProfile): Promise<Locat
   return page.locator(".console-detail");
 }
 
+/** A desktop update bridge whose Alpha updates switch starts off and publishes each change. */
+function fakeAlphaBridge(): void {
+  let snapshot = { phase: "up-to-date", alpha: false, currentVersion: "1.2.3" };
+  const listeners = new Set<(value: typeof snapshot) => void>();
+  Object.defineProperty(window, "missionDesktop", { value: {
+    isDesktop: true, version: async () => "1.2.3", onOpenSettings: () => () => {},
+    updates: {
+      getState: async () => snapshot,
+      setAlpha: async (alpha: boolean) => {
+        snapshot = { ...snapshot, alpha };
+        for (const listener of listeners) listener(snapshot);
+        return snapshot;
+      },
+      onState: (listener: (value: typeof snapshot) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    },
+  } });
+}
+
+test("Alpha updates turns the Inbox on through Enable all with no choice of its own, and a stored off still wins", async ({ dashboard: page, daemon }) => {
+  type Flags = { config: { enableAll: boolean; overrides: Record<string, boolean> } };
+  await page.addInitScript(fakeAlphaBridge);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  // A fresh install, not on alpha: the preview starts off, so the title bar has no mark.
+  await expect(inboxMark(page)).toHaveCount(0);
+
+  // The operator switches on Alpha updates, which switches on Enable all and nothing else.
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  const alpha = page.getByRole("checkbox", { name: "Alpha updates" });
+  await alpha.check();
+  await expect(alpha).toBeChecked();
+  await expect.poll(async () => (await api<Flags>(daemon, "/api/feature-flags")).config.enableAll).toBe(true);
+  expect(Object.hasOwn((await api<Flags>(daemon, "/api/feature-flags")).config.overrides, "inbox-title-bar"),
+    "no per-flag choice was stored for the Inbox").toBe(false);
+
+  // Settings > Feature flags shows it on, and no longer calls it opt-in.
+  await page.getByRole("link", { name: "Feature flags" }).click();
+  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
+  const row = flags.getByRole("button", { name: /^Inbox in the title bar:/ });
+  await expect(row).toHaveAccessibleName("Inbox in the title bar: on");
+  const inboxRow = flags.locator(".feature-flag-row").filter({ hasText: "Inbox in the title bar" });
+  await expect(inboxRow).toHaveCount(1);
+  await expect(inboxRow.getByText("Opt-in: Enable all leaves this off. Turn it on here.")).toHaveCount(0);
+  await capture(inboxRow, "alpha-enable-all-flag-row", page);
+
+  // The title bar now ends in the Inbox mark, with no choice made for the flag itself.
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(inboxMark(page)).toBeVisible();
+  await capture(page.locator(".topbar-actions"), "alpha-enable-all-mark", page);
+
+  // An explicit off wins over Enable all: the mark goes away while Enable all stays on.
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await row.click();
+  await expect(row).toHaveAccessibleName("Inbox in the title bar: off");
+  const stored = (await api<Flags>(daemon, "/api/feature-flags")).config;
+  expect(stored.enableAll).toBe(true);
+  expect(stored.overrides["inbox-title-bar"]).toBe(false);
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  await expect(inboxMark(page)).toHaveCount(0);
+});
+
 test("the mark replaces the three segments, counts what To answer counts, and opens with a click or i", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 900 });

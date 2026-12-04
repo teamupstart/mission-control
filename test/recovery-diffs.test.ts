@@ -2011,9 +2011,10 @@ test("capture reads the checkout through the provider's granted path, not the re
   dirtyEverything(repo.checkout);
   const episode = endedEpisode(repo.repo, repo.checkout);
   // The maintenance reader sees the checkout at a different path from the recorded volume, as a
-  // detached copy of the volume with its own repository. The copy then diverges: it gains a commit,
-  // a staged file and working edits the recorded volume never has, and the volume gains a file the
-  // copy lacks. Only a capture that reads and builds from the granted path can reproduce the copy.
+  // detached copy of the volume with its own repository. The copy then diverges: it gains commits,
+  // a staged file and working edits the recorded volume never has, its branch tracks a different
+  // published branch, and the volume gains a file the copy lacks. Only a capture that reads the
+  // state, verifies the published base and builds from the granted path can reproduce the copy.
   const mount = join(realpathSync(tempDir("recovery-granted-")), "detached");
   execFileSync("cp", ["-Rp", repo.root, mount]);
   const granted = join(mount, "slot");
@@ -2022,6 +2023,16 @@ test("capture reads the checkout through the provider's granted path, not the re
   writeFileSync(join(granted, "granted-commit.txt"), "committed only in the granted view\n");
   git(granted, "add", "granted-commit.txt");
   git(granted, "commit", "-qm", "only in the granted view");
+  // The granted view publishes that commit and tracks it, so its published base is that commit.
+  // The recorded volume still tracks the task branch at the original base.
+  const grantedBase = git(granted, "rev-parse", "HEAD");
+  git(granted, "push", "-q", "origin", "HEAD:refs/heads/granted-published");
+  git(granted, "config", "branch.task/granted-path.merge", "refs/heads/granted-published");
+  assert.equal(git(repo.checkout, "config", "--get", "branch.task/granted-path.merge"), "refs/heads/task/granted-path");
+  assert.equal(git(repo.origin, "rev-parse", "refs/heads/task/granted-path"), repo.base);
+  writeFileSync(join(granted, "granted-unpublished.txt"), "committed after the granted view's published base\n");
+  git(granted, "add", "granted-unpublished.txt");
+  git(granted, "commit", "-qm", "unpublished in the granted view");
   writeFileSync(join(granted, "granted-staged.txt"), "staged only in the granted view\n");
   git(granted, "add", "granted-staged.txt");
   writeFileSync(join(granted, "granted-only.txt"), "visible only through the granted path\n");
@@ -2045,8 +2056,12 @@ test("capture reads the checkout through the provider's granted path, not the re
   assert.deepEqual(steps, ["read", "fetch", "pin", "payload", "publish"], JSON.stringify(captures(episode.episodeId)));
   const [view] = recoveryViews(episode.episodeId);
   assert.equal(view!.state, "saved", JSON.stringify(view));
-  // The capture is still recorded against the owned volume, and its fingerprint is the granted path's.
+  // The capture is still recorded against the owned volume, and its base and fingerprint are the
+  // granted path's: the volume's tracked branch would have given the original base instead.
   assert.equal(view!.path, repo.checkout);
+  assert.notEqual(grantedBase, repo.base);
+  assert.equal(view!.baseOid, grantedBase);
+  assert.equal(captures(episode.episodeId)[0]!.base_oid, grantedBase);
   const evidence = recoveryEvidence(episode.episodeId, repo.repo, episode.generation)!;
   assert.equal(recoveryEvidenceMatches(evidence, await readSourceState(granted, tempDir("recovery-proof-"), "granted")), true);
   assert.equal(recoveryEvidenceMatches(evidence, await readSourceState(repo.checkout, tempDir("recovery-proof-"), "volume")), false);
@@ -2060,7 +2075,10 @@ test("capture reads the checkout through the provider's granted path, not the re
   assert.equal(after.index, grantedState.index);
   assert.equal(after.status, grantedState.status);
   assert.equal(git(destination, "rev-parse", "HEAD"), git(granted, "rev-parse", "HEAD"));
-  assert.equal(git(destination, "log", "-1", "--format=%s"), "only in the granted view");
+  assert.equal(git(destination, "log", "-1", "--format=%s"), "unpublished in the granted view");
+  // The restored history rests on the granted path's published base, kept as a shallow boundary.
+  assert.equal(git(destination, "rev-parse", "HEAD^"), grantedBase);
+  assert.equal(readFileSync(join(destination, ".git", "shallow"), "utf8").trim(), grantedBase);
   assert.equal(git(destination, "show", ":granted-staged.txt"), "staged only in the granted view");
   assert.equal(readFileSync(join(destination, "granted-only.txt"), "utf8"), "visible only through the granted path\n");
   assert.equal(existsSync(join(destination, "volume-only.txt")), false);

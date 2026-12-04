@@ -1,4 +1,4 @@
-import { StorageLedger } from "./storage-ledger.ts";
+import { canForgetLedgerSlot, StorageLedger } from "./storage-ledger.ts";
 import { completedReconcile, unfinishedReconcile, type LedgerStore, type ReconcileResult, type UnitChanges } from "./storage-ledger-store.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 import { randomUUID } from "node:crypto";
@@ -35,8 +35,7 @@ const POOLS_ROOT = "worktree-pools";
 const UNRECORDED_WALK_START = ".storage-walk-start";
 
 /**
- * Directories whose contents can change while a walk is still running elsewhere, re-summed the
- * moment it finishes. A backup capture that lands after `du` has passed `backups/database` but
+ * Directories re-summed for the walk-only display when a walk finishes. A backup capture that lands after `du` has passed `backups/database` but
  * before the walk ends would otherwise be missing from the measurement, while the kept-copies
  * baseline Storage takes at that moment includes it, and the backups figure and the limit warning
  * would stay low until the next walk. Re-summed synchronously, in the same step that publishes the
@@ -118,7 +117,7 @@ export interface StorageUsageDeps {
    * The allocated bytes beneath one directory right now, or null when it cannot be read. Used for
    * `SETTLED_AT_FINISH`. Defaults to a synchronous `lstat` sum that follows no symlink.
    */
-  directoryBytes?: (path: string, requireUnambiguous?: boolean) => number | null;
+  directoryBytes?: (path: string) => number | null;
   /** Allocated bytes of one top-level file, or null when it cannot be read. */
   fileBytes?: (path: string) => number | null;
   volume?: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
@@ -429,25 +428,21 @@ function slotDirectoryPresent(path: string): boolean {
   }
 }
 
-/** Allocated bytes beneath `path`, counted as `du` counts them: every file once, no link followed. */
-function allocatedTreeBytes(path: string, requireUnambiguous = false): number | null {
+/** Sum allocated blocks by path for the ordinary backup display, without following symlinks. */
+function allocatedTreeBytes(path: string): number | null {
   try {
     const stat = lstatSync(path);
     if (stat.isSymbolicLink()) return 0;
-    if (!stat.isDirectory()) return requireUnambiguous && stat.nlink > 1 ? null : stat.blocks * 512;
+    if (!stat.isDirectory()) return stat.blocks * 512;
     let total = stat.blocks * 512;
     for (const entry of readdirSync(path)) {
-      const bytes = allocatedTreeBytes(join(path, entry), requireUnambiguous);
-      if (bytes === null && requireUnambiguous) return null;
-      total += bytes ?? 0;
+      total += allocatedTreeBytes(join(path, entry)) ?? 0;
     }
     return total;
   } catch {
     return null;
   }
 }
-
-export type SettledAllocation = {walkedBytes: number; closingBytes: number};
 
 /**
  * Replace each settled directory's size in a finished listing with what it holds now, moving its
@@ -456,23 +451,18 @@ export type SettledAllocation = {walkedBytes: number; closingBytes: number};
 export function settleListing(
   listing: DiskUsageListing,
   root: string,
-  directoryBytes: (path: string, requireUnambiguous?: boolean) => number | null,
-  forAdoption = false,
+  directoryBytes: (path: string) => number | null,
 ) {
-  const directories = new Map(listing.directories);
-  const allocations = new Map<string, SettledAllocation>();
+  let directories = listing.directories;
   for (const rel of SETTLED_AT_FINISH) {
     // Absent from the listing: the folder did not exist when du passed its parent (the first
     // capture creates it), so it held nothing the walk counted. A folder still missing now
     // (`null`) is skipped.
     const listed = directories.get(rel) ?? 0;
     const path = join(root, rel);
-    const closing = directoryBytes(path, forAdoption);
-    if (closing !== null) allocations.set(rel, {walkedBytes: listed, closingBytes: closing});
-    // An ambiguous hard link cannot update a unit. A plain scan still supplies
-    // the ordinary backup reading for the walk-only view on deactivation.
-    const now = closing ?? (forAdoption && listing.traversal !== "root-files-first" ? directoryBytes(path) : null);
+    const now = directoryBytes(path);
     if (now === null || now === listed) continue;
+    if (directories === listing.directories) directories = new Map(directories);
     const delta = now - listed;
     directories.set(rel, now);
     const parts = rel.split("/");
@@ -482,7 +472,7 @@ export function settleListing(
       if (size !== undefined) directories.set(ancestor, Math.max(0, size + delta));
     }
   }
-  return { ...listing, directories, allocations };
+  return directories === listing.directories ? listing : {...listing, directories};
 }
 
 async function volumeOf(root: string): Promise<Omit<StorageVolume, "checkedAt">> {
@@ -547,7 +537,7 @@ function measuredSizes(listing: DiskUsageListing, rootFileBytes?: (entry: string
 // The durable slot charge itself supplies the policy across restart, including for legacy rows.
 type SlotRemovalMode = "ledger" | "walk-only";
 function canForgetSlot(bytes: number, mode: SlotRemovalMode) {
-  return bytes === 0 || mode === "walk-only";
+  return mode === "walk-only" || canForgetLedgerSlot(bytes);
 }
 
 function withoutSlots(measurement: StorageMeasurement, removed: readonly string[], mode: SlotRemovalMode): StorageMeasurement {
@@ -593,7 +583,7 @@ export class StorageUsageMonitor {
   private readonly inheritedBaseline: number | null;
   private stopped = false;
   private readonly listDirectories: (root: string) => Promise<WalkListing>;
-  private readonly directoryBytes: (path: string, requireUnambiguous?: boolean) => number | null;
+  private readonly directoryBytes: (path: string) => number | null;
   private readonly fileBytes: (path: string) => number | null;
   private readonly readVolume: (root: string) => Promise<Omit<StorageVolume, "checkedAt">>;
   private readonly slotPresent: (path: string) => boolean;
@@ -919,7 +909,12 @@ export class StorageUsageMonitor {
   slotBytes(path: string): number | null {
     const sizes = this.last?.slotBytes;
     if (!sizes) return null;
-    const roots = this.last?.resolvedRoot ? [this.root, this.last.resolvedRoot] : [this.root];
+    const measuredRoot = this.last?.resolvedRoot ?? this.root;
+    const roots = [measuredRoot];
+    if (this.root !== measuredRoot && storageUnitKey([this.root], path) !== null) {
+      if (walkRoot(this.root) !== measuredRoot) return null;
+      roots.unshift(this.root);
+    }
     const direct = storageUnitKey(roots, path);
     if (direct !== null && sizes.has(direct)) return sizes.get(direct)!;
     try {
@@ -1030,13 +1025,10 @@ export class StorageUsageMonitor {
         const adoption = this.ledger && canPersist && accounted ? candidate : null;
         const root = listing.resolvedRoot ?? walkRoot(this.root);
         const rootFilesFirst = listing.traversal === "root-files-first";
-        const settled = !inventoryError && (adoption || !rootFilesFirst)
-          ? settleListing(accounted ?? listing, root, this.directoryBytes, Boolean(adoption)) : null;
         row.finishedAt = finished;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
         if (candidate && accounted) {
-          // Keep history relative to du, but settle backup allocation alongside the live copy list.
-          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt({...accounted, resolvedRoot: root}, started, finished, adoption ? settled?.allocations : undefined);
+          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt({...accounted, resolvedRoot: root}, started, finished);
           row.detail = { ...row.detail, ...detail };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
@@ -1053,9 +1045,15 @@ export class StorageUsageMonitor {
         }
         if (attribution?.kind === "incomplete") throw new Error(`The walk did not include the directory ${attribution.directory}.`);
         if (inventoryError !== undefined) throw new Error(inventoryError);
-        const measurement = rootFilesFirst && (!this.ledger || !accounted) ? null : measurementFrom({
-          root, listing: settled ?? accounted ?? listing, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
+        const walked = accounted ?? listing;
+        const measureListing = (source: DiskUsageListing) => measurementFrom({
+          root, listing: source, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
+        const measurement = rootFilesFirst && (!this.ledger || !accounted) ? null : measureListing(walked);
+        // Only the ordinary display re-sums backups. A surviving link at close can own
+        // blocks that du already charged to another directory, even with nlink == 1.
+        const ordinary = rootFilesFirst ? walked : settleListing(walked, root, this.directoryBytes);
+        const walkOnlyMeasurement = ordinary === walked ? measurement : measureListing(ordinary);
         const ambiguousLedgerWalk = this.ledger &&
           (attribution?.kind === "total-only" || attribution?.kind === "unverified-total") ? attribution : null;
         // One eligibility decision for immediate retention and later activation.
@@ -1070,7 +1068,7 @@ export class StorageUsageMonitor {
             remeasured.push(key);
           } else removed.push(key);
         }
-        const observed = measurement && withoutSlots({...measurement, resolvedRoot: root}, removed, "walk-only");
+        const observed = walkOnlyMeasurement && withoutSlots({...walkOnlyMeasurement, resolvedRoot: root}, removed, "walk-only");
         const retainDisplayed = accounted || (fallback && !this.ledger);
         const retainable = retainDisplayed && measurement ? {...measurement, resolvedRoot: root}
           : fallback ? {...fallback, resolvedRoot: root, measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)} : null;

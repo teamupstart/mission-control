@@ -54,9 +54,10 @@ these files. Synthesized speech stays in memory.
 
 Measuring walks every file, which on a machine with large pools is millions of files and can
 take minutes. A state directory reached through a symlink is resolved first, so the walk measures
-what the link points at; symlinks inside it are never followed. When a walk finishes, the backup
-folder is summed again on the spot, so a copy captured while the walk was elsewhere is counted
-in the measurement it publishes. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
+what the link points at; symlinks inside it are never followed. The walk-only view re-sums the backup folder at completion to include late arrivals.
+The ledger saves the backup allocation counted by `du`. A file found in the backup
+folder at completion may have already been counted under a hard link in Archives.
+A backup that arrived after `du` visited the folder is included at the next full walk. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
 starts and every six hours after that, and **Measure now** runs one on request. Nothing else starts
 a walk: not lost free space, which swap and every other program on the volume also cause, and not
 the age of the last measurement. A walk is millions of metadata reads, so it runs at the lowest
@@ -66,8 +67,8 @@ is installed it runs as plain `du`. Between walks the measured total can trail t
 by up to six hours, and so can the storage limit warning, which is judged against it. The page shows
 when the last measurement finished and how long it took, and keeps showing it while the next one
 runs. A walk that cannot read some entries reports that its sizes may be low; one that fails
-keeps the last good measurement. The backups category always reflects the copies the backup
-service lists now, so saving a lower backup limit shows in the totals at once. With the
+keeps the last good measurement. Between measurements the daemon adjusts the backups category when the backup
+service adds or prunes copies, so saving a lower backup limit updates the totals at once. With the
 preview off, slots a cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
 checked every minute. A new reading replaces the shown one once it has moved 64 MiB, and at once,
 however small the move, when it falls on the other side of the free-space floor, so the floor is
@@ -129,7 +130,9 @@ import the units. If the units cannot be imported either, Settings shows the
 live measurement and a save error. The next ledger flush and shutdown retry
 the latest pending snapshot. SQLite stores the resolved directory with
 both adopted units and retained measurements. Each view checks its own
-directory for removed slots, including after restart or a symlink change.
+directory for removed slots, including after restart or a symlink change. After the
+configured symlink changes target, a slot lookup in the new target has no measured
+size until the next walk. The original directory still has its saved size.
 Older measurements without a recorded directory keep their figures until a
 new walk supplies the directory. A partial walk of a different target can save only units it measured there.
 A subsequent walk can count a new slot at the same path.

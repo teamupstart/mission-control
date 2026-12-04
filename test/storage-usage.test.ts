@@ -399,32 +399,57 @@ test("a backup captured while the walk runs is in the measurement it publishes, 
   assert.equal(health.recompute().usage.categories.find((category) => category.id === "backups")?.bytes, 2 * GIB);
 });
 
-test("ledger settles backup allocation while history records the walked bytes", async t => {
+test("ledger keeps the walked backup charge when its Archives link disappears before settlement", async () => {
+  const root = tempDir("backup-shared-allocation-");
+  const archives = join(root, "archives");
+  const backups = join(root, "backups");
+  const copies = join(backups, "database");
+  mkdirSync(archives);
+  mkdirSync(copies, {recursive: true});
+  const copy = join(copies, "copy");
+  const alias = join(archives, "alias");
+  writeFileSync(copy, Buffer.alloc(64 * 1024, 1));
+  linkSync(copy, alias);
+  const blocks = lstatSync(copy).blocks * 512;
+  assert.ok(blocks > 0);
   const db = openDb();
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
-  let backups = 10;
-  const read = t.mock.fn(() => backups);
+  let walkedBackup = 0;
   const monitor = new StorageUsageMonitor({
-    root: ROOT, store, ledgerEnabled: true, onChange() {},
-    listDirectories: async () => fixtureListing({directories: new Map([["", 40], ["backups", 10], ["backups/database", 10]]), partial: null}),
-    directoryBytes: read, rootFiles: async () => new Map([["", 30]]),
+    root, store, ledgerEnabled: true, onChange() {},
+    listDirectories: async () => {
+      // Explicit order makes du charge the shared allocation to Archives on either platform.
+      const du = spawnSync("/usr/bin/du", ["-k", "-x", "-d", "3", archives, backups], {encoding: "utf8"});
+      assert.equal(du.status, 0, du.stderr);
+      const directories = parseDiskUsage(du.stdout, root);
+      walkedBackup = directories.get("backups/database")!;
+      assert.ok(directories.get("archives")! >= blocks);
+      assert.ok(walkedBackup < blocks);
+      directories.set("", directories.get("archives")! + directories.get("backups")! + lstatSync(root).blocks * 512);
+      rmSync(alias);
+      assert.equal(lstatSync(copy).nlink, 1);
+      return fixtureListing({directories, partial: null});
+    },
   });
   await monitor.measure();
-  backups = 20;
-  await monitor.measure();
-  assert.equal(read.mock.callCount(), 2, "one closing allocation per walk supplies both views");
-  const row = store.latestReconcile()!;
-  assert.equal(row.walkedBytes, 40);
-  assert.equal(row.absDriftBytes, 0);
-  assert.equal(row.detail.keptDeltaBytes, 10);
-  assert.equal(monitor.usage().totalBytes, 50);
-  assert.equal(store.readUnits().find(unit => unit.key === "backups/database")?.bytes, 20);
-  await monitor.setLedgerEnabled(false);
-  assert.equal(monitor.usage().tracking?.mode, "walk-only");
-  assert.equal(monitor.usage().totalBytes, 50);
-  assert.equal(monitor.usage().categories.find(category => category.id === "backups")?.bytes, 20);
-  assert.deepEqual(store.latestReconcile(), row);
+  const view = monitor.usage();
+  const history = store.latestReconcile()!;
+  assert.equal(view.error, null);
+  assert.equal(history.detail.adopted, true);
+  assert.equal(history.detail.keptDeltaBytes, 0);
+  assert.equal(view.totalBytes, history.walkedBytes);
+  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+  try {
+    const saved = new StorageLedgerStore(reopened);
+    assert.equal(saved.readUnits().find(unit => unit.key === "backups/database")?.bytes, walkedBackup);
+    const restored = new StorageUsageMonitor({root, store: saved, ledgerEnabled: true, onChange() {}}).usage();
+    assert.equal(restored.totalBytes, history.walkedBytes);
+    assert.deepEqual(restored.categories, view.categories);
+    assert.equal(restored.measuredAt, view.measuredAt);
+  } finally {
+    reopened.close();
+  }
 });
 
 test("a backup folder first created during the walk is settled from zero", () => {
@@ -510,6 +535,8 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   mkdirSync(oldTarget);
   writeFileSync(join(oldTarget, "old-file"), Buffer.alloc(4096, 1));
   const slot = join("worktree-pools", "p", "1");
+  mkdirSync(join(oldTarget, slot), {recursive: true});
+  writeFileSync(join(oldTarget, slot, "cache"), Buffer.alloc(4096, 1));
   mkdirSync(join(newTarget, slot), {recursive: true});
   writeFileSync(join(newTarget, slot, "cache"), Buffer.alloc(1024 * 1024, 1));
   writeFileSync(join(newTarget, "root-file"), Buffer.alloc(64 * 1024, 2));
@@ -520,16 +547,22 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   await monitor.setLedgerEnabled(true);
   monitor.setLedgerEnabled(false);
   const oldTotal = monitor.usage().totalBytes!;
+  const oldCharge = monitor.slotBytes(join(home, slot));
+  assert.ok(oldCharge && oldCharge > 0);
   rmSync(home);
   symlinkSync(newTarget, home);
+  assert.equal(monitor.slotBytes(join(oldTarget, slot)), oldCharge);
+  assert.equal(monitor.slotBytes(join(home, slot)), null);
   await monitor.measure();
   const usage = monitor.usage();
   assert.equal(usage.error, null);
   assert.equal(usage.tracking?.mode, "walk-only");
-  assert.ok(usage.totalBytes! >= oldTotal + 1024 * 1024);
+  assert.ok(usage.totalBytes! > oldTotal);
   const slotBytes = monitor.slotBytes(join(home, slot));
   assert.ok(slotBytes && slotBytes >= 1024 * 1024);
   assert.equal(monitor.slotBytes(join(newTarget, slot)), slotBytes);
+  assert.notEqual(slotBytes, oldCharge);
+  assert.equal(monitor.slotBytes(join(oldTarget, slot)), null);
   const row = store.latestReconcile()!;
   assert.equal(row.walkedBytes, usage.totalBytes);
   assert.equal(row.detail.keptDeltaBytes, 0);

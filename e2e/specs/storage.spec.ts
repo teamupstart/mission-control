@@ -1243,16 +1243,19 @@ test("disabling the preview preserves a backup that arrived after du measured th
   writeFileSync(join(bin, "arrival"), Buffer.alloc(arrivalBytes, 1));
   await dashboard.getByRole("button", {name: "Measure now"}).click();
   await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
-  const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
-  const {health} = await response.json() as StorageView;
-  const backups = health.usage.categories.find(category => category.id === "backups")!.bytes;
-  expect(backups).toBeGreaterThanOrEqual(arrivalBytes);
+  const backupBytes = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    const {health} = await response.json() as StorageView;
+    return health.usage.categories.find(category => category.id === "backups")!.bytes;
+  };
+  const walked = await backupBytes();
   const row = dashboard.getByRole("row").filter({has: dashboard.getByRole("rowheader", {name: "Database backups"})});
-  const size = row.getByRole("cell", {name: formatBytes(backups), exact: true});
-  await expect(size).toBeVisible();
+  await expect(row.getByRole("cell", {name: formatBytes(walked), exact: true})).toBeVisible();
   await flag(false);
   await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
-  await expect(size).toBeVisible();
+  const settled = await backupBytes();
+  expect(settled - walked).toBeGreaterThanOrEqual(arrivalBytes);
+  await expect(row.getByRole("cell", {name: formatBytes(settled), exact: true})).toBeVisible();
 });
 
 test("disabling the preview during a hard-linked walk keeps the walk-only figures and age", async ({dashboard, daemon}) => {

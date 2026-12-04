@@ -1,5 +1,5 @@
 import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
-import type { AccountedListing, SettledAllocation, StorageMeasurement } from "./storage-usage.ts";
+import type { AccountedListing, StorageMeasurement } from "./storage-usage.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
@@ -11,6 +11,11 @@ export interface StorageUnit {
   intervalMs: number | null;
   /** The walk saw this key as a top-level directory, even if it later disappears. */
   topLevelDirectory?: boolean;
+}
+
+/** A missing slot may still have links elsewhere to every block it was charged. */
+export function canForgetLedgerSlot(bytes: number | undefined) {
+  return bytes === undefined || bytes === 0;
 }
 
 function categoryOf(key: string): StorageCategoryId {
@@ -56,8 +61,7 @@ export class StorageLedger {
 
   removeUnchargedSlot(key: string, at: number) {
     // Replay the tombstone across a live flag toggle even if the deletion already committed.
-    const unit = this.units.get(key);
-    if (!unit || unit.bytes === 0) this.remove(key, at, true);
+    if (canForgetLedgerSlot(this.units.get(key)?.bytes)) this.remove(key, at, true);
   }
 
   changedSince() {
@@ -104,7 +108,7 @@ export class StorageLedger {
   }
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
-  adopt(listing: AccountedListing, started: number, finished = started, settled?: ReadonlyMap<string, SettledAllocation>) {
+  adopt(listing: AccountedListing, started: number, finished = started) {
     const sameDirectory = this.resolvedRoot === listing.resolvedRoot;
     if (!sameDirectory) this.endWalk();
     this.resolvedRoot = listing.resolvedRoot;
@@ -132,20 +136,18 @@ export class StorageLedger {
     const byCategory: Partial<Record<StorageCategoryId, number>> = {};
     const differences: { key: string; bytes: number }[] = [];
     const keys = new Set([...walked.keys(), ...rootFiles.keys(), ...this.units.keys()]);
-    if (settled) for (const key of settled.keys()) keys.add(key);
     for (const key of keys) {
       const previous = this.units.get(key);
       const directoryBytes = key === "" ? undefined : walked.get(key);
       const slash = key.indexOf("/");
       const parentIsFile = slash !== -1 && rootFiles.has(key.slice(0, slash));
-      const allocation = settled?.get(key);
-      const adoptedBytes = parentIsFile ? undefined : allocation?.closingBytes ?? rootFiles.get(key) ?? walked.get(key);
+      const adoptedBytes = parentIsFile ? undefined : rootFiles.get(key) ?? walked.get(key);
       // Compare the directory and its children as walked, even if the ledger
       // will now adopt a replacement file and drop its former descendants.
       // When only the root aggregate is comparable, a saved directory's
       // walked size comes exclusively from du, even if lstat now finds a file.
-      const observedBytes = allocation?.walkedBytes ?? (compareRootTogether && previous?.topLevelDirectory
-        ? directoryBytes : directoryBytes ?? adoptedBytes);
+      const observedBytes = compareRootTogether && previous?.topLevelDirectory
+        ? directoryBytes : directoryBytes ?? adoptedBytes;
       const file = key !== "" && rootFiles.has(key);
       // A known directory never contributes to the walked root-file remainder.
       const inRootGroup = compareRootTogether && !previous?.topLevelDirectory && directoryBytes === undefined &&
@@ -154,14 +156,13 @@ export class StorageLedger {
       const keepPartial = listing.partial && local && (adoptedBytes === undefined ||
         (listing.unreadable?.has(key) && adoptedBytes < local.bytes));
       const removal = this.removed.get(key);
-      const keepRemoval = removal && removal.at >= started && (!removal.unchargedOnly || !adoptedBytes);
+      const keepRemoval = removal && removal.at >= started && (!removal.unchargedOnly || canForgetLedgerSlot(adoptedBytes));
       if (keepPartial || touched?.has(key) || (local && local.measuredAt > started) || keepRemoval) {
         if (!file) keptUnits++;
         if (inRootGroup) rootGroupComparable = false;
         continue;
       }
-      if (allocation && allocation.closingBytes !== allocation.walkedBytes) keptUnits++;
-      else if (!file) adoptedUnits++;
+      if (!file) adoptedUnits++;
       const delta = (observedBytes ?? 0) - (previous?.bytes ?? 0);
       if (inRootGroup) {
         savedRootBytes += previous?.bytes ?? 0;

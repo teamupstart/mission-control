@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 19. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 19 correct gaps that
+Status: revision 20. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 20 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -30,7 +30,7 @@ reviews found, without changing any decision:
   first one. Both request types, from a session and from a resident, are verified to land in
   Inbox and to be answered there one at a time (sections 5 and Tests).
 - One selection rule per kind of open: a session-targeted open falls back to the session's
-  first question row, then the top, with no priority for an open report; a notification or
+  first pending item, then the top, with no priority for an open report; a notification or
   an untargeted open keeps today's report-first order. The `i` key's typing and overlay
   stand-downs are verified in the browser (sections 5, 8 and Tests).
 - The Inbox has one layout, which stacks below about 800 px, and one selection that both
@@ -56,6 +56,10 @@ reviews found, without changing any decision:
 - Parity compares action totals, never displayed strings. The mark's total is read from its
   accessible name. Each surface's display rule is tested on its own, at zero and above 99,
   where the mark shows `99+` and the tray and dock show the full number (sections 2, 9 and
+  Tests).
+- A session-targeted open, `i` in a conversation included, selects the session's first
+  pending item of any kind, as recorded, not only its first question. A session whose only
+  ask is a control request listed below another session's row is verified (sections 5, 8 and
   Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
@@ -444,18 +448,21 @@ The store already unifies residents and sessions. What changes is where answerin
 - **Which row opens.** The Inbox list already draws one row per question, not one per session:
   `inboxSplitEntries` expands a session's questions into rows keyed `review:<reviewId>`,
   numbered "1 of 2" and so on (`src/web/lib/inbox-split.ts:123-138`). The card flag and the
-  drawer ask row stand for the session, so they open its first question row. The conversation's
+  drawer ask row stand for the session, so they open its first pending item. The conversation's
   Answer belongs to one question, so it passes that review's id, and the row keyed
   `review:<reviewId>` is selected.
 - **The fallback, by kind of open.** Under the flag there are two orders, and every open uses
   exactly one:
   - **Session-targeted** (`i` in a conversation, the card flag, the drawer ask row, the
     conversation's Answer): the row keyed `review:<reviewId>` when an Answer passed one and it
-    is still listed, then the session's first question row, then the top row. A report open on
+    is still listed, then the session's first pending item, then the top row. A report open on
     screen gets no priority of its own, so an Answer whose question was answered meanwhile, on
     a session with nothing else pending, lands on the top row, as the round 1 decision for `i`
     states. When the open report is itself the top row, for example the only row listed, the
     top-row rung selects it like any other row.
+  - **The session's first pending item** is its first listed row that holds an action, of any
+    kind: a question, a session control request, a parked menu, a Waiting on you or a Stuck
+    row, matched by the row item's `session.id`. A report or a snoozed row never is one.
   - **Report-driven or untargeted** (a notification, the mark, `i` with no conversation open,
     `e`, and every open with the flag off): today's order, unchanged. A notification's pinned
     report, then the report already open on screen, then the top. `e` keeps today's order
@@ -544,7 +551,7 @@ The daemon records both rules, so they hold across windows and restarts:
     overlay stand-down), and in the composer.
   - With a conversation open, it targets that session as `e` does, reusing
     `reviewChordTarget`, and opens with section 5's session-targeted order: the session's
-    first question row, else the top row. With no conversation open, it opens as the mark does,
+    first pending item, else the top row. With no conversation open, it opens as the mark does,
     with the untargeted order.
   - `e` is unchanged.
 - **Focus on open.** Under the flag there is one focus target at each width, whichever
@@ -747,7 +754,8 @@ flowchart LR
     listed, on a session with nothing else pending and with a report open, selects the top
     row, not the report; the same entries opened untargeted select the open report's row.
     With the open report as the only listed row, the session-targeted open selects it through
-    the top-row rung.
+    the top-row rung. A session whose only pending item is a control request, listed below
+    another session's question, opens on its control request's row, not the top row.
   - The question-heading focus: with the flag on, no heading is marked for focus on open in
     any case above; with the flag off, the focused session's first question is, as today.
   - Tooltip coverage for the mark.
@@ -771,7 +779,9 @@ flowchart LR
   - `i` stands down while typing: in the conversation composer and in an Inbox answer field,
     it types the letter and Inbox neither opens nor closes. With another dialog topmost, `i`
     leaves that dialog open with focus where it was, and Inbox does not open.
-  - `i` in a conversation selects that session's row.
+  - `i` in a conversation selects that session's first pending item. With a task session's
+    question listed first and a second session's only ask a control request below it, `i` in
+    the second session's conversation selects and focuses the control request's row.
   - The fallback at both widths: in the conversation of a session whose only ask was just
     answered, with a report expanded there and another session's question pending, `i`
     selects and focuses the top row at full width. Below the stacking width the pane fills

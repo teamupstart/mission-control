@@ -170,7 +170,10 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
      - **Session-targeted** (`sessionTargeted: true`), set under the flag by `i` in a
        conversation, the card flag, the drawer ask row and the conversation's Answer:
        1. the row keyed `review:<focusReviewId>`, when one is passed and it is listed;
-       2. the focused session's first question row;
+       2. the focused session's first pending item: its first listed row that holds an
+          action, of any kind (a question, a session control request, a parked menu, a
+          Waiting on you or a Stuck row), matched by the row item's `session.id`. A report or
+          a snoozed row never is one;
        3. the top row.
 
        The open report's row gets no rung of its own, and there is no pinned report, because
@@ -270,10 +273,12 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - `need you` equals `boardColumnCounts` with frozen and drawer-resident fixtures.
   - `initialSplitKey` in `test/inbox-split.test.ts`, session-targeted: for a session holding a
     question and a plan form, a `focusReviewId` naming the form selects `review:<formId>`, not
-    the question. An unlisted `focusReviewId` falls back to the session's first question. With
+    the question. An unlisted `focusReviewId` falls back to the session's first pending item. With
     the session holding nothing else and a report open, an unlisted `focusReviewId` selects the
     top row, not the open report's row. With the open report as the only listed row, the same
-    open selects that report's row through the top-row rung.
+    open selects that report's row through the top-row rung. For a session whose only pending
+    item is a control request, listed below another session's question row, the open selects
+    `control-request:<id>`, not the top row.
   - `initialSplitKey`, report-driven or untargeted: a pinned report wins, and with no pinned
     report the open report's row is selected before the top, exactly as today.
   - The question-heading focus helper: with the flag on it returns no id for every case
@@ -304,7 +309,11 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     `overlay-escape-ownership.spec.ts` does, so its **Dispatch now** button is enabled, then
     focus that button without pressing it. Press `i`: the dialog stays open and topmost, focus
     is still on that button, nothing is dispatched, and no Inbox dialog opens.
-  - `i` in a conversation selects that session's row.
+  - **`i` selects the session's first pending item.** A task session files a `request_input`
+    question. A second session asks for control with `request_session_control` through its
+    MCP client, as `session-control-requests.spec.ts` does, and has nothing else pending, so
+    its control request row is listed below the question. In the second session's
+    conversation, `i` opens Inbox with the control request's row selected and focused.
   - **The fallback at both widths.** A resident files one `request_input` question, and a
     task session files another, so the top row is a question row and not a report. The
     resident posts a report. Open the resident's conversation, expand the report's entry

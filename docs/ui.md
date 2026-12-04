@@ -2075,10 +2075,10 @@ Two details worth knowing:
 - **Disabled controls keep their tooltip**, which is where it matters most - a dead Send
   says "No pane to send to" rather than leaving you to guess. Directly disabled triggers
   get a hover anchor; controls disabled by a fieldset put the hover target on their row.
-  A bubble closes when its control turns disabled. When the control turns enabled, the
-  bubble closes only if the element that opened it has left the page, such as the disabled
-  control's hover anchor under a resting pointer, so it is never stranded on screen. A
-  control that turns enabled and takes focus keeps its own bubble.
+  A bubble closes when its control turns disabled. When the control turns enabled under a
+  bubble its disabled hover anchor opened, the bubble moves onto the enabled control and
+  closes on the first pointer move outside it, so it is never stranded on screen. A control
+  that turns enabled and takes focus keeps its own bubble.
 - **Every label is also a real accessible description**, wired to its control with
   `aria-describedby`, so a screen reader reaches the same sentence a pointer does.
 

@@ -1,5 +1,5 @@
 import { atom, read, update } from "claude-code";
-import type { EngineInterface, RenderElement } from "claude-code";
+import type { EngineInterface, PromptBox, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { launcherMenuRows } from "@shared/launcher-menu.ts";
 import type { TaskKind } from "@shared/types.ts";
@@ -8,7 +8,7 @@ import { confirmDraft, type FlowSession } from "../../mod/flows/routes.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { LAUNCHER_BUSY, LAUNCHER_FLAG_OFF, LAUNCHER_UNAVAILABLE, registrationFailedLine } from "./launcher-command.ts";
 import { CHIP_BUSY, CHIP_TAKEN, PICKER_FAILED, PICKER_TITLE, drawChip, drawMenu, drawPicker, pickerFields, repoEntryFor, type LauncherElements, type PickerField } from "./launcher-draw.ts";
-import { HIDDEN, TOOL_BUSY, chipOwnsKeys, decideKey, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
+import { HIDDEN, TOOL_BUSY, canParkPrompt, chipOwnsKeys, decideKey, initialState, step, takesPromptText, type LauncherEvent, type LauncherState, type PromptKey } from "./launcher-model.ts";
 import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts, type Filed } from "./launcher-routes.ts";
 import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA, NEEDS_BRIEF, proposalFrom } from "./launcher-tool.ts";
 
@@ -50,6 +50,12 @@ let toolWaiter:((line: string) => void) | null = null;
 let toolRegistered = false;
 let waitTimer: { cancel: () => void } | null = null;
 let pickerOpen = false;
+/**
+ * The draft the prompt box held when Task details opened. The engine gives a pane the keyboard only
+ * over an empty composer, so the draft is lifted out while the pane is up and written back when it
+ * closes; the chip quotes it meanwhile so it never looks lost.
+ */
+let parked: PromptBox | null = null;
 /** Each start or stop makes the work of the one before it stale. */
 let generation = 0;
 
@@ -183,6 +189,7 @@ async function syncPicker($: EngineInterface): Promise<void> {
   const want = state.phase === "chip" && state.picker;
   if (want && !pickerOpen) {
     pickerOpen = true;
+    await parkPrompt($);
     const opened = await $.ui.open({ id: PICKER_PANE_ID, title: PICKER_TITLE, focus: true, closeOnEscape: true, rows: 9 }).catch((error: unknown) => {
       $.ui.log(`mission-controller: could not open ${PICKER_PANE_ID}: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
       return { isPlaced: false };
@@ -190,18 +197,41 @@ async function syncPicker($: EngineInterface): Promise<void> {
     if (!opened.isPlaced) {
       // A refused pane is a failure, not a dismissal (v1's launcher-failed): the chip says so.
       pickerOpen = false;
+      await unparkPrompt($);
       await launcherEvent($, { type: "pickerFailed", line: PICKER_FAILED });
     }
   } else if (!want && pickerOpen) {
     pickerOpen = false;
     await $.ui.close({ id: PICKER_PANE_ID }).catch(() => undefined);
+    await unparkPrompt($);
   }
+}
+
+/**
+ * Empties the prompt box so the engine grants Task details the keyboard, which it refuses over a
+ * composer holding text. A draft that cannot be written back unchanged stays where it is.
+ */
+async function parkPrompt($: EngineInterface): Promise<void> {
+  const box = await $.prompt.read().catch(() => null);
+  if (!box || !canParkPrompt(box.text)) return;
+  const emptied = await $.prompt.fill({ text: "", mode: "replace" }).catch(() => null);
+  if (emptied?.isFilled) parked = box;
+}
+
+/** Writes the parked draft back, ahead of anything typed while Task details was open, caret where it was. */
+async function unparkPrompt($: EngineInterface): Promise<void> {
+  const box = parked;
+  parked = null;
+  if (!box) return;
+  const typed = (await $.prompt.read().catch(() => null))?.text ?? "";
+  await $.prompt.fill({ text: `${box.text}${typed}`, mode: "replace", cursor: box.cursor }).catch(() => undefined);
 }
 
 /** The person closed the picker (Esc): back to the chip. */
 export async function launcherPickerClosed($: EngineInterface): Promise<void> {
   if (!pickerOpen) return;
   pickerOpen = false;
+  await unparkPrompt($);
   if (state.phase === "chip" && state.picker) await launcherEvent($, { type: "cancel" });
 }
 
@@ -212,7 +242,7 @@ export async function renderLauncherBand($: EngineInterface, ui: LauncherElement
     const highlight = Math.min(state.highlight, rows.length - 1);
     return drawMenu(ui, rows, highlight, (row, index) => void launcherEvent($, { type: "pick", row, index })) as RenderElement;
   }
-  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName) as RenderElement;
+  if (state.phase === "chip" || state.phase === "filing") return drawChip(ui, state, facts, repoName, parked?.text ?? null) as RenderElement;
   return null;
 }
 

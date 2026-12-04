@@ -6,6 +6,7 @@ import {
   HIDDEN,
   TOOL_BUSY,
   TOOL_CANCELLED,
+  canParkPrompt,
   chipOwnsKeys,
   initialState,
   decideKey,
@@ -200,6 +201,13 @@ test("Enter takes the box's text unless it holds a collapsed paste, which only t
   assert.equal(takesPromptText("the retry test flakes"), true);
   assert.equal(takesPromptText(""), true, "an empty box still takes Enter, to show the hint");
   assert.equal(takesPromptText("see [Pasted text #1 +40 lines]"), false);
+});
+
+test("Task details lifts only a plain-text draft out of the box, never one it could not write back", () => {
+  assert.equal(canParkPrompt("the retry test flakes"), true);
+  assert.equal(canParkPrompt(""), false, "an empty box has nothing to keep");
+  assert.equal(canParkPrompt("see [Pasted text #1 +40 lines]"), false, "a collapsed paste is a reference");
+  assert.equal(canParkPrompt("this screen [Image #2] breaks"), false, "so is an attached image");
 });
 
 test("events that do not apply leave the state alone", () => {

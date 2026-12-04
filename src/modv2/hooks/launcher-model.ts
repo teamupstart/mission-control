@@ -283,6 +283,18 @@ export function takesPromptText(text: string): boolean {
   return !COLLAPSED_PASTE.test(text);
 }
 
+/** How the prompt box shows an attached image: a reference only the engine can turn back into it. */
+const IMAGE_CHIP = /\[Image #\d+\]/u;
+
+/**
+ * Whether the draft can be lifted out of the prompt box while Task details is open and written back
+ * unchanged afterwards. Only plain text can: a collapsed paste or an attached image is a reference
+ * the box holds, and writing the draft back would leave the reference's words without what it stood for.
+ */
+export function canParkPrompt(text: string): boolean {
+  return text !== "" && takesPromptText(text) && !IMAGE_CHIP.test(text);
+}
+
 /** One character typed: a letter, a digit, a mark or a space. */
 const PRINTABLE = /^.$/u;
 

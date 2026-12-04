@@ -6,6 +6,7 @@ import {
   CHIP_KEYS_BACKLOG,
   CHIP_KEYS_NOW,
   MENU_TITLE,
+  REPO_UNCHOSEN,
   WHEN_OPTIONS,
   WORKING_STILL,
   chipSummary,
@@ -170,4 +171,22 @@ test("outside a repository the picker offers a typed repo, and hands its text ba
   const input = walk(tree).find((el) => el.props.key === "picker:repo-text")!;
   (input.props.onSubmit as (v: string) => void)("  billing ");
   assert.deepEqual(picked, ["repo=billing"]);
+});
+
+test("with no repository chosen the Repo field says so, rather than showing the first one as chosen", () => {
+  const listed = { ...FACTS, repos: [{ value: "/a/web", label: "web" }, { value: "/a/api", label: "api" }] };
+  const kinds = [{ value: "bugfix", label: "Fix a bug" }];
+  const unchosen = pickerFields(TASK, listed, kinds).find((f) => f.key === "repo")!;
+  assert.equal(unchosen.value, REPO_UNCHOSEN.value);
+  assert.deepEqual(unchosen.options, [REPO_UNCHOSEN, ...listed.repos], "every listed repository stays a pick, the first included");
+  const chosen = pickerFields({ ...TASK, repo: "/a/web" }, listed, kinds).find((f) => f.key === "repo")!;
+  assert.equal(chosen.value, "/a/web");
+  assert.deepEqual(chosen.options, listed.repos, "once one is chosen there is nothing to say");
+});
+
+test("while Task details holds the description the chip quotes it, so the emptied prompt never reads as lost", () => {
+  const kept = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: true }, FACTS, "mission-control", "the login button ignores a second click");
+  assert.ok(texts(kept).includes('  "the login button ignores a second click"'));
+  const plain = drawChip(UI, { phase: "chip", origin: "menu", task: TASK, picker: false }, FACTS, "mission-control");
+  assert.ok(!texts(plain).some((line) => line.startsWith('  "')), "nothing is quoted while the box holds the words");
 });

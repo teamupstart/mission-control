@@ -820,6 +820,9 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_status   ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_worktree ON tasks(worktree_path);
+    -- Lead with status so the planner can seek this index and read in page order.
+    CREATE INDEX IF NOT EXISTS idx_tasks_sessionless_failed_history
+      ON tasks(status, created_at DESC, id DESC) WHERE status = 'failed' AND session_id IS NULL;
 
     -- The SECONDARY repositories attached to a multi-repo task, one row each. The primary
     -- is never in here - it stays on the tasks row above - so a single-repo task has zero
@@ -10534,12 +10537,13 @@ export function listTasks(): Task[] {
 /** Sitrep history is paged from SQLite so finished tasks can age out of SSE snapshots. */
 export function sessionlessFailedTaskPage(before: SessionlessFailedTaskCursor | null): SessionlessFailedTaskPage {
   const limit = 20;
+  const bindings = before ? [before.createdAt, before.id, limit + 1] : [limit + 1];
   const rows = openDb().prepare(`
     SELECT id, title, error, created_at AS createdAt FROM tasks
     WHERE status = 'failed' AND session_id IS NULL
-      AND (? IS NULL OR (created_at, id) < (?, ?))
+      ${before ? "AND (created_at, id) < (?, ?)" : ""}
     ORDER BY created_at DESC, id DESC LIMIT ?
-  `).all(before?.createdAt ?? null, before?.createdAt ?? null, before?.id ?? null, limit + 1) as unknown as SessionlessFailedTask[];
+  `).all(...bindings) as unknown as SessionlessFailedTask[];
   const tasks = rows.slice(0, limit);
   const last = tasks.at(-1);
   return {

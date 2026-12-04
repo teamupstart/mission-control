@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { computePinnedRefDiff, computeSessionDiff, sourceRef } from "../src/server/diff.ts";
 import { parsePatch } from "../src/web/lib/diff.ts";
@@ -338,17 +339,22 @@ test("computeSessionDiff reports untracked paths relative to the TOPLEVEL, not t
   );
 });
 
-test("computeSessionDiff marks omitted untracked files as truncated", async () => {
+test("untracked enumeration includes 99 and 100 paths in full and marks the 101st as omitted", async () => {
   const repo = mkRepo();
-  for (let index = 0; index < 101; index++) {
-    writeFileSync(join(repo, `untracked-${String(index).padStart(3, "0")}.txt`), `${index}\n`);
+  const names: string[] = [];
+  for (const count of [99, 100, 101]) {
+    while (names.length < count) {
+      const name = `untracked-${String(names.length).padStart(3, "0")}.txt`;
+      names.push(name);
+      writeFileSync(join(repo, name), "new line\n");
+    }
+    const result = await computeSessionDiff(repo);
+    const included = names.slice(0, 100);
+    assert.equal(result.ok, true, result.error ?? "");
+    assert.equal(result.truncated, count > 100);
+    assert.deepEqual(parsePatch(result.patch).map(file => file.path), included);
+    assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [included.length, included.length, 0]);
   }
-
-  const result = await computeSessionDiff(repo);
-
-  assert.equal(result.ok, true);
-  assert.equal(result.truncated, true);
-  assert.equal(result.filesChanged, 100);
 });
 
 test("computeSessionDiff fails closed when the diff command itself fails", async () => {
@@ -407,4 +413,140 @@ test("an unborn HEAD is confirmed positively, not inferred from a failed rev-par
     () => execFileSync("git", ["-C", repo, "symbolic-ref", "-q", "HEAD"], { stdio: "pipe" }),
     "a detached HEAD has no symbolic ref",
   );
+});
+
+for (const [size, label] of [[512, "small"], [2048, "moderate"], [9216, "oversized"]] as const) {
+  test(`checkout diff retains the exact UTF-8 prefix and full stats (${label}, ${size} KiB fixture)`, async () => {
+    const repo = mkRepo();
+    const line = "界".repeat(341) + "\n";
+    writeFileSync(join(repo, "keep.txt"), line.repeat(size));
+    writeFileSync(join(repo, "untracked.txt"), "++also counts as an addition\u2028+same Git line\n");
+    const result = await computeSessionDiff(repo);
+    assert.equal(result.ok, true, result.error ?? "");
+    assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [2, size + 1, 3]);
+    const tracked = execFileSync("git", ["-C", repo, "diff", "HEAD"], { maxBuffer: 16 * 1024 * 1024 });
+    assert.equal(result.truncated, size > 512);
+    if (result.truncated) {
+      const length = Buffer.byteLength(result.patch);
+      assert.ok(length >= 1_199_997 && length <= 1_200_000);
+      assert.deepEqual(Buffer.from(result.patch), tracked.subarray(0, length));
+    } else {
+      assert.ok(result.patch.startsWith(tracked.toString("utf8")));
+      assert.match(result.patch, /\+\+\+also counts as an addition/);
+    }
+  });
+}
+
+test("an oversized untracked file retains stats past the prefix and counts later files", async () => {
+  const repo = mkRepo();
+  writeFileSync(join(repo, "a.txt"), "++added\n".repeat(1_200_000));
+  writeFileSync(join(repo, "z.txt"), "last\n");
+  const result = await computeSessionDiff(repo);
+  assert.equal(result.ok, true, result.error ?? "");
+  assert.equal(result.truncated, true);
+  assert.equal(Buffer.byteLength(result.patch), 1_200_000);
+  assert.deepEqual([result.filesChanged, result.insertions, result.deletions], [2, 1_200_001, 0]);
+});
+
+test("only a patch exceeding 1,200,000 bytes is truncated at the exact byte boundary", async () => {
+  const repo = mkRepo();
+  const path = join(repo, "keep.txt");
+  const gitPatch = () => execFileSync("git", ["-C", repo, "diff", "HEAD"], { maxBuffer: 2_000_000 });
+  writeFileSync(path, "x\n");
+  const overhead = gitPatch().length - 1;
+  for (const size of [1_199_999, 1_200_000, 1_200_001]) {
+    writeFileSync(path, "x".repeat(size - overhead) + "\n");
+    const expected = gitPatch();
+    assert.equal(expected.length, size);
+    const diff = await computeSessionDiff(repo);
+    assert.equal(diff.ok, true, diff.error ?? "");
+    assert.equal(diff.truncated, size > 1_200_000);
+    assert.deepEqual(Buffer.from(diff.patch), expected.subarray(0, 1_200_000));
+    assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 1, 3]);
+  }
+});
+
+test("combined prefix contains the tracked edit, first untracked file and start of the second", async () => {
+  const repo = mkRepo();
+  writeFileSync(join(repo, "keep.txt"), "tracked\n".repeat(20_000));
+  writeFileSync(join(repo, "a.txt"), "first\n".repeat(90_000));
+  writeFileSync(join(repo, "z.txt"), "second\n".repeat(100_000));
+  const tracked = execFileSync("git", ["-C", repo, "diff", "HEAD"]);
+  const untracked = ["a.txt", "z.txt"].map((path) => {
+    const git = spawnSync("git", ["-C", repo, "diff", "--no-index", "--", "/dev/null", path]);
+    assert.equal(git.status, 1);
+    return git.stdout;
+  });
+  const expected = Buffer.concat([tracked, ...untracked]);
+  assert.ok(tracked.length + untracked[0]!.length < 1_200_000 && expected.length > 1_200_000);
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.truncated, true);
+  assert.deepEqual(Buffer.from(diff.patch), expected.subarray(0, 1_200_000));
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [3, 210_000, 3]);
+});
+
+test("invalid UTF-8 expands a fitting Git patch past the byte cap without losing statistics", async () => {
+  const repo = mkRepo();
+  const cap = 1_200_000;
+  writeFileSync(join(repo, "keep.txt"), Buffer.concat([Buffer.alloc(500_000, 0xff), Buffer.from("\ntail\n")]));
+  const raw = execFileSync("git", ["-C", repo, "diff", "HEAD"]);
+  assert.ok(raw.length < cap);
+  assert.ok(Buffer.byteLength(raw.toString("utf8")) > cap);
+
+  // The header is ASCII. Each invalid byte after it decodes to one three-byte U+FFFD.
+  const firstInvalid = raw.indexOf(0xff);
+  assert.ok(firstInvalid > 0);
+  const wholeReplacements = Math.floor((cap - firstInvalid) / 3);
+  const expected = raw.subarray(0, firstInvalid).toString("ascii") + "\uFFFD".repeat(wholeReplacements);
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.patch, expected);
+  assert.ok(Buffer.byteLength(diff.patch) <= cap);
+  assert.equal(diff.truncated, true);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 2, 3]);
+});
+
+test("untracked enumeration preserves a newline and trailing whitespace in one filename", async () => {
+  const repo = mkRepo();
+  const filename = "first line\nsecond line ";
+  writeFileSync(join(repo, filename), "one\ntwo\n");
+  const git = spawnSync("git", ["-C", repo, "diff", "--no-index", "--", "/dev/null", filename], { encoding: "utf8" });
+  assert.equal(git.status, 1);
+  assert.match(git.stdout, /\+one\n\+two\n/);
+
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.equal(diff.patch, git.stdout);
+  assert.equal(diff.truncated, false);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 2, 0]);
+});
+
+test("a binary untracked patch counts one changed file and no added lines", async () => {
+  const repo = mkRepo();
+  writeFileSync(join(repo, "new.bin"), Buffer.from([0, 10, 43, 65]));
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.match(diff.patch, /Binary files \/dev\/null and b\/new\.bin differ/);
+  assert.equal(diff.truncated, false);
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 0, 0]);
+});
+
+test("forced Git color preserves exact untracked insertion counts and an uncolored checkout patch", async () => {
+  const repo = mkRepo();
+  execFileSync("git", ["-C", repo, "config", "color.diff", "always"]);
+  execFileSync("git", ["-C", repo, "config", "color.diff.new", "green"]);
+  const path = "new.txt";
+  writeFileSync(join(repo, path), "first\n\nlast\n");
+
+  const colored = spawnSync("git", ["-C", repo, "diff", "--no-index", "--", "/dev/null", path], { encoding: "utf8" });
+  assert.equal(colored.status, 1, colored.stderr);
+  const firstAddition = colored.stdout.split("\n").find(line => stripVTControlCharacters(line) === "+first");
+  assert.ok(firstAddition?.startsWith("\x1b["), "Git must emit an ANSI escape before the addition marker");
+
+  const diff = await computeSessionDiff(repo);
+  assert.equal(diff.ok, true, diff.error ?? "");
+  assert.deepEqual([diff.filesChanged, diff.insertions, diff.deletions], [1, 3, 0]);
+  assert.equal(diff.patch, stripVTControlCharacters(colored.stdout));
+  assert.equal(diff.truncated, false);
 });

@@ -606,7 +606,7 @@ export class VoiceRouter {
         const reported = await check;
         if (this.open.get(id) !== item) return;
         if (!reported) {
-          this.cancelCard(item, "The listener could not confirm speech before the countdown ended.");
+          this.settleUnsent(item, "failed", "The listener could not verify whether you said Cancel. Find your words in Recently heard and send them again if needed.");
           return;
         }
       }
@@ -1535,26 +1535,26 @@ export class VoiceRouter {
     if (item.card.deadline !== null && Date.now() >= item.card.deadline) {
       if (!captureKey || this.speechCaptures.get(captureKey)?.cardId !== id) return false;
     }
-    return this.cancelCard(item, detail, capturedAt);
+    return this.settleUnsent(item, "cancelled", detail, capturedAt);
   }
 
-  private cancelCard(item: OpenCard, detail?: string, capturedAt?: ActionTime): boolean {
+  private settleUnsent(item: OpenCard, outcome: "cancelled" | "failed", detail?: string, capturedAt?: ActionTime): boolean {
     const id = item.card.id;
     this.speech?.stop(id);
     this.take(item, capturedAt);
     item.modelStep?.abort();
-    item.entry.outcome = "cancelled";
+    item.entry.outcome = outcome;
     if (detail) item.entry.detail = detail;
     if (item.splitStops) {
       const { delivery, done } = item.splitStops;
       for (const index of item.card.parts.keys()) {
-        if (item.commands?.[index] !== "stop") delivery.results[index] = { outcome: "cancelled" };
+        if (item.commands?.[index] !== "stop") delivery.results[index] = { outcome, detail };
       }
       if (delivery.card.parts.every((_, i) => delivery.results[i])) {
         delivery.ready = true;
         this.publishDelivery(delivery);
       } else {
-        const stopping: VoiceCard = { ...delivery.card, state: "cancelled",
+        const stopping: VoiceCard = { ...delivery.card, state: outcome,
           parts: delivery.card.parts.map((part, i) => ({ ...part, ...delivery.results[i] })) };
         this.delivering.set(id, stopping);
         this.publish(stopping);
@@ -1565,8 +1565,8 @@ export class VoiceRouter {
           this.publishDelivery(delivery);
         });
       }
-    } else if (!item.answer?.footerWindowId && !(item.answerAttempt && !item.answer)) {
-      this.publish({ ...item.card, state: "cancelled", deadline: null });
+    } else if (outcome === "failed" || (!item.answer?.footerWindowId && !(item.answerAttempt && !item.answer))) {
+      this.publish({ ...item.card, state: outcome, deadline: null, ...(outcome === "failed" && { detail }) });
     }
     return true;
   }

@@ -391,10 +391,11 @@ let db: DatabaseSync | undefined;
 // 98: verify the roots of a cached dependency installation after pooled checkout cleanup.
 // 99: remember the ordinary install files verified at the last completed return.
 // 100: persist the published citation on every frozen text artifact, including historical rows.
-// 101: bind a delivered instruction and its target revision to an operator review.
-// 102: invalidate in-flight Goal amendment deliveries when a workflow starts on their conversation.
+// 101-102: retain worktree setup history and return cleanup state. The Goal preview used
+// these versions for filed proposals and the in-flight delivery cutoff.
 // 103: index and freeze filed Goal amendments by their stored conversation key.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 103;
+// 104: converge worktree cleanup and Goal amendment preview schemas.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 104;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -1322,6 +1323,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       main_checkout_root     TEXT    NOT NULL,
       pool_path              TEXT    NOT NULL,
       ordinal_high_water     INTEGER NOT NULL DEFAULT 0,
+      setup_history_known    INTEGER NOT NULL DEFAULT 0,
       last_reconciled_at     INTEGER,
       reconciliation_error  TEXT,
       created_at             INTEGER NOT NULL,
@@ -1348,6 +1350,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       state                     TEXT    NOT NULL,
       version                   INTEGER NOT NULL,
       requested_head_sha        TEXT,
+      return_cleanup_ignored    TEXT,
       current_head_sha          TEXT,
       active_lease_id           TEXT,
       active_owner_kind         TEXT,
@@ -4444,6 +4447,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
+  addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_dispatch", "INTEGER");
   if (hasColumn(d, "task_kill_receipt_leases", "referenced")) {
@@ -4559,17 +4564,24 @@ function migrate(d: DatabaseSync): void {
     )`;
   d.exec(createAmendments);
   if (!hasColumn(d, "goal_amendment_proposals", "note_key")) {
-    addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
-    d.exec(`
-      DROP TRIGGER IF EXISTS freeze_goal_amendments_on_workflow_run;
-      DROP INDEX IF EXISTS idx_goal_amendments_unfrozen_note;
-      ALTER TABLE goal_amendment_proposals RENAME TO legacy_goal_amendment_proposals;
-      ${createAmendments};
-      INSERT INTO goal_amendment_proposals (review_id, note_key, proposal, frozen_by_binding_id)
-        SELECT review_id, json_extract(proposal, '$.noteKey'), json_remove(proposal, '$.noteKey'), frozen_by_binding_id
-        FROM legacy_goal_amendment_proposals;
-      DROP TABLE legacy_goal_amendment_proposals;
-    `);
+    d.exec("SAVEPOINT goal_amendment_keys");
+    try {
+      addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
+      d.exec(`
+        DROP TRIGGER IF EXISTS freeze_goal_amendments_on_workflow_run;
+        DROP INDEX IF EXISTS idx_goal_amendments_unfrozen_note;
+        ALTER TABLE goal_amendment_proposals RENAME TO legacy_goal_amendment_proposals;
+        ${createAmendments};
+        INSERT INTO goal_amendment_proposals (review_id, note_key, proposal, frozen_by_binding_id)
+          SELECT review_id, json_extract(proposal, '$.noteKey'), json_remove(proposal, '$.noteKey'), frozen_by_binding_id
+          FROM legacy_goal_amendment_proposals;
+        DROP TABLE legacy_goal_amendment_proposals;
+      `);
+      d.exec("RELEASE goal_amendment_keys");
+    } catch (error) {
+      d.exec("ROLLBACK TO goal_amendment_keys; RELEASE goal_amendment_keys");
+      throw error;
+    }
   }
   d.exec(`
     CREATE INDEX IF NOT EXISTS idx_goal_amendments_unfrozen_note

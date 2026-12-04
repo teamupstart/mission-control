@@ -98,6 +98,12 @@ test("schema 102 migrates Goal amendment conversation keys and preserves prior w
         ('frozen', '{"noteKey":"export","instruction":"Export audio."}', 'first-binding');
       PRAGMA user_version = 102;
     `);
+    // A failed copy must leave the original proposal table intact so startup can retry.
+    d.exec(`UPDATE goal_amendment_proposals SET proposal = json_remove(proposal, '$.noteKey') WHERE review_id = 'pending'`);
+    assert.throws(() => upgradeDatabaseToCurrentSchema(d), /NOT NULL constraint failed.*note_key/);
+    assert.equal(d.prepare("SELECT count(*) AS n FROM goal_amendment_proposals").get()?.n, 2);
+    assert.equal(d.prepare("PRAGMA user_version").get()?.user_version, 102);
+    d.exec(`UPDATE goal_amendment_proposals SET proposal = json_set(proposal, '$.noteKey', 'voice') WHERE review_id = 'pending'`);
     upgradeDatabaseToCurrentSchema(d);
     const rows = d.prepare("SELECT note_key, proposal, frozen_by_binding_id FROM goal_amendment_proposals ORDER BY note_key").all();
     assert.deepEqual(rows.map(row => [row.note_key, JSON.parse(String(row.proposal)), row.frozen_by_binding_id]), [

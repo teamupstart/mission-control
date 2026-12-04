@@ -537,22 +537,11 @@ export async function pollAndReconcilePrs(
       if (result && result !== "error") observeLinkedPr(url, result);
     },
   );
-  registry.reconcilePrs(found, skip);
-  // After the session pass, and deliberately: `reconcilePrs` can settle a task through the
-  // primary's merge, and the per-repo pass then has the task's own row already up to date.
-  registry.reconcileRepoPrs(repoFound, repoSkip);
-  // FILTERED to the operational harvest. Existing behaviour is byte-identical for every URL
-  // that was already eligible, and a telemetry-only URL cannot enter `mergedPrFor`, complete
-  // a task or satisfy a dependency edge by having been polled on the same tick. A URL that
-  // carries BOTH reasons is in this set, so its operational reconciliation runs exactly as
-  // it did before, under its own eligibility and selection-time rules.
-  const operationalMerges = new Map(
-    [...mergedUrls].filter(([url]) => operationalUrls.has(url) && !heldUrls.has(url)),
-  );
   // A closed stacked sibling's close counts only while this tick confirms it. Read open again,
   // read merged somewhere other than the default branch, or not answered at all (no result, an
-  // error): it holds its task again, and this runs BEFORE the merges below, so another
-  // sibling's merge in this same tick cannot finish the task past it.
+  // error): it holds its task again, and this runs BEFORE every merge this tick applies - the
+  // session pass's primary merge included - so no merge in this same tick finishes the task
+  // past it.
   const operationalKeys = keys(operationalUrls);
   const heldKeys = keys(heldUrls);
   const closedKeys = keys(closedUrls);
@@ -570,6 +559,18 @@ export async function pollAndReconcilePrs(
   });
   registry.reconcileReopenedSiblingPrs(new Set(
     [...openUrls, ...unconfirmedClosed].filter(url => operationalKeys.has(pullRequestKey(url)))));
+  registry.reconcilePrs(found, skip);
+  // After the session pass, and deliberately: `reconcilePrs` can settle a task through the
+  // primary's merge, and the per-repo pass then has the task's own row already up to date.
+  registry.reconcileRepoPrs(repoFound, repoSkip);
+  // FILTERED to the operational harvest. Existing behaviour is byte-identical for every URL
+  // that was already eligible, and a telemetry-only URL cannot enter `mergedPrFor`, complete
+  // a task or satisfy a dependency edge by having been polled on the same tick. A URL that
+  // carries BOTH reasons is in this set, so its operational reconciliation runs exactly as
+  // it did before, under its own eligibility and selection-time rules.
+  const operationalMerges = new Map(
+    [...mergedUrls].filter(([url]) => operationalUrls.has(url) && !heldUrls.has(url)),
+  );
   registry.reconcilePrMerges(operationalMerges);
   registry.reconcileClosedDependencyPrs(new Set([...closedUrls].filter(url => operationalUrls.has(url))));
   registry.reconcileClosedSiblingPrs(new Set(settledClosed));

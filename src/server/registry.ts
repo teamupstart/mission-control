@@ -6233,8 +6233,12 @@ export class Registry extends EventEmitter {
     // Opened from a branch not built on the episode's own, such as one cut from the default
     // branch: the same agent's verified creation keeps it attributed and holding, and whether
     // it belongs to this task is left to the operator.
-    const needsDecision = episode.branch !== null && session.gitBranch !== null &&
-      session.gitBranch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
+    // The checkout's branch as of this creation, read from its HEAD: the agent can switch branches
+    // and run `gh pr create` before discovery next refreshes the session's stored branch. Only the
+    // record reads it; the session's branch, and the branch-change rule, stay discovery's.
+    const branch = gitInfo(session.cwd).branch ?? session.gitBranch;
+    const needsDecision = episode.branch !== null && branch !== null &&
+      branch !== episode.branch && headContainsBranch(session.cwd, episode.branch) !== true;
     const repoKeys = remotes === null ? null : gitHubRepoKeys(remotes);
     for (const url of urls) {
       recordWorkEpisodeCreatedPr({
@@ -6242,7 +6246,7 @@ export class Registry extends EventEmitter {
         prUrl: url,
         sessionId: session.id,
         taskId: binding.taskId,
-        branch: session.gitBranch,
+        branch,
         needsDecision,
       }, repoKeys, at);
     }

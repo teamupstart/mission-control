@@ -3459,8 +3459,9 @@ export class TaskManager {
             branch: previousEdge?.branch ?? episode?.branch ?? null,
             prUrl: previousEdge?.prUrl ?? observedPr,
             selectedAt: previousEdge ? previousEdge.selectedAt : selectedAt,
+            // A merged primary does not satisfy an edge while a stacked sibling holds its task.
             satisfiedAt:
-              observedPr && session.prState === "merged"
+              observedPr && session.prState === "merged" && !stackHoldsTaskCompletion(target.id)
                 ? Date.now()
                 : previouslySatisfied ?? null,
           };
@@ -6646,6 +6647,10 @@ export class TaskManager {
       }
       this.assertScoutCompletionUnchanged(id, input.requireStopped, before);
       if (input.finishGuard && !await input.finishGuard.verify()) return null;
+      // A stacked sibling can reopen while the archive is verified. Checked after the last await,
+      // so no merge-driven completion writes done past a hold that came back; a stated
+      // completion resolves the stack in its own transaction and is not held.
+      if (!input.resolvesStackedPrs && stackHoldsTaskCompletion(id)) return null;
       return this.finishCompletion(id, input);
     };
     return gate.withCompletion ? gate.withCompletion(id, complete) : complete();

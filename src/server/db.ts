@@ -400,7 +400,8 @@ let db: DatabaseSync | undefined;
 // 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
 // 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
 // 110: persist storage ledger measurements, walk history, and scheduling handoffs.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 110;
+// 111: record the pull requests a ship session created beside its primary (work_episode_sibling_prs).
+export const CURRENT_DATABASE_SCHEMA_VERSION = 111;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -10072,7 +10073,7 @@ function tasksTrackingPrElsewhere(d: DatabaseSync, prUrl: string, taskId: string
   const rows = d.prepare(
     `SELECT pr_url, task_id FROM task_work_episode_bindings WHERE pr_url LIKE ? AND task_id IS NOT ?
      UNION ALL SELECT pr_url, task_id FROM historical_task_work_episode_bindings WHERE pr_url LIKE ? AND task_id IS NOT ?
-     UNION ALL SELECT pr_url, task_id FROM work_episode_prs WHERE pr_url LIKE ? AND (? OR task_id IS NOT ?)`,
+     UNION ALL SELECT pr_url, task_id FROM work_episode_prs WHERE pr_url LIKE ? AND task_id IS NOT NULL AND (? OR task_id IS NOT ?)`,
   ).all(pattern, taskId, pattern, taskId, pattern, includeOwnSecondary ? 1 : 0, taskId) as Array<{
     pr_url: string | null;
     task_id: string | null;

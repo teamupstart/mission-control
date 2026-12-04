@@ -7,6 +7,7 @@ import { mkTask as baseTask } from "./helpers/session-fixture.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { PrMatch } from "../src/server/registry.ts";
 import type { Task } from "../src/shared/types.ts";
+import type { TaskArchiveGate } from "../src/server/tasks.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // #1955: one ship session splits its change into several same-repository pull requests.
@@ -97,7 +98,7 @@ function settleTicks(): Promise<void> {
  * An idle agent whose session is executing one ship task, and a backlog task declared to
  * depend on it. `killed` records every attempt to close the session after a merge.
  */
-function fleet(id: string, closeAfterMerge = false) {
+function fleet(id: string, closeAfterMerge = false, scoutArchive?: TaskArchiveGate) {
   setShippingConfig({ closeSessionAfterMerge: closeAfterMerge });
   const registry = new Registry();
   for (const stale of registry.listTasks()) registry.removeTask(stale.id);
@@ -109,7 +110,7 @@ function fleet(id: string, closeAfterMerge = false) {
       killed.push(session.id);
       return { ok: true };
     },
-  });
+  }, undefined, undefined, scoutArchive);
   const cwd = checkoutDir(id);
   const taskId = `task-${id}`;
   const agent = `${id}-agent`;
@@ -124,6 +125,7 @@ function fleet(id: string, closeAfterMerge = false) {
     status: "running",
     sessionId: id,
     worktreePath: null,
+    ...(scoutArchive ? { kind: "scout" as const } : {}),
   }));
   registry.bindTaskToWorkEpisode(taskId, id);
   const episode = registry.workEpisodeForSession(id)!;
@@ -321,8 +323,11 @@ test("Mark done commits its sibling resolutions with the task's done status, or 
   // Recording the operator's resolution fails: the task's done status must not commit without it.
   openDb().exec(`CREATE TEMP TRIGGER fail_resolution BEFORE UPDATE OF resolved_at ON work_episode_sibling_prs
     WHEN NEW.resolved_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'injected write failure'); END`);
-  await assert.rejects(f.tasks.complete(f.taskId, `merged ${A}`, A), /injected write failure/);
-  openDb().exec("DROP TRIGGER fail_resolution");
+  try {
+    await assert.rejects(f.tasks.complete(f.taskId, `merged ${A}`, A), /injected write failure/);
+  } finally {
+    openDb().exec("DROP TRIGGER fail_resolution");
+  }
   assert.equal(getDurableTask(f.taskId)?.status, "running", "the task is not done");
   assert.deepEqual(stacked(f), [[B, "open", true], [C, "open", true]], "nor is any sibling resolved");
   assert.equal(f.dependentSatisfied(), false);
@@ -1433,4 +1438,105 @@ test("an episode rebound to a successor session keeps its open siblings, which s
   assert.deepEqual(stacked(f), [[B, "merged", false], [C, "merged", false]]);
   assert.equal(f.task().status, "done");
   assert.equal(f.dependentSatisfied(), true);
+});
+
+test("a work episode row with no task never makes a sibling another task's", () => {
+  const f = fleet("taskless-episode-row");
+  openStack(f);
+  // A secondary-repository row some other episode keeps with no task bound to it.
+  openDb().prepare(
+    `INSERT INTO work_episode_prs (episode_id, repo_root, session_id, task_id, pr_url, pr_state, updated_at)
+     VALUES ('unbound-episode', '/elsewhere', 'unbound-session', NULL, ?, 'open', ?)`,
+  ).run(B, Date.now());
+  assert.deepEqual(stacked(f), [[B, "open", true], [C, "open", true]], "B is still this task's sibling");
+  assert.equal(taskReadSnapshot(f.task()).stackOwnershipConflicts, undefined, "and no task with an empty id owns it");
+});
+
+test("a closed sibling read open in the tick the primary first merges holds the task", async () => {
+  githubLandsOnMain();
+  const f = fleet("reopen-before-primary", true);
+  openStack(f);
+  const urlState = new PrUrlPollState();
+  const at = 10_000_000;
+  const pollWith = (aState: "open" | "merged", byUrl: Record<string, "open" | "closed" | "merged">, now: number) =>
+    pollAndReconcilePrs(
+      f.registry,
+      async () => ({ url: A, number: 101, state: aState, checks: "passing", createdAt: f.episode.startedAt + 10,
+        mergedAt: aState === "merged" ? f.episode.startedAt + 1_000 : null, headSha: "head-a", worktreeHeadSha: "head-a" }),
+      async (url) => (byUrl[url] ? { state: byUrl[url]!, mergedAt: byUrl[url] === "merged" ? now - 1 : null } : null),
+      urlState, now, async () => null, () => [], new StackMergeWatch(),
+    );
+  // B closes and C lands while A is still open.
+  await pollWith("open", { [B]: "closed", [C]: "merged" }, at);
+  await settleTicks();
+  assert.deepEqual(stacked(f), [[B, "closed", false], [C, "merged", false]]);
+  // A merges in the same tick B is read open again: B's hold is back before A's merge settles.
+  await pollWith("merged", { [B]: "open", [C]: "merged" }, at + 60_000);
+  await settleTicks();
+  assert.deepEqual(stacked(f), [[B, "open", true], [C, "merged", false]]);
+  assert.equal(f.task().status, "running", "A's merge does not complete a task B holds again");
+  assert.deepEqual(f.killed, []);
+  assert.equal(f.dependentSatisfied(), false);
+});
+
+test("a pull request created right after a branch switch is flagged before discovery sees the switch", () => {
+  const f = fleet("switch-then-create");
+  f.created(A);
+  f.poll();
+  // The agent checks out a branch cut from main and opens B before discovery refreshes the session.
+  writeFileSync(join(f.cwd, ".git", "HEAD"), "ref: refs/heads/fix/unrelated\n");
+  f.created(B);
+  const row = openDb().prepare(
+    "SELECT branch, needs_decision FROM work_episode_sibling_prs WHERE episode_id = ? AND pr_url = ?",
+  ).get(f.episode.episodeId, B) as { branch: string; needs_decision: number };
+  assert.deepEqual({ ...row }, { branch: "fix/unrelated", needs_decision: 1 },
+    "B records the branch it was opened from, and the operator's decision it owes");
+  assert.equal(f.registry.getSession(f.id)?.gitBranch, "feat/a", "the session's branch stays discovery's to move");
+});
+
+test("a scout's merge-driven completion is not written while a sibling reopened during archive verification", async () => {
+  let entered!: () => void;
+  let release!: () => void;
+  const verifying = new Promise<void>((resolve) => { entered = resolve; });
+  const paused = new Promise<void>((resolve) => { release = resolve; });
+  const gate: TaskArchiveGate = {
+    ensureReady: async () => {
+      entered();
+      await paused;
+      return { ok: true };
+    },
+    settleBeforeCleanup: async () => ({ ok: true }),
+  };
+  const f = fleet("scout-reopen", true, gate);
+  openStack(f);
+  f.byUrl([[C, Date.now()]], [B]);
+  // A merges with B closed and C landed: the stack no longer holds, and completion awaits the archive.
+  f.poll({ state: "merged" });
+  await verifying;
+  // B reopens while the archive is being verified.
+  f.registry.reconcileReopenedSiblingPrs(new Set([B]));
+  release();
+  await settleTicks();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.notEqual(f.task().status, "done", "the reopened B still holds the scout");
+  assert.deepEqual(f.killed, [], "its session is not closed past the hold");
+  assert.deepEqual(stacked(f), [[B, "open", true], [C, "merged", false]]);
+});
+
+test("selecting a session as a dependency while its stack holds does not satisfy the edge", async () => {
+  const f = fleet("session-selected-held");
+  openStack(f);
+  f.poll({ state: "merged" });
+  await settleTicks();
+  assert.equal(f.registry.getSession(f.id)?.prState, "merged", "the session's primary has merged");
+  const late = f.tasks.create({
+    repoRoot: "/repo", intent: "do the later work", title: "Selected by session", kind: "ship", agent: "claude",
+    backlog: true, dependencies: [{ type: "session", sessionId: f.id }],
+  });
+  const edge = () => f.registry.getTask(late.id)?.dependencies.find((d) => d.type === "task" && d.taskId === f.taskId);
+  assert.ok(edge(), "the session resolves to its task");
+  assert.equal(edge()?.satisfiedAt ?? null, null, "B and C still hold the task");
+  f.byUrl([[B, Date.now()], [C, Date.now()]]);
+  await settleTicks();
+  assert.notEqual(edge()?.satisfiedAt ?? null, null, "the last sibling landing releases it");
 });

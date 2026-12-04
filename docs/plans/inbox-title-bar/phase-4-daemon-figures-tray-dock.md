@@ -120,11 +120,12 @@ dismissal keys, the flag and the snooze launch settings.
        keep today's `needsYou` behaviour;
      - `applyDesktopCounts(counts, surfaces)` writes that view through injected surfaces,
        `{ setTitle, setToolTip, setDockBadge }`;
-     - `countsChanged(prev, next)` compares `needsYou`, `working`, `idle` and `inbox?.asks`;
+     - `countsChanged(prev, next)` compares `needsYou`, `working`, `idle`, `inbox?.asks` and
+       `inbox?.held`, so the held tooltip appears and clears even when every count is the same;
      - `clearDesktopCounts(surfaces)` sets the dock badge to `""`.
    - `tray.ts` replaces its inline change check with `countsChanged`, so a change of the Inbox
-     figure alone re-renders. Each render calls `applyDesktopCounts` with the `Tray` methods and
-     `app.dock?.setBadge` (absent off macOS).
+     figure or of its held state alone re-renders. Each render calls `applyDesktopCounts` with
+     the `Tray` methods and `app.dock?.setBadge` (absent off macOS).
 6. **Dock.** `dockBadge` is `String(asks)` when `inbox` is present and `asks > 0`. It is `""`
    when `asks` is 0, when `inbox` is omitted (flag off or an older daemon) and when counts are
    unavailable (`null`). `destroyTray`, which runs on quit, calls `clearDesktopCounts`.
@@ -174,6 +175,9 @@ dismissal keys, the flag and the snooze launch settings.
     - after `inbox.asks` 3, counts going unavailable (`null`) set the badge to `""`;
     - `inbox.asks` changing from 3 to 2 with `needsYou`, `working` and `idle` unchanged updates
       the badge to `"2"`;
+    - a frame identical except for `inbox.held: true` re-renders, and the tooltip begins
+      "Inbox held". The next frame, identical except for `held: false`, re-renders again and
+      the tooltip no longer says held. The title and dock badge keep `inbox.asks` throughout;
     - stopping the stream and calling `clearDesktopCounts`, as `destroyTray` does on quit, sets
       the badge to `""`.
   - `desktopCountsView` on its own, for the tooltip text, the held tooltip and the `needsYou`

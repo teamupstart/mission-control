@@ -149,5 +149,6 @@ After Phase 4 and Phase 3 have both merged, on `main`:
     `inbox.asks` drops on the snooze and rises on its expiry;
   - with no Board filter and no drawer residents, `need you` equals the Needs you header pill;
   - with a Board search active, `need you` keeps the whole-fleet count;
-  - the tray title equals the badge, and the dock badge clears at zero.
+  - with neither surface held, the tray title equals the badge;
+  - the dock badge follows the daemon's `inbox.asks` and clears when it is zero.
 - With the flag off, the title bar, tray and every pre-existing spec are unchanged.

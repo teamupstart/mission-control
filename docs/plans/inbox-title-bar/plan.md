@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 17. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 17 correct gaps that
+Status: revision 18. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 18 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -627,8 +627,9 @@ no dashboard window open.
 **Tray and dock (Electron main).** While the flag is on and the daemon advertises the
 capability, a desktop count handler with no `electron` import turns each counts event into the
 tray title, the tooltip and the dock badge. `tray.ts` passes it the tray and `app.dock`, and
-re-renders when `inbox.asks` changes as well as on the session counts it watches today
-(`src/main/tray.ts:148-152`):
+re-renders when `inbox.asks` or `inbox.held` changes as well as on the session counts it
+watches today (`src/main/tray.ts:148-152`), so the held tooltip appears and clears even when
+every count stays the same:
 
 - The tray title shows `inbox.asks`.
 - The macOS dock badge (`app.dock.setBadge`) shows the same figure, and clears at zero.
@@ -701,7 +702,9 @@ flowchart LR
     capability.
   - The desktop count handler, fed `report_counts` frames through `startTrayCounts` with a
     stubbed dock: a positive `inbox.asks` sets the dock badge, and zero, an omitted `inbox` or
-    unavailable counts clear it. A change of `inbox.asks` alone updates the badge.
+    unavailable counts clear it. A change of `inbox.asks` alone updates the badge, and a
+    change of `inbox.held` alone, with identical counts, shows and then clears the held
+    tooltip.
   - With a Stuck snooze active, turning Stuck off removes it from the Snoozed entries and the
     `snoozed` figure and leaves its stored reminder unchanged; turning Stuck on restores both.
   - The settings inventory tests: `test/session-settings-inventory.test.ts`,

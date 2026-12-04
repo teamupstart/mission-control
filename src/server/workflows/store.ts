@@ -24,7 +24,7 @@ import type { WorkflowPersonaReviewInput } from "@shared/workflow.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { projectWorkflowRecovery } from "./recovery.ts";
+import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -155,6 +155,8 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  workflowCaptureFailure,
+  isRepositoryCaptureSpaceCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   WORKFLOW_RUN_PHASES,
@@ -444,6 +446,7 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          v.completion_policy_json AS recovery_completion_policy,
          ls.mode AS latest_submission_mode, ls.status AS latest_submission_status,
          ls.trigger_source AS latest_trigger_source, ls.trigger_key AS latest_trigger_key,
+         ls.continuation_node_attempt_id AS latest_continuation_node_attempt_id,
          EXISTS (SELECT 1 FROM workflow_runs other WHERE other.binding_id = r.binding_id
            AND other.id != r.id AND other.status NOT IN ('completed', 'cancelled', 'failed'))
            AS binding_has_other_run,
@@ -6109,6 +6112,7 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         recovery: projectWorkflowRecovery({
+          captureNeedsSpace: repositoryCaptureNeedsSpace(run),
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
@@ -6118,10 +6122,12 @@ export class WorkflowStore {
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
           latest: typeof row.latest_submission_id === "string" ? {
+            id: row.latest_submission_id,
             mode: WorkflowSubmissionModeSchema.parse(row.latest_submission_mode),
             status: WorkflowSubmissionStatusSchema.parse(row.latest_submission_status),
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
             triggerKey: String(row.latest_trigger_key),
+            continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
@@ -7976,7 +7982,7 @@ export class WorkflowStore {
   }
 
   createRepairSubmission(
-    input: WorkflowRootSubmissionInsert,
+    input: WorkflowRootSubmissionInsert & { allowUnchanged?: boolean },
   ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(input.triggerKey);
@@ -8000,6 +8006,7 @@ export class WorkflowStore {
         triggerKey: input.triggerKey,
         round: input.round,
         ...(freshPublishedReview ? { freshPublishedReview: true } : {}),
+        ...(input.allowUnchanged ? { allowUnchanged: true } : {}),
       }, input.now);
       return {
         run: this.mustRun(input.runId),
@@ -8581,13 +8588,16 @@ export class WorkflowStore {
    * leave.
    */
   blockForRoundLimit(run: WorkflowRunMetadata, now = Date.now()): WorkflowRun {
-    const parkedPhase = workflowRoundLimitParkedPhase(runLifecycleRecord(run))
+    const lifecycle = runLifecycleRecord(run);
+    const parkedPhase = workflowRoundLimitParkedPhase(lifecycle)
       ?? ((WORKFLOW_RUN_SPENT_PHASES as readonly string[]).includes(run.currentPhase)
         ? null
         : run.currentPhase);
+    const failure = parkedPhase === "capture_error" ? workflowCaptureFailure(lifecycle) : null;
     return this.setRunState(run.id, "blocked", "round_limit", withInspectorGate({
       maxRepairRounds: run.maxRepairRounds,
       ...(parkedPhase ? { parkedPhase } : {}),
+      ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
     }, inspectorGateState(run)), now);
   }
 
@@ -10464,13 +10474,14 @@ export class WorkflowStore {
     return Number(row.n);
   }
 
-  /** Capture retries read the boundary frozen when the root left the reviewed-tree hold. */
-  submissionRequiresFreshPublishedReview(submissionId: string): boolean {
+  /** A capture replay uses the review decision recorded when this submission was reserved. */
+  submissionAllowsUnchangedReview(submissionId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM workflow_events
       WHERE run_id = (SELECT run_id FROM workflow_submissions WHERE id = ?)
         AND event_kind = 'submission_created'
         AND json_extract(payload_json, '$.submissionId') = ?
-        AND json_extract(payload_json, '$.freshPublishedReview') = 1 LIMIT 1`)
+        AND (json_extract(payload_json, '$.freshPublishedReview') = 1
+          OR json_extract(payload_json, '$.allowUnchanged') = 1) LIMIT 1`)
       .get(submissionId, submissionId);
   }
 

@@ -1408,6 +1408,19 @@ changed, missing, oversized, or invalid source blocks the whole run in the histo
 `image_evidence_capture` recovery phase. Explicit retry of a capture fault revives the same
 submission and therefore the same reserved bytes.
 
+A repository snapshot can also block capture. The free-space guard records
+`artifact_storage_space` when a write would cut into the 64 MiB reserve.
+`ENOSPC` means the filesystem reported that it ran out of space during capture.
+Free space on the volume holding Mission Control state. For the latest failed
+manual or session-triggered submission, **Retry repository capture** reuses the
+same round and its reserved evidence, even at the repair limit. If the operator
+chose **Review it anyway**, retry honors that decision for the same submission.
+The dashboard keeps retry as the primary action if a fresh request reaches the round
+limit. To include new evidence, grant more rounds if needed, then start a fresh
+repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
+or external-source replay path. Prior review evidence and snapshots remain available
+under the normal retention policy.
+
 The refusal names the registered item's display name and client id. The run page shows what
 capture found, which item failed, that no reviewer ran and no repair round was spent, and the
 recovery path that applies.

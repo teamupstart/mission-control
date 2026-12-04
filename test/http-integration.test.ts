@@ -1323,6 +1323,7 @@ test("only an answer naming the current direct handoff can record its recovery r
     completeWorkCycle(key, now - 5, now - 5);
     assert.equal(consumePromptedGeneration({
       noteKey: key, generation, sessionCwd: "/repo/app", ask: false,
+      directHandoff: { kind: "direct-ship", episodeKey: `episode-${generation}` },
       decision: { outcome: "direct_handoff", summary: "Done.", gaps: [] },
       now: now - 1,
     }), true);

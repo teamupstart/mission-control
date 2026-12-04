@@ -2254,7 +2254,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, WorktreesConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      return c.json({ config: worktreeOperations.setConfig(parsed.data) });
+      return c.json({ config: await worktreeOperations.setConfig(parsed.data) });
     } catch (error) {
       const failure = worktreeFailure(error);
       return c.json(failure.body, failure.status);
@@ -9756,7 +9756,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       if (result.refused.length) throw new InvalidSettingValue();
       return result.config;
     },
-    worktrees: worktreeOperations ? patch => worktreeOperations.setConfig(patch) : undefined,
+    worktrees: worktreeOperations ? patch => worktreeOperations.setLimits(patch) : undefined,
     storageLimits: storageHealth ? saveStorageLimits : undefined,
     backups: databaseBackups ? patch => {
       try { return saveBackupSettings(patch, []); }

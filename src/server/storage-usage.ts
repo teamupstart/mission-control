@@ -813,12 +813,13 @@ export class StorageUsageMonitor {
         const comparableInventory = listing.rootAttributionUncertain || (listing.walkOnly && inventory?.hasExternalLinks)
           ? undefined : inventory;
         const adoption = this.ledger && canPersist && comparableInventory ? candidate : null;
+        const root = listing.resolvedRoot ?? this.root;
+        const backupPath = join(root, "backups/database");
+        const backupBytes = adoption ? (this.deps.directoryBytes ?? allocatedTreeBytes)(backupPath, true) : null;
         row.finishedAt = finished;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
         if (candidate && comparableInventory) {
           // Keep history relative to du, but settle backup allocation alongside the live copy list.
-          const backupPath = join(listing.resolvedRoot ?? this.root, "backups/database");
-          const backupBytes = adoption ? (this.deps.directoryBytes ?? allocatedTreeBytes)(backupPath, true) : null;
           const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(listing, comparableInventory.files, started, finished, backupBytes);
           row.detail = { ...row.detail, ...detail, adopted: adoption !== null, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
@@ -835,9 +836,12 @@ export class StorageUsageMonitor {
           row.absDriftBytes = Math.abs(row.driftBytes);
         }
         if (inventoryError !== undefined) throw new Error(inventoryError);
-        const settled = this.ledger || listing.rootFilesFirst ? listing : settleListing(listing, listing.resolvedRoot ?? this.root, this.directoryBytes);
+        // A plain walk can supply the walk-only view after deactivation. Reuse
+        // the closing allocation when adoption already measured this directory.
+        const settled = listing.rootFilesFirst ? listing : settleListing(listing, root, path =>
+          path === backupPath && backupBytes !== null ? backupBytes : this.directoryBytes(path));
         const measurement = listing.rootFilesFirst && !this.ledger ? null : measurementFrom({
-          root: listing.resolvedRoot ?? this.root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
+          root, listing: settled, fileBytes: this.fileBytes, measuredAt: finished, durationMs: duration,
         });
         row.outcome = listing.partial ? "partial" : "complete";
         this.finishWalkHistory(attemptId, row, adoption, listing.partial);

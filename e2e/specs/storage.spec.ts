@@ -989,6 +989,39 @@ test("Measure again works with the preview off after SQLite rejects deactivation
   }
 });
 
+test("disabling the preview preserves a backup that arrived after du measured the folder", async ({dashboard, daemon}) => {
+  const bin = tempDir("storage-backup-arrival-");
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh",
+    '/usr/bin/du "$@" || exit $?',
+    'if [ -f "${0%/*}/arrival" ]; then mv "${0%/*}/arrival" "$BACKUP_DESTINATION"; fi',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  mkdirSync(backupRoot(daemon), {recursive: true});
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":"), BACKUP_DESTINATION: join(backupRoot(daemon), "arrived.tmp")});
+  const flag = async (enabled: boolean) => {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled},
+    })).ok()).toBeTruthy();
+  };
+  await flag(true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  const arrivalBytes = 2 * 1024 * 1024;
+  writeFileSync(join(bin, "arrival"), Buffer.alloc(arrivalBytes, 1));
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+  const {health} = await response.json() as StorageView;
+  const backups = health.usage.categories.find(category => category.id === "backups")!.bytes;
+  expect(backups).toBeGreaterThanOrEqual(arrivalBytes);
+  const row = dashboard.getByRole("row").filter({has: dashboard.getByRole("rowheader", {name: "Database backups"})});
+  const size = row.getByRole("cell", {name: formatBytes(backups), exact: true});
+  await expect(size).toBeVisible();
+  await flag(false);
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  await expect(size).toBeVisible();
+});
+
 test("disabling the preview during a hard-linked walk keeps the walk-only figures and age", async ({dashboard, daemon}) => {
   const bin = tempDir("storage-du-gate-");
   const gate = join(bin, "hold");

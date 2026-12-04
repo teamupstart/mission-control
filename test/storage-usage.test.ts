@@ -410,6 +410,11 @@ test("ledger settles backup allocation while history records the walked bytes", 
   assert.equal(row.detail.keptDeltaBytes, 10);
   assert.equal(monitor.usage().totalBytes, 50);
   assert.equal(store.readUnits().find(unit => unit.key === "backups/database")?.bytes, 20);
+  await monitor.setLedgerEnabled(false);
+  assert.equal(monitor.usage().tracking?.mode, "walk-only");
+  assert.equal(monitor.usage().totalBytes, 50);
+  assert.equal(monitor.usage().categories.find(category => category.id === "backups")?.bytes, 20);
+  assert.deepEqual(store.latestReconcile(), row);
 });
 
 test("a backup folder first created during the walk is settled from zero", () => {

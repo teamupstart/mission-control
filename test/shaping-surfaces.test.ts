@@ -134,9 +134,13 @@ test("the viewer tells an unavailable delivery apart from a launch that added no
   // The route's 404, or a reply that describes a newer launch: the text is not this launch's to show.
   assert.deepEqual(deliveredState(null, delivered), { kind: "unavailable" });
   assert.deepEqual(deliveredState({ summary: { ...delivered, at: 99 }, text: "newer" }, delivered), { kind: "unavailable" });
-  // Only a matching reply with no text, or a record that counts no entries, says nothing was added.
+  // Only a matching reply with no text, or a record that counts no entries and no announced
+  // skills, says nothing was added.
   assert.deepEqual(deliveredState({ summary: delivered, text: null }, delivered), { kind: "none" });
   assert.deepEqual(deliveredState(null, record("s1", "degraded", 0)), { kind: "none" });
+  assert.deepEqual(deliveredState(null, { ...record("s1", "ok", 0), skills: [skill("odd", "dropped")] }), { kind: "none" }, "a dropped skill was never delivered");
+  // A skills-only launch delivered its skills section, so a failed read of it is unavailable.
+  assert.deepEqual(deliveredState(null, { ...record("s1", "ok", 0), skills: [skill("lint-fix", "announced")] }), { kind: "unavailable" });
 });
 
 function skill(name: string, state: ShapingSkillSummary["state"], lifecyclePoint = "during", extra: Partial<ShapingSkillSummary> = {}): ShapingSkillSummary {
@@ -304,4 +308,10 @@ test("the card goes on the handover turn that carried the text exactly, else on 
   assert.equal(shapedTurnFor([launch], shaping({ kind: "none" })), null, "a launch that added nothing and was not degraded");
   assert.equal(shapedTurnFor([launch], shaping({ kind: "none" }, "degraded"))?.id, "launch");
   assert.equal(shapedTurnFor([launch], shaping({ kind: "unavailable" }))?.id, "launch");
+  // A skills-only launch whose read failed keeps its card and says the text is unavailable,
+  // rather than being taken for a launch that added nothing.
+  const skillsOnly = { ...record("s1", "ok", 0), skills: [skill("lint-fix", "announced")] };
+  const failed = shapedTurnFor([launch], { taskId: "t1", record: skillsOnly, delivered: deliveredState(null, skillsOnly) });
+  assert.equal(failed?.id, "launch");
+  assert.match(card(failed!), /The delivered text could not be loaded for this launch\./);
 });

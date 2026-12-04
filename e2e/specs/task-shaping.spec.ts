@@ -48,20 +48,21 @@ async function api<T>(daemon: DaemonHandle, path: string, body?: unknown, method
   return await response.json() as T;
 }
 
-/** The flag on, and one enabled `command` shaper at the select stage. */
+/** The flag on, and one enabled `command` shaper, at the select stage unless a router is named. */
 async function registerShaper(
   daemon: DaemonHandle,
   id: string,
   label: string,
   args: string[],
   timeoutMs = 30_000,
+  stage: "select" | "route" = "select",
 ): Promise<void> {
   await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
   // A long step, so a held shaper is released by the spec rather than by the deadline.
   await api(daemon, "/api/shaping", { kind: "settings", limits: { deadlineMs: 60_000 } }, "PUT");
   await api(daemon, "/api/shaping", {
     kind: "upsert",
-    shaper: { id, label, stage: "select", timeoutMs, transport: { type: "command", command: process.execPath, args: [SHAPER, ...args] } },
+    shaper: { id, label, stage, timeoutMs, transport: { type: "command", command: process.execPath, args: [SHAPER, ...args] } },
   }, "PUT");
   await api(daemon, "/api/shaping", { kind: "enable", id, enabled: true }, "PUT");
 }
@@ -239,6 +240,40 @@ test("a launch whose delivered text cannot be loaded still shows its card, sayin
   const again = dashboard.locator(".console-detail").locator('.transcript-log article[aria-label="you"]').getByRole("group", { name: "Task context" });
   await again.locator("summary").click();
   await expect(again.getByRole("region", { name: "Task context as delivered" })).toContainText("### Acme guidance: Idempotent charges");
+});
+
+test("a skills-only launch whose text cannot be loaded keeps its card, and its viewer never says nothing was added", async ({ dashboard, daemon }) => {
+  await registerShaper(daemon, "skill-router", "Skill router", ["route", "lint-fix:during,wrap-notes:after-work"], 30_000, "route");
+  await useLayout(dashboard, daemon, "console");
+  // A skills-only launch counts no entries but delivered its skills section, so a failed read of
+  // it is unavailable rather than a launch that added nothing.
+  const shapingRoute = "**/api/tasks/*/shaping";
+  let refused = 0;
+  await dashboard.route(shapingRoute, async (route) => {
+    refused += 1;
+    await route.fulfill({ status: 500, contentType: "application/json", body: "{\"error\":\"unavailable\"}" });
+  });
+  const title = "Fix the lint";
+  await dispatch(dashboard, daemon, "Fix the lint.", title);
+
+  await sessionRail(dashboard, title).click();
+  const detail = dashboard.locator(".console-detail");
+  const chip = detail.getByRole("button", { name: "Skills: 2", exact: true });
+  await expect(chip).toBeVisible({ timeout: 60_000 });
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1, { timeout: 30_000 });
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 skills/);
+  expect(refused, "the card asked for the delivered text").toBeGreaterThan(0);
+  await card.locator("summary").click();
+  await expect(card.getByRole("note")).toHaveText("The delivered text could not be loaded for this launch.");
+
+  await chip.click();
+  const viewer = dashboard.getByRole("dialog", { name: "Context this session received" });
+  await expect(viewer.getByRole("note").filter({ hasText: "could not be loaded" })).toBeVisible();
+  await expect(viewer).not.toContainText("No context was added to turn one.");
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
 });
 
 test("a slow shaper still launches and shows Context degraded, and a redispatch without it shows nothing", async ({ dashboard, daemon }) => {

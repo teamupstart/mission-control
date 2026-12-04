@@ -532,7 +532,9 @@ literal text, and "Open details", which opens the viewer. On a dispatched launch
 operator's request. On a handover the section is cut out of the turn by exact match against the
 stored text; a turn the harness recorded differently, or one with find matches, is drawn whole
 with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
-added to this turn".
+added to this turn". When the delivered text cannot be read, the card stays and says it could not
+be loaded. A launch delivered something if it counts entries or announced skills, so a skills-only
+launch is never shown as one that added nothing.
 
 ### The record
 

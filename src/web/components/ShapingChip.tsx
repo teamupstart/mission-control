@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  announcedSkills,
   currentShaping,
   SHAPER_OUTCOME_WORDS,
   shapingChipLabel,
@@ -91,8 +92,10 @@ export function ShapingChip({ session }: { session: Pick<Session, "id" | "task">
 
 /**
  * What the viewer can say about the delivered text. `none` only when the route answered for
- * this exact launch with no text, or the record itself counts no entries; a missing reply, or
- * one that describes a different launch, is `unavailable`, never "no context was added".
+ * this exact launch with no text, or the record itself counts no entries and no announced
+ * skills; a missing reply, or one that describes a different launch, is `unavailable`, never
+ * "no context was added". A skills-only launch counts no entries but did deliver its skills
+ * section, so a failed read of it is `unavailable` too.
  */
 export function deliveredState(
   view: TaskShapingView | null | "loading",
@@ -101,7 +104,7 @@ export function deliveredState(
   if (view === "loading") return { kind: "loading" };
   const matches = view !== null && view.summary.sessionId === record.sessionId && view.summary.at === record.at;
   if (matches && view.text) return { kind: "text", text: view.text };
-  if (matches || record.entries === 0) return { kind: "none" };
+  if (matches || (record.entries === 0 && announcedSkills(record).length === 0)) return { kind: "none" };
   return { kind: "unavailable" };
 }
 

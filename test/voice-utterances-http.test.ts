@@ -1990,6 +1990,49 @@ test("missing desktop onset confirmation fails the message part and preserves th
   assert.deepEqual(interrupts.slice(before), ["sdk:Steve"]);
 });
 
+test("missing desktop onset confirmation fails the message while its mixed-card Stop is still in progress", async t => {
+  const { submit } = await setupDirectCountdown(t);
+  t.mock.method(model, "decide", () => ({ rung: "job", answers: [{ choice: "split", confidence: 1 }], detail: "scripted" }));
+  const stop = deferred();
+  const driver = t.mock.method(sdk, "interrupt", async () => { await stop.promise; return "idle"; });
+  const id = randomUUID();
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  try {
+    assert.deepEqual(await submit(press, "Steve, stop, and Will, inspect the build", voiceStateStore.hostNowUs(), id), { accepted: true });
+    await resolved(id);
+    assert.equal(driver.mock.callCount(), 1);
+
+    t.mock.timers.tick(2_500);
+    const directive = await app.request("/voice/listener/directive", {
+      headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+    });
+    assert.ok(directive.headers.get("x-voice-onset-check"));
+    t.mock.timers.tick(5_000);
+    await Promise.resolve();
+    const interim = cards.at(-1)!;
+    assert.equal(interim.id, id);
+    assert.equal(interim.state, "failed");
+    assert.equal(interim.parts[0]?.immediateStop, true);
+    assert.deepEqual(interim.parts.map(part => part.outcome), [undefined, "failed"]);
+    assert.match(interim.parts[1]?.detail ?? "", /Recently heard/);
+    assert.deepEqual(registry.snapshot().voiceCards, [interim]);
+    assert.deepEqual(queued("Will"), []);
+  } finally {
+    stop.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  const final = cards.at(-1)!;
+  assert.equal(final.id, id);
+  assert.equal(final.state, "failed");
+  assert.deepEqual(final.parts.map(part => part.outcome), ["sent", "failed"]);
+  assert.match(final.parts[1]?.detail ?? "", /Recently heard/);
+  assert.deepEqual(registry.snapshot().voiceCards, []);
+  assert.deepEqual(queued("Will"), []);
+  assert.equal(driver.mock.callCount(), 1);
+});
+
 for (const ageUs of [330_000_000, 330_000_001]) {
   test(`a delayed direct onset aged ${ageUs} µs ${ageUs === 330_000_000 ? "reserves the pending countdown" : "allows normal delivery"}`, async t => {
     const { submit, localHold } = await setupDirectCountdown(t, 300);

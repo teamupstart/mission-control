@@ -1,5 +1,5 @@
 import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
-import type { DiskUsageListing, StorageMeasurement } from "./storage-usage.ts";
+import type { AccountedListing, StorageMeasurement } from "./storage-usage.ts";
 import { storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
@@ -98,7 +98,7 @@ export class StorageLedger {
   }
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
-  adopt(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>, started: number, finished = started, backupBytes: number | null = null) {
+  adopt(listing: AccountedListing, started: number, finished = started, backupBytes: number | null = null) {
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
     const walked = new Map<string, number>();
@@ -107,19 +107,13 @@ export class StorageLedger {
     }
     // Subtract inclusive child totals from each container, independently of listing order.
     for (const [key, bytes] of listing.directories) {
-      if (!key || !walked.has(key)) continue;
+      if (!key.includes("/") || !walked.has(key)) continue;
       const parent = key.split("/").slice(0, -1).join("/");
       walked.set(parent, (walked.get(parent) ?? 0) - bytes);
     }
-    // du reports the root files and directory blocks together. A later lstat
-    // can give different sizes, e.g. when the database grows during the walk.
-    let inventoriedRootBytes = 0;
-    const walkedRootBytes = walked.get("") ?? 0;
-    for (const [key, bytes] of rootFiles) {
-      // A file that replaced a walked directory was outside du's root remainder.
-      if (key === "" || !walked.has(key)) inventoriedRootBytes += bytes;
-    }
-    const compareRootTogether = rootFiles.has("") && walkedRootBytes !== inventoriedRootBytes;
+    const {rootFiles, walkedRootBytes, closingRootBytes} = listing;
+    walked.set("", walkedRootBytes);
+    const compareRootTogether = rootFiles.has("") && walkedRootBytes !== closingRootBytes;
     let savedRootBytes = 0;
     let rootGroupComparable = true;
     let driftBytes = 0;

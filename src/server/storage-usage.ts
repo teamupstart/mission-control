@@ -81,7 +81,7 @@ export interface DiskUsageListing {
   walkOnly?: boolean;
   traversal?: "plain" | "root-files-first";
   /** Classify the walk's directory lines for adoption using a later root inventory. */
-  accountDirectories?: (closing: ClosingInventory) => Map<string, number> | null;
+  classifyDirectories?: (closing: ClosingInventory) => Map<string, number> | null;
   unreadable?: Set<string>;
   /** Path relative to the root (`""` for the root itself) to bytes. */
   directories: Map<string, number>;
@@ -181,40 +181,59 @@ export function throttledDuCommand(
   return { bin: du[0]!, args: du.slice(1) };
 }
 
-function accountedListing(listing: DiskUsageListing, closing: ClosingInventory): DiskUsageListing | null {
-  if (!listing.accountDirectories) return closing.externalLinks.size ? null : listing;
-  const directories = listing.accountDirectories(closing);
-  return directories && {...listing, directories};
+/** Root files and directory lines are comparable only under the same classification. */
+export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
+  let walkedRootBytes = listing.directories.get("") ?? 0;
+  for (const [name, bytes] of listing.directories) {
+    if (name && !name.includes("/")) walkedRootBytes -= bytes;
+  }
+  let closingRootBytes = 0;
+  for (const [name, bytes] of rootFiles) {
+    if (!name || !listing.directories.has(name)) closingRootBytes += bytes;
+  }
+  return {...listing, rootFiles, walkedRootBytes, closingRootBytes};
 }
 
-function accountDirectories(
+export type AccountedListing = ReturnType<typeof accountRoot>;
+
+function accountedListing(listing: DiskUsageListing, closing: ClosingInventory): AccountedListing | null {
+  if (!listing.classifyDirectories) return closing.externalLinks.size ? null : accountRoot(listing, closing.files);
+  const directories = listing.classifyDirectories(closing);
+  if (!directories) return null;
+  const accounted = accountRoot({...listing, directories}, closing.files);
+  // A transient nested alias can receive a root file's blocks during du, even
+  // when both inventories see an unshared file. Only the total is then known.
+  return accounted.walkedRootBytes === accounted.closingRootBytes ? accounted : null;
+}
+
+function classifyDirectories(
   lines: Map<string, number>, opening: ClosingInventory | null, closing: ClosingInventory, rootFilesFirst: boolean,
 ) {
   if (!opening || (!rootFilesFirst && opening.externalLinks.size)) return null;
   let directories = lines;
   if (rootFilesFirst) {
     directories = new Map(lines);
+    const walkedParents = new Set<string>();
+    for (const name of lines.keys()) {
+      const slash = name.indexOf("/");
+      if (slash >= 0) walkedParents.add(name.slice(0, slash));
+    }
     for (const [name, inode] of opening.fileInodes) {
-      if (!lines.has(name) || closing.directories.has(name)) continue;
-      if (closing.fileInodes.get(name) !== inode) return null;
-      directories.delete(name);
+      if (!lines.has(name)) continue;
+      if (closing.directories.has(name)) {
+        // du prints an explicit operand for either type. A descendant line
+        // proves it visited the replacement as a directory.
+        if (!walkedParents.has(name)) return null;
+      } else {
+        if (closing.fileInodes.get(name) !== inode) return null;
+        directories.delete(name);
+      }
     }
   }
   for (const [name, inode] of closing.externalLinks) {
     if (!rootFilesFirst || opening.fileInodes.get(name) !== inode || !lines.has(name)) return null;
   }
-
-  // An alias can appear and vanish between the inventories. Its blocks might
-  // already be charged to a child even when the closing link count is one.
-  let remainder = lines.get("")!;
-  for (const [name, bytes] of directories) {
-    if (name && !name.includes("/")) remainder -= bytes;
-  }
-  let rootBytes = 0;
-  for (const [name, bytes] of closing.files) {
-    if (!name || !directories.has(name)) rootBytes += bytes;
-  }
-  return remainder === rootBytes ? directories : null;
+  return directories;
 }
 
 async function duListing(resolved: string, ledgerEnabled: boolean): Promise<DiskUsageListing> {
@@ -261,7 +280,7 @@ async function duListing(resolved: string, ledgerEnabled: boolean): Promise<Disk
     directories,
     walkOnly: !ledgerEnabled,
     traversal: rootFilesFirst ? "root-files-first" : "plain",
-    accountDirectories: closing => accountDirectories(directories, inventory, closing, rootFilesFirst),
+    classifyDirectories: closing => classifyDirectories(directories, inventory, closing, rootFilesFirst),
     unreadable: new Set(result.stderr.split("\n").flatMap(line => {
       const start = line.indexOf(resolved);
       const end = line.lastIndexOf(": ");
@@ -680,7 +699,7 @@ export class StorageUsageMonitor {
           if (!accounted) return;
           const imported = ledger.copy();
           const startedAt = measurement.measuredAt - measurement.durationMs;
-          imported.adopt(accounted, inventory.files, startedAt, measurement.measuredAt);
+          imported.adopt(accounted, startedAt, measurement.measuredAt);
           const folded = imported.fold(measurement.measuredAt, measurement.durationMs, listing.partial);
           // Import only if the later root inventory reproduces the displayed walk.
           const displayed = this.last!;
@@ -879,9 +898,9 @@ export class StorageUsageMonitor {
         const backupBytes = adoption ? (this.deps.directoryBytes ?? allocatedTreeBytes)(backupPath, true) : null;
         row.finishedAt = finished;
         row.ledgerBytes = baseline?.retainedBytes ?? (candidate && !candidate.entries().next().done ? candidate.fold().totalBytes : null);
-        if (candidate && accounted && inventory) {
+        if (candidate && accounted) {
           // Keep history relative to du, but settle backup allocation alongside the live copy list.
-          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(accounted, inventory.files, started, finished, backupBytes);
+          const { driftBytes, absDriftBytes, ...detail } = candidate.adopt(accounted, started, finished, backupBytes);
           row.detail = { ...row.detail, ...detail, adoptedUnits: adoption ? detail.adoptedUnits : 0 };
           if (baseline.retainedBytes == null && row.ledgerBytes != null) {
             row.driftBytes = driftBytes;
@@ -917,7 +936,18 @@ export class StorageUsageMonitor {
         if (this.ledger && !listing.walkOnly && inventory && !accounted) {
           // Keep the previous ledger and age. Only a plain traversal can
           // also supply the fallback for walk-only mode.
-          if (!rootFilesFirst) this.walkMeasurement = withoutSlots(measurement, [...this.pendingSlotRemovals.keys()]);
+          if (!rootFilesFirst) {
+            const removed = [...this.pendingSlotRemovals.keys()];
+            this.walkMeasurement = withoutSlots(measurement, removed);
+            if (!this.last) {
+              // Retain only figures du observed. Later file sizes can exceed
+              // the whole walked total, so leave unclassified root bytes in Other.
+              const walked = measurementFrom({root, listing, fileBytes: () => null,
+                measuredAt: walkFinished, durationMs: Math.max(0, walkFinished - started)});
+              this.measurementRoot = root;
+              this.retainWalk(withoutSlots(walked, removed), walkFinished);
+            }
+          }
           this.pendingListing = null;
           return;
         }

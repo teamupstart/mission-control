@@ -823,6 +823,40 @@ test("storage ledger restores the measured total and check schedule across resta
   await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
 });
 
+test("Storage retains its first walked total and age when root allocation changes before adoption", async ({dashboard, daemon}) => {
+  const bin = tempDir("storage-first-walk-growth-");
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for root do :; done",
+    '/usr/bin/du "$@"', 'dd if=/dev/zero bs=1024 count=256 >> "$root/growing-file" 2>/dev/null',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  writeFileSync(join(daemon.home, "growing-file"), Buffer.alloc(4096, 1));
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":")});
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const first = await usage();
+  const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+  const {reconciles} = await history.json();
+  expect(reconciles).toHaveLength(1);
+  expect(first.totalBytes).toBeGreaterThan(0);
+  expect(reconciles[0]).toMatchObject({outcome: "complete", walkedBytes: first.totalBytes, detail: {adopted: false}});
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  const age = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
+  await expect(age).toBeVisible();
+  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(first.totalBytes!)}`, {exact: true})).toBeVisible();
+  expect(await usage()).toMatchObject({totalBytes: first.totalBytes, measuredAt: first.measuredAt,
+    updatedAt: first.updatedAt, categories: first.categories, measuring: false});
+  await age.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-first-ambiguous-restored");
+});
+
 test("preview activation after root-file growth restores the displayed walk and its age", async ({dashboard, daemon}) => {
   const file = join(daemon.home, "growing-root-file");
   writeFileSync(file, Buffer.alloc(64 * 1024, 1));

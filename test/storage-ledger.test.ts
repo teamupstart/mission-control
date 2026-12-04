@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { storageUnitKey } from "../src/server/storage-unit-key.ts";
 import { StorageLedger, type StorageUnit } from "../src/server/storage-ledger.ts";
-import { measurementFrom } from "../src/server/storage-usage.ts";
+import { accountRoot, measurementFrom } from "../src/server/storage-usage.ts";
 
 test("unit keys accept both home spellings and stop at each unit boundary", () => {
   const roots = ["/home/state", "/real/state"];
@@ -24,7 +24,7 @@ test("fold reproduces the full walk including pool and container remainders", ()
     backups: 20, "backups/database": 16, "app-src": 10, "app-src/src": 8});
   const files = new Map([["", 4], ["harness.db", 24]]);
   const ledger = new StorageLedger();
-  assert.equal(ledger.adopt(walk, files, 1, 2).keptDeltaBytes, 0);
+  assert.equal(ledger.adopt(accountRoot(walk, files), 1, 2).keptDeltaBytes, 0);
   assert.deepEqual(ledger.fold(2,1), measurementFrom({listing: walk, root: "/state",
     fileBytes: path => files.get(path.slice(7)) ?? null, measuredAt: 2, durationMs: 1}));
 });
@@ -32,8 +32,8 @@ test("fold reproduces the full walk including pool and container remainders", ()
 test("drift counts new and vanished units while files, touched units and tombstones explain the gap", () => {
   const ledger = new StorageLedger([unit("archives", 15), unit("worktrees/gone", 7), unit("recent", 20, 12), unit("harness.db", 10)]);
   ledger.remove("removed", 11);
-  const result = ledger.adopt(listing({"": 50, archives: 10, added: 5, recent: 10, removed: 10}),
-    new Map([["", 0], ["harness.db", 19]]), 10, 20);
+  const result = ledger.adopt(accountRoot(listing({"": 50, archives: 10, added: 5, recent: 10, removed: 10}),
+    new Map([["", 0], ["harness.db", 19]])), 10, 20);
   // du counted 15 root-file bytes against 10 saved. The later inventory
   // measured 19, so those last four bytes belong to the kept difference.
   assert.equal(result.driftBytes, -2);
@@ -46,7 +46,7 @@ test("drift counts new and vanished units while files, touched units and tombsto
 
 test("root-file drift counts opposing changes separately when the inventory matches the walk", () => {
   const ledger = new StorageLedger([unit("harness.db", 10), unit("output.log", 20)]);
-  const result = ledger.adopt(listing({"": 30}), new Map([["", 0], ["harness.db", 15], ["output.log", 15]]), 5);
+  const result = ledger.adopt(accountRoot(listing({"": 30}), new Map([["", 0], ["harness.db", 15], ["output.log", 15]])), 5);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 10);
   assert.deepEqual(result.byCategory, {database: 5, other: -5});
@@ -55,10 +55,10 @@ test("root-file drift counts opposing changes separately when the inventory matc
 
 test("a vanished top-level directory and walked root-file growth contribute separate absolute drift", () => {
   const ledger = new StorageLedger();
-  ledger.adopt(listing({"": 30, exports: 10}), new Map([["", 0], ["harness.db", 20]]), 1);
+  ledger.adopt(accountRoot(listing({"": 30, exports: 10}), new Map([["", 0], ["harness.db", 20]])), 1);
   // The directory disappeared and du counted ten more database bytes.
   // Five additional bytes arrived before the closing inventory.
-  const result = ledger.adopt(listing({"": 30}), new Map([["", 0], ["harness.db", 35]]), 10);
+  const result = ledger.adopt(accountRoot(listing({"": 30}), new Map([["", 0], ["harness.db", 35]])), 10);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 20);
   assert.equal(result.keptDeltaBytes, 5);
@@ -66,8 +66,8 @@ test("a vanished top-level directory and walked root-file growth contribute sepa
 
 test("a file appearing at a vanished directory path does not cancel its loss against walked root growth", () => {
   const ledger = new StorageLedger();
-  ledger.adopt(listing({"": 30, archives: 10}), new Map([["", 0], ["harness.db", 20]]), 1);
-  const result = ledger.adopt(listing({"": 30}), new Map([["", 0], ["harness.db", 30], ["archives", 5]]), 10);
+  ledger.adopt(accountRoot(listing({"": 30, archives: 10}), new Map([["", 0], ["harness.db", 20]])), 1);
+  const result = ledger.adopt(accountRoot(listing({"": 30}), new Map([["", 0], ["harness.db", 30], ["archives", 5]])), 10);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 20);
   assert.deepEqual(result.topUnits, [{key: "archives", bytes: -10}]);
@@ -83,8 +83,8 @@ test("a walked directory replaced by a file contributes only its post-walk diffe
   // A later database shrink can also offset the five-byte replacement in the root inventory.
   for (const closingDatabaseBytes of [20, 15]) {
     const ledger = new StorageLedger();
-    ledger.adopt(walk, new Map([["", 0], ["harness.db", 20]]), 1);
-    const result = ledger.adopt(walk, new Map([["", 0], ["harness.db", closingDatabaseBytes], ["backups", 5]]), 10);
+    ledger.adopt(accountRoot(walk, new Map([["", 0], ["harness.db", 20]])), 1);
+    const result = ledger.adopt(accountRoot(walk, new Map([["", 0], ["harness.db", closingDatabaseBytes], ["backups", 5]])), 10);
     assert.equal(result.driftBytes, 0);
     assert.equal(result.absDriftBytes, 0);
     assert.deepEqual(result.topUnits, []);
@@ -97,7 +97,7 @@ test("a walked directory replaced by a file contributes only its post-walk diffe
 
 test("an ambiguous root-file comparison keeps a newer unit out of drift", () => {
   const ledger = new StorageLedger([unit("harness.db", 20, 12)]);
-  const result = ledger.adopt(listing({"": 10}), new Map([["", 0], ["harness.db", 25]]), 10, 30);
+  const result = ledger.adopt(accountRoot(listing({"": 10}), new Map([["", 0], ["harness.db", 25]])), 10, 30);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 0);
   assert.equal(result.keptDeltaBytes, 10);
@@ -106,7 +106,7 @@ test("an ambiguous root-file comparison keeps a newer unit out of drift", () => 
 
 test("a root-file deletion after du counted it contributes only the post-walk gap", () => {
   const ledger = new StorageLedger([unit("temporary.log", 20)]);
-  const result = ledger.adopt(listing({"": 20}), new Map([["", 0]]), 10);
+  const result = ledger.adopt(accountRoot(listing({"": 20}), new Map([["", 0]])), 10);
   assert.equal(result.driftBytes, 0);
   assert.equal(result.absDriftBytes, 0);
   assert.equal(result.keptDeltaBytes, -20);
@@ -115,8 +115,8 @@ test("a root-file deletion after du counted it contributes only the post-walk ga
 
 test("partial walk keeps missing units and only prevents decreases for named unreadable units", () => {
   const ledger = new StorageLedger([unit("archives", 10), unit("missing", 8), unit("increased", 3)]);
-  const result = ledger.adopt({...listing({"": 14, archives: 4, increased: 10}), partial: "permission denied",
-    unreadable: new Set(["archives", "increased"])}, new Map([["",0]]), 10);
+  const result = ledger.adopt(accountRoot({...listing({"": 14, archives: 4, increased: 10}), partial: "permission denied",
+    unreadable: new Set(["archives", "increased"])}, new Map([["",0]])), 10);
   assert.equal(result.keptUnits, 2);
   assert.equal(result.keptDeltaBytes, 14);
   assert.equal(result.absDriftBytes, 7);

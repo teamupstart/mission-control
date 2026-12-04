@@ -1234,59 +1234,117 @@ for (const traversal of ["plain du", "plain du with a transient alias", "root-fi
   });
 }
 
-test("a root file operand that becomes a directory is adopted and restored as a directory", async t => {
-  const root = tempDir("ledger-replaced-operand-");
-  const archives = join(root, "archives");
-  const links = join(root, "links");
-  mkdirSync(links);
-  writeFileSync(archives, Buffer.alloc(4096, 1));
-  writeFileSync(join(root, "shared"), Buffer.alloc(8192, 1));
-  linkSync(join(root, "shared"), join(links, "alias"));
+for (const timing of ["before", "after"]) {
+  test(`a root file operand replaced ${timing} du is restored with the last proven measurement`, async t => {
+    const root = tempDir("ledger-replaced-operand-");
+    const archives = join(root, "archives");
+    const links = join(root, "links");
+    mkdirSync(links);
+    writeFileSync(archives, Buffer.alloc(4096, 1));
+    writeFileSync(join(root, "shared"), Buffer.alloc(8192, 1));
+    linkSync(join(root, "shared"), join(links, "alias"));
 
-  const db = openDb();
-  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
-  const store = new StorageLedgerStore(db);
-  let now = 1000;
-  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
-  const monitor = new StorageUsageMonitor({...deps, store});
-  await monitor.measure();
-  const before = monitor.usage();
-  const original = store.readUnits().find(unit => unit.key === "archives");
-  assert.ok(original && !original.topLevelDirectory);
-  assert.ok(before.totalBytes);
+    const db = openDb();
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+    const monitor = new StorageUsageMonitor({...deps, store});
+    await monitor.measure();
+    const before = monitor.usage();
+    const units = store.readUnits();
+    const original = units.find(unit => unit.key === "archives");
+    assert.ok(original && !original.topLevelDirectory);
+    assert.ok(before.totalBytes);
 
-  const bin = tempDir("ledger-replaced-operand-bin-");
+    const bin = tempDir("ledger-replaced-operand-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", "for last do :; done",
+      'test "${last##*/}" = links', 'root="${last%/*}"',
+      ...(timing === "after" ? ['/usr/bin/du "$@"'] : []),
+      'mv "$root/archives" "${0%/*}/original"',
+      'mkdir -p "$root/archives/child"',
+      'dd if=/dev/zero of="$root/archives/child/payload" bs=1024 count=64 2>/dev/null',
+      ...(timing === "before" ? ['exec /usr/bin/du "$@"'] : []),
+    ].join("\n"), {mode: 0o755});
+    now = 2000;
+    await monitor.measure();
+    const archivedBytes = (lstatSync(archives).blocks + lstatSync(join(archives, "child")).blocks + lstatSync(join(archives, "child/payload")).blocks) * 512;
+    const total = (lstatSync(root).blocks + lstatSync(links).blocks + lstatSync(join(root, "shared")).blocks) * 512 + archivedBytes;
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, "complete");
+    assert.equal(row.detail.adopted, timing === "before");
+    assert.equal(row.walkedBytes, timing === "before" ? total : before.totalBytes);
+    assert.equal(row.driftBytes, row.walkedBytes! - before.totalBytes);
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const saved = new StorageLedgerStore(reopened);
+      const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
+      if (timing === "after") {
+        assert.equal(row.absDriftBytes, 0);
+        assert.deepEqual(row.detail.topUnits, []);
+        assert.deepEqual(saved.readUnits(), units);
+        assert.equal(saved.lastAdoption()?.finishedAt, before.measuredAt);
+        assert.equal(restored.totalBytes, before.totalBytes);
+        assert.equal(restored.updatedAt, before.updatedAt);
+        assert.deepEqual(restored.categories, before.categories);
+        return;
+      }
+      const replacement = saved.readUnits().find(unit => unit.key === "archives");
+      assert.equal(replacement?.topLevelDirectory, true);
+      assert.equal(replacement.bytes, archivedBytes);
+      assert.equal(restored.totalBytes, total);
+      assert.equal(restored.categories.find(category => category.id === "archives")?.bytes, archivedBytes);
+      assert.equal(restored.updatedAt, now);
+    } finally { reopened.close(); }
+  });
+}
+
+test("ambiguous first plain walk retains its walked total and age after root-file growth", async t => {
+  const root = tempDir("ledger-first-growth-");
+  const file = join(root, "harness.db");
+  writeFileSync(file, Buffer.alloc(8192, 1));
+  const expected = (lstatSync(root).blocks + lstatSync(file).blocks) * 512;
+  const bin = tempDir("ledger-first-growth-bin-");
   const {executableLocator} = await import("../src/server/executables/locator.ts");
   const resolve = executableLocator.resolveCommand.bind(executableLocator);
   t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
     resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
   writeFileSync(join(bin, "du"), [
-    "#!/bin/sh", "set -eu", "for last do :; done",
-    'test "${last##*/}" = links', 'root="${last%/*}"',
-    'mv "$root/archives" "${0%/*}/original"',
-    'mkdir "$root/archives"',
-    'dd if=/dev/zero of="$root/archives/payload" bs=1024 count=64 2>/dev/null',
-    'exec /usr/bin/du "$@"',
+    "#!/bin/sh", "set -eu", "for root do :; done", '/usr/bin/du "$@"',
+    'dd if=/dev/zero bs=1024 count=64 >> "$root/harness.db" 2>/dev/null',
   ].join("\n"), {mode: 0o755});
-  now = 2000;
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_update");
+  const store = new StorageLedgerStore(db);
+  let now = 1000;
+  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+  const monitor = new StorageUsageMonitor({...deps, store});
+  assert.equal(monitor.usage().totalBytes, null);
   await monitor.measure();
-  const archivedBytes = (lstatSync(archives).blocks + lstatSync(join(archives, "payload")).blocks) * 512;
-  const total = (lstatSync(root).blocks + lstatSync(links).blocks + lstatSync(join(root, "shared")).blocks) * 512 + archivedBytes;
+  assert.ok(lstatSync(file).blocks * 512 > expected);
   const row = store.latestReconcile()!;
   assert.equal(row.outcome, "complete");
-  assert.equal(row.detail.adopted, true);
-  assert.equal(row.walkedBytes, total);
-  assert.equal(row.driftBytes, total - before.totalBytes);
+  assert.equal(row.walkedBytes, expected);
+  assert.equal(row.detail.adopted, false);
+  assert.equal(row.driftBytes, null);
+  now = 5000;
   const reopened = new DatabaseSync(join(stateHome, "harness.db"));
   try {
     const saved = new StorageLedgerStore(reopened);
-    const replacement = saved.readUnits().find(unit => unit.key === "archives");
-    assert.equal(replacement?.topLevelDirectory, true);
-    assert.equal(replacement.bytes, archivedBytes);
-    const restored = new StorageUsageMonitor({...deps, store: saved}).usage();
-    assert.equal(restored.totalBytes, total);
-    assert.equal(restored.categories.find(category => category.id === "archives")?.bytes, archivedBytes);
-    assert.equal(restored.updatedAt, now);
+    assert.deepEqual(saved.readUnits(), []);
+    assert.equal(saved.lastAdoption(), null);
+    for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
+      assert.equal(usage.totalBytes, expected);
+      assert.equal(usage.measuredAt, 1000);
+      assert.equal(usage.updatedAt, 1000);
+      assert.equal(usage.categories.reduce((sum, c) => sum + c.bytes, 0), expected);
+    }
+    assert.equal(saved.readRetainedWalk()?.measurement.totalBytes, expected);
   } finally { reopened.close(); }
 });
 

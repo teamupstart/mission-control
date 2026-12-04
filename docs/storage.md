@@ -168,8 +168,12 @@ A walk that visits root files first applies the same rule when a shared inode
 cannot be traced to a root operand that `du` reported for that walk. The daemon
 also checks the root bytes left after subtracting the walked directories against
 the closing inventory. This catches a nested alias that disappears before the
-inventory. If a root file operand became a directory, its walked directory size
-is included when the bytes reconcile.
+inventory. If a root file operand became a directory, a descendant in the listing proves
+that `du` visited the directory. Without that evidence, history compares totals
+and Settings keeps its previous figures and age. When an ambiguous plain walk
+is the first usable measurement, Settings saves its walked total, directory
+sizes and measurement time. Unattributed root bytes appear under Everything
+else until a later walk can adopt individual units.
 A failed root-file inventory also uses this total-level comparison. With the
 preview on, Settings reports the inventory error and keeps the previous size and
 age. With the preview off, Settings publishes the walk-only measurement.

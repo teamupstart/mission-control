@@ -25,6 +25,11 @@ const cases: [string, ManagedEpisodeView, boolean][] = [
   ["owned checkout before recovery starts", { ...ended, checkouts: [returned.path] }, true],
   ["held return after expiry", withCheckout({ returnState: "held", state: "expired" }), true],
   ["pending return", withCheckout({ returnState: "pending" }), true],
+  // Return requires published or empty capture evidence. These pre-capture states
+  // cannot create another operator obligation after that generation was returned.
+  ["returned with saving state", withCheckout({ state: "saving" }), false],
+  ["returned with pending capture", withCheckout({ state: "pending" }), false],
+  ["returned with waiting-shutdown state", withCheckout({ state: "waiting-shutdown" }), false],
   ["returned with no changes", withCheckout(returned), false],
   ["returned with expired diff", withCheckout({ state: "expired" }), false],
   ["returned with saved diff", withCheckout(saved), true],

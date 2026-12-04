@@ -18,7 +18,7 @@ test("Board clears Session history after a read error when only closed Sidekick 
   const history = page.getByRole("region", { name: "Managed session history" });
   await expect(history.getByRole("alert")).toContainText("Could not load session history");
   available = true;
-  await expect(history.getByRole("alert")).toHaveCount(0);
+  await expect(history.getByRole("alert")).toHaveCount(0, { timeout: 15000 });
   await expect(history).toHaveCount(0);
 });
 

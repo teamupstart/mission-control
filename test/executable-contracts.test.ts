@@ -110,6 +110,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/git/worktree-activity.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
   ],
+  "src/server/recovery/return.ts": [
+    { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed shell gate holds a managed checkout removal until its process group is durably recorded, then execs the locator-selected Git" },
+  ],
   "src/server/sdk/spawn-child.ts": [
     { operation: "spawn", command: "executable", contract: "resolved-path-parameter", reason: "untracked SDK launch of the harness-resolved executable" },
     { operation: "spawn", command: "command", contract: "fixed-os-utility", reason: "fixed launch shell waits for durable child registration before executing the resolved SDK binary" },

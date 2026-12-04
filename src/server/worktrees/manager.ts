@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { managedReturnAuthorizedForLease } from "../recovery/return-intents.ts";
 import type { WorktreeClaim } from "@shared/protocol.ts";
 import type { WorktreeProvider } from "@shared/types.ts";
 import { isWorktreeOwnerKind, needsSetupPreservation, type WorktreeOwnerKind, type WorktreeRecoveryCheck } from "@shared/worktrees.ts";
@@ -265,9 +266,15 @@ export interface WorktreeManagerDeps {
   shippedDependencyGo?: readonly ShippedNodePackageGo[];
   inspectCheckInputs?: typeof inspectPooledCheckInputs;
   sweepObservation?: Parameters<typeof sweepIgnored>[1];
+  /**
+   * Whether another owner, the guarded return of a managed end obligation, must finish this
+   * lease's interrupted return. Reconciliation leaves such a slot alone.
+   */
+  managedReturnPending: (db: DatabaseSync, leaseId: string) => boolean;
 }
 
 const DEFAULT_DEPS: WorktreeManagerDeps = {
+  managedReturnPending: managedReturnAuthorizedForLease,
   git: new NativeWorktreeGit(),
   occupancy: inspectWorktreeOccupancy,
   resolvePolicy: resolveWorktreePolicy,
@@ -528,6 +535,7 @@ export function worktreeSweepIntervalMs(raw = envVar("WORKTREE_SWEEP_MS")): numb
 export class WorktreeManager {
   readonly store: WorktreeStore;
   private readonly deps: WorktreeManagerDeps;
+  private readonly db: DatabaseSync;
   private readonly queues = new Map<string, Promise<void>>();
   private stopped = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -562,6 +570,7 @@ export class WorktreeManager {
   readonly manualRequests: ManualAcquireRequests;
 
   constructor(db: DatabaseSync = openDb(), deps: Partial<WorktreeManagerDeps> = {}) {
+    this.db = db;
     this.store = new WorktreeStore(db);
     this.deps = { ...DEFAULT_DEPS, ...deps };
     this.manualRequests = new ManualAcquireRequests(this, {
@@ -1852,6 +1861,12 @@ export class WorktreeManager {
     };
   }
 
+  /** Whether this exact lease's slot is mid-return (its reset intent is persisted). */
+  returningLease(lease: NativeWorktreeLease): boolean {
+    const slot = this.store.slot(lease.slotId);
+    return slot?.state === "returning" && slot.activeLeaseId === lease.leaseId && slot.version === lease.slotVersion;
+  }
+
   async release(
     lease: NativeWorktreeLease,
     options: {
@@ -1860,6 +1875,22 @@ export class WorktreeManager {
       retainedUnder?: NativeReturnRetention;
       /** Task policy rechecked under the slot lock, after all provider awaits. */
       beforeReset?: () => Promise<string | null>;
+      /**
+       * Rechecked after the final Git verification and immediately before the slot is published
+       * as available. A blocker leaves the slot `returning` (unavailable) with its verified
+       * target, so a later release through the same lease finishes the accounting without
+       * another reset.
+       */
+      beforePublish?: () => Promise<string | null>;
+      /** Written in the same transaction that publishes availability. */
+      releaseReceipt?: (released: WorktreeSlotRow, db: DatabaseSync) => void;
+      /**
+       * Resume an interrupted return only when nothing destructive is left: the checkout must
+       * already be clean at the recorded target with no pending cleanup and no ignored file to
+       * move. For a caller whose write exclusion lapsed between attempts, so nothing establishes
+       * what was written to the slot since its reset began.
+       */
+      accountingOnly?: boolean;
     } = {},
   ): Promise<WorktreeReleaseResult> {
     if (lease.provider !== "mission") return { outcome: "refused", reason: "lease provider is not mission" };
@@ -2028,16 +2059,19 @@ export class WorktreeManager {
       this.quarantineGitFailure(returning, reset, "return reset failed");
       return { outcome: "outcomeUnknown", reason: reset.reason };
     }
-    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheck);
+    return this.finishReturning(returning, pool, target.value, sweepPolicy, reference, recheck, undefined, undefined, options);
   }
 
   /** Finish the persisted return without fetching a newer target or resetting the checkout again. */
   private async resumeReturning(slot: WorktreeSlotRow, pool: WorktreePoolRow, reference: WorktreeOwnerReference,
     options: Parameters<WorktreeManager["release"]>[1] = {},
     authorizeSweep?: () => Promise<string | null>): Promise<WorktreeReleaseResult> {
-    const { beforeReset, retainedUnder, requireClean } = options;
+    const { beforeReset, retainedUnder, requireClean, accountingOnly } = options;
     const target = slot.requestedHeadSha;
     const policy = this.sweepPolicy(pool.gitCommonDirectory);
+    if (accountingOnly && slot.returnCleanupIgnored !== null) {
+      return { outcome: "refused", reason: "The interrupted reset still has cleanup to run, and exclusive access lapsed since it stopped. The slot stays unavailable and its files are kept." };
+    }
     // The write-ahead already passed authorization for this lease. The same domain reference
     // can remain until the caller observes completion; the checkout still has to be empty.
     const occupancy = async () => await this.occupancyBlocker(slot.path) ?? await beforeReset?.() ?? null;
@@ -2087,11 +2121,20 @@ export class WorktreeManager {
         }
       }
       const beforeSweep = async () => await authorizeSweep?.() ?? await verify();
+      if (accountingOnly && policy) {
+        // Observe only: a file written since the reset began must not be moved by this resume.
+        const residue = await this.sweepSlot(slot, pool, target, { ...policy, mode: "report-only" },
+          { lease: reference.leaseId, owner: reference.owner.key, kind: reference.owner.kind }, "afterReset", beforeSweep);
+        if (!residue.ok) return this.returnSweepRefusal(slot, residue, "afterReset") ?? { outcome: "outcomeUnknown", reason: residue.reason };
+        if ("wouldSweep" in residue && residue.wouldSweep) {
+          return { outcome: "refused", reason: "Ignored files appeared in the slot after its interrupted reset, while exclusive access had lapsed. The slot stays unavailable and its files are kept." };
+        }
+      }
       // Successful cleanup changes the archive's activity fingerprint itself.
       // Recheck occupancy before committing the return, and require the full
       // guard again if the final sweep still needs to move files.
       const beforeRelease = resumeCleanup ? () => this.occupancyBlocker(slot.path) : occupancy;
-      return await this.finishReturning(slot, pool, target, policy, reference, beforeSweep, beforeRelease, offPreservePaths);
+      return await this.finishReturning(slot, pool, target, policy, reference, beforeSweep, beforeRelease, offPreservePaths, options);
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
     }
@@ -2100,7 +2143,8 @@ export class WorktreeManager {
   private async finishReturning(returning: WorktreeSlotRow, pool: WorktreePoolRow, target: string,
     sweepPolicy: SweepPolicy | undefined, reference: WorktreeOwnerReference,
     recheck: () => Promise<string | null>, resumeGuard?: () => Promise<string | null>,
-    offPreservePaths?: readonly string[]): Promise<WorktreeReleaseResult> {
+    offPreservePaths?: readonly string[],
+    publish: Pick<NonNullable<Parameters<WorktreeManager["release"]>[1]>, "beforePublish" | "releaseReceipt"> = {}): Promise<WorktreeReleaseResult> {
     if (sweepPolicy && (!sweepPolicy.paused || sweepPolicy.mode === "report-only")) {
       // The reset target can introduce ignore rules. Attribute those files while
       // the returning row still holds the exact lease and before making it available.
@@ -2137,6 +2181,15 @@ export class WorktreeManager {
       const blocker = await resumeGuard() ?? this.sweepPolicyBlocker(pool.gitCommonDirectory, sweepPolicy, offPreservePaths);
       if (blocker) return { outcome: "refused", reason: blocker };
     }
+    if (publish.beforePublish) {
+      // A guarded caller may defer publication after this point. Record that cleanup is done so
+      // its replay finishes the accounting without running the reset's cleanup again.
+      if (!this.store.completeReturnCleanup(returning.id, returning.version)) {
+        return { outcome: "outcomeUnknown", reason: "verified return cleanup could not be recorded" };
+      }
+      const unpublished = await publish.beforePublish();
+      if (unpublished) return { outcome: "refused", reason: unpublished };
+    }
     let available: WorktreeSlotRow | null;
     try {
       available = this.store.completeRelease(
@@ -2145,6 +2198,7 @@ export class WorktreeManager {
         target,
         this.deps.now(),
         inspected.value.returnedInstallProof,
+        publish.releaseReceipt,
       );
     } catch (error) {
       return { outcome: "outcomeUnknown", reason: bounded(String(error)) };
@@ -2599,6 +2653,12 @@ export class WorktreeManager {
           continue;
         }
         if (slot.state === "returning") {
+          // A managed end obligation's return publishes availability with its release receipt,
+          // under its own guards and mode check. Leave that slot to its coordinator.
+          if (slot.activeLeaseId && this.deps.managedReturnPending(this.db, slot.activeLeaseId)) {
+            errors.push(`slot ${slot.ordinal}: interrupted managed return waits for its guarded replay`);
+            continue;
+          }
           const returningReference = activeReference(slot);
           if (!returningReference || returningReference === "invalid") {
             reject("state", "interrupted return has incomplete active lease identity");

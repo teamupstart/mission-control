@@ -23,7 +23,10 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [revision, refresh] = useState(0);
   // A saved link the daemon already counts as due keeps polling until it reports it expired.
   const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending" ||
-    e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving")) ||
+    e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving" ||
+      // The coordinator keeps retrying a held return on its own schedule, so a held one can still
+      // change (settle, or take a new reason) with no action on this page.
+      r.returnState === "pending" || r.returnState === "held")) ||
     savedTimeLeft(episodes).some(left => left <= 0);
   useEffect(() => {
     if (!enabled) return;
@@ -86,7 +89,7 @@ export function ManagedEpisodeHistory({ tasks, episodes, readError, refresh }: {
         {/* Every owned checkout stays visibly held; recovery state appears once an end request exists. */}
         {[...new Set([...e.checkouts, ...(e.recovery ?? []).map(view => view.path)])].map(path => {
           const view = e.recovery?.find(candidate => candidate.path === path);
-          return view ? <RecoveryCheckout key={path} view={view} refresh={refresh} /> : <p key={path}>{path} · Held for guarded recovery</p>;
+          return view ? <RecoveryCheckout key={path} episodeId={e.id} view={view} refresh={refresh} /> : <p key={path}>{path} · Held for guarded recovery</p>;
         })}
         {e.state === "recoverable" && <>
           <Tooltip label="Resume this conversation in a terminal"><button disabled={e.receiptPending} onClick={async () => {
@@ -126,11 +129,22 @@ function recoveryStatus(view: RecoveryCheckoutView): string {
   }
 }
 
-/** One owned checkout: still held, with its recovery diff state, link expiry and Restore. */
-function RecoveryCheckout({ view, refresh }: { view: RecoveryCheckoutView; refresh: () => void }) {
+/**
+ * One owned checkout: held or returned, with its recovery diff state, link expiry, Restore, and
+ * while its return is held, the precise reason and a Retry.
+ */
+function RecoveryCheckout({ episodeId, view, refresh }: { episodeId: string; view: RecoveryCheckoutView; refresh: () => void }) {
   const [destination, setDestination] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  async function retryReturn() {
+    setRetrying(true);
+    const result = await api.retryEpisodeReturn(episodeId);
+    setRetrying(false);
+    setError(result.ok ? null : result.error ?? "Retry failed");
+    refresh();
+  }
   async function restore(event: FormEvent) {
     event.preventDefault();
     if (!view.itemId || !destination) return;
@@ -142,8 +156,12 @@ function RecoveryCheckout({ view, refresh }: { view: RecoveryCheckoutView; refre
     refresh();
   }
   return <div className="recovery-checkout" role="group" aria-label={`Recovery for ${view.path}`}>
-    <p>{view.path} · Held for guarded recovery · {recoveryStatus(view)}</p>
+    <p>{view.path} · {view.returnState === "returned" ? "Returned" : "Held for guarded recovery"} · {recoveryStatus(view)}</p>
     {view.reason && <p>{view.reason}</p>}
+    {view.returnState === "held" && view.returnReason && <p>Return held: {view.returnReason}</p>}
+    {view.returnState === "held" && <Tooltip label="Recheck every return guard now; the checkout stays in place unless all of them hold">
+      <button disabled={retrying} onClick={() => void retryReturn()}>{retrying ? "Retrying…" : "Retry return"}</button>
+    </Tooltip>}
     {view.restores.map(r => <p key={r.id}>{r.state === "completed" ? <>Restored to <code>{r.destination}</code></>
       : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…{r.error && <> {r.error}</>}</>
       : <>Restore to <code>{r.destination}</code> {r.state}: {r.error}</>}</p>)}

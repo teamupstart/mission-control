@@ -401,7 +401,8 @@ let db: DatabaseSync | undefined;
 // 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
 // 110: persist storage ledger measurements, walk history, and scheduling handoffs.
 // 111: record the pull requests a ship session created beside its primary (work_episode_sibling_prs).
-export const CURRENT_DATABASE_SCHEMA_VERSION = 111;
+// 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 112;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -872,6 +873,31 @@ function createSchemaObjects(d: DatabaseSync): void {
       promoted_manifest TEXT, workspace_identity TEXT, workspace_manifest TEXT, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, completed_at INTEGER, error TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_managed_recovery_restore_capture ON managed_recovery_restores(capture_id,state);
+    -- Phase 3 guarded return. One write-ahead row per destructive attempt on an ended episode's
+    -- owned checkout generation: the exact lease or Git registration, the source fingerprint and
+    -- the recovery evidence (item and digest, or an empty proof) that authorized it, the daemon
+    -- incarnation and Git worker that may act on it, and its settlement. A restart replays from
+    -- this row, never from the slot's mutable fields.
+    CREATE TABLE IF NOT EXISTS managed_return_intents (
+      id TEXT PRIMARY KEY, episode_id TEXT NOT NULL, repo_root TEXT NOT NULL, generation TEXT NOT NULL,
+      provider TEXT NOT NULL, path TEXT NOT NULL, pool_id TEXT, slot_id TEXT, lease_id TEXT, owner_key TEXT,
+      registration TEXT, fingerprint TEXT NOT NULL, evidence_id TEXT NOT NULL, evidence_kind TEXT NOT NULL,
+      evidence_digest TEXT, evidence_expires_at INTEGER, writer TEXT NOT NULL, worker_pid INTEGER, worker_started_at INTEGER,
+      state TEXT NOT NULL, reason TEXT, created_at INTEGER NOT NULL, settled_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_managed_return_open ON managed_return_intents(episode_id,repo_root,generation)
+      WHERE state='authorized';
+    CREATE INDEX IF NOT EXISTS idx_managed_return_path ON managed_return_intents(path) WHERE state='authorized';
+    -- Immutable release receipts for native pool returns, written in the same transaction that
+    -- publishes the slot as available. Keyed by pool, slot, lease, owner and checkout generation
+    -- so a later tenant of the same slot can never overwrite or satisfy it. Retired only with or
+    -- after the settlement of the end obligation it belongs to.
+    CREATE TABLE IF NOT EXISTS managed_release_receipts (
+      pool_id TEXT NOT NULL, slot_id TEXT NOT NULL, lease_id TEXT NOT NULL, owner_key TEXT NOT NULL, generation TEXT NOT NULL,
+      episode_id TEXT NOT NULL, repo_root TEXT NOT NULL, intent_id TEXT NOT NULL, released_at INTEGER NOT NULL, settled_at INTEGER,
+      PRIMARY KEY (pool_id, slot_id, lease_id, owner_key, generation)
+    );
+    CREATE INDEX IF NOT EXISTS idx_managed_release_obligation ON managed_release_receipts(episode_id,repo_root,generation);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_session ON managed_episodes(session_id,state);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_task ON managed_episodes(task_id);
     CREATE INDEX IF NOT EXISTS idx_managed_episode_history ON managed_episodes(state,shutdown_at) WHERE refusal IS NULL;
@@ -5293,6 +5319,14 @@ function migrate(d: DatabaseSync): void {
     `);
     // Phase 2 recovery: the visible reason an ended checkout's capture is still pending.
     addColumn(d, "managed_episode_checkouts", "recovery_hold", "TEXT");
+    // Phase 3 guarded return: the settled outcome and the visible reason a return is held.
+    // NULL return_state is a pending obligation; absence of an end request means legacy rows.
+    addColumn(d, "managed_episode_checkouts", "return_state", "TEXT");
+    addColumn(d, "managed_episode_checkouts", "return_hold", "TEXT");
+    addColumn(d, "managed_episode_checkouts", "returned_at", "INTEGER");
+    // A settled return gives up the path (it is UNIQUE, and the next tenant may need it): the
+    // original moves here and `path` becomes a tombstone that no checkout path can equal.
+    addColumn(d, "managed_episode_checkouts", "released_path", "TEXT");
     d.exec("RELEASE managed_episode_upgrade");
   } catch (error) {
     d.exec("ROLLBACK TO managed_episode_upgrade; RELEASE managed_episode_upgrade");
@@ -11762,6 +11796,11 @@ export interface RetentionClaimInput {
    * departure are all still required, and a held row (`cleanup_due_at = 0`) is still refused.
    */
   early?: boolean;
+}
+
+/** An authorized, unsettled managed removal still owns this exact path. */
+export function managedRemovalPendingAt(path: string): boolean {
+  return !!openDb().prepare("SELECT 1 FROM managed_return_intents WHERE path=? AND state='authorized' AND provider='git'").get(path);
 }
 
 /** A previously queued job may carry an older task binding for a path now held by an episode. */

@@ -360,6 +360,19 @@ test("schema 108 gains empty storage tables and preserves units when reopened", 
   } finally { reopened.close(); }
 });
 
+test("existing storage adoptions gain a nullable measured directory on upgrade", () => {
+  const {d} = freshDatabase();
+  try {
+    upgradeDatabaseToCurrentSchema(d);
+    d.exec(`ALTER TABLE storage_ledger_adoption DROP COLUMN resolved_root;
+      INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);
+    upgradeDatabaseToCurrentSchema(d);
+    const saved = d.prepare("SELECT finished_at, resolved_root FROM storage_ledger_adoption").get();
+    assert.equal(saved?.finished_at, 120);
+    assert.equal(saved?.resolved_root, null);
+  } finally { d.close(); }
+});
+
 test("an existing ledger recovers its latest adopted walk when the adoption table is introduced", () => {
   const { d } = freshDatabase();
   try {

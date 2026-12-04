@@ -6,16 +6,16 @@ import type { StorageMeasurement } from "./storage-usage.ts";
 
 const count = z.number().int().nonnegative();
 const savedMeasurement = z.object({
-  measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
+  resolvedRoot: z.string().optional(), measuredAt: count, durationMs: count, totalBytes: count, partial: z.string().nullable(),
   categories: z.array(StorageCategoryUsageSchema), pools: z.array(StoragePoolUsageSchema),
   slotBytes: z.array(z.tuple([z.string(), count])).transform(entries => new Map(entries)),
 });
 
 export type UnitChanges = { changed: StorageUnit[]; removedKeys: string[] };
 
-type Adoption = { startedAt: number; finishedAt: number; partial?: string | null };
+type Adoption = { resolvedRoot?: string; startedAt: number; finishedAt: number; partial?: string | null };
 export type ReconcileResult =
-  | ({kind: "adopt"} & UnitChanges & Pick<Adoption, "partial">)
+  | ({kind: "adopt"} & UnitChanges & Pick<Adoption, "partial" | "resolvedRoot">)
   | {kind: "retain"; measurement: StorageMeasurement};
 
 type WalkStart = Pick<StorageReconcile, "startedAt" | "trigger"> & { nextIntervalMs: number };
@@ -111,12 +111,12 @@ export class StorageLedgerStore implements LedgerStore {
     for (const key of removedKeys) remove.run(key);
   }
 
-  private saveAdoption({ startedAt, finishedAt, partial }: Adoption) {
+  private saveAdoption({ startedAt, finishedAt, partial, resolvedRoot }: Adoption) {
     // The committed units supersede the walk-only display in this transaction.
     this.db.exec("DELETE FROM storage_retained_walk");
     this.db.exec("DELETE FROM storage_ledger_update");
     this.db.prepare(`INSERT OR REPLACE INTO storage_ledger_adoption
-      (singleton, started_at, finished_at, partial) VALUES (1, ?, ?, ?)`).run(startedAt, finishedAt, partial ?? null);
+      (singleton, started_at, finished_at, partial, resolved_root) VALUES (1, ?, ?, ?, ?)`).run(startedAt, finishedAt, partial ?? null, resolvedRoot ?? null);
   }
 
   private transaction<T>(action: () => T) {
@@ -167,7 +167,7 @@ export class StorageLedgerStore implements LedgerStore {
       const record = StorageReconcileSchema.parse({...completion, startedAt: attempt.started_at, trigger: attempt.trigger});
       if (result?.kind === "adopt") {
         this.applyChanges(result.changed, result.removedKeys);
-        this.saveAdoption({startedAt: record.startedAt, finishedAt, partial: result.partial});
+        this.saveAdoption({startedAt: record.startedAt, finishedAt, partial: result.partial, resolvedRoot: result.resolvedRoot});
       } else if (result?.kind === "retain") {
         this.saveRetainedWalk(result.measurement, result.measurement.measuredAt);
       }
@@ -176,8 +176,8 @@ export class StorageLedgerStore implements LedgerStore {
   }
 
   lastAdoption() {
-    const row = this.db.prepare("SELECT started_at, finished_at, partial FROM storage_ledger_adoption WHERE singleton=1").get();
-    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at), ...(row.partial ? {partial: String(row.partial)} : {}) } : null;
+    const row = this.db.prepare("SELECT started_at, finished_at, partial, resolved_root FROM storage_ledger_adoption WHERE singleton=1").get();
+    return row ? { startedAt: Number(row.started_at), finishedAt: Number(row.finished_at), ...(row.resolved_root ? {resolvedRoot: String(row.resolved_root)} : {}), ...(row.partial ? {partial: String(row.partial)} : {}) } : null;
   }
 
   latestReconcile() { return this.listReconciles(1)[0] ?? null; }

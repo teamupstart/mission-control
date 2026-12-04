@@ -121,7 +121,9 @@ In both preview modes, each full walk resolves the configured state directory
 when it starts. If that directory is a symlink, retargeting it takes effect on the next
 walk. The history comparison and any later import use root files from the
 directory that walk measured.
-On activation, SQLite retains the displayed measurement and its age. If a nested
+On activation, the daemon verifies a completed walk before retaining its
+measurement and age in SQLite. An unverified total stays in walk history.
+The preview uses the previous verified measurement if one exists. If a nested
 alias prevents unit import or the later root inventory changes the total or a
 category size, Settings restores that measurement across restarts
 until the next ledger walk, scheduled from the original walk start. If SQLite
@@ -129,9 +131,12 @@ rejects the retained measurement, the preview stays active and still tries to
 import the units. If the units cannot be imported either, Settings shows the
 live measurement and a save error. The next ledger flush and shutdown retry
 the latest pending snapshot. This includes the reduced total and update time
-after a measured slot disappears. The removal check uses the resolved directory
-from the measurement, even if the configured symlink has since changed. A subsequent plain walk can count a new slot
-at the same path. A restart restores the last saved figures.
+after a measured slot disappears. SQLite stores the resolved directory with
+both adopted units and retained measurements. Each view checks its own
+directory for removed slots, including after restart or a symlink change.
+Older measurements without a recorded directory keep their figures until a
+new walk supplies the directory. A subsequent walk can count a new slot at
+the same path.
 
 Every full walk logs its start and finish to daemon.log. GET
 A partial walk keeps its low-size warning with the saved measurement across restart.

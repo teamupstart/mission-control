@@ -23,13 +23,13 @@ export class StorageLedger {
   private touchedDuringWalk: Set<string> | null = null;
   private dirty = new Set<string>();
 
-  constructor(entries: StorageUnit[] = []) {
+  constructor(entries: StorageUnit[] = [], public resolvedRoot?: string) {
     this.units = new Map(entries.map(entry => [entry.key, entry]));
   }
 
   /** Stage adoption separately so a rejected SQLite transaction cannot change live units. */
   copy() {
-    const copy = new StorageLedger();
+    const copy = new StorageLedger([], this.resolvedRoot);
     copy.units = new Map(this.units);
     copy.dirty = new Set(this.dirty);
     copy.removed = new Map(this.removed);
@@ -90,7 +90,7 @@ export class StorageLedger {
       pools.set(pool, (pools.get(pool) ?? 0) + bytes);
       if (slot) slotBytes.set(key, bytes);
     }
-    return { measuredAt, durationMs, partial, totalBytes, slotBytes,
+    return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
       categories: STORAGE_CATEGORIES.map(({ id }) => ({ id, bytes: sums.get(id) ?? 0 })),
       pools: Array.from(pools, ([name, bytes]) => ({ name, bytes }))
         .sort((a,b) => b.bytes - a.bytes || a.name.localeCompare(b.name)),
@@ -99,6 +99,7 @@ export class StorageLedger {
 
   /** rootFiles includes the root directory's own allocated bytes under the empty key. */
   adopt(listing: AccountedListing, started: number, finished = started, settled?: ReadonlyMap<string, SettledAllocation>) {
+    this.resolvedRoot = listing.resolvedRoot;
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
     const walked = new Map<string, number>();

@@ -4316,6 +4316,7 @@ function createStorageLedgerTables(d: DatabaseSync): void {
         AND finished_at IS NOT NULL AND json_extract(detail_json, '$.adopted') = 1
       ORDER BY id DESC LIMIT 1;
   `);
+  addColumn(d, "storage_ledger_adoption", "resolved_root", "TEXT");
   if (addColumn(d, "storage_ledger_adoption", "partial", "TEXT")) {
     d.exec(`UPDATE storage_ledger_adoption AS a SET partial='Some files could not be read, so sizes may be low.'
       WHERE EXISTS (SELECT 1 FROM storage_reconciles AS r WHERE r.started_at=a.started_at

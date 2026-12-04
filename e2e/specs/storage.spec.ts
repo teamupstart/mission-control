@@ -885,13 +885,14 @@ for (const change of ["root-file growth", "growth on a later walk", "shrinkage b
   });
 }
 
-for (const operand of ["file", "directory", "plain directory", "directory during activation"] as const) {
+for (const operand of ["file", "directory", "plain directory", "directory during activation", "directory before activation"] as const) {
   test(`Storage keeps an unverified first walk in history after a temporary ${operand} swap without restoring its total`, async ({dashboard, daemon}) => {
     await daemon.shutdown();
     const bin = tempDir("storage-swapped-operand-");
     mkdirSync(join(daemon.home, "links"), {recursive: true});
     const file = join(daemon.home, "swapped-file");
     writeFileSync(file, Buffer.alloc(MIB, 1));
+    const activateAfter = operand === "directory before activation";
     const activateDuring = operand === "directory during activation";
     if (operand === "file" || operand === "directory") linkSync(file, join(daemon.home, "links", "alias"));
     const directory = join(daemon.home, "archives");
@@ -915,7 +916,7 @@ for (const operand of ["file", "directory", "plain directory", "directory during
       data: {kind: "flag", id: "storage-ledger", enabled: true},
     })).ok()).toBe(true);
     if (activateDuring) writeFileSync(join(bin, "hold"), "");
-    else await enable();
+    else if (!activateAfter) await enable();
     const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
     await dashboard.goto(daemon.baseURL + "/#/settings/storage");
     try {
@@ -928,6 +929,12 @@ for (const operand of ["file", "directory", "plain directory", "directory during
       if (activateDuring) rmSync(join(bin, "hold"), {force: true});
     }
     await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(0);
+    if (activateAfter) {
+      expect((await usage()).tracking?.mode).toBe("walk-only");
+      expect((await usage()).totalBytes).toBeGreaterThan(0);
+      await enable();
+      await expect.poll(async () => (await usage()).totalBytes).toBeNull();
+    }
     const response = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
     const [attempt] = (await response.json()).reconciles;
     expect(attempt.outcome).toBe("complete");
@@ -938,9 +945,9 @@ for (const operand of ["file", "directory", "plain directory", "directory during
     await dashboard.reload();
     const unmeasured = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
     await expect(unmeasured).toBeVisible();
-    if (activateDuring) {
+    if (activateDuring || activateAfter) {
       await unmeasured.scrollIntoViewIfNeeded();
-      await shoot(dashboard, "ledger-unverified-activation-restarted");
+      await shoot(dashboard, activateAfter ? "ledger-unverified-completed-walk-restarted" : "ledger-unverified-activation-restarted");
     }
     expect(await usage()).toMatchObject({totalBytes: null, updatedAt: null, measuredAt: null, measuring: false,
       reconcile: {startedAt: attempt.startedAt, finishedAt: attempt.finishedAt}});

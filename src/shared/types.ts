@@ -3308,7 +3308,21 @@ export interface PlanDecisionAnswer {
   chat?: boolean;
 }
 
+export interface GoalAmendmentDetails {
+  targetSessionId: string;
+  senderId: string;
+  senderName: string;
+  taskId: string;
+  instruction: string;
+  currentGoal: string;
+  promptRevision: number;
+  proposedGoal: string;
+  deliveryId?: string;
+}
+
 export interface ReviewItem {
+  /** Present only for a review backed by a stored Goal amendment proposal. */
+  goalAmendment?: GoalAmendmentDetails;
   id: string;
   sessionId: string;
   kind: ReviewKind;
@@ -3347,6 +3361,8 @@ export interface ReviewItem {
    * carry on. Persisted (`reviews.snoozable`); absent means no.
    */
   snoozable?: boolean;
+  /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
+  workflowDecisionEligible?: boolean;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**

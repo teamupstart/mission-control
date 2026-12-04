@@ -1,4 +1,6 @@
 import type { ToolCall, TranscriptMessage, TrackedGap } from "@shared/types.ts";
+import type { WorkflowOperatorAnswer } from "@shared/workflow.ts";
+import { operatorAnswersSection } from "../review/prompt.ts";
 import type { StandardsDoc } from "../standards.ts";
 import { PREFS_END, fromChild, instructionsSection } from "./prefs.ts";
 // The SHARED transcript renderer. This module used to keep a private copy, and it had rotted
@@ -96,6 +98,7 @@ export interface VerifyInput {
    * has no ship-task contract. Metadata is trusted structure; item contents are child text.
    */
   registeredEvidence?: RegisteredEvidenceInput | null;
+  operatorAnswers?: WorkflowOperatorAnswer[];
 }
 
 const POLICY = `You are Foreman, verifying one unit of work an AI coding agent just finished for its
@@ -212,6 +215,7 @@ export function buildVerifyPrompt(input: VerifyInput): string {
     // it, it comes through here.
     fromChild(input.intent.trim()),
     "",
+    ...operatorAnswersSection(input.operatorAnswers),
   ];
 
   // Above the evidence fence and directly under the objective, because it is TRUSTED

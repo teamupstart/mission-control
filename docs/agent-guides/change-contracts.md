@@ -714,10 +714,17 @@ than by the code under review.
 - **Only intent is frozen.** Transcript, diff, working tree, standards, coverage, and evidence
   stay live per-submission reads, because they are facts about the WORK. Intent is the thing the
   work is judged against, and it is the only field a review must not let move underneath it.
-- **Mid-run human input does not amend intent.** A review answer or a later human turn reaches
-  Personas as transcript and prior-feedback context, labelled as what it is. There is deliberately
-  no amendment event: an ask that genuinely changed is a new run. Do not add a path that merges
-  live decisions back into frozen intent.
+- **Mid-run operator answers travel with the submission.** Each submission records eligible
+  input-review answers with their review IDs and timestamps. The original goal, intent
+  fingerprint, and derived criteria stay frozen. Personas apply an explicit answer to the
+  requirement it changes. Workflow capture, judge reuse, and Foreman share one digest of the
+  ordered decision records. The daemon validates it within the completion claim transaction.
+  See [input-review eligibility and the freeze cutoff](../workflows.md#operator-decision-cutoff)
+  and [Foreman's run selection](../foreman.md#workflow-decision-history).
+- **Direct run decisions use the same evaluation path.** The operator-only write records an
+  append-only event scoped to one live run and repository. The event byte limit applies to the
+  stored payload. Both evaluators include complete decision records with restored scope and stop
+  if the aggregate cannot fit the prompt budget.
 - **Criteria are compacted once per run, and once means BEFORE the call.** Once-per-run is a
   claim about model calls, so it cannot be enforced by reconciling results afterwards.
   `freezeRunCriteria` is a compare-and-set on a finished value: it guarantees one STORED

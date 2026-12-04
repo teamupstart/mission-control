@@ -540,8 +540,10 @@ directive poll. The listener waits for outstanding speech boundaries that began 
 `POST /voice/listener/onset-check` as `{ id, reported }`. The physical onset determines
 whether the speech began before the deadline, even when the daemon processes it late.
 Automatic delivery waits for this check. If a grant that could have heard speech during the
-countdown is withdrawn, the daemon cancels the pending message, even if another grant has
-already been issued. A failed check or 30 seconds without confirmation also cancels it.
+countdown is withdrawn, the check fails, or five seconds pass without acknowledgement,
+the card reports a failed delivery and directs you to your transcript in Recently heard.
+This keeps an unheard Cancel from becoming an automatic send. Ordinary Always-on
+listening has no direct-hold grant and skips this check.
 If speech began during the countdown, delivery of the selected message waits for
 that segment's result. A bare “cancel” cancels that message even if recognition
 finishes after the countdown. If that follow-up exceeds the FluidAudio capture limit,
@@ -1146,14 +1148,14 @@ classification of your request. Choose **Any message that invites a reply** to
 include addressed invitations such as “Finch, tell me what you think of the draft.”
 
 Scope and intent changes apply to future sends. Choose **Explicit requests only** to
-hear answers only when you ask. In either mode,
-check **Answer aloud** in the session reply composer or the Send box for one send, type “Did CI pass?
-Answer aloud.”, or say “Finch, answer aloud: did CI pass?” An explicit request also
-works for an instruction such as “Fix CI. Reply aloud.” A quoted command or a
-command inside a code block stays text. Pasting a command into the dashboard composer
-also leaves it silent unless you choose **Answer aloud**. Editing a queued message
-restores its checkbox choice and rechecks the edited words. Speaking into a focused field
-dictates a draft. Answering an inbox question does not ask its author to speak.
+hear answers only when you ask. In either mode, type “Did CI pass? Answer aloud.” in
+the conversation reply box or say “Finch, answer aloud: did CI pass?” An explicit
+request also works for an instruction such as “Fix CI. Reply aloud.” Quoted commands,
+commands inside code blocks, and pasted commands stay text. In the separate Send
+box, check **Answer aloud** to request speech for one send, including pasted text.
+Editing a queued message rechecks the edited words. The separate Send box also
+restores its checkbox choice. Speaking into a focused field dictates a draft.
+Answering an inbox question does not ask its author to speak.
 
 The responder calls `spoken_reply` for the delivered request. When native parent
 records identify the request, the daemon asks for an ordinary written final. For

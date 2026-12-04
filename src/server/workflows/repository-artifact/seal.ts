@@ -1,6 +1,7 @@
 import { locateExecutable } from "../../executables/locator.ts";
 import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
+import { renameNoReplaceAsync } from "../../symlink-publication.ts";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -529,7 +530,11 @@ async function sealSample(input: RepositoryCaptureInput, pending: string, signal
     const json = JSON.stringify(manifestSchema.parse(manifest));
     const digest = sha256(json);
     descriptor(manifest, digest, "candidate");
-    await storage.write(pending, join(output, "manifest.json"), json, "additional", signal);
+    // Recovery treats the final manifest as a sealed candidate. A short write
+    // must remain ordinary staging payload that its owner can discard.
+    const stagedManifest = join(output, "manifest.tmp");
+    await storage.write(pending, stagedManifest, json, "additional", signal);
+    await renameNoReplaceAsync(stagedManifest, join(output, "manifest.json"));
     return { digest, boundary: checkoutBoundary(state, worktree) };
   } finally {
     reader.close();

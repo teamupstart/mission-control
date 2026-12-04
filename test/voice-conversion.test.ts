@@ -127,7 +127,9 @@ test("answering a voice-converted question queues one filed answer while the cal
 for (const asyncCapable of [false, true]) {
   test(`a legacy duplicate call response holds speech before its first poll (asyncCapable=${asyncCapable})`, async () => {
     const title = asyncCapable ? "Which release branch?" : "Which release tag?";
-    const row = reviews.create(sessionId, "input", title, title, null, { snoozable: true });
+    const row = reviews.create(sessionId, "input", title, title, null, {
+      snoozable: true, workflowDecisionEligible: true,
+    });
     const capable = reviews.wait(row.id, 5000, undefined, true);
     const duplicate = await post("/mcp/reviews", {
       env: {}, sessionId, cwd: home, kind: "input", title, body: title, snoozable: true,

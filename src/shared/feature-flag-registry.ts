@@ -29,9 +29,18 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: WORKFLOW_DECISION_RECORDING_FLAG,
+    label: "Workflow decision recording",
+    description: "Record a decision directly on a live workflow run from the desktop app.",
+    stage: "preview",
+    sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
+    keywords: ["workflow", "intent", "decision", "review"],
+  },
   {
     id: RELAYED_GOAL_FLAG,
     label: "Relayed Goal amendments",

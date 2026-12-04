@@ -383,6 +383,7 @@ export class ReviewManager {
     options: {
       persistWith?: (review: ReviewItem) => void;
       snoozable?: boolean;
+      workflowDecisionEligible?: boolean;
       now?: number;
       /**
        * `"message"`: the agent's call returns at once and the answer reaches it as a message.
@@ -411,6 +412,7 @@ export class ReviewManager {
     // An MCP process may still be running a previous build. Compare retries using the form
     // the operator will see, regardless of which version produced the request.
     const decisions = restoreRequestInputText(kind, incomingDecisions);
+    const workflowDecisionEligible = options.workflowDecisionEligible === true;
     // A SNOOZED twin is the same question too. Its agent was told not to ask again, and one that
     // does anyway is handed the parked row back, whose wait returns at once with the same
     // "carry on" it already got, rather than putting a second card in front of the operator.
@@ -420,6 +422,7 @@ export class ReviewManager {
     const existing = this.registry
       .outstandingReviews(sessionId)
       .find((r) => r.kind === kind && r.title === title && r.body === body && sameDecisions(r.decisions, decisions)
+        && (kind !== "input" || (r.workflowDecisionEligible ?? (r.snoozable === true)) === workflowDecisionEligible)
         && (options.revises === undefined || r.revision?.previousId === options.revises));
     if (existing) {
       if (existing.filedByVoiceAt != null) {
@@ -447,6 +450,7 @@ export class ReviewManager {
       selections: null,
       resolvedBy: null,
       ...(options.snoozable === true && kind === "input" ? { snoozable: true } : {}),
+      ...(kind === "input" ? { workflowDecisionEligible } : {}),
       ...(options.waitMode === "message" && ((options.snoozable === true && kind === "input") || kind === "plan-decisions")
         ? { waitMode: "message" as const } : {}),
       // Only a filed question keeps it: a question its agent waits on inside the call must not
@@ -1033,6 +1037,7 @@ export class ReviewManager {
      * published or any waiter is woken, so a failure leaves the review pending to retry.
      */
     persistWith?: () => void,
+    workflowDecisionVerified = false,
     afterCommit?: () => void,
   ): ReviewItem | null {
     const cur = this.registry.getReview(id);
@@ -1054,7 +1059,7 @@ export class ReviewManager {
     // The schema already clears them on a dismiss; this covers the approve/reject actions
     // it does not, and holds whether or not the request came through that schema.
     const storedSelections = action === "answer" ? selections : null;
-    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, afterCommit);
+    return this.settle(cur, status, storedResponse, by, storedSelections, persistWith, workflowDecisionVerified, afterCommit);
   }
 
   /**
@@ -1182,10 +1187,11 @@ export class ReviewManager {
     resolvedBy: ReviewActor | null = null,
     selections: PlanDecisionAnswer[] | null = null,
     persistWith?: () => void,
+    workflowDecisionVerified = false,
     afterCommit?: () => void,
   ): ReviewItem {
     const resolvedAt = Date.now();
-    const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy);
+    const write = () => updateReviewStatus(cur.id, status, response, resolvedAt, selections, resolvedBy, null, workflowDecisionVerified);
     if (persistWith) inTransaction(() => { write(); persistWith(); });
     else write();
     afterCommit?.();

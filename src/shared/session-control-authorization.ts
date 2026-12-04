@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WORKFLOW_LIMITS } from "./workflow.ts";
 
 /** The exact setting the operator clicked, never a transferable grant token. */
 export const SessionControlAuthorizationSchema = z.object({
@@ -35,6 +36,35 @@ export interface SessionSettingsAuthorizationReply {
 }
 
 export const SESSION_SETTINGS_DESKTOP_REQUIRED = "Use Settings → Trust in the Mission Control desktop app to change session settings access.";
+
+export const RecordWorkflowDecisionSchema = z.object({
+  requestId: z.uuid(),
+  decision: z.string().trim().min(1).max(WORKFLOW_LIMITS.eventPayloadBytes),
+});
+export type RecordWorkflowDecision = z.infer<typeof RecordWorkflowDecisionSchema>;
+
+export const WorkflowDecisionAuthorizationSchema = z.union([
+  RecordWorkflowDecisionSchema.extend({ runId: z.string().min(1).max(256) }).strict(),
+  z.strictObject({
+    requestId: z.uuid(),
+    reviewId: z.string().min(1).max(256),
+    decision: z.string().min(1),
+  }),
+]);
+export type WorkflowDecisionAuthorization = z.infer<typeof WorkflowDecisionAuthorizationSchema>;
+
+export type WorkflowDecisionAuthorizationMessage = WorkflowDecisionAuthorization & {
+  type: "mission:workflow-decision-authorization";
+  id: string;
+};
+export interface WorkflowDecisionAuthorizationReply {
+  type: "mission:workflow-decision-authorization-reply";
+  id: string;
+  granted: boolean;
+}
+
+export const WORKFLOW_DECISION_DESKTOP_REQUIRED =
+  "Record this decision from the run’s Intent tab in the Mission Control desktop app using its own daemon.";
 
 /**
  * The exact resident Launch the operator clicked: one launch request of one profile revision.

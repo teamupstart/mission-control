@@ -121,6 +121,6 @@ export function resolveGoalAmendment(registry: Registry, reviews: ReviewManager,
     || !amendmentCurrent(registry, proposal))
     return refused(409, "The session, task, workflow, Goal revision or pending confirmation changed.");
   const change = registry.prepareConfirmedAmendment(proposal.sessionId, proposal.instruction, proposal.objective, proposal.senderId, id);
-  const updated = reviews.resolve(id, "answer", "Confirmed Goal amendment", by, answers, change.persist, change.publish)!;
+  const updated = reviews.resolve(id, "answer", "Confirmed Goal amendment", by, answers, change.persist, false, change.publish)!;
   return { kind: "committed" as const, review: updated };
 }

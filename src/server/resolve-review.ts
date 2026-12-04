@@ -19,7 +19,8 @@ function planFailure(error: unknown): Result {
 /** Clicks and voice deadlines share a single synchronous review transaction. */
 export function createReviewResolver(registry: Registry, reviews: ReviewManager, residentInstructions: ResidentInstructionChanges | null,
   refuse: (session: Session, by: ReviewActor) => Refusal | null) {
-  return (id: string, resolution: ResolveReview, by: ReviewActor, desktopConfirmed = false): Result => {
+  return (id: string, resolution: ResolveReview, by: ReviewActor,
+    { desktopConfirmed = false, workflowDecisionVerified = false } = {}): Result => {
     // The fourth Foreman-marked write, and the one the phase plan left as a judgment call
     // on whether its session could be resolved cheaply. It can: a review record names its
     // `sessionId`, so this is two map lookups and no I/O.
@@ -81,6 +82,7 @@ export function createReviewResolver(registry: Registry, reviews: ReviewManager,
         grant
           ? () => grantStandingBundleApproval(id)
           : instructionChange?.persist,
+        workflowDecisionVerified,
       );
       if (!updated) return { kind: "missing", error: "no such review", status: 404 };
       instructionChange?.publish();

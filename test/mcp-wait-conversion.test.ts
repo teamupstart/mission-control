@@ -13,7 +13,9 @@ test("the MCP child recovers its dropped receipt after a brief daemon outage, a 
   const sessionId = "sdk:Will";
   const question = "Which build?";
   const ask = requestInputReview({ question });
-  const row = reviews.create(sessionId, ask.kind, ask.title, ask.body, null, { snoozable: true });
+  const row = reviews.create(sessionId, ask.kind, ask.title, ask.body, null, {
+    snoozable: true, workflowDecisionEligible: true,
+  });
   reviews.startContinuationRecovery((review, text, kind) =>
     pending.submitReviewContinuation(review.id, review.sessionId, text, kind).ok,
   );

@@ -12,7 +12,7 @@ import { specializedSettings, workflowDefaultSettings, pipelineRuntimeSetting } 
 import { taskSourceSettings } from "./session-settings-task-sources.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { decisionLead, formatResponse } from "@shared/review-item.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { AgentEnvironmentSaveSchema, FeatureFlagIntentSchema } from "@shared/protocol.ts";
 import { applyFeatureFlagIntent, featureEnabled, getFeatureFlagsConfig, requireFeature } from "./feature-flags/index.ts";
 import { filedReviewReceipt, OpenQuestionLimitError, RevisionRefusal } from "./reviews.ts";
@@ -66,7 +66,8 @@ import type { ReportManager } from "./reports.ts";
 import { noteOtherSend, releaseDelegatedTurn, reserveDelegatedTurn, withdrawOtherSend } from "./delegated-turns.ts";
 import { registerWorkflowMcpRoutes } from "./workflows/mcp.ts";
 import { amendmentDeliveryCurrent, fileAmendment, proposeGoalAmendment } from "./goal/relayed-amendment.ts";
-import { sessionControlAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings } from "./session-control-authorization.ts";
+import { sessionControlAuthorization, workflowDecisionAuthorization, type AuthorizeSessionControl, type AuthorizeSessionSettings, type AuthorizeWorkflowDecision } from "./session-control-authorization.ts";
+import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { hostIsLoopback, trustedLoopbackJsonRequest } from "./loopback.ts";
 import { parseBody } from "./http-body.ts";
 import {
@@ -326,6 +327,7 @@ import {
   RetryWorkflowDeliverySchema,
   ResolveWorkflowDeliverySchema,
   RemoveWorkflowPersonaDirectiveSchema,
+  RecordWorkflowDecisionSchema,
   SetWorkflowNodesDisabledSchema,
   SetWorkflowPersonaDirectiveSchema,
   WorkflowCompletionClaimSchema,
@@ -1408,6 +1410,7 @@ export interface RouteDeps {
   /** Private desktop authorization; defaults to the owning utility-process channel. */
   authorizeSessionControl?: AuthorizeSessionControl;
   authorizeSessionSettings?: AuthorizeSessionSettings;
+  authorizeWorkflowDecision?: AuthorizeWorkflowDecision;
   /**
    * How a handed-off session's terminal home is opened. Injected so the handoff route is
    * testable on a machine with no tmux - the `HomeDeps` seam, one level up.
@@ -1539,6 +1542,7 @@ export const ROUTE_DEP_NAMES = [
   "sdkSessions",
   "authorizeSessionControl",
   "authorizeSessionSettings",
+  "authorizeWorkflowDecision",
   "handoffDeps",
   "launchSessionTerminal",
   "sessionActions",
@@ -1878,6 +1882,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     sdkSessions,
     authorizeSessionControl,
     authorizeSessionSettings,
+    authorizeWorkflowDecision = workflowDecisionAuthorization(),
     handoffDeps,
     launchSessionTerminal,
     sessionActions,
@@ -3310,6 +3315,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return workflowImageFailure(c, error, "Remove criterion links before removing evidence");
     }
   });
+  app.get("/api/sessions/:id/workflow-input-decisions", (c) => {
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const result = manager.completionOperatorAnswers(c.req.param("id"));
+    return result.ok ? c.json(result.value) : workflowRuntimeFailure(c, result);
+  });
   app.get("/api/sessions/:id/workflow-evidence", async (c) => {
     const manager = workflowManager();
     if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
@@ -3562,6 +3573,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         code: known?.code ?? "workflow_evidence_failed",
       }, (known?.status ?? 409) as 400 | 403 | 404 | 409 | 410);
     }
+  });
+  app.post("/api/workflow-runs/:id/record-decision", bodyLimit({
+    maxSize: WORKFLOW_LIMITS.eventPayloadBytes * 6 + 1024,
+  }), async (c) => {
+    if (!trustedLoopbackJsonRequest(c) || sessionControlActor(c.req.raw) || sessionControlCallerRefusal(c)
+        || c.req.header("x-mission-operation-actor") === "foreman") {
+      return c.json({ error: "Only the operator can record a workflow decision" }, 403);
+    }
+    if (!featureEnabled(WORKFLOW_DECISION_RECORDING_FLAG)) {
+      return c.json({ error: "Workflow decision recording preview is off" }, 403);
+    }
+    const manager = workflowManager();
+    if (!manager) return c.json({ error: "Workflow manager unavailable" }, 503);
+    const parsed = await parseBody(c, RecordWorkflowDecisionSchema);
+    if (!parsed.ok) return parsed.res;
+    const runId = c.req.param("id");
+    if (!await authorizeWorkflowDecision({ runId, ...parsed.data })) {
+      return c.json({ error: WORKFLOW_DECISION_DESKTOP_REQUIRED }, 403);
+    }
+    const result = manager.recordOperatorDecision(runId, parsed.data);
+    return result.ok ? c.json(result.value, result.idempotent ? 200 : 201) : workflowRuntimeFailure(c, result);
   });
   app.post("/api/workflow-runs/:id/resubmit", async (c) => {
     const manager = workflowManager();
@@ -5546,6 +5578,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       const review = reviews.create(session.id, kind, title, body, decisions ?? null, {
         snoozable,
+        // Earlier MCP children marked request_input questions with the snooze flag.
+        workflowDecisionEligible: parsed.data.workflowDecisionEligible ?? (kind === "input" && snoozable === true),
         ...waitOptions,
         meanwhile: parsed.data.meanwhile || null,
       });
@@ -6472,13 +6506,27 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       });
       if (!complete) return c.json({ error: "Answer every decision first." }, 400);
     }
+    const { response, action } = parsed.data;
     const review = registry.getReview(id);
+    const decisionRequestId = parsed.data.workflowDecisionRequestId;
+    if (decisionRequestId && !deps.authorizeWorkflowDecision && !process.parentPort) {
+      return c.json({ code: "workflow_decision_channel_unavailable",
+        error: "This daemon cannot verify a workflow decision. You can still send the answer to the session." }, 409);
+    }
+    const workflowDecisionVerified = !!(decisionRequestId && response && action === "answer"
+      && review?.kind === "input" && (review.workflowDecisionEligible ?? review.snoozable)
+      && by === "human" && trustedLoopbackJsonRequest(c) && !sessionControlCallerRefusal(c)
+      && c.req.header("x-mission-operation-actor") !== "foreman"
+      && await authorizeWorkflowDecision({ reviewId: id, requestId: decisionRequestId, decision: response }));
+    if (decisionRequestId && !workflowDecisionVerified) {
+      return c.json({ error: "The desktop could not verify this answer. Try submitting it again." }, 403);
+    }
     const click = parsed.data.goalAmendmentClick;
     const confirmed = !!(click && review && by === "human" && !sessionControlCallerRefusal(c)
       && await (authorizeSessionControl ?? sessionControlAuthorization())({
         requestId: click, enabled: true, sessionId: review.sessionId, goalAmendmentReviewId: id,
       }));
-    const result = resolveReview(id, parsed.data, by, confirmed);
+    const result = resolveReview(id, parsed.data, by, { desktopConfirmed: confirmed, workflowDecisionVerified });
     return result.kind === "committed" ? c.json(result.review) : c.json({ error: result.error }, result.status);
   });
 

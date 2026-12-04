@@ -176,6 +176,8 @@ import {
   WORKFLOW_EVIDENCE_READINESS_WARNING_CODES,
   WORKFLOW_MISSING_PR_ACTIONS,
   WORKFLOW_EXECUTION_LIMITS,
+  WORKFLOW_OPERATOR_ANSWERS_BYTES,
+  WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
   WORKFLOW_STEERING_LIMITS,
   WORKFLOW_GATE_WAIT_REASONS,
   WORKFLOW_GOAL_PROVENANCE_SIGNALS,
@@ -720,6 +722,8 @@ export const CreateReviewSchema = z
      * its agent is the one told how to carry on without an answer (`ReviewItem.snoozable`).
      */
     snoozable: z.boolean().optional(),
+    /** Whether this input question may supply a recorded workflow decision. */
+    workflowDecisionEligible: z.boolean().optional(),
     /**
      * The MCP child can return a receipt instead of long-polling, for a question and for a plan
      * form. The daemon decides how the ask waits and answers
@@ -749,6 +753,10 @@ export const CreateReviewSchema = z
   .refine((r) => r.kind === "input" || r.snoozable !== true, {
     message: "only kind 'input' can offer Remind me later",
     path: ["snoozable"],
+  })
+  .refine((r) => r.kind === "input" || r.workflowDecisionEligible !== true, {
+    message: "only kind 'input' can supply workflow decisions",
+    path: ["workflowDecisionEligible"],
   })
   .refine((r) => r.kind === "input" || r.meanwhile === undefined, {
     message: "only kind 'input' can carry a meanwhile line",
@@ -1110,6 +1118,7 @@ export type PlanDecisionAnswerInput = z.infer<typeof PlanDecisionAnswerSchema>;
 export const ResolveReviewSchema = z.object({
   goalAmendmentClick: z.uuid().optional(),
   voiceSubmitId: z.uuid().optional(),
+  workflowDecisionRequestId: z.uuid().optional(),
   action: z.enum(["approve", "reject", "answer", "dismiss"]),
   response: z.string().nullable().optional().default(null),
   selections: z.array(PlanDecisionAnswerSchema).max(MAX_PLAN_DECISIONS_WITH_APPROVAL)
@@ -7437,6 +7446,30 @@ export const WorkflowHumanDecisionSchema = z.object({
   }),
 });
 
+const WorkflowOperatorAnswerFields = z.object({
+  answeredAt: z.number().int().nonnegative(),
+  answer: z.string().min(1),
+});
+const WorkflowRunDecisionFields = WorkflowOperatorAnswerFields.extend({
+  decisionId: z.uuid(),
+  scope: z.object({
+    runId: z.string().min(1),
+    repositoryRoot: z.string().nullable(),
+  }).optional(),
+});
+export const WorkflowRunDecisionSchema = WorkflowRunDecisionFields.refine(
+  value => jsonAtMost(value, WORKFLOW_LIMITS.eventPayloadBytes),
+  { message: "The complete decision exceeds the run event size limit" },
+);
+export const WorkflowOperatorAnswersSchema = z.array(z.union([
+  WorkflowOperatorAnswerFields.extend({ reviewId: z.string().min(1).max(500), question: z.string() }),
+  WorkflowRunDecisionFields,
+])).refine(value => jsonAtMost(value, WORKFLOW_OPERATOR_ANSWERS_BYTES), {
+  message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE,
+});
+
+export { RecordWorkflowDecisionSchema, type RecordWorkflowDecision } from "./session-control-authorization.ts";
+
 export const WorkflowCheckEvidenceSchema = z.object({
   nodeId: z.string().min(1).max(200),
   attemptId: z.string().min(1).max(200),
@@ -7503,6 +7536,7 @@ const WorkflowContextSnapshotFields = z.object({
     sourceNoteKey: z.string().min(1).max(1_000),
   }),
   humanDecisions: z.array(WorkflowHumanDecisionSchema).max(200),
+  operatorAnswers: WorkflowOperatorAnswersSchema.optional(),
   intentFingerprint: z.string().length(64).optional(),
   constraints: z.array(z.string().max(4_000)).max(100),
   acceptanceCriteria: z.array(z.string().max(4_000)).max(100),
@@ -7688,6 +7722,7 @@ export const WorkflowRunIntentSnapshotSchema = z.object({
   decisions: z.array(WorkflowHumanDecisionSchema).max(200),
   fingerprint: z.string().length(64),
   frozenAt: z.number().int().nonnegative(),
+  decisionOrderAtFreeze: z.number().int().nonnegative().optional(),
 }).and(WorkflowSteeringContextSchema);
 
 /**
@@ -8411,6 +8446,7 @@ export const WorkflowCompletionClaimSchema = z.object({
   evidenceFingerprint: z.string().min(1).max(200),
   expectedIntent: SessionIntentGuardSchema.nullable().optional().default(null),
   expectedContinuationPacket: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  expectedOperatorAnswersDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   expectedPlanPublication: PlanPublicationContextSchema.optional(),
 }).superRefine((claim, ctx) => {
   if (claim.completionKind === "prompted" && !claim.expectedWorkCycle) {

@@ -761,10 +761,12 @@ test adapters reach this path today.
 Capture starts only after Phase 1's durable end request has a verified shutdown for the same
 session incarnation, every resume launch receipt is resolved, and the checkout generation still
 matches. An end request alone authorizes no fetch, pin, scratch write or publication. The worker
-checks all three again after the provider's grant arrives, after each capture step and inside the
-transaction that publishes the item or clean proof, so a generation that changes while a grant is
-outstanding or during capture holds capture with the reason and publishes nothing. The worker
-then consults the shared managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
+checks all three again, with the cleanup mode below and the grant's validity, when the provider's
+grant arrives, before every read of the source, after each capture step and inside the
+transaction that publishes the item or clean proof. A mode switched to report-only, a revoked
+grant or a generation that changes while a grant is outstanding or during capture holds capture
+with the reason, reads nothing more and publishes nothing. The cleanup mode is the shared
+managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
 `MISSION_WORKTREE_CLEANUP_PREVIEW` unset (configured) and `enforce` permit capture. Report-only
 holds it, shows the reason in history and leaves the request queued. Recovery capture and
 guarded provider return use the same predicate. The legacy retention window does not affect it.
@@ -777,7 +779,9 @@ authorizes mutation.
 Each attempt records its private staging path and item path before it creates anything. Capture
 reads HEAD, the index and the non-ignored working files into trees in a private object store and
 never writes to the source repository. It refreshes the published branch from origin into
-maintenance storage. That branch is the upstream when it tracks origin, otherwise origin's default
+maintenance storage. A local origin path written relative to the checkout is first resolved
+against the checkout's top level, where Git resolves it, so the scratch fetch and a restored
+checkout's `origin` name the same repository. That branch is the upstream when it tracks origin, otherwise origin's default
 branch. Capture then requires one merge base. No origin, unrelated histories or an ambiguous base
 holds capture with the reason. So do an unmerged index, a nested repository, an unreadable file
 and uncommitted work inside a submodule, which its unchanged gitlink cannot represent. Only a
@@ -792,13 +796,16 @@ full trees. Binary files, modes, deletions, staged-only edits and local commits 
 states and the source fingerprint again, and then publishes the item and its expiry in one
 transaction.
 
-Git hashes working files through its conversion (line endings, `text` and `eol` attributes,
-`core.autocrlf` and filter drivers), so its trees can match while the bytes on disk differ. Capture
+Capture and Restore never run a filter driver from the repository's or the user's Git
+configuration. Every Git command that reads working files or writes an index runs with each
+configured clean, smudge and process command set empty, so Git stores and writes the raw bytes.
+Git still hashes working files through its built-in conversion (line endings, `text` and `eol`
+attributes and `core.autocrlf`), so its trees can match while the bytes on disk differ. Capture
 also records a digest of the raw working-file bytes and includes it in the source fingerprint.
 A fresh checkout of the captured tree, done as Restore does it, must reproduce those bytes
 exactly. That is the capture replay for a recovery item, or a private probe checkout for a
 clean proof. Otherwise capture holds with the reason. Examples are a CRLF file under an
-`eol=lf` attribute, a file written before its attribute was added, and smudged filter content.
+`eol=lf` attribute and a file written before its attribute was added.
 Restore checks the same digest at the destination.
 
 Capture also records the executable bit actually on disk, even when the repository sets
@@ -829,10 +836,16 @@ directory beside the destination, readable only by the operator. A rename cannot
 filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
 daemon checks again that the destination's parent still resolves to itself and is outside
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
-exclusively and records its identity. Each time the attempt finishes writing there (replay,
-the move into place, verification), it records a manifest of everything inside, including
-its `checkout` and `tmp` subdirectories. Restart, expiry and handoff use or remove the
-directory only while both still match. A replaced directory, one whose identity was never
+exclusively and records its identity. After replay it records a manifest of everything inside,
+including its `checkout` and `tmp` subdirectories, but only when the directory holds nothing but
+the verified `checkout` and the replay's own indexes in `tmp`. It records the manifest again when
+it reserves the destination. Verification writes nothing there; its scratch is a private
+directory under the state home. Before reserving the destination and again just before the
+rename, the attempt requires the directory and its `checkout` to still match what it recorded,
+and the destination's parent, and the reservation once it exists, to still resolve to themselves
+outside managed checkouts. A file added while the writer paused, a checkout replaced by a copy
+or a parent replaced by a link blocks the restore, and nothing is renamed. Restart, expiry and
+handoff use or remove the directory only while its identity and manifest still match. A replaced directory, one whose identity was never
 recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
 `tmp`, is kept whole. So is one left by a crash in the middle of a write. The restore is then
 marked blocked, with the path to review. Only a durable handoff before expiry
@@ -845,15 +858,18 @@ place counts as created only while its contents still match the manifest recorde
 every path, including ignored files and `.git`, with its inode, mode, size, modification time
 and change time. The change time catches an in-place edit whose modification time was put back,
 because no program can reset it. If anything was added, removed or rewritten, the abort keeps the directory and history
-shows the restore as blocked with the path to review. Verification only reads that checkout: it
-compares private copies of the indexes in the attempt's own directory and writes no object, so
+shows the restore as blocked with the path to review. An abort removes nothing through a
+destination whose parent no longer resolves to itself. Verification only reads that checkout: it
+compares private copies of the indexes in its private scratch directory and writes no object, so
 the manifest recorded at the move stays the proof. Before verification, after it and again just
 before the receipt, the handoff requires the same directory at the same resolved path, with
 contents that still match the manifest. A replaced directory, or any added file, even one Git
 ignores, keeps the checkout and blocks the restore, also when the deadline arrives meanwhile.
-If a matching checkout cannot be removed, the restore is never recorded as aborted. It stays
-open with the path and reason in history, the item is kept past its expiry, and the next sweep
-or restart retries the removal. When a checkout that was already
+If a matching checkout cannot be removed, the restore is never recorded as aborted. What
+remains is recorded for the retry only when every remaining entry was part of the proven checkout
+and is unchanged. The restore then stays open with the path and reason in history, the item is
+kept past its expiry, and the next sweep or restart retries the removal. A file that appears
+while removal is stopped part way blocks the restore instead and is left in place. When a checkout that was already
 moved into place fails verification after a restart, it is never handed off. Its contents sat at
 the destination while the daemon was down, so the daemon keeps the directory and history shows
 the restore as blocked, with the reason and the path to review. A new Restore to another location

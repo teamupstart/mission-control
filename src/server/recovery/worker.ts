@@ -76,6 +76,8 @@ function workspaceNotOwned(path: string): string {
   return `The restore workspace at ${path} is not the one this attempt created and was left untouched; review or remove it.`;
 }
 
+const DESTINATION_PATH_CHANGED = "The destination path changed during restore. Choose a separate location.";
+
 function workspaceUnproven(path: string): string {
   return `The restore workspace at ${path} holds files this attempt cannot prove it created and was left in place; review or remove it.`;
 }
@@ -92,20 +94,44 @@ function joinReasons(...reasons: (string | null)[]): string | null {
  * `cp -p`): the kernel sets it on every write and every time reset, and no program can restore it.
  * Null when it cannot be read.
  */
-function contentManifest(root: string, skip?: string): string | null {
-  const hash = createHash("sha256");
+/** One line per entry under `root` (path, kind, inode, mode, size, times), or null when unreadable. */
+function manifestLines(root: string, skip?: string): string[] | null {
+  const lines: string[] = [];
   const walk = (dir: string, rel: string): void => {
     for (const name of readdirSync(dir).sort()) {
       if (rel === "" && name === skip) continue;
       const path = join(dir, name);
       const s = lstatSync(path, { bigint: true });
       const kind = s.isDirectory() ? "d" : s.isFile() ? "f" : s.isSymbolicLink() ? "l" : "o";
-      hash.update(`${kind}\0${rel}${name}\0${s.ino}\0${s.mode}\0${kind === "d" ? "" : s.size}\0${s.mtimeNs}\0${s.ctimeNs}\n`);
+      lines.push(`${kind}\0${rel}${name}\0${s.ino}\0${s.mode}\0${kind === "d" ? "" : s.size}\0${s.mtimeNs}\0${s.ctimeNs}\n`);
       if (kind === "d") walk(path, `${rel}${name}/`);
     }
   };
-  try { walk(root, ""); return hash.digest("hex"); } catch { return null; }
+  try { walk(root, ""); return lines; } catch { return null; }
 }
+
+function contentManifest(root: string, skip?: string): string | null {
+  const lines = manifestLines(root, skip);
+  return lines === null ? null : createHash("sha256").update(lines.join("")).digest("hex");
+}
+
+/**
+ * True when everything still under `root` was already there in `before`, unchanged: a removal
+ * that stopped part way left only entries it was proven to own. A directory it emptied has new
+ * times, so a directory matches on path, inode and mode; every other entry must match exactly.
+ * An entry created meanwhile, or one rewritten or replaced, is not explained by the removal.
+ */
+function onlyRemovedFrom(root: string, before: string[]): boolean {
+  const after = manifestLines(root);
+  if (after === null) return false;
+  const directory = (line: string) => line.split("\0").slice(0, 4).join("\0");
+  const known = new Set(before.map(line => line.startsWith("d\0") ? directory(line) : line));
+  return after.every(line => known.has(line.startsWith("d\0") ? directory(line) : line));
+}
+
+/** Names the restore replay itself writes in its workspace and in the workspace's `tmp`. */
+const WORKSPACE_ENTRIES = new Set(["checkout", "tmp"]);
+const REPLAY_TMP_ENTRIES = new Set(["checkout.index", "verify-staged.index", "verify.index"]);
 
 /** Remove a path this attempt owns and prove it is gone. */
 function removeOwned(path: string): boolean {
@@ -223,12 +249,25 @@ export class RecoveryDiffWorker {
         this.heldUntil.set(key, this.now() + HOLD_RETRY_MS);
         return;
       }
-      // The grant can arrive long after admission: the end obligation, its verified shutdown and
-      // the owned generation must all still be the ones it was requested for.
-      const current = this.admission(checkout);
-      if (current !== ADMITTED) { this.hold(checkout, current ?? ADMISSION_CHANGED); return; }
+      // The grant can arrive long after admission: cleanup mode, the end obligation, its verified
+      // shutdown and the owned generation must all still permit capture before anything is created
+      // or read through it.
+      const blocker = this.captureBlocker(checkout, grant);
+      if (blocker !== undefined) { this.hold(checkout, blocker ?? ADMISSION_CHANGED); return; }
       await this.captureWithGrant(checkout, grant, key);
     } finally { await grant.release(); }
+  }
+
+  /**
+   * Undefined while capture may read through `grant`: cleanup mode permits it, the grant is still
+   * valid, and the end obligation, matching shutdown and owned generation are unchanged. Otherwise
+   * the hold reason (null while the end request simply has no matching shutdown yet).
+   */
+  private captureBlocker(checkout: CheckoutRow, grant: RecoveryReadGrantOk): string | null | undefined {
+    if (!managedCleanupPermits(this.mode())) return REPORT_ONLY_RECOVERY_HOLD;
+    if (!grant.valid()) return "The provider revoked read access during capture.";
+    const admission = this.admission(checkout);
+    return admission === ADMITTED ? undefined : admission;
   }
 
   private async captureWithGrant(checkout: CheckoutRow, grant: RecoveryReadGrantOk, key: string): Promise<void> {
@@ -241,16 +280,16 @@ export class RecoveryDiffWorker {
       .run(id, checkout.episode_id, checkout.repo_root, checkout.path, checkout.generation, checkout.end_requested_at,
         this.writer, staging, item, this.now());
     if (!inserted.changes) return;
+    // Every read of the source, and publication, runs only after this passes.
     const stillPermitted = () => {
-      if (!managedCleanupPermits(this.mode())) throw new RecoveryHold(REPORT_ONLY_RECOVERY_HOLD);
-      if (!grant.valid()) throw new RecoveryHold("The provider revoked read access during capture.");
-      const admission = this.admission(checkout);
-      if (admission !== ADMITTED) throw new RecoveryHold(admission ?? ADMISSION_CHANGED);
+      const blocker = this.captureBlocker(checkout, grant);
+      if (blocker !== undefined) throw new RecoveryHold(blocker ?? ADMISSION_CHANGED);
     };
     try {
       mkdirSync(staging, { recursive: true, mode: 0o700 });
       mkdirSync(dirname(item), { recursive: true, mode: 0o700 });
       chmodSync(this.root, 0o700);
+      stillPermitted();
       const state = await readSourceState(grant.path, staging, "source");
       await this.crashPoint("capture:read", id);
       stillPermitted();
@@ -261,10 +300,10 @@ export class RecoveryDiffWorker {
         work_tree: state.workTree, work_bytes: state.workBytes, fingerprint: state.fingerprint, origin_url: base.originUrl, branch: state.branch,
       };
       if (cleanAtBase(state, baseTree, base.baseOid)) {
-        await requireReproducibleBytes(staging, state);
-        await this.recheckFingerprint(grant, staging, state.fingerprint);
         stillPermitted();
-        this.finish(id, checkout, "empty", columns, null, null);
+        await requireReproducibleBytes(staging, state);
+        await this.recheckFingerprint(grant, staging, state.fingerprint, stillPermitted);
+        this.finish(id, checkout, "empty", columns, null, null, stillPermitted);
         return;
       }
       stillPermitted();
@@ -277,8 +316,7 @@ export class RecoveryDiffWorker {
         baseOid: base.baseOid, headOid: state.headOid, headTree: state.headTree, indexTree: state.indexTree, workTree: state.workTree,
         workBytes: state.workBytes, branch: state.branch, originUrl: base.originUrl,
       }, "verify");
-      await this.recheckFingerprint(grant, staging, state.fingerprint);
-      stillPermitted();
+      await this.recheckFingerprint(grant, staging, state.fingerprint, stillPermitted);
       syncTree(built);
       renameSync(built, item);
       await this.crashPoint("capture:promoted", id);
@@ -286,7 +324,7 @@ export class RecoveryDiffWorker {
       const digest = digestTree(item);
       this.onStep("publish", id);
       this.finish(id, checkout, "published", columns, digest,
-        this.now() + getWorktreesConfig().recoveryDiffRetentionDays * RETENTION_DAY_MS);
+        this.now() + getWorktreesConfig().recoveryDiffRetentionDays * RETENTION_DAY_MS, stillPermitted);
     } catch (error) {
       if (error instanceof RecoveryInterrupted) throw error;
       const reason = error instanceof RecoveryHold ? error.message : `Recovery capture failed: ${String(error)}`;
@@ -303,9 +341,12 @@ export class RecoveryDiffWorker {
     }
   }
 
-  private async recheckFingerprint(grant: RecoveryReadGrantOk, staging: string, expected: string): Promise<void> {
+  /** Read the source once more, only while capture is still permitted, and again after. */
+  private async recheckFingerprint(grant: RecoveryReadGrantOk, staging: string, expected: string, permitted: () => void): Promise<void> {
+    permitted();
     const fresh = await readSourceState(grant.path, staging, "recheck");
     if (fresh.fingerprint !== expected) throw new RecoveryHold("The checkout changed during capture. Capture will retry.");
+    permitted();
   }
 
   /**
@@ -326,11 +367,11 @@ export class RecoveryDiffWorker {
 
   /** Publish the result, its expiry and ownership of its bytes and pin in one transaction. */
   private finish(id: string, checkout: CheckoutRow, state: "published" | "empty", columns: Record<string, string | null>,
-    digest: string | null, expiresAt: number | null): void {
+    digest: string | null, expiresAt: number | null, permitted: () => void): void {
     inTransaction(() => {
-      // The publication boundary: nothing is published for an obligation or generation that changed.
-      const admission = this.admission(checkout);
-      if (admission !== ADMITTED) throw new RecoveryHold(admission ?? ADMISSION_CHANGED);
+      // The publication boundary: nothing is published once cleanup mode, the grant, the end
+      // obligation or the owned generation no longer permits it.
+      permitted();
       const changed = this.db().prepare(`UPDATE managed_recovery_captures SET state=?,base_oid=?,head_oid=?,head_tree=?,
           index_tree=?,work_tree=?,work_bytes=?,fingerprint=?,origin_url=?,branch=?,digest=?,published_at=?,expires_at=?,cleanup_pending=1
         WHERE id=? AND state='capturing' AND writer=?`).run(state, columns.base_oid ?? null, columns.head_oid ?? null,
@@ -472,26 +513,61 @@ export class RecoveryDiffWorker {
     return removeOwned(row.private_path) ? null : workspaceUnproven(row.private_path);
   }
 
+  /**
+   * Null when the workspace holds only what the replay writes: `checkout` and `tmp`, and in `tmp`
+   * only the replay's own indexes. Otherwise the blocker; nothing there is adopted.
+   */
+  private replayStray(row: RestoreRow): string | null {
+    try {
+      const top = readdirSync(row.private_path);
+      const tmp = top.includes("tmp") ? readdirSync(join(row.private_path, "tmp")) : [];
+      if (top.every(name => WORKSPACE_ENTRIES.has(name)) && tmp.every(name => REPLAY_TMP_ENTRIES.has(name))) return null;
+    } catch { /* reported below */ }
+    return workspaceUnproven(row.private_path);
+  }
+
+  /**
+   * The destination's parent still resolves to itself (and so does the destination once it
+   * exists), and the destination is outside managed checkouts: no ancestor became a link since
+   * the request resolved it.
+   */
+  private destinationResolves(row: RestoreRow, capturePath: string, exists: boolean): boolean {
+    try {
+      if (realpathSync(dirname(row.destination)) !== dirname(row.destination)) return false;
+      if (exists && realpathSync(row.destination) !== row.destination) return false;
+    } catch { return false; }
+    return !this.insideManagedPath(row.destination, capturePath);
+  }
+
   /** Abort an unpublished restore: remove its private files and any reservation proven to be ours. */
   private abortRestore(row: RestoreRow, reason = "The recovery link expired before the restore was handed off."): void {
     const workspace = this.releaseWorkspace(row);
     const current = identity(row.destination);
+    const capture = this.capture_(row.capture_id);
     let blocked: string | null = null;
-    if (current && current === row.promoted_identity) {
+    // Removal follows the path as it resolves now: never through an ancestor that became a link.
+    if (current && (!capture || !this.destinationResolves(row, capture.path, true))) blocked = "The destination path changed during restore and was left untouched.";
+    else if (current && current === row.promoted_identity) {
       // The same directory is not proof of the same contents: the operator may have written into
       // it while the daemon was down. Remove it only when every entry is still what was promoted.
-      const manifest = contentManifest(row.destination);
+      const before = manifestLines(row.destination);
+      const manifest = before === null ? null : createHash("sha256").update(before.join("")).digest("hex");
       if (manifest !== null && manifest === row.promoted_manifest) {
         if (!removeOwned(row.destination)) {
-          // Never record an abort over files still at the destination. What remains was proven
-          // ours a moment ago, so journal it and keep the attempt open for the next sweep or
-          // restart to finish removing; the workspace outcome is recorded with it.
-          this.db().prepare(`UPDATE managed_recovery_restores SET promoted_manifest=?,error=?
-            WHERE id=? AND state IN ('restoring','promoting')`)
-            .run(contentManifest(row.destination), joinReasons(
-              `The restored checkout at ${row.destination} could not be removed after the recovery link expired; removal will be retried.`,
-              workspace), row.id);
-          return;
+          // A test hook only: it never changes the outcome.
+          try { void Promise.resolve(this.checkpoint("restore:removal-failed", row.id)).catch(() => {}); } catch { /* ignored */ }
+          // Never record an abort over files still at the destination. The remains are journaled as
+          // the attempt's only when the failed removal explains them: each one was among the proven
+          // entries, unchanged. Anything else appeared meanwhile and is left with a blocker.
+          if (onlyRemovedFrom(row.destination, before!)) {
+            this.db().prepare(`UPDATE managed_recovery_restores SET promoted_manifest=?,error=?
+              WHERE id=? AND state IN ('restoring','promoting')`)
+              .run(contentManifest(row.destination), joinReasons(
+                `The restored checkout at ${row.destination} could not be removed after the recovery link expired; removal will be retried.`,
+                workspace), row.id);
+            return;
+          }
+          blocked = `The restored checkout at ${row.destination} gained files while it was being removed and was left untouched; review or remove it.`;
         }
       } else blocked = `The restored checkout at ${row.destination} changed after it was moved into place and was left untouched; review or remove it.`;
     } else if (current && current === row.reserved_identity) { try { rmdirSync(row.destination); } catch { blocked = "The reserved destination is no longer empty."; } }
@@ -633,17 +709,25 @@ export class RecoveryDiffWorker {
     try {
       if (digestTree(capture.item_path) !== capture.digest) throw new RecoveryHold("The recovery item failed its integrity check.");
       this.ensureWorkspace(row);
-      try {
-        await replayRecoveryItem(capture.item_path, checkout, join(row.private_path, "tmp"), expectation(capture, row.id.slice(0, 8)), row.id.slice(0, 8));
-      } finally { this.journalWorkspace(row, [contentManifest(row.private_path)]); }
+      await replayRecoveryItem(capture.item_path, checkout, join(row.private_path, "tmp"), expectation(capture, row.id.slice(0, 8)), row.id.slice(0, 8));
+      // The workspace becomes the attempt's only when everything in it is the replay's own work: a
+      // verified checkout with no file the replay did not write, and only the replay's indexes.
+      // Otherwise nothing is journaled, so cleanup keeps the workspace and reports it.
+      const stray = this.replayStray(row);
+      if (stray) throw new RecoveryHold(stray);
+      this.journalWorkspace(row, [contentManifest(row.private_path)]);
       await this.crashPoint("restore:replayed", row.id);
       this.fenced(row, capture);
-      // Reserve the final path exclusively; never replace an occupant.
+      // Anything written into the workspace during the pause is not adopted by the next journal.
+      const paused = this.workspaceOwnership(row);
+      if (paused) throw new RecoveryHold(paused);
+      // Reserve the final path exclusively; never replace an occupant. An ancestor swapped for a
+      // symlink after validation would redirect the reservation, so check before and after.
+      if (!this.destinationResolves(row, capture.path, false)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
       try { mkdirSync(row.destination, { mode: 0o755 }); } catch { throw new RecoveryHold("The destination is occupied."); }
-      // An ancestor swapped for a symlink after validation would redirect the reservation.
-      if (realpathSync(row.destination) !== row.destination || this.insideManagedPath(row.destination, capture.path)) {
+      if (!this.destinationResolves(row, capture.path, true)) {
         try { rmdirSync(row.destination); } catch { /* left for the operator; never non-empty here */ }
-        throw new RecoveryHold("The destination path changed during restore. Choose a separate location.");
+        throw new RecoveryHold(DESTINATION_PATH_CHANGED);
       }
       const reserved = identity(row.destination);
       const promoted = identity(checkout);
@@ -654,7 +738,13 @@ export class RecoveryDiffWorker {
       await this.crashPoint("restore:reserved", row.id);
       const journaled = { ...row, state: "promoting" as const, reserved_identity: reserved, promoted_identity: promoted, promoted_manifest: manifest };
       this.fenced(journaled, capture);
+      // The rename follows the paths as they are now: the destination must still resolve where it
+      // was reserved, and the source must still be the journaled workspace and replayed checkout.
+      if (!this.destinationResolves(row, capture.path, true)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
       if (identity(row.destination) !== reserved || readdirSync(row.destination).length) throw new RecoveryHold("The destination is occupied.");
+      const source = this.workspaceOwnership(journaled);
+      if (source) throw new RecoveryHold(source);
+      if (identity(checkout) !== promoted || contentManifest(checkout) !== manifest) throw new RecoveryHold(workspaceUnproven(row.private_path));
       try { renameSync(checkout, row.destination); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
         throw new RecoveryHold("The destination moved to a different filesystem during restore. Choose the location again.");
@@ -695,12 +785,18 @@ export class RecoveryDiffWorker {
   private async handoff(row: RestoreRow, capture: CaptureRow): Promise<void> {
     this.fenced(row, capture);
     this.promotedStillOwned(row);
-    // Verification scratch goes only into the workspace this attempt still owns, never the destination.
-    this.ensureWorkspace(row);
-    try {
-      mkdirSync(join(row.private_path, "tmp"), { recursive: true, mode: 0o700 });
-      await verifyReplay(row.destination, join(row.private_path, "tmp"), expectation(capture, ""));
-    } finally { this.journalWorkspace(row, [contentManifest(row.private_path)]); }
+    // The workspace is only checked here, never written: its journal stays the proof cleanup uses.
+    if (identity(row.private_path)) {
+      const owned = this.workspaceOwnership(row);
+      if (owned) throw new RecoveryHold(owned);
+    }
+    // Verification scratch lives in the daemon's private state, outside the workspace and the
+    // destination, and is always this attempt's own to replace and remove.
+    const scratch = join(this.root, "verify", row.id);
+    rmSync(scratch, { recursive: true, force: true });
+    mkdirSync(scratch, { recursive: true, mode: 0o700 });
+    try { await verifyReplay(row.destination, scratch, expectation(capture, "")); }
+    finally { rmSync(scratch, { recursive: true, force: true }); }
     this.promotedStillOwned(row);
     await this.crashPoint("restore:verified", row.id);
     // The receipt names the directory that was verified: check it once more just before writing it.

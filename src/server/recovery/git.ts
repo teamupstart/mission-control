@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
 
@@ -104,8 +104,9 @@ async function workingBytes(dir: string, tree: string, env: NodeJS.ProcessEnv = 
 
 /** Write `tree`'s files into `dest`'s work tree the way Restore does, using a private index. */
 async function checkoutWorkingFiles(dest: string, tree: string, index: string, env: NodeJS.ProcessEnv = {}): Promise<void> {
-  await git(["-C", dest, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
-  await git(["-C", dest, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
+  const off = await filtersOff(dest);
+  await git(["-C", dest, ...off, "read-tree", tree], { ...env, GIT_INDEX_FILE: index });
+  await git(["-C", dest, ...off, "checkout-index", "-a", "-f"], { ...env, GIT_INDEX_FILE: index });
 }
 
 /**
@@ -132,6 +133,31 @@ function objectEnv(scratch: string, commonDir: string): NodeJS.ProcessEnv {
 }
 
 /**
+ * `-c` options that switch off every filter driver configured for `dir`, at any scope, so a
+ * maintenance read or a replay never starts an external clean, smudge or process command. Git
+ * then reads and writes the raw bytes; built-in conversion (line endings, `ident`, encodings)
+ * still applies, and the raw-byte digest catches any difference it makes.
+ */
+async function filtersOff(dir: string): Promise<string[]> {
+  const keys = await git(["-C", dir, "config", "--name-only", "--get-regexp", "^filter\\."]).catch(() => "");
+  const names = new Set(keys.split("\n").map(key => /^filter\.(.+)\.[^.]+$/.exec(key.trim())?.[1]).filter((name): name is string => !!name));
+  return [...names].flatMap(name => ["clean", "smudge", "process"].flatMap(key => ["-c", `filter.${name}.${key}=`])
+    .concat(["-c", `filter.${name}.required=false`]));
+}
+
+/**
+ * A local-path origin is resolved against the checkout's top level, where Git itself resolves it,
+ * so scratch fetches and a restored checkout name the same repository. URLs are kept as written.
+ */
+function absoluteOrigin(url: string, top: string): string {
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(url)) return url;
+  const colon = url.indexOf(":");
+  const slash = url.indexOf("/");
+  if (colon > 0 && (slash === -1 || colon < slash)) return url;
+  return isAbsolute(url) ? url : resolve(top, url);
+}
+
+/**
  * Read HEAD, the index and the working files of `source` into trees in `scratch`'s private
  * object store. The source's index is copied, never locked or rewritten.
  */
@@ -144,17 +170,19 @@ export async function readSourceState(source: string, scratch: string, label = "
   const branch = (await git(["-C", source, "symbolic-ref", "-q", "--short", "HEAD"]).catch(() => "")).trim() || null;
   mkdirSync(join(scratch, "objects"), { recursive: true, mode: 0o700 });
   const env = objectEnv(scratch, commonDir);
+  // Any command that writes an index may hash a racily clean entry, which runs filters too.
+  const off = await filtersOff(source);
   const staged = join(scratch, `${label}.index`);
   try { copyFileSync(indexPath, staged); } catch { throw new RecoveryHold("The checkout's index is unreadable."); }
-  const indexTree = oid(await git(["-C", source, "write-tree"], { ...env, GIT_INDEX_FILE: staged })
+  const indexTree = oid(await git(["-C", source, ...off, "write-tree"], { ...env, GIT_INDEX_FILE: staged })
     .catch(error => { throw new RecoveryHold(`The index cannot be represented: ${String((error as Error).message)}`); }), "index");
   // Start the working-file index from the staged tree with no stat data, so Git hashes every
   // file. A copied index would carry a new mtime and could trust stale stat data for a
   // same-size rewrite within one timestamp.
   const working = join(scratch, `${label}.work.index`);
-  await git(["-C", source, "read-tree", indexTree], { ...env, GIT_INDEX_FILE: working });
-  await git(["-C", source, "add", "-A", "--", ":/"], { ...env, GIT_INDEX_FILE: working });
-  const workTree = oid(await git(["-C", source, "write-tree"], { ...env, GIT_INDEX_FILE: working }), "working files");
+  await git(["-C", source, ...off, "read-tree", indexTree], { ...env, GIT_INDEX_FILE: working });
+  await git(["-C", source, ...off, "add", "-A", "--", ":/"], { ...env, GIT_INDEX_FILE: working });
+  const workTree = oid(await git(["-C", source, ...off, "write-tree"], { ...env, GIT_INDEX_FILE: working }), "working files");
   const headTree = oid(await git(["-C", source, "rev-parse", "HEAD^{tree}"], env), "HEAD tree");
   // `git add` records an embedded repository as a gitlink, which is a pointer, not content.
   const links = async (tree: string) => new Set((await git(["-C", source, "ls-tree", "-r", "-z", tree], env))
@@ -186,7 +214,7 @@ async function requireCleanSubmodule(source: string, path: string): Promise<void
   }
   if (!entries.length) return;
   if (!entries.includes(".git")) throw new RecoveryHold(DIRTY_SUBMODULE);
-  const status = await git(["-C", dir, "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"])
+  const status = await git(["-C", dir, ...await filtersOff(dir), "status", "--porcelain=v1", "--untracked-files=normal", "--ignore-submodules=none"])
     .catch(() => { throw new RecoveryHold("A submodule's working tree is unreadable."); });
   if (status.trim()) throw new RecoveryHold(DIRTY_SUBMODULE);
 }
@@ -204,8 +232,10 @@ export interface PublishedBase {
  */
 export async function verifyPublishedBase(source: string, scratch: string, state: SourceState,
   onFetch: () => void = () => {}): Promise<PublishedBase> {
-  const originUrl = (await git(["-C", source, "remote", "get-url", "origin"]).catch(() => "")).trim();
-  if (!originUrl) throw new RecoveryHold("The repository has no origin remote to verify a published base.");
+  const configured = (await git(["-C", source, "remote", "get-url", "origin"]).catch(() => "")).trim();
+  if (!configured) throw new RecoveryHold("The repository has no origin remote to verify a published base.");
+  const top = (await git(["-C", source, "rev-parse", "--show-toplevel"])).trim();
+  const originUrl = absoluteOrigin(configured, top);
   const fetchRepo = join(scratch, "fetch.git");
   await git(["init", "-q", "--bare", fetchRepo]);
   writeFileSync(join(fetchRepo, "objects", "info", "alternates"), `${join(state.commonDir, "objects")}\n${join(scratch, "objects")}\n`);
@@ -353,11 +383,15 @@ export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: st
   await git(["-C", dest, "symbolic-ref", "HEAD", `refs/heads/${branch}`]);
   const working = join(tmp, "checkout.index");
   await checkoutWorkingFiles(dest, expected.workTree, working);
-  await git(["-C", dest, "read-tree", expected.indexTree]);
-  await run("git", [...SAFE, "-C", dest, "update-index", "-q", "--refresh"], { env: isolatedGitEnvironment(), timeoutMs: GIT_TIMEOUT_MS });
+  const off = await filtersOff(dest);
+  await git(["-C", dest, ...off, "read-tree", expected.indexTree]);
+  await run("git", [...SAFE, "-C", dest, ...off, "update-index", "-q", "--refresh"], { env: isolatedGitEnvironment(), timeoutMs: GIT_TIMEOUT_MS });
   for (const name of ["base", "head", "index", "work"]) await git(["-C", dest, "update-ref", "-d", `refs/recovery/${name}`]);
   if (expected.originUrl) await git(["-C", dest, "remote", "add", "origin", expected.originUrl]);
   await verifyReplay(dest, tmp, expected);
+  // Replay writes only the saved files, so a file Git ignores can only have come from elsewhere.
+  const ignored = await git(["-C", dest, "ls-files", "-z", "--others", "--ignored", "--exclude-standard"], { GIT_INDEX_FILE: join(tmp, "verify.index") });
+  if (ignored) throw new RecoveryHold("The replayed checkout holds files the replay did not write.");
 }
 
 /** True when a quiet Git comparison finds no difference (exit 0), false when it finds one (exit 1). */
@@ -382,19 +416,20 @@ export async function verifyReplay(dest: string, tmp: string, expected: ReplayEx
   const onBase = await git(["-C", dest, "merge-base", "--is-ancestor", expected.baseOid, "HEAD"]).then(() => true, () => false);
   if (headOid !== expected.headOid || headTree !== expected.headTree || !onBase) throw new RecoveryHold("The restored commit content did not verify.");
   // The saved index, read from a private copy and compared entry by entry with the captured tree.
+  const off = await filtersOff(dest);
   const staged = join(tmp, "verify-staged.index");
   try { copyFileSync(join(dest, ".git", "index"), staged); } catch { throw new RecoveryHold("The restored index did not verify."); }
-  if (!(await gitSame(["-C", dest, "diff-index", "--cached", "--quiet", expected.indexTree, "--"], { GIT_INDEX_FILE: staged })))
+  if (!(await gitSame(["-C", dest, ...off, "diff-index", "--cached", "--quiet", expected.indexTree, "--"], { GIT_INDEX_FILE: staged })))
     throw new RecoveryHold("The restored index did not verify.");
   // The working files the way `add -A` sees them: every captured path matches on disk, in
   // content and mode, and no other file that is not ignored is present.
   const index = join(tmp, "verify.index");
   rmSync(index, { force: true });
-  await git(["-C", dest, "read-tree", expected.workTree], { GIT_INDEX_FILE: index });
-  await run("git", [...SAFE, "-C", dest, "update-index", "-q", "--refresh"],
+  await git(["-C", dest, ...off, "read-tree", expected.workTree], { GIT_INDEX_FILE: index });
+  await run("git", [...SAFE, "-C", dest, ...off, "update-index", "-q", "--refresh"],
     { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_INDEX_FILE: index }), timeoutMs: GIT_TIMEOUT_MS });
   const others = await git(["-C", dest, "ls-files", "-z", "--others", "--exclude-standard"], { GIT_INDEX_FILE: index });
-  if (others || !(await gitSame(["-C", dest, "diff-files", "--quiet"], { GIT_INDEX_FILE: index })))
+  if (others || !(await gitSame(["-C", dest, ...off, "diff-files", "--quiet"], { GIT_INDEX_FILE: index })))
     throw new RecoveryHold("The restored working files did not verify.");
   // The tree check goes through Git's conversion; the bytes on disk must match exactly too.
   if (await workingBytes(dest, expected.workTree) !== expected.workBytes) throw new RecoveryHold(CONVERTED_BYTES);

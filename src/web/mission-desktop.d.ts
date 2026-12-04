@@ -5,7 +5,7 @@
 import type { UpdateApplyOutcome, UpdateSnapshot } from "@shared/update.ts";
 import type { UpdateDialogChoice, UpdateDialogRequest } from "@shared/update-dialog.ts";
 import type { VoiceCardNotice, VoiceCardNoticeResult } from "@shared/voice-routing.ts";
-import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization } from "@shared/session-control-authorization.ts";
+import type { ResidentLaunchAuthorization, SessionControlAuthorization, SessionSettingsAuthorization, WorkflowDecisionAuthorization } from "@shared/session-control-authorization.ts";
 
 export {};
 
@@ -37,6 +37,7 @@ declare global {
      * capability. Optional for an older preload beside a newer dashboard.
      */
     authorizeResidentLaunch?(capability: string, input: ResidentLaunchAuthorization): boolean;
+    authorizeWorkflowDecision?(capability: string, input: WorkflowDecisionAuthorization): boolean;
     /** Arm one exact report only for the module that claimed the private capability. */
     authorizeProductIssue?(
       capability: string,

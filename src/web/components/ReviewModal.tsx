@@ -1,6 +1,8 @@
+import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
 import { api } from "../lib/api.ts";
+import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { DiffView } from "./DiffView.tsx";
 import { PlanView } from "./PlanView.tsx";
 import { ChatGlyph, DecisionForm, decisionChoiceKey } from "./PlanDecisions.tsx";
@@ -21,7 +23,7 @@ import {
 } from "../lib/foreman-review.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { useTourTaskTargetRef } from "../tour/target-context.tsx";
-import { clearReviewDraft, useReviewDraft } from "../lib/review-drafts.ts";
+import { clearReviewDraft, readReviewDraft, useReviewDraft } from "../lib/review-drafts.ts";
 import { canSnoozeReview } from "@shared/review-snooze.ts";
 import { ReminderBanner, RemindLaterButton, SnoozeSheet } from "./ReviewSnooze.tsx";
 import { RevisionTag } from "./ReviewRevision.tsx";
@@ -191,6 +193,8 @@ export function ReviewCard({
   const setApproveFuture = (next: boolean) => updateDraft((d) => ({ ...d, approveFuture: next }));
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sessionOnlyConfirmation, setSessionOnlyConfirmation] = useState<{ draft: typeof draft; send: () => void } | null>(null);
+  const sendSessionOnly = sessionOnlyConfirmation?.draft === draft ? sessionOnlyConfirmation.send : null;
   const [foremanOpen, setForemanOpen] = useState(false);
   // "Remind me later" opens a sheet in place of the answer form. Local to this mount on
   // purpose: closing the modal mid-choice drops the half-made snooze, never the draft answer.
@@ -206,6 +210,7 @@ export function ReviewCard({
   const question = review.kind === "input";
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
+  const goalAmendment = review.goalAmendment;
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -284,9 +289,30 @@ export function ReviewCard({
     response: string | null,
     selections: PlanDecisionAnswer[] | null = null,
     voiceSubmitId?: string,
+    sessionOnly = false,
   ) {
+    setSessionOnlyConfirmation(null);
+    let decisionRequestId: string | undefined;
+    if (action === "answer" && response && review.kind === "input" && !selections?.every(answer => answer.chat)
+        && (review.workflowDecisionEligible ?? review.snoozable) && !sessionOnly && canAuthorizeWorkflowDecision()) {
+      const requestId = crypto.randomUUID();
+      if (!authorizeWorkflowDecision({ requestId, reviewId: review.id, decision: response })) {
+        setErr("The desktop could not verify this answer. Try submitting it again.");
+        return;
+      }
+      decisionRequestId = requestId;
+    }
     setBusy(true);
     setErr(null);
+    let goalAmendmentClick: string | undefined;
+    if (goalAmendment && selections?.[0]?.selected.includes("confirm")) {
+      goalAmendmentClick = crypto.randomUUID();
+      if (!authorizeSessionControl({ sessionId: review.sessionId, requestId: goalAmendmentClick, enabled: true, goalAmendmentReviewId: review.id })) {
+        setBusy(false);
+        setErr("Confirm this Goal amendment in the Mission Control desktop app.");
+        return;
+      }
+    }
     const r = await api.resolveReview(
       review.id,
       action,
@@ -295,10 +321,17 @@ export function ReviewCard({
       // Granted only alongside an approval of this bundle, never with "Needs revision".
       action === "answer" && finalBundle && approveFuture && approvesFinalBundle(selections),
       voiceSubmitId,
+      decisionRequestId,
+      goalAmendmentClick,
     );
     setBusy(false);
     if (!r.ok) {
       setErr(r.error ?? "failed");
+      if (r.code === "workflow_decision_channel_unavailable") {
+        setSessionOnlyConfirmation({ draft, send: () => {
+          if (readReviewDraft(review.id) === draft) void resolve(action, response, selections, voiceSubmitId, true);
+        } });
+      }
       return;
     }
     // Delivered: the draft has nothing left to come back for. A failed resolve keeps it.
@@ -373,13 +406,31 @@ export function ReviewCard({
       <QuestionStatus review={review} session={agent} />
       <ReminderBanner review={review} />
 
-      {showsBody(review) && (
+      {(goalAmendment || showsBody(review)) && (
         <div className="review-content">
           {review.kind === "diff" && <DiffView diff={review.body} />}
           {(review.kind === "plan" || review.kind === "plan-decisions") && (
             <PlanView markdown={review.body} />
           )}
-          {review.kind === "input" && (
+          {goalAmendment && (
+            <div className="goal-amendment">
+              <dl>
+                <AmendmentField label="Sender" value={`${goalAmendment.senderName} (${goalAmendment.senderId})`} />
+                <AmendmentField label="Delivered instruction" value={goalAmendment.instruction} />
+                <AmendmentField label={`Current Goal (revision ${goalAmendment.promptRevision})`} value={goalAmendment.currentGoal} />
+                <AmendmentField label="Proposed Goal" value={goalAmendment.proposedGoal} />
+              </dl>
+              <details>
+                <Tooltip label="Show the target session, task, and delivery identifiers"><summary>Delivery details</summary></Tooltip>
+                <dl>
+                  <AmendmentField label="Target session" value={goalAmendment.targetSessionId} />
+                  <AmendmentField label="Task" value={goalAmendment.taskId} />
+                  {goalAmendment.deliveryId && <AmendmentField label="Delivery" value={goalAmendment.deliveryId} />}
+                </dl>
+              </details>
+            </div>
+          )}
+          {review.kind === "input" && !goalAmendment && (
             <QuestionBody
               className="question"
               text={inputBody(review)}
@@ -412,7 +463,7 @@ export function ReviewCard({
           // form it draws. An option-carrying `input` also serves the product-issue
           // confirmation, which acts on the selection alone and would drop a note.
           allowNote={review.kind === "plan-decisions"}
-          allowChat
+          allowChat={!goalAmendment}
           // Review ids are unique, and every pending review of a session - or, in the
           // attention inbox, of the WHOLE FLEET - is drawn into one document. Without
           // `namePrefix` two option-carrying `input` reviews share a radio group and answering
@@ -514,7 +565,10 @@ export function ReviewCard({
       )}
       {voiceQuestion && !pendingAnswer && <QuestionVoiceHint name={speaker} decision={decisions?.[0]} />}
       {voiceError && voiceError.id === revision && <p className="review-err">{voiceError.message}</p>}
-      {err && <p className="review-err">{err}</p>}
+      {err && (!sessionOnlyConfirmation || sendSessionOnly) && <p className="review-err" role="alert">{err}</p>}
+      {sendSessionOnly && <Tooltip label="Send this answer to the session without recording a workflow decision">
+        <button type="button" className="btn" disabled={busy} onClick={sendSessionOnly}>Send answer to session only</button>
+      </Tooltip>}
       {foremanOpen && foremanAvailable && foremanNote && (
         <ForemanRecommendationSidecar
           note={foremanNote}
@@ -553,4 +607,8 @@ function QuestionStatus({
       <span className="review-wait-asked">{line.asked}</span>
     </p>
   );
+}
+
+function AmendmentField({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }

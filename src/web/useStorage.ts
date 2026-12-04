@@ -56,9 +56,8 @@ function failure(result: { error?: string; message?: string }): string {
  * finished, and an idle answer from before a walk began can be delivered after the stream said
  * it is measuring. Either, shown, would stick, since nothing further arrives to correct it.
  *
- * Ordered by the walk each answer describes (`usage.startedAt`), then, for the same walk, its
- * end over its start: a finished or failed walk is further along than the same walk measuring.
- * Not by `measuredAt`, which neither a starting nor a failing walk moves.
+ * A recorded walk's sequence survives wall-clock corrections and daemon restarts. For the
+ * same walk, a finished or failed answer is further along than one still measuring.
  */
 export function mergeStorageHealth(shown: StorageHealth | null, next: StorageHealth): StorageHealth {
   if (!shown) return next;
@@ -67,11 +66,17 @@ export function mergeStorageHealth(shown: StorageHealth | null, next: StorageHea
 
 /** Positive when `a` describes a later point in the measurement than `b`. */
 function measurementOrder(a: StorageHealth["usage"], b: StorageHealth["usage"]): number {
-  const started = (a.startedAt ?? -1) - (b.startedAt ?? -1);
-  if (started !== 0) return started;
+  const aSeq = a.reconcile?.sequence;
+  const bSeq = b.reconcile?.sequence;
+  // Older daemons and walks without a history row supply only the wall-clock start.
+  const walk = aSeq !== undefined && bSeq !== undefined
+    ? aSeq - bSeq : (a.startedAt ?? -1) - (b.startedAt ?? -1);
+  if (walk !== 0) return walk;
   const ended = (a.measuring ? 0 : 1) - (b.measuring ? 0 : 1);
   if (ended !== 0) return ended;
-  return (a.measuredAt ?? -1) - (b.measuredAt ?? -1);
+  // A live flag toggle can switch back to walk-only without starting a new walk.
+  if (a.tracking?.mode !== b.tracking?.mode) return 0;
+  return (a.measuredAt ?? -1) - (b.measuredAt ?? -1) || (a.updatedAt ?? -1) - (b.updatedAt ?? -1);
 }
 
 /**
@@ -110,10 +115,12 @@ export function useStorage(
     return next;
   }, []);
 
+  // A mode change invalidates reads started before the toggle, even if the walk time ties.
+  const mode = live?.usage.tracking?.mode;
   // `configRevision` moves when any window saves the backup config, and on every reconnect.
   useEffect(() => {
     void reload();
-  }, [reload, configRevision]);
+  }, [reload, configRevision, mode]);
 
   useEffect(() => {
     if (live) setHealth((shown) => mergeStorageHealth(shown, live));

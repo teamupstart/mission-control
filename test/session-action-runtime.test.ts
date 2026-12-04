@@ -23,6 +23,7 @@ import type { Source as InspectorCheckout } from "./helpers/local-inspector-acco
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { isLlmRunnerId, type LlmRunner } from "../src/shared/llm.ts";
 import type { Session } from "../src/shared/types.ts";
+import { WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE } from "../src/shared/workflow-lifecycle.ts";
 import type { InjectDeps, PromptWriteGuard } from "../src/server/actions.ts";
 import type { WorkflowEvidenceProbe } from "../src/server/workflows/context.ts";
 import type { WorkflowManagerOptions } from "../src/server/workflows/manager.ts";
@@ -38,7 +39,12 @@ process.env.MISSION_HOME = home;
 // The Foreman worker reads its settle window at import. Its own decision still requires a
 // settled idle; this file states that idle through hooks rather than waiting ten seconds.
 process.env.FOREMAN_QUEUE_SETTLE_MS = "0";
-after(() => rmSync(home, { recursive: true, force: true }));
+after(async () => {
+  // Digest removal temporarily makes its guard directory non-searchable. Let
+  // the artifact owner finish those removals before deleting the fixture.
+  await WorkflowRepositoryArtifactService.forRoot(new WorkflowStore()).reconcile();
+  rmSync(home, { recursive: true, force: true });
+});
 
 const { localExecutor, audit, clean, usage, repository: inspectorRepository, enableLocalInspector } =
   await import("./helpers/local-inspector-accounting-fixture.ts");
@@ -47,6 +53,7 @@ const { sessionMessages } = await import("../src/server/harness/index.ts");
 const { PersonaManager } = await import("../src/server/workflows/personas.ts");
 const { SessionActionManager } = await import("../src/server/workflows/session-actions.ts");
 const { WorkflowStore } = await import("../src/server/workflows/store.ts");
+const { WorkflowRepositoryArtifactService, RepositoryCaptureSpaceError } = await import("../src/server/workflows/repository-artifact/service.ts");
 const { WorkflowManager } = await import("../src/server/workflows/manager.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
@@ -191,6 +198,8 @@ interface HarnessOptions {
   resolveCommit?: WorkflowManagerOptions["resolveCommit"];
   /** A reviewer AFTER the last action, so downstream activation is observable. */
   downstream?: boolean | "nonreader";
+  /** Join the upstream Persona with an independent Check before the action. */
+  upstreamJoin?: boolean;
   /** Exercise the published fresh-evidence preflight on every evaluator-bound submission. */
   evidenceReadinessPolicy?: "off" | "criterion_mapped_v1";
   verdict?: () => "pass" | "fail";
@@ -466,6 +475,10 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   const nodes: unknown[] = [
     { id: "session", kind: "session", position: { x: 0, y: 0 } },
     { id: "upstream", ...(options.inspectedCheckout ? { kind: "check", slot: "inspector" } : { kind: "persona", personaId: upstreamId }), position: { x: 150, y: 0 } },
+    ...(options.upstreamJoin ? [
+      { id: "independent-check", kind: "check", slot: "test", position: { x: 150, y: 100 } },
+      { id: "approval", kind: "all_pass", position: { x: 225, y: 0 } },
+    ] : []),
     ...chain.map((entry, index) => ({
       id: entry.node,
       kind: "session_action",
@@ -479,8 +492,16 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
   ];
   const edges: unknown[] = [
     { id: "e-start", source: "session", sourcePort: "submitted", target: "upstream", targetPort: "activate" },
-    { id: "f-upstream", source: "upstream", sourcePort: "fail", target: "session", targetPort: "return_for_changes" },
+    { id: "f-upstream", source: "upstream", sourcePort: "fail",
+      target: options.upstreamJoin ? "approval" : "session", targetPort: options.upstreamJoin ? "result" : "return_for_changes" },
   ];
+  if (options.upstreamJoin) {
+    edges.push(
+      { id: "start-check", source: "session", sourcePort: "submitted", target: "independent-check", targetPort: "activate" },
+      { id: "check-pass", source: "independent-check", sourcePort: "pass", target: "approval", targetPort: "result" },
+      { id: "check-fail", source: "independent-check", sourcePort: "fail", target: "approval", targetPort: "result" },
+    );
+  }
   if (options.parallelActions) {
     // One `pass` fans out to BOTH actions, so both become ready off the same receipt.
     for (const entry of chain) {
@@ -500,13 +521,13 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
       });
     }
   } else {
-    const sequence = ["upstream", ...chain.map((entry) => entry.node)];
+    const sequence = ["upstream", ...(options.upstreamJoin ? ["approval"] : []), ...chain.map((entry) => entry.node)];
     if (options.downstream) sequence.push("downstream");
     for (let index = 0; index < sequence.length; index += 1) {
       const from = sequence[index]!;
       const to = sequence[index + 1] ?? "end";
-      const port = from === "upstream" || from === "downstream" ? "pass" : "complete";
-      const targetPort = to === "end" ? "terminal" : "activate";
+      const port = from === "upstream" || from === "approval" || from === "downstream" ? "pass" : "complete";
+      const targetPort = to === "end" ? "terminal" : to === "approval" ? "result" : "activate";
       edges.push({ id: `e-${from}`, source: from, sourcePort: port, target: to, targetPort });
       if (port === "pass" && from !== "upstream") {
         edges.push({
@@ -1074,6 +1095,89 @@ test("an action activates as one waiting attempt, with no evaluator work and no 
     await h.stop();
   }
 });
+
+for (const boundary of ["queued behind a pause", "while a Check is draining", "at the write guard"] as const) {
+  test(`a late decision retires a Persona-dependent action ${boundary}`, async (t) => {
+    let beforeWrite = () => {};
+    const upstreamJoin = boundary !== "at the write guard";
+    const h = await harness(`stale-action-${boundary.replaceAll(" ", "-")}`, {
+      upstreamJoin, beforeInjectWrite: () => beforeWrite(),
+    });
+    t.after(() => h.stop());
+    h.reportPrompt("Verify the hand-back recovery policy before proceeding.");
+    const bound = h.manager.createBinding({ workflowVersionId: h.versionId, sessionId: h.sessionId });
+    assert.ok(bound.ok);
+    const answer = "Accept manual recovery for a pre-upgrade non-empty remnant and keep automatic recovery for new leases.";
+    const record = () => {
+      const run = h.store.activeRunForBinding(bound.value.id);
+      assert.ok(run?.intent);
+      const submission = h.store.latestSubmission(run.id)!;
+      assert.equal(h.store.latestAttemptForNode(submission.id, "upstream")?.state, "completed");
+      assert.ok(h.store.listReceipts(submission.id).some(receipt => receipt.edgeId === "e-upstream"));
+      if (upstreamJoin) {
+        assert.equal(h.store.latestAttemptForNode(submission.id, "independent-check")?.state, "completed");
+        assert.ok(h.store.listReceipts(submission.id).some(receipt => receipt.edgeId === "e-approval"));
+      }
+      assert.equal(h.store.latestAttemptForNode(submission.id, "act")?.state, "waiting");
+      assert.ok(h.manager.recordOperatorDecision(run.id, {
+        requestId: "a2345678-1234-4234-8234-123456789abc", decision: answer,
+      }).ok);
+    };
+    if (upstreamJoin) {
+      h.registry.setSessionPause(h.sessionId, {
+        reason: "operator", phase: "frozen", since: Date.now(), interrupted: null, stopped: true,
+      });
+    } else {
+      beforeWrite = () => {
+        beforeWrite = () => {};
+        record();
+      };
+    }
+    const initial = await h.manager.submit(bound.value.id, { requestId: "initial-action" });
+    assert.ok(initial.ok);
+    const { run, submission } = initial.value;
+    await waitFor(() => h.store.listDeliveries(run.id).some(delivery => delivery.kind === "session_action"),
+      "the passing Persona did not prepare a downstream action");
+    const [packet] = h.store.listDeliveries(run.id);
+    if (upstreamJoin) {
+      assert.equal(packet!.state, "prepared");
+      record();
+      const checkId = `${submission.id}-parallel-check`;
+      if (boundary === "while a Check is draining") {
+        h.store.insertAttempt({ id: checkId, submissionId: submission.id, nodeId: "independent-check", attempt: 2,
+          state: "running", persona: null, inputFingerprint: "parallel-check", now: Date.now() });
+      }
+      h.registry.setSessionPause(h.sessionId, null);
+      if (boundary === "while a Check is draining") {
+        await waitFor(() => h.store.getDelivery(packet!.id)?.state === "cancelled", "stale action was not retired");
+        assert.equal(h.store.getRun(run.id)?.status, "running");
+        const error = h.store.operatorDecisionRefreshReason(run.id, submission.id);
+        assert.ok(error);
+        h.store.finishAttempt(checkId, { state: "completed" }, Date.now());
+        assert.equal(h.store.holdSubmissionForOperatorDecisions(run.id, submission.id, error, Date.now()), "parked");
+      }
+    }
+    await waitFor(() => h.store.getRun(run.id)?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+      || h.injected.length > 0, "the stale action did not settle");
+    assert.equal(h.injected.length, 0, "the action must never send on a stale Persona pass");
+    assert.equal(h.store.getRun(run.id)?.status, "waiting_for_session");
+    assert.equal(h.store.getDelivery(packet!.id)?.state, "cancelled");
+    assert.equal(h.store.getAttempt(packet!.nodeAttemptId!)?.state, "cancelled");
+    assert.deepEqual(h.store.getSubmission(submission.id)?.context, submission.context);
+    assert.equal([...h.store.runEventsOfKind(run.id, "submission_operator_decisions_stale")].length, 1);
+
+    const fresh = await h.manager.resubmit(run.id, { requestId: "refresh-action-review" });
+    assert.ok(fresh.ok, !fresh.ok ? fresh.message : undefined);
+    assert.deepEqual(WorkflowContextSnapshotSchema.parse(fresh.value.submission.context).operatorAnswers?.map(row => row.answer), [answer]);
+    await waitFor(() => h.store.listDeliveries(run.id).some(delivery =>
+      delivery.submissionId === fresh.value.submission.id && delivery.state === "delivered"), "the freshly reviewed action did not send");
+    assert.partialDeepStrictEqual(h.store.latestAttemptForNode(fresh.value.submission.id, "upstream"), {
+      state: "completed", runner: "claude",
+    });
+    assert.equal(h.injected.length, 1);
+    assert.equal(h.store.getDelivery(packet!.id)?.state, "cancelled");
+  });
+}
 
 test("Live delivers the exact snapshot prompt once and parks in waiting_for_action", async () => {
   const h = await harness("live-delivery");
@@ -4207,6 +4311,8 @@ for (const [downstream, outcome] of [
   ["nonreader", "runs its downstream non-reader without recapturing the upstream snapshot"],
   ["disabled", "skips its disabled downstream Inspector and reaches End without a capture or claim"],
   [true, "captures a fresh snapshot for its downstream reader"],
+  ["ENOSPC", "retries the manual action continuation and seals its pending action after ENOSPC"],
+  ["artifact_storage_space", "offers Retry repository capture for a manual action continuation after the free-space guard"],
 ] as const) {
   test(`interrupted Pull Request continuation after snapshot cleanup ${outcome}`, async t => {
     const { execFileSync } = await import("node:child_process");
@@ -4225,7 +4331,8 @@ for (const [downstream, outcome] of [
       applyFeatureFlagIntent({ kind: "flag", id: "local-inspector-opt-in", enabled: preview });
       rmSync(source.repo, { recursive: true, force: true });
     });
-    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || downstream) });
+    const spaceRetry = downstream === "ENOSPC" || downstream === "artifact_storage_space";
+    const h = await harness(`reviewed-pr-${downstream}`, { pullRequest: true, inspectedCheckout: source, downstream: downstream !== "paused" && (downstream === "disabled" || spaceRetry || downstream) });
     try {
       const runId = await runToAction(h);
       const attempt = waitingAttempt(h, runId)!;
@@ -4241,7 +4348,6 @@ for (const [downstream, outcome] of [
       assert.equal(review.baseRef, "refs/remotes/origin/main");
       assert.equal(review.mergeBase, source.base);
 
-      const { WorkflowRepositoryArtifactService } = await import("../src/server/workflows/repository-artifact/service.ts");
       const service = WorkflowRepositoryArtifactService.forRoot(h.store);
       await waitFor(() => !service.artifacts().some(row => row.digest === h.reviewedDigests[0]), "parent digest remains charged");
       const prepare = t.mock.method(service, "prepare");
@@ -4255,6 +4361,29 @@ for (const [downstream, outcome] of [
       h.head.sha = git("rev-parse", "HEAD");
       h.runActionTurn();
       h.adoptPr({ atHead: h.head.sha });
+      if (spaceRetry) {
+        assert.equal(parent.triggerSource, "manual");
+        const { runNextMove } = await import("../src/web/workflows/run-actions.ts");
+        prepare.mock.mockImplementation(() => { throw new RepositoryCaptureSpaceError(downstream, new Error("disk full")); });
+        await h.manager.sweepSessionActions(SETTLED());
+        const child = h.store.latestSubmission(runId)!;
+        assert.partialDeepStrictEqual(child, { triggerSource: "manual", triggerKey: `session_action:${attempt.id}:${parent.evidenceFingerprint}`,
+          parentSubmissionId: parent.id, continuationNodeAttemptId: attempt.id, status: "failed" });
+        assert.equal(runNextMove(h.store.runDetail(runId)!)?.label, "Retry repository capture");
+        assert.equal(h.store.runSummary(runId)?.recovery?.resubmit?.captureSubmissionId, child.id);
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "waiting");
+        assert.deepEqual(h.store.listReceipts(child.id), []);
+        prepare.mock.restore();
+        const retry = { requestId: "resume-action-child", captureSubmissionId: child.id };
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        assert.ok((await h.manager.resubmit(runId, retry)).ok);
+        await waitFor(() => h.store.getRun(runId)?.status === "completed", "retried action never reached End");
+        assert.equal(h.store.getAttempt(attempt.id)?.state, "completed");
+        assert.deepEqual(h.store.listSubmissions(runId).map(s => s.id), [parent.id, child.id]);
+        assert.deepEqual(h.store.listReceipts(child.id).filter(r => r.edgeId === "e-act").map(r => r.sourceAttemptId), [attempt.id]);
+        assert.equal(h.store.listEvents(runId).filter(e => e.kind === "session_action_completed").length, 1);
+        return;
+      }
       // Stop at the durable capture / action receipt boundary. On restart a
       // segment without readers may seal this captured context without an active claim.
       const seal = t.mock.method(h.store, "completeSessionActionContinuation", () => null);
@@ -4949,7 +5078,7 @@ for (const { parentProof, childProof, changed, number, disableInspector = false,
             assert.equal(freshSubmission.round, child.round + 1,
               "an unchanged published tree still needs its outstanding full review");
             assert.equal(freshSubmission.triggerSource, "session");
-            assert.equal(h.store.submissionRequiresFreshPublishedReview(freshSubmission.id), true);
+            assert.equal(h.store.submissionAllowsUnchangedReview(freshSubmission.id), true);
             assert.equal(h.store.priorPassedJudge(runId, "upstream", freshSubmission.round), null);
             assert.equal(h.head.sha, "packaged", "automatic review must not require another push");
             return { ok: true };

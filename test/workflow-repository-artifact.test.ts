@@ -3537,6 +3537,273 @@ test("recapture before inspection keeps a missing legacy publication charged wit
   assert.deepEqual(readFileSync(join(displaced, "manifest.json")), manifest);
 });
 
+// Each sweep is a fresh daemon over the same state: startup mode with nothing remembered in memory.
+// Generic cleanup failures are attributed to their digests through the ownership record they write.
+async function startupSweep(t: TestContext, f: ReturnType<typeof fixture>, prepare?: (service: WorkflowRepositoryArtifactService) => void) {
+  WorkflowRepositoryArtifactService["services"].delete(join(realpathSync(dirname(f.root)), basename(f.root)));
+  const service = WorkflowRepositoryArtifactService.forRoot(f.store, f.root);
+  assert.notEqual(service, f.service);
+  prepare?.(service);
+  const internals = service as unknown as {
+    beginDigestRemoval: (digest: string) => Promise<boolean>;
+    ownership: { recordDeletionFailure: (digest: string, ...rest: unknown[]) => void };
+  };
+  const begin = internals.beginDigestRemoval.bind(service);
+  const sweeps = new Map<string, Promise<boolean>>();
+  t.mock.method(internals, "beginDigestRemoval", (digest: string) => {
+    const sweep = begin(digest);
+    sweeps.set(digest, sweep);
+    return sweep;
+  });
+  const failures: string[] = [];
+  const record = internals.ownership.recordDeletionFailure.bind(internals.ownership);
+  const recording = t.mock.method(internals.ownership, "recordDeletionFailure", (digest: string, ...rest: unknown[]) => {
+    failures.push(digest);
+    return record(digest, ...rest);
+  });
+  const warnings = t.mock.method(console, "warn", () => {});
+  try {
+    await service.reconcile("startup");
+    // Wait for background cleanup only. Assertions read persisted state, charges, files and warnings.
+    await Promise.all(sweeps.values());
+    const swept = new Set(sweeps.keys());
+    const count = (event: string) => warnings.mock.calls.filter(call => String(call.arguments[0]).includes(`event=${event} `)
+      || String(call.arguments[0]).endsWith(`event=${event}`)).length;
+    return { service, swept, failures, missing: count("repository_digest_missing"), cleanup: count("repository_digest_cleanup") };
+  } finally { warnings.mock.restore(); recording.mock.restore(); }
+}
+
+test("startup records an identity-less missing publication once, keeps its charge, and protects every control", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  const digestPath = (digest: string) => join(f.root, "digests", digest);
+  const clearIdentity = (digest: string, columns = "published_device=NULL,published_inode=NULL") =>
+    f.db.prepare(`UPDATE workflow_repository_manifest_objects SET ${columns} WHERE digest=?`).run(digest);
+  const capture = async (content: string, { release = true, identity = true, present = false } = {}) => {
+    f.write("tracked", content);
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    assert.ok(f.activate(snapshot));
+    if (release) await f.service.release(snapshot.submissionId);
+    // Publications from before #1941 recorded no directory identity.
+    if (!identity) clearIdentity(snapshot.digest);
+    if (!present) rmSync(digestPath(snapshot.digest), { recursive: true });
+    return snapshot;
+  };
+  // The live shape: cleanup_pending, no unreleased claim, no published identity, no removal journal.
+  const deleted = await capture("deleted", { identity: false });
+  // The state the original failure persisted: an earlier generic cleanup error and attempt time.
+  f.db.prepare("UPDATE workflow_repository_artifacts SET state='cleanup_pending',cleanup_error='deletion_failed',cleanup_attempted_at=1 WHERE digest=?").run(deleted.digest);
+  // The same shape with its files moved outside the digest namespace instead of deleted.
+  const displaced = await capture("displaced", { identity: false, present: true });
+  const moved = join(f.root, "displaced");
+  renameSync(digestPath(displaced.digest), moved);
+  const movedManifest = readFileSync(join(moved, "manifest.json"));
+  const present = await capture("present", { identity: false, present: true });
+  const claimed = await capture("claimed", { release: false, identity: false });
+  const reading = await capture("live reader", { identity: false });
+  const recorded = await capture("recorded identity");
+  const deviceOnly = await capture("device only");
+  clearIdentity(deviceOnly.digest, "published_inode=NULL");
+  const inodeOnly = await capture("inode only");
+  clearIdentity(inodeOnly.digest, "published_device=NULL");
+  const journaled = await capture("detached receipt", { identity: false });
+  const receipt = { id: randomUUID(), inode: "4242" };
+  f.db.prepare(`INSERT INTO workflow_repository_digest_removals(id,digest,device,inode,byte_count,detached,receipt_inode)
+    VALUES(?,?,'1','4242',7,1,?)`).run(receipt.id, journaled.digest, receipt.inode);
+  const charge = (digest: string) => f.service.artifacts().find(a => a.digest === digest)!.byteCount;
+  const kept = [deleted, displaced, claimed, reading, recorded, deviceOnly, inodeOnly, journaled];
+  const retained = kept.reduce((sum, s) => sum + charge(s.digest), 0);
+  assert.equal(f.service.status().bytes, baseline + retained + charge(present.digest));
+  const artifact = (digest: string) => f.service.artifacts().find(a => a.digest === digest);
+  const journal = (digest: string) => f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").all(digest);
+  const reader = randomUUID();
+
+  const startup = () => startupSweep(t, f, service => service["readerDigests"].set(reader, reading.digest));
+
+  const first = await startup();
+  assert.equal(artifact(present.digest), undefined);
+  assert.equal(existsSync(digestPath(present.digest)), false);
+  // Deletion and displacement look identical at the published name. Both are recorded once and stay charged.
+  for (const snapshot of [deleted, displaced]) {
+    assert.ok(first.swept.has(snapshot.digest));
+    assert.equal(artifact(snapshot.digest)?.state, "cleanup_pending");
+    assert.equal(artifact(snapshot.digest)?.cleanupError, "publication_missing");
+    assert.deepEqual(journal(snapshot.digest), []);
+  }
+  assert.equal(first.missing, 2);
+  const deletedAttempt = artifact(deleted.digest)?.cleanupAttemptedAt;
+  assert.ok(deletedAttempt && deletedAttempt > 1);
+  // Generic cleanup warnings come only from the controls that keep a journal or a recorded identity.
+  const failing = [recorded, deviceOnly, inodeOnly, journaled].map(s => s.digest).sort();
+  assert.deepEqual([...new Set(first.failures)].sort(), failing);
+  assert.equal(first.cleanup, first.failures.length);
+
+  const second = await startup();
+  assert.equal(second.missing, 0);
+  // Only the controls that keep their journal or recorded identity retry. Missing publications stay quiet.
+  assert.deepEqual([...new Set(second.failures)].sort(), failing);
+  assert.equal(second.cleanup, second.failures.length);
+  assert.equal(artifact(deleted.digest)?.cleanupAttemptedAt, deletedAttempt);
+  for (const snapshot of [deleted, displaced]) {
+    assert.ok(second.swept.has(snapshot.digest));
+    assert.equal(artifact(snapshot.digest)?.cleanupError, "publication_missing");
+  }
+  assert.equal(second.service.status().bytes, baseline + retained);
+  assert.deepEqual(readFileSync(join(moved, "manifest.json")), movedManifest);
+
+  // Active claims and live readers keep their rows without a removal attempt.
+  assert.equal(second.swept.has(claimed.digest), false);
+  assert.equal(artifact(claimed.digest)?.state, "failed");
+  assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(claimed.submissionId)?.state, "active");
+  assert.ok(second.swept.has(reading.digest));
+  assert.equal(artifact(reading.digest)?.state, "cleanup_pending");
+  assert.equal(artifact(reading.digest)?.cleanupError, null);
+  assert.deepEqual(journal(reading.digest), []);
+  // Any recorded identity field keeps the existing removal path and its full charge.
+  for (const snapshot of [recorded, deviceOnly, inodeOnly]) {
+    assert.ok(second.swept.has(snapshot.digest));
+    assert.equal(artifact(snapshot.digest)?.state, "cleanup_pending");
+    assert.equal(artifact(snapshot.digest)?.cleanupError, "deletion_failed");
+  }
+  const [recordedTicket] = journal(recorded.digest);
+  assert.equal(recordedTicket?.directory_removed, 0);
+  assert.equal(recordedTicket?.byte_count, charge(recorded.digest));
+  // A detached receipt is never discharged by absence at the published name.
+  assert.equal(artifact(journaled.digest)?.state, "cleanup_pending");
+  assert.deepEqual(journal(journaled.digest).map(row => [row.id, row.receipt_inode, row.directory_removed]), [[receipt.id, receipt.inode, 0]]);
+
+  // When the displaced directory returns to its published name, the next sweep removes it and releases its charge.
+  const displacedCharge = charge(displaced.digest);
+  renameSync(moved, digestPath(displaced.digest));
+  const third = await startup();
+  assert.equal(third.missing, 0);
+  assert.equal(artifact(displaced.digest), undefined);
+  assert.equal(existsSync(digestPath(displaced.digest)), false);
+  assert.equal(third.service.status().bytes, baseline + retained - displacedCharge);
+});
+
+test("startup records missing publications once when the digest namespace itself is absent", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  const capture = async (content: string, release: boolean) => {
+    f.write("tracked", content);
+    const snapshot = await f.service.promote(await f.prepare(), f.submission());
+    assert.ok(f.activate(snapshot));
+    if (release) await f.service.release(snapshot.submissionId);
+    f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=NULL,published_inode=NULL WHERE digest=?").run(snapshot.digest);
+    return snapshot;
+  };
+  const missing = await capture("released", true);
+  const claimed = await capture("claimed", false);
+  const charged = f.service.status().bytes;
+  assert.ok(charged > baseline);
+  rmSync(join(f.root, "digests"), { recursive: true });
+  const artifact = (digest: string) => f.service.artifacts().find(a => a.digest === digest);
+
+  const first = await startupSweep(t, f);
+  assert.ok(first.swept.has(missing.digest));
+  assert.deepEqual([first.missing, first.cleanup, first.failures], [1, 0, []]);
+  assert.equal(artifact(missing.digest)?.cleanupError, "publication_missing");
+  const attempted = artifact(missing.digest)?.cleanupAttemptedAt;
+  const second = await startupSweep(t, f);
+  assert.ok(second.swept.has(missing.digest));
+  assert.deepEqual([second.missing, second.cleanup, second.failures], [0, 0, []]);
+  assert.equal(artifact(missing.digest)?.state, "cleanup_pending");
+  assert.equal(artifact(missing.digest)?.cleanupAttemptedAt, attempted);
+  assert.equal(existsSync(join(f.root, "digests")), false);
+  // The claimed snapshot is marked unavailable for its holder, never queued for cleanup.
+  assert.equal(second.swept.has(claimed.digest), false);
+  assert.equal(artifact(claimed.digest)?.state, "failed");
+  assert.equal(f.db.prepare("SELECT state FROM workflow_repository_snapshot_claims WHERE submission_id=?").get(claimed.submissionId)?.state, "active");
+  assert.equal(second.service.status().bytes, charged);
+});
+
+test("an invalid digest namespace is never treated as absent and keeps the row on the failure path", async t => {
+  const f = fixture(t);
+  t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  f.write("tracked", "invalid namespace");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  assert.ok(f.activate(snapshot));
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=NULL,published_inode=NULL WHERE digest=?").run(snapshot.digest);
+  const charged = f.service.status().bytes;
+  const artifact = () => f.service.artifacts().find(a => a.digest === snapshot.digest);
+  // Start a fresh daemon while the claim still holds the snapshot, then replace the namespace with a symlink.
+  const { service } = await startupSweep(t, f);
+  const namespace = join(f.root, "digests"), real = join(f.root, "digests-real");
+  renameSync(namespace, real);
+  symlinkSync(real, namespace);
+  const warnings = t.mock.method(console, "warn", () => {});
+  const failures: string[] = [];
+  const ownership = (service as unknown as { ownership: { recordDeletionFailure: (digest: string, ...rest: unknown[]) => void } }).ownership;
+  const record = ownership.recordDeletionFailure.bind(ownership);
+  t.mock.method(ownership, "recordDeletionFailure", (digest: string, ...rest: unknown[]) => {
+    failures.push(digest);
+    return record(digest, ...rest);
+  });
+  // The last release schedules cleanup on the running daemon. Identity-less, unclaimed and journal-free,
+  // the row would be marked missing if the rejected lookup counted as absence.
+  await service.release(snapshot.submissionId);
+  await t.waitFor(() => assert.equal(artifact()?.cleanupError, "deletion_failed"));
+  assert.deepEqual(failures, [snapshot.digest]);
+  const events = warnings.mock.calls.map(call => String(call.arguments[0]));
+  assert.deepEqual(events.filter(e => e.includes("event=repository_digest_cleanup")), ["[workflow] event=repository_digest_cleanup error=artifact_unavailable"]);
+  assert.equal(events.filter(e => e.includes("event=repository_digest_missing")).length, 0);
+  warnings.mock.restore();
+  // A fresh startup refuses the namespace before any cleanup and still does not mark the row missing.
+  await assert.rejects(startupSweep(t, f), { code: "artifact_unavailable" });
+  assert.equal(artifact()?.state, "cleanup_pending");
+  assert.equal(artifact()?.cleanupError, "deletion_failed");
+  assert.deepEqual(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").all(snapshot.digest), []);
+  assert.equal(f.service.status().bytes, charged);
+  assert.ok(existsSync(join(real, snapshot.digest, "manifest.json")));
+});
+
+test("a missing publication stays queued and charged so an interrupted writer can still recover it", async t => {
+  const f = fixture(t);
+  const baseline = f.service.status().bytes;
+  t.mock.method(f.service, "scheduleDigestCleanup", () => {});
+  f.write("tracked", "intent");
+  const snapshot = await f.service.promote(await f.prepare(), f.submission());
+  const charge = f.service.status().bytes - baseline;
+  assert.ok(f.activate(snapshot));
+  // A writer that exited after recording its intent may still hold this generation.
+  // Its own startup sweep runs while the claim still protects the publication.
+  const interrupted = interruptedCapture(f);
+  assert.equal(interrupted.digest, snapshot.digest);
+  const pending = join(f.root, "pending", interrupted.id);
+  writeFileSync(join(pending, "promotion"), interrupted.digest);
+  await f.service.release(snapshot.submissionId);
+  f.db.prepare("UPDATE workflow_repository_manifest_objects SET published_device=NULL,published_inode=NULL WHERE digest=?").run(snapshot.digest);
+  rmSync(join(f.root, "digests", snapshot.digest), { recursive: true });
+  WorkflowRepositoryArtifactService["services"].delete(join(realpathSync(dirname(f.root)), basename(f.root)));
+  const service = WorkflowRepositoryArtifactService.forRoot(f.store, f.root);
+  const recover = t.mock.method(service as unknown as { recoverPromotion: () => Promise<boolean> }, "recoverPromotion", async () => {
+    throw Object.assign(new Error("recovery interrupted"), { code: "EIO" });
+  });
+  const warnings = t.mock.method(console, "warn", () => {});
+  for (let sweep = 0; sweep < 2; sweep++) {
+    assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 1 });
+    assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.state, "cleanup_pending");
+    assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest), undefined);
+    assert.equal(service.status().bytes, baseline + charge);
+    assert.ok(existsSync(pending));
+  }
+  warnings.mock.restore();
+  recover.mock.restore();
+  await service.reconcile();
+  assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest), undefined);
+  assert.equal(existsSync(pending), false);
+  assert.equal(existsSync(join(f.root, "digests", snapshot.digest)), false);
+  assert.deepEqual(await service.reconcile(), { deleted: 0, orphans: 0 });
+  // Recovery republished the digest without a record of the missing generation's identity,
+  // so that generation keeps its charge in its own journal, as any legacy recapture does.
+  const [legacy] = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").all(snapshot.digest);
+  assert.deepEqual([legacy?.superseded, legacy?.inode, legacy?.byte_count], [1, null, charge]);
+  assert.equal(service.status().bytes, baseline + charge);
+});
+
 test("unrelated bytes under a manifest object name stay intact and charged", async t => {
   const f = fixture(t);
   f.write("file", "owned bytes");

@@ -4666,20 +4666,27 @@ export class WorkflowManager {
     const queue = getQueueRow(key);
     if (!queue || this.store.activeBindingForNote(key)) return null;
     const generation = queue.promptedConsumedGeneration;
-    if (generation !== null && workCycleFor(key)?.generation !== generation) return null;
-
+    const cycle = generation === null ? null : workCycleFor(key);
     const hold = queue.wrapupAnswer === null;
     const decision = queue.promptedDecision;
     const askedAt = queue.wrapupAskedAt;
+
+    if (askedAt !== null && (!decision || askedAt >= decision.decidedAt)) {
+      // A drain ask can follow a prompted handoff without consuming another generation.
+      // A fresh ask must follow the latest completion if the prompted generation changed.
+      if (generation !== null && cycle?.generation !== generation &&
+        (!cycle || cycle.generation < generation || cycle.completedAt === null || askedAt < cycle.completedAt)) {
+        return null;
+      }
+      return { hold, notAfter: askedAt };
+    }
+
     // Direct delivery does not stamp an ask. A prior launch's ask and answer can still
     // be on this row; only an answer recorded for this handoff releases its prompt.
-    if (decision?.outcome === "direct_handoff" && (askedAt === null || askedAt < decision.decidedAt)) {
-      const answeredAt = queue.wrapupAnsweredAt;
-      return !hold && answeredAt !== null && answeredAt >= decision.decidedAt
-        ? { hold: false, notAfter: decision.decidedAt } : null;
-    }
-    if (askedAt === null || (decision && askedAt < decision.decidedAt)) return null;
-    return { hold, notAfter: askedAt };
+    if (decision?.outcome !== "direct_handoff" || cycle?.generation !== generation) return null;
+    const answeredAt = queue.wrapupAnsweredAt;
+    return !hold && answeredAt !== null && answeredAt >= decision.decidedAt
+      ? { hold: false, notAfter: decision.decidedAt } : null;
   }
 
   /** The live session a submission's run is bound to, or null. */

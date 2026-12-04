@@ -269,9 +269,9 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
           // `killed: false` and a `signal`, and would otherwise read as an ordinary
           // refusal. Every death-by-signal is the same conclusion - the command never
           // reported its own exit, so we do not know whether it did its work.
-          const e = err as { killed?: unknown; signal?: unknown } | null;
+          const e = err as { code?: unknown; killed?: unknown; signal?: unknown } | null;
           const outcomeUnknown =
-            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string");
+            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string" || (childPid !== null && e?.code === "ABORT_ERR"));
           // Node can kill the child for an overflow, an abort, or the timeout.
           const timedOut = outcomeUnknown && e?.killed === true && !opts.signal?.aborted;
           // Checked only after an ENOENT refusal, so the hot path pays no extra stat and the

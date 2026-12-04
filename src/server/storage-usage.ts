@@ -245,7 +245,11 @@ export function totalOnly(listing: DiskUsageListing, refresh = false) {
   // directories, so only their grand total can survive uncertain attribution.
   const fallback = listing.traversal === "root-files-first" || listing.measuredRootFiles
     ? {...listing, directories: new Map([["", listing.directories.get("")!]])} : listing;
-  return {kind: "total-only", fallback: {...measuredSizes(fallback), retainedUnitBytes: fallback === listing ? retainedUnits(fallback) : new Map<string, number>()}, refresh} as const;
+  const units = fallback === listing ? retainedUnits(fallback) : new Map<string, number>();
+  // A complete listing would include the backup directory if it contributed blocks.
+  // Its absence establishes a zero baseline even when other entries cannot be attributed.
+  if (!listing.partial && !listing.directories.has(DATABASE_BACKUP_UNIT)) units.set(DATABASE_BACKUP_UNIT, 0);
+  return {kind: "total-only", fallback: {...measuredSizes(fallback), retainedUnitBytes: units}, refresh} as const;
 }
 
 export function accountRoot(listing: DiskUsageListing, rootFiles: ReadonlyMap<string, number>) {
@@ -1601,6 +1605,7 @@ export class StorageUsageMonitor {
             if (entry !== this.ledger?.get(entry.key) && entry.source === "reconcile") this.measured(entry.key, started);
           }
           for (const key of result.removedKeys) {
+            this.queue.cancelActive(key);
             this.forgetWatchedUnit(key);
           }
           adoption.markSaved();

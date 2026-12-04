@@ -4461,6 +4461,53 @@ for (const [event, before, after] of [["capture", 1, 3], ["prune", 3, 1]] as con
   });
 }
 
+test("a complete total-only walk charges a first backup and preserves an unknown existing backup baseline", () => {
+  const key = "backups/database";
+  for (const present of [true, false]) {
+    const directories = new Map([["", 500]]);
+    if (present) directories.set(key, 200);
+    const {fallback} = totalOnly({directories, partial: null, traversal: "root-files-first"});
+    const view = new RetainedStorageWalk({...fallback, measuredAt: 10, durationMs: 1});
+    assert.equal(view.bytes(key), present ? undefined : 0);
+    view.update(key, 200);
+    assert.equal(view.measurement.totalBytes, present ? 500 : 700);
+    view.update(key, 250);
+    assert.equal(view.measurement.totalBytes, present ? 550 : 750);
+  }
+  const partial = totalOnly({directories: new Map([["", 500]]), partial: "unreadable", traversal: "root-files-first"});
+  assert.equal(partial.fallback.retainedUnitBytes.has(key), false);
+});
+
+test("adopting a removed slot cancels its old walk and preserves the queued replacement", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+  const key = "worktree-pools/p/1";
+  let directories = new Map([["", 10], ["worktree-pools", 10], ["worktree-pools/p", 10], [key, 10]]);
+  let finish!: () => void;
+  let signal!: AbortSignal;
+  let calls = 0;
+  const monitor = new StorageUsageMonitor({root: ROOT, ledgerEnabled: true, store: new StorageLedgerStore(db), onChange() {},
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => fixtureListing({directories, partial: null}),
+    measureUnit: async (_root, _key, current) => {
+      if (++calls === 1) { signal = current; await new Promise<void>(resolve => { finish = resolve; }); return {kind: "ok", bytes: 500, durationMs: 1}; }
+      return {kind: "ok", bytes: 80, durationMs: 1};
+    }});
+  await monitor.measure();
+  monitor.touched(join(ROOT, key), "reset");
+  t.mock.timers.tick(1);
+  monitor.touched(join(ROOT, key), "created");
+  directories = new Map([["", 0]]);
+  await monitor.measure();
+  assert.equal(signal.aborted, true);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(monitor.usage().totalBytes, 0);
+  t.mock.timers.tick(1000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(monitor.usage().totalBytes, 80);
+});
+
 test("a total-only retained walk attributes an existing slot once and charges a newly created slot", () => {
   const initial = {measuredAt: 1, durationMs: 1, totalBytes: 300,
     categories: [{id: "pools" as const, bytes: 0}, {id: "other" as const, bytes: 300}],
@@ -4872,12 +4919,15 @@ test("incomplete slot walks preserve a full-walk charge through restart and veri
   for (const outcome of [{kind: "failed"}, {kind: "partial", bytes: 190}, {kind: "partial", bytes: 310}] as const) {
     db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
     store.writeUnits([{key, bytes: 270, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null}], [], 1000);
+    const calls: string[] = [];
     const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {},
-      measureUnit: async () => ({...outcome, durationMs: 1})};
+      measureUnit: async (_root: string, unit: string) => { calls.push(unit); return {...outcome, durationMs: 1}; }};
+
     const monitor = new StorageUsageMonitor(deps);
     monitor.touched(path, "released");
     t.mock.timers.tick(1);
     await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [key]);
     const expected = outcome.kind === "partial" ? Math.max(270, outcome.bytes) : 270;
     const restart = new StorageUsageMonitor(deps);
     for (const live of [monitor, restart]) {

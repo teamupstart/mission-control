@@ -293,9 +293,11 @@ export function storageAlertProblems(input: {
   }
   const warnAt = storageWarnAtBytes(limits);
   if (warnAt !== null && limits.limitBytes !== null && totalBytes !== null &&
-    alerts.storageLimitSince !== null && totalBytes >= warnAt) {
+    alerts.storageLimitSince !== null) {
     const share = Math.round((totalBytes / limits.limitBytes) * 100);
-    const message = totalBytes >= limits.limitBytes
+    const message = totalBytes < warnAt
+      ? `Mission Control uses ${formatBytes(totalBytes)}, below your ${formatBytes(warnAt)} warning threshold. The warning clears after five continuous minutes below it.`
+      : totalBytes >= limits.limitBytes
       ? `Mission Control uses ${formatBytes(totalBytes)}, over your ${formatBytes(limits.limitBytes)} limit.`
       : `Mission Control uses ${formatBytes(totalBytes)}, ${share}% of your ${formatBytes(limits.limitBytes)} limit.`;
     problems.push(storageProblem("storage-limit", "state", alerts.storageLimitSince, message, { target: "cleanup" }));

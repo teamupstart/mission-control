@@ -1732,10 +1732,18 @@ for (const retained of [false, true]) {
     const before = (await health()).usage.totalBytes!;
     const limit = Math.max(256 * MIB, before + 64 * MIB);
     expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: limit, warnAtPercent: 100}})).ok()).toBe(true);
-    writeFileSync(join(slot, "growth"), Buffer.alloc(limit - before + 8 * MIB, 1));
+    const leasedBytes = await bytes("pools");
+    const growth = limit - before + 8 * MIB;
+    writeFileSync(join(slot, "growth"), Buffer.alloc(growth, 1));
+    await expect.poll(() => bytes("pools")).toBeGreaterThanOrEqual(leasedBytes + growth);
     await expect.poll(async () => (await health()).problems.map(problem => problem.kind)).toContain("storage-limit");
     await expect(dashboard.getByRole("row").filter({hasText: "Native worktree pools"})).toContainText(formatBytes(await bytes("pools")));
     await shoot(dashboard, retained ? "retained-rotation-warning" : "ledger-rotation-warning");
+    expect((await api.put(url + "/api/storage/limits", {data: {limitBytes: limit * 2}})).ok()).toBe(true);
+    const clearance = dashboard.getByRole("list", {name: "Storage problems"}).getByText(/below your .* warning threshold/);
+    await expect(clearance).toBeVisible();
+    await shoot(dashboard, retained ? "retained-warning-clearance" : "ledger-warning-clearance");
+    await expect(clearance).toBeHidden({timeout: 15_000});
     expect(await history()).toBe(walks);
   });
 }
@@ -1773,6 +1781,7 @@ for (const [scenario, title] of [
     appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nbuild-cache/\n");
     mkdirSync(join(path, "build-cache"));
     writeFileSync(join(path, "build-cache", "blob"), Buffer.alloc(270 * MIB, 1));
+    if (scenario === "interrupted") rmSync(marker + ".entered", {force: true});
     expect((await api.post(url + "/api/worktrees/manual/return", {data: {leaseId}})).ok()).toBe(true);
     expect((await api.put(url + "/api/storage/limits", {data: {poolIdleBudgetBytes: 256 * MIB, poolKeepWarm: 0}})).ok()).toBe(true);
     await dashboard.goto(url + "/#/settings/storage");
@@ -1782,7 +1791,7 @@ for (const [scenario, title] of [
     try {
       if (failRelease) {
         if (scenario === "interrupted") {
-          await expect.poll(pendingUnits).toBeGreaterThan(0);
+          await expect.poll(() => existsSync(marker + ".entered")).toBe(true);
         } else {
           await expect.poll(() => existsSync(marker + ".failed")).toBe(true);
           await expect.poll(pendingUnits).toBe(0);

@@ -316,13 +316,16 @@ for (const [divisor, clearanceMs] of [[1, 300_000], [60, 5_000]] as const) {
     const first = occurrence();
     assert.ok(first);
     total = 0;
-    assert.equal(occurrence(), undefined);
+    assert.equal(occurrence(), first);
+    assert.match(service.recompute().problems.find(p => p.kind === "storage-limit")!.message, /below your .* warning threshold/);
     t.mock.timers.tick(clearanceMs - 1);
+    assert.equal(occurrence(), first);
     total = 300 * 2 ** 20;
     assert.equal(occurrence(), first);
     total = 0;
     occurrence();
     t.mock.timers.tick(clearanceMs);
+    assert.equal(occurrence(), undefined);
     total = 300 * 2 ** 20;
     const second = occurrence();
     assert.ok(second && second !== first);

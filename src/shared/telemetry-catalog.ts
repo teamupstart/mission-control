@@ -368,7 +368,7 @@ export const STORAGE_RECONCILED_EVENT = defineEvent({
   refKeys: [], ingress: null,
   span: {name: "mission.storage.reconciled", kind: "internal", durationFactKey: "duration_ms",
     attributes: ["watcher", "trigger", "outcome", "interval_h", "drift_bp", "units", "units_kept", "unit_walks", "unit_walk_ms"],
-    refAttributes: [], errorWhen: null},
+    refAttributes: [], errorWhen: {factKey: "outcome", values: ["failed"]}},
 });
 
 /**

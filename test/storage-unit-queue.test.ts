@@ -101,6 +101,29 @@ test("removal cancels an in-flight measurement and discards a late result", asyn
   assert.equal(queue.count, 0);
 });
 
+test("reactivation can queue the same unit before its cancelled walk settles", async t => {
+  t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});
+  const first = deferred();
+  const results: number[] = [];
+  let count = 0;
+  const queue = new StorageUnitQueue({resolveRoot: () => "/", now: Date.now, changed() {},
+    result(_key, result) { if (result.kind === "ok") results.push(result.bytes); },
+    measure: async () => {
+      const bytes = ++count;
+      if (bytes === 1) await first.promise;
+      return {kind: "ok", bytes, durationMs: 0};
+    }});
+  queue.request("worktrees/one", "change");
+  t.mock.timers.tick(1);
+  queue.clear();
+  queue.request("worktrees/one", "change");
+  first.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(1000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(results, [2]);
+});
+
 test("a throwing storage sink cannot fail a worktree transition", () => {
   storageUnitTouched("/worktrees/one", "created", {touched() { throw new Error("injected"); }});
 });
@@ -295,11 +318,13 @@ test("leased rotation backs off to fifteen minutes, tightens near a limit, and r
   let bytes = 1024;
   let near = false;
   const times: number[] = [];
+  const listDirectories = t.mock.fn(async () => assert.fail("unexpected full walk"));
+  t.after(() => assert.equal(listDirectories.mock.callCount(), 0));
   const monitor = new StorageUsageMonitor({
     root, ledgerEnabled: true, leasedUnitPaths: () => [checkout], onChange() {},
     storageThresholds: () => near ? {warning: 2 ** 30, limit: 2 ** 30} : null,
     measureUnit: async () => { times.push(Date.now()); return {kind: "ok", bytes, durationMs: 0}; },
-    listDirectories: async () => assert.fail("rotation launched a full walk"),
+    listDirectories,
   });
   const stop = monitor.start({firstMeasureMs: 6 * 3600_000, measureEveryMs: 6 * 3600_000, volumeEveryMs: 6 * 3600_000});
   t.after(stop);
@@ -330,8 +355,10 @@ function rotationFixture(t: TestContext, measure: UnitMeasurer, path = "worktree
   const minutes: number[] = [];
   let thresholds: {warning: number; limit: number} | null = null;
   let leased = true;
+  const listDirectories = t.mock.fn(async () => assert.fail("unexpected full walk"));
+  t.after(() => assert.equal(listDirectories.mock.callCount(), 0));
   const monitor = new StorageUsageMonitor({root, ledgerEnabled: true, leasedUnitPaths: () => leased ? [checkout] : [],
-    storageThresholds: () => thresholds, onChange() {}, listDirectories: async () => assert.fail("unexpected full walk"),
+    storageThresholds: () => thresholds, onChange() {}, listDirectories,
     measureUnit: async (...args) => { minutes.push((Date.now() - start) / 60_000); return measure(...args); },
   });
   t.after(monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000}));
@@ -430,9 +457,11 @@ test("leased rotation follows a retargeted state home without a lifecycle event 
   }
   symlinkSync(oldRoot, home);
   const roots: string[] = [];
+  const listDirectories = t.mock.fn(async () => assert.fail("unexpected full walk"));
+  t.after(() => assert.equal(listDirectories.mock.callCount(), 0));
   const monitor = new StorageUsageMonitor({root: home, ledgerEnabled: true, onChange() {},
     leasedUnitPaths: () => [join(realpathSync(home), key, "repo")],
-    listDirectories: async () => assert.fail("rotation launched a full walk"),
+    listDirectories,
     measureUnit: async (root, unit) => {
       roots.push(root);
       return {kind: "ok", bytes: readFileSync(join(root, unit, "repo/output")).length, durationMs: 0};

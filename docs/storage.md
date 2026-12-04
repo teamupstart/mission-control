@@ -274,7 +274,7 @@ When the watcher is unavailable or off, changes in a leased checkout near a thre
 
 Hard links between independently measured checkouts can be counted by both until the next full check.
 
-The storage-limit warning starts when the running total reaches the warning point. Five continuous minutes below it end the occurrence, so a brief dip and rebound share a notification. The idle-cache budget uses the latest size of each idle slot and shows the age of the oldest measured idle slot.
+The storage-limit warning starts when the running total reaches the warning point. When usage drops below the warning point, the warning shows the lower reading. It clears after five continuous minutes below the threshold, so a brief dip and rebound share a notification. The idle-cache budget uses the latest size of each idle slot and shows the age of the oldest measured idle slot.
 
 ## Backups
 

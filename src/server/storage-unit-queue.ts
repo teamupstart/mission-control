@@ -85,7 +85,7 @@ export class StorageUnitQueue {
     const pending = this.waiting.get(key);
     if (pending && urgency[pending] >= urgency[kind]) return;
     const active = this.active;
-    if (active?.key === key && kind !== "lifecycle" && urgency[active.kind] >= urgency[kind]) return;
+    if (active?.key === key && !active.controller.signal.aborted && kind !== "lifecycle" && urgency[active.kind] >= urgency[kind]) return;
     if (kind === "deadline" && active?.kind === "change" && !active.controller.signal.aborted && !this.stoppedOnce.has(active.key)) {
       this.stoppedOnce.add(active.key);
       if (!this.waiting.has(active.key)) this.waiting.set(active.key, "change");
@@ -96,10 +96,15 @@ export class StorageUnitQueue {
     this.deps.changed();
   }
 
+  /** An adopted removal invalidates the observation in flight. A queued replacement still needs sizing. */
+  cancelActive(key: string) {
+    if (this.active?.key === key) this.active.controller.abort();
+  }
+
   forget(key: string) {
     this.waiting.delete(key);
     this.stoppedOnce.delete(key);
-    if (this.active?.key === key) this.active.controller.abort();
+    this.cancelActive(key);
     this.schedule();
   }
 

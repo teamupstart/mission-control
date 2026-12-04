@@ -18,13 +18,39 @@ function reportedOutcome(subject: string): RegExp {
 const CI_REPORT = reportedOutcome("CI\\b|\\bchecks?");
 const INSPECTOR_REPORT = reportedOutcome("Inspector\\b");
 const STRUCTURED_REPORT = new RegExp(`"(?:conclusion|verdict)"\\s*:\\s*"(?:${OUTCOME})"`, "i");
+const REPORT_PATTERNS = [
+  ["ci", CI_REPORT], ["inspector", INSPECTOR_REPORT], ["structured", STRUCTURED_REPORT],
+] as const;
 
 function reportKinds(text: string): string[] {
   const kinds = [];
-  if (CI_REPORT.test(text)) kinds.push("ci");
-  if (INSPECTOR_REPORT.test(text)) kinds.push("inspector");
-  if (!kinds.length && STRUCTURED_REPORT.test(text)) kinds.push("structured");
+  for (const [kind, pattern] of REPORT_PATTERNS) {
+    if (pattern.test(text) && (kind !== "structured" || !kinds.length)) kinds.push(kind);
+  }
   return kinds;
+}
+
+// A single large reply must leave room for the request and other report turns.
+// Read its full sanitized prose before choosing bounded passages around the
+// latest outcomes. Overlapping passages are emitted once, in source order.
+function assistantProse(text: string): string {
+  const body = formatTranscriptBody({ tools: [], text }, text.length);
+  const passage = 2_048;
+  if (body.length <= 2 * passage) return body;
+  const starts = [0, body.length - passage];
+  for (const [, pattern] of REPORT_PATTERNS) {
+    let latest: number | undefined;
+    for (const match of body.matchAll(new RegExp(pattern, "ig"))) latest = match.index;
+    if (latest !== undefined) starts.push(Math.max(0, latest - passage / 2));
+  }
+  let excerpt = "";
+  let end = 0;
+  for (const start of starts.sort((a, b) => a - b)) {
+    if (start > end) excerpt += " … ";
+    excerpt += body.slice(Math.max(start, end), start + passage);
+    end = start + passage;
+  }
+  return excerpt;
 }
 
 function excerpt(messages: TranscriptMessage[]): string {
@@ -46,7 +72,8 @@ function excerpt(messages: TranscriptMessage[]): string {
       if (body.length > CAP - NOTICE.length) continue;
       record(i, body, message.role === "assistant" ? reportKinds(tool.input ?? "") : []);
     }
-    const body = formatTranscriptBody({ tools: [], text: message.text });
+    const body = message.role === "assistant" ? assistantProse(message.text)
+      : formatTranscriptBody({ tools: [], text: message.text });
     if (!body) continue;
     const source = record(i, body, message.role === "assistant" ? reportKinds(body) : []);
     prose.set(i, source);
@@ -118,7 +145,7 @@ export function verifierTranscript(messages: TranscriptMessage[]): { text: strin
   const ordinary: string[] = [];
   let length = 0;
   for (const message of messages) {
-    const turn = formatTranscriptMessage(message);
+    const turn = formatTranscriptMessage(message, message.text.length);
     length += turn.length + (ordinary.length ? SEPARATOR.length : 0);
     if (length > CAP) return { text: excerpt(messages), truncated: true };
     ordinary.push(turn);

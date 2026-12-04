@@ -618,8 +618,8 @@ export function formatTranscript(
   return messages.map((message) => formatTranscriptMessage(message)).join("\n\n");
 }
 
-export function formatTranscriptMessage(m: TranscriptMessage): string {
-  return `[${m.role}]${formatTranscriptBody(m)}`;
+export function formatTranscriptMessage(m: TranscriptMessage, textCap = MSG_CAP): string {
+  return `[${m.role}]${formatTranscriptBody(m, textCap)}`;
 }
 
 export function formatTranscriptBody(m: Pick<TranscriptMessage, "tools" | "text">, textCap = MSG_CAP): string {

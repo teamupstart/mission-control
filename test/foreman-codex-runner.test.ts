@@ -268,6 +268,7 @@ test("long completion transcripts deliver the task and current-head results to t
   const clarification = "Verify the signed release build on Apple silicon.";
   const longRequest = user(request.padEnd(36_000, ".") + clarification);
   const review = turn(inspector);
+  const lateCI = "Working. ".padEnd(6_500, ".") + ci + " More progress.".padEnd(6_500, ".");
   const ciInput = turn("", [check(fullCI)]);
   const reviewInput = turn("", [check(fullReview)]);
   const oldRuns = Array.from({ length: 40 }, (_, i) => check(("CI failed on 42d8389e0, run " + i).padEnd(1_800, ".")));
@@ -288,8 +289,9 @@ test("long completion transcripts deliver the task and current-head results to t
       kept: [fullCI],
     },
     {
-      name: "a prose result survives 4,000 intervening argument-free polling calls",
-      messages: [...ordinary, ...traffic, turn(ci), pollBurst, review],
+      name: "late prose CI and Inspector before 4,000 polls survive beside a neutral final reply",
+      messages: [...ordinary, ...traffic, turn(lateCI), review, pollBurst, turn("Finished the work.")],
+      kept: ["Finished the work."],
     },
     {
       name: "a clarification beyond the ordinary opening excerpt is preserved",
@@ -313,7 +315,7 @@ test("long completion transcripts deliver the task and current-head results to t
     },
     {
       name: "obsolete green CI and current pending CI still hold completion",
-      messages: [...ordinary, ...traffic, turn("CI green on 42d8389e0."), turn("", [check("CI pending on ac61e0fe1.")]), pollBurst, review],
+      messages: [...ordinary, turn("CI green on 42d8389e0."), turn("", [check("CI pending on ac61e0fe1.")]), ...traffic, review],
       kept: ["CI pending on ac61e0fe1."], missing: "ci",
     },
     {

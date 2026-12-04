@@ -184,7 +184,7 @@ For a draft or escalation that has no canonical review form, the session detail 
 the applicable **Approve & send / Dismiss** controls. An answered session carries a
 `✓ Foreman answered: …` audit line.
 
-Foreman sends completion transcripts of up to 60,000 rendered characters in full. For longer transcripts it marks the omissions, keeps the opening request and final reply, and reserves room for recent CI and Inspector outcomes, including failures and pending results. It then fits operator clarifications, earlier reports and recent activity into the remaining space. Excerpts appear in transcript order inside the untrusted evidence block. A tool argument is either included in full or omitted. These priorities affect what the verifier sees. The verifier still determines whether a result belongs to this task and head.
+Foreman sends completion transcripts of up to 60,000 rendered characters in full. For longer transcripts it marks the omissions, keeps the opening request and final reply, and reserves room for recent CI and Inspector outcomes, including failures and pending results. In a long assistant reply it keeps passages around the latest recognizable outcomes as well as the beginning and end. It then fits operator clarifications, earlier reports and recent activity into the remaining space. Excerpts appear in transcript order inside the untrusted evidence block. A tool argument is either included in full or omitted. These priorities affect what the verifier sees. The verifier still determines whether a result belongs to this task and head.
 
 Foreman's completion checks use the session detail's [durable Goal](sessions.md#goal), while its latest tactical
 focus remains separate.

@@ -529,6 +529,16 @@ test("short verifier transcripts retain every turn and the reader's truncation s
   }
 });
 
+test("the verifier renders prose after character 1,800 in full when the transcript fits", () => {
+  const text = "Checking the run. ".padEnd(2_500, ".") + "CI green on ac61e0fe1.";
+  const transcript: VerifyInput["transcript"] = [
+    { id: "ci", ts: 1, role: "assistant", text, tools: [] },
+  ];
+  const prompt = buildVerifyPrompt(verifyInput({ transcript, transcriptTruncated: false }));
+  assert.ok(prompt.includes("## What the agent did (transcript since this item was delivered)\n[assistant] "
+    + text + "\n\n----- END UNTRUSTED EVIDENCE"));
+});
+
 test("an empty transcript says something different to each surface", () => {
   // De-duplicating the renderer collapsed two opposite claims onto one string. For the
   // reviewer, no turns means the transcript could not be read; for the verifier it means the

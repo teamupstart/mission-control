@@ -514,10 +514,12 @@ way into an ask opens the Inbox on that ask:
   nothing pending, it opens at the top row.
 - A question's **Answer**, or a filed plan's **Open**, in the conversation selects exactly that
   item.
-- The conversation header's question badge and the Residents drawer's ask row open on that
-  session's first pending item.
+- The conversation header's question badge, a Board card's ask flags (**review** and
+  **N questions open**) and the Residents drawer's ask row open on that session's first pending
+  item.
 
-Without the preview, these routes open the session's review queue, as before.
+Without the preview, these routes open the session's review queue. A Board card's ask flags open
+it too; before, they were labels only.
 
 **Focus.** At full width, the selected row takes focus and scrolls into view. When the Inbox is
 narrow enough that the selected item fills it, the item pane takes focus instead. With nothing to

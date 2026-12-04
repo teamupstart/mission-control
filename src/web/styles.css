@@ -34561,6 +34561,12 @@ span.line-run-prov {
   border-color: currentcolor;
   background: color-mix(in oklab, currentcolor 12%, transparent);
 }
+/* An ask flag drawn as a button: the pill keeps the label's own type, not the UA button font. */
+.tile-flag-button {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
 .tile:hover {
   transform: translateY(-2px);
   border-color: color-mix(in oklab, var(--tone-color, var(--neutral)) 42%, var(--border));

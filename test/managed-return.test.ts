@@ -1838,6 +1838,48 @@ test("a repository-configured clean filter never runs on the return path, and a 
   }
 });
 
+test("a filter driver that no path selects does not hold a return; one an attribute selects for a single untracked file does", async () => {
+  for (const selected of [false, true]) {
+    const label = selected ? "selected" : "unused";
+    isolate();
+    const repo = recoveryRepo(`filter-${label}`);
+    if (selected) writeFileSync(join(repo.checkout, "notes.lfs"), "untracked notes\n");
+    const episode = endedEpisode(repo.repo, repo.checkout);
+    const worker = await captured(repo.repo, repo.checkout, episode);
+    // Configured as a global Git LFS install configures it (CI runners do): the driver exists for
+    // every repository, but only paths whose attributes name it ever run it.
+    const dir = tempDir(`filter-${label}-`);
+    const marker = join(dir, "ran.log");
+    const filter = join(dir, "clean");
+    writeFileSync(filter, `#!/bin/sh\necho ran >> '${marker}'\ncat\n`, { mode: 0o755 });
+    git(repo.repo, "config", "filter.lfs.clean", filter);
+    git(repo.repo, "config", "filter.lfs.process", `${filter} --process`);
+    const attributes = join(git(repo.checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "attributes");
+    mkdirSync(dirname(attributes), { recursive: true });
+    if (selected) writeFileSync(attributes, "*.lfs filter=lfs\n");
+    const removal = observedRemoval();
+    const { c, steps } = coordinator(worker, { exclusion: testExclusion().acquire, mode: () => "enforce", removeWorktree: removal.removeWorktree });
+    try {
+      await c.tick();
+      assert.equal(existsSync(marker), false, `${label}: the filter never ran`);
+      if (selected) {
+        assert.deepEqual(steps, ["exclusion"], `${label}: held before any intent`);
+        assert.equal(recoveryViews(episode.episodeId)[0]!.returnReason, FILTER_DRIVER_HOLD);
+        assert.equal(existsSync(repo.checkout), true);
+      } else {
+        assert.deepEqual(steps, ["exclusion", "intent", "remove", "settle"], `${label}: an unused driver does not hold`);
+        assert.equal(existsSync(repo.checkout), false);
+      }
+    } finally {
+      if (existsSync(repo.repo)) {
+        git(repo.repo, "config", "--unset", "filter.lfs.clean");
+        git(repo.repo, "config", "--unset", "filter.lfs.process");
+      }
+      rmSync(attributes, { force: true });
+    }
+  }
+});
+
 test("a filter configured only inside an initialized submodule never runs: the gitlink is refused before fingerprinting", async () => {
   isolate();
   const repo = recoveryRepo("submodule-filter");

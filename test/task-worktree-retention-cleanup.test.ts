@@ -750,13 +750,21 @@ test("same-repository cleanups are serialized while disjoint ones progress", asy
 test("a managed return through the production queue entry waits for a task cleanup on the same repository", async () => {
   const { recoveryRepo, endedEpisode } = await import("./helpers/recovery-fixture.ts");
   const { ManagedReturnCoordinator } = await import("../src/server/recovery/return.ts");
-  const { realpathSync } = await import("node:fs");
+  const { realpathSync, symlinkSync } = await import("node:fs");
+  const { join } = await import("node:path");
   // Two real repositories, each with an ended managed episode awaiting return.
   const shared = recoveryRepo(uid("queue-shared"));
   const disjoint = recoveryRepo(uid("queue-disjoint"));
   // The task cleanup names the repository by its symlink-resolved spelling; the managed
   // obligation keeps the spelling it was recorded with. Both must land on one repository key.
-  assert.notEqual(realpathSync(shared.repo), shared.repo, "the fixture repository path goes through a symlink");
+  // The managed spelling goes through a symlink made here, so the two spellings differ on every
+  // platform, not only where the temp directory itself is reached through one (macOS).
+  const linked = join(tempDir("queue-shared-link-"), "shared");
+  symlinkSync(shared.root, linked);
+  const sharedRepo = join(linked, "repo");
+  const sharedCheckout = join(linked, "slot");
+  assert.notEqual(realpathSync(sharedRepo), sharedRepo, "the managed spelling goes through a symlink");
+  assert.equal(realpathSync(sharedRepo), realpathSync(shared.repo));
   const cleanupId = uid("queue-cleanup");
   const events: string[] = [];
   let releaseCleanup!: () => void;
@@ -778,7 +786,7 @@ test("a managed return through the production queue entry waits for a task clean
   for (let i = 0; i < 500 && !events.includes("cleanup:start"); i += 1) await new Promise((r) => setImmediate(r));
   assert.deepEqual(events, ["cleanup:start"]);
   // Episodes end after the task manager's startup reconciliation, as they would in a running daemon.
-  const blocked = endedEpisode(shared.repo, shared.checkout);
+  const blocked = endedEpisode(sharedRepo, sharedCheckout);
   const free = endedEpisode(disjoint.repo, disjoint.checkout);
 
   // Wired exactly as the daemon wires it in src/server/index.ts.

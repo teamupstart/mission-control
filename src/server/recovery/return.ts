@@ -673,30 +673,50 @@ export function pathVacancy(path: string): "vacant" | "present" | "unknown" {
   }
 }
 
-export const FILTER_DRIVER_HOLD = "Git is configured with a filter driver for this checkout, which Git would run, and which could write to it, while the checkout is read or removed. It is kept in place.";
+export const FILTER_DRIVER_HOLD = "A Git filter driver applies to files in this checkout, and Git would run it, and it could write to the checkout, while the checkout is read or removed. It is kept in place.";
+const CONFIG_UNREADABLE = "The checkout's Git configuration could not be read. It is kept.";
 
 /**
  * Whether Git, as maintenance reads run it, would execute an external filter program in this
- * checkout: any `filter.<driver>.clean`, `.smudge` or `.process` command in the configuration that
- * applies to it. Reading configuration runs nothing. SAFE_GIT_CONFIG cannot switch filters off by
- * name, and neutralizing them would change how Git hashes the files, so such a checkout is held.
+ * checkout: a `filter.<driver>.clean`, `.smudge` or `.process` command in the configuration that
+ * applies to it, for a driver that an attribute selects for at least one path Git would hash.
+ * Reading configuration, listing paths and resolving attributes run nothing. A driver configured
+ * but selected by no path (such as a globally installed Git LFS in a repository that does not use
+ * it) never runs. SAFE_GIT_CONFIG cannot switch filters off by name, and neutralizing them would
+ * change how Git hashes the files, so a checkout that does use one is held.
  */
 export async function executableFilterHold(path: string): Promise<string | null> {
+  const env = isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0" });
   const listed = await run("git", [...SAFE_GIT_CONFIG, "-C", path, "config", "-z", "--get-regexp", "^filter\\..*\\.(clean|smudge|process)$"],
-    { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0" }), timeoutMs: GIT_TIMEOUT_MS });
-  if (listed.outcomeUnknown) return "The checkout's Git configuration could not be read. It is kept.";
+    { env, timeoutMs: GIT_TIMEOUT_MS });
+  if (listed.outcomeUnknown) return CONFIG_UNREADABLE;
   // `git config --get-regexp` exits 1 when nothing matches.
   if (listed.code === 1 && !listed.stdout) return null;
-  if (listed.code !== 0) return "The checkout's Git configuration could not be read. It is kept.";
+  if (listed.code !== 0) return CONFIG_UNREADABLE;
   // With -z each record is `key LF value NUL`, so a value spanning lines stays one record. Hold on
-  // any nonblank value, and on anything that is not a complete record (a bare key included).
+  // anything that is not a complete record (a bare key included).
   const records = listed.stdout.split("\0");
   if (records.pop() !== "") return FILTER_DRIVER_HOLD;
+  const drivers = new Set<string>();
   for (const record of records) {
     const newline = record.indexOf("\n");
-    if (newline < 0 || !/^filter\..+\.(clean|smudge|process)$/i.test(record.slice(0, newline))) return FILTER_DRIVER_HOLD;
-    if (record.slice(newline + 1).trim()) return FILTER_DRIVER_HOLD;
+    const key = newline < 0 ? null : /^filter\.(.+)\.(clean|smudge|process)$/i.exec(record.slice(0, newline));
+    if (!key) return FILTER_DRIVER_HOLD;
+    if (record.slice(newline + 1).trim()) drivers.add(key[1]!);
   }
+  if (!drivers.size) return null;
+  // Every path Git would hash here: tracked, and untracked but not ignored.
+  const paths = await run("git", [...SAFE_GIT_CONFIG, "-C", path, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    { env, timeoutMs: GIT_TIMEOUT_MS });
+  if (paths.code !== 0 || paths.outcomeUnknown) return "The checkout's files could not be listed. It is kept.";
+  if (!paths.stdout) return null;
+  const attrs = await run("git", [...SAFE_GIT_CONFIG, "-C", path, "check-attr", "-z", "--stdin", "filter"],
+    { env, timeoutMs: GIT_TIMEOUT_MS, input: paths.stdout });
+  if (attrs.code !== 0 || attrs.outcomeUnknown) return "The checkout's Git attributes could not be read. It is kept.";
+  // -z output is `path NUL attribute NUL value NUL` per path.
+  const fields = attrs.stdout.split("\0");
+  if (fields.pop() !== "" || fields.length % 3 !== 0) return FILTER_DRIVER_HOLD;
+  for (let i = 2; i < fields.length; i += 3) if (drivers.has(fields[i]!)) return FILTER_DRIVER_HOLD;
   return null;
 }
 

@@ -1066,9 +1066,14 @@ write after verification. Git filter drivers cannot be switched off that way, an
 checkout's fingerprint already asks Git to hash its files through them. So before the first read on
 every return path, including native replay before the pool inspects the slot, the coordinator
 reads the configuration that applies to the checkout as NUL-delimited records (reading it runs
-nothing; a value that spans lines stays one record), and a checkout with any nonblank
-`filter.<driver>.clean`, `smudge` or `process` value, or output it cannot parse, is held in place
-before any intent or removal, so a filter can never write bytes the recovery item does not cover.
+nothing; a value that spans lines stays one record). When a driver has a nonblank
+`filter.<driver>.clean`, `smudge` or `process` value, it then lists the checkout's tracked and
+unignored files (`ls-files`, which runs no filter) and asks `check-attr` which driver each one
+selects. A checkout where any file selects a configured driver, or where the configuration, the
+listing or the attributes cannot be read or parsed, is held in place before any intent or removal,
+so a filter can never write bytes the recovery item does not cover. A driver that is configured
+but selected by no file, such as a globally installed Git LFS in a repository that does not use
+it, never runs and does not hold.
 A checkout of either provider whose index lists a gitlink is refused from the index alone before
 it is inspected, because inspecting it would run `git status` inside an initialized submodule
 under that submodule's own configuration. Both checks form one preflight,

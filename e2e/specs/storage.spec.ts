@@ -739,7 +739,7 @@ test("a desktop notification fires once per new warning occurrence, and never wh
   const occurrence = await limitToasts();
   truncateSync(blob, 0);
   await capture();
-  await expect(dashboard.getByRole("status", {name: "Storage warning"})).toHaveCount(0);
+  await expect(dashboard.getByRole("status", {name: "Storage warning"})).toContainText(/below your .* warning threshold/);
   writeFileSync(blob, Buffer.alloc(256 * MIB, 1));
   await capture();
   await settled(dashboard);

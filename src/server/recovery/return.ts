@@ -355,14 +355,13 @@ export class ManagedReturnCoordinator {
 
   // ---- disposable Git worktrees -----------------------------------------------------------
 
-  /** The worktree's administrative registration directory and its inode: this generation's marker. */
+  /** The worktree's administrative registration directory and its identity: this generation's marker. */
   private registration(path: string): string | null {
     try {
       const pointer = readFileSync(join(path, ".git"), "utf8").match(/^gitdir: (.+)$/m)?.[1]?.trim();
       if (!pointer) return null;
       const admin = isAbsolute(pointer) ? pointer : resolve(path, pointer);
-      const stat = lstatSync(admin);
-      return `${admin}\0${stat.dev}:${stat.ino}`;
+      return `${admin}\0${registrationIdentity(admin)}`;
     } catch { return null; }
   }
 
@@ -429,7 +428,11 @@ export class ManagedReturnCoordinator {
       this.db().prepare("UPDATE managed_return_intents SET worker_pid=?,worker_started_at=? WHERE id=? AND state='authorized' AND writer=?")
         .run(pid, this.now(), intentId, this.writer);
       return this.guard(row, evidence, exclusion, intentId) === null;
-    }, () => this.crashPoint("git:started", intentId));
+    }, async () => {
+      await this.crashPoint("git:started", intentId);
+      // Evidence can expire while the checkpoint waits: check once more before the gate opens.
+      return this.guard(row, evidence, exclusion, intentId) === null;
+    });
     await this.crashPoint("git:removed", intentId);
     // Only `lstat` proves the path vacant: a dangling symlink left at the path is still an entry.
     const vacancy = result.ok ? pathVacancy(row.path) : "present";
@@ -497,6 +500,12 @@ export class ManagedReturnCoordinator {
     }
     if (!current || !intent.registration) {
       this.hold(row, "The checkout registered at this path cannot be identified. It is kept, and the removal stays pending.", key);
+      return;
+    }
+    if (current === intent.registration && !registrationBirthKnown(current)) {
+      // Without a birth time, a replacement whose registration reused the original's freed inode
+      // (as ext4 does at once) has the same marker, so the original cannot be proven still there.
+      this.hold(row, "A checkout at this path cannot be told apart from the original. It is kept, and the removal stays pending.", key);
       return;
     }
     if (current !== intent.registration) {
@@ -581,11 +590,6 @@ export class ManagedReturnCoordinator {
   }
 }
 
-/** Symlink-resolved when the path exists, so Git's recorded spelling and ours compare equal. */
-/**
- * Whether an intent's recorded administrative registration (`<admin dir>\0<dev>:<ino>`) is provably
- * gone: absent, or replaced by a different inode. Any other read failure is not proof.
- */
 /** Guarded return's hold text for each reason the recovery owner gives for having no usable evidence. */
 const EVIDENCE_REFUSAL_HOLDS: Record<RecoveryEvidenceRefusal, string | null> = {
   pending: null,
@@ -613,9 +617,31 @@ function exclusionRefusedHold(reason: string, evidence: RecoveryEvidence): strin
   return `${reason} ${heldCheckoutNextSteps(evidence)}`;
 }
 
-function originalRegistrationGone(registration: string): boolean {
+/**
+ * `<dev>:<ino>:<birth ns>` of a registration directory. The inode alone is not a generation: a
+ * filesystem may hand a removed directory's inode to the next one created (ext4 does at once), so
+ * a replacement registered at the same path would carry the original's marker. The birth time
+ * tells them apart; it is 0 where the filesystem does not report one.
+ */
+export function registrationIdentity(admin: string): string {
+  const s = lstatSync(admin, { bigint: true });
+  return `${s.dev}:${s.ino}:${s.birthtimeNs}`;
+}
+
+/** Whether a recorded registration carries a birth time, so an equal marker proves the same directory. */
+export function registrationBirthKnown(registration: string): boolean {
+  const birth = registration.split("\0")[1]?.split(":")[2];
+  return !!birth && birth !== "0";
+}
+
+/**
+ * Whether an intent's recorded administrative registration (`<admin dir>\0<identity>`) is provably
+ * gone: absent, or replaced by a directory with a different identity. Any other read failure is
+ * not proof.
+ */
+export function originalRegistrationGone(registration: string): boolean {
   const [admin, identity] = registration.split("\0");
-  try { const s = lstatSync(admin!); return `${s.dev}:${s.ino}` !== identity; } catch (error) {
+  try { return registrationIdentity(admin!) !== identity; } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
@@ -724,10 +750,10 @@ export async function executableFilterHold(path: string): Promise<string | null>
  * Run `git worktree remove` as the leader of its own process group, gated on a durable record of
  * that group. The shell waits for `go` on stdin and exits without starting Git on anything else,
  * including end of input when this daemon dies first, so Git can only start after `record`
- * persisted the group and returned true.
+ * persisted the group and returned true, and after `started`, when given, did not return false.
  */
 export async function fencedGitRemove(repoRoot: string, path: string, force: boolean,
-  record: (pgid: number) => boolean, started?: () => Promise<void>,
+  record: (pgid: number) => boolean, started?: () => Promise<boolean | void>,
   /** Tests only: a wrapper that records the exact argv Git receives, then execs Git. */
   gitPath?: string,
   /** Tests only: how long the started worker may run before its whole process group is killed. */
@@ -764,7 +790,13 @@ export async function fencedGitRemove(repoRoot: string, path: string, force: boo
     await exited;
     return { ok: false, reason: "the removal was not authorized to start" };
   }
-  await started?.();
+  // A throw here leaves the worker paused on its gate, as a daemon that stopped at this point
+  // would; replay finds its recorded group and waits for it.
+  if (await started?.() === false) {
+    child.stdin!.end();
+    await exited;
+    return { ok: false, reason: "the removal was not authorized to start" };
+  }
   const authorized = await new Promise<boolean>(resolveWrite => {
     if (pipeFailed || child.stdin!.destroyed || !child.stdin!.writable) { resolveWrite(false); return; }
     child.stdin!.end("go\n", (error?: Error | null) => resolveWrite(!error && !pipeFailed));

@@ -68,13 +68,21 @@ test("an ended session's checkout stays visibly held on ordinary storage, and Re
 
   // Clear the stored hold behind the daemon's back. The periodic pass backs off for minutes after
   // a hold, so only a Retry that reaches the provider again can bring the hold back; a route that
-  // echoed the stored view would answer "pending" with no reason.
+  // echoed the stored view would answer "pending" with no reason. The page's history reads wait
+  // until the Retry response arrives: a poll answered in between would see "pending" and take the
+  // Retry return button away before the click lands.
+  let releaseHistory!: () => void;
+  const historyHeld = new Promise<void>(resolve => { releaseHistory = resolve; });
+  const historyRead = (url: URL) => url.pathname === "/api/managed-episodes";
+  await page.route(historyRead, async route => { await historyHeld; await route.continue(); });
   withDaemonDb(daemon, db => db.prepare("UPDATE managed_episode_checkouts SET return_hold=NULL WHERE episode_id=?").run(episodeId));
   expect((await view())!.recovery![0]).toMatchObject({ returnState: "pending", returnReason: null });
 
   const retried = page.waitForResponse(r => new URL(r.url()).pathname === `/api/managed-episodes/${episodeId}/return`);
   await checkout.getByRole("button", { name: "Retry return" }).click();
   const response = await retried;
+  releaseHistory();
+  await page.unroute(historyRead);
   expect(response.status()).toBe(200);
   const body = await response.json() as { ok: boolean; recovery: ManagedEpisodeView["recovery"] };
   expect(body.ok).toBe(true);

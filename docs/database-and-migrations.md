@@ -423,3 +423,13 @@ survive failed writes after deactivation. Such a row, including one from a
 preview database that predates the marker, requires a full interval from boot.
 A walk first commits a history row with its start time.
 Completion updates that same row and commits adopted units in one transaction. Other dirty units are flushed every 30 seconds and on shutdown.
+
+### Guarded managed checkout return
+
+Schema version 111 adds `managed_return_intents`, one write-ahead row per destructive
+attempt on an ended managed episode's checkout, and `managed_release_receipts`, the
+immutable record of a native pool release written with the slot's availability. It also
+adds `return_state`, `return_hold`, `returned_at` and `released_path` to
+`managed_episode_checkouts`. Existing rows upgrade with no return state, which is a pending
+obligation. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
+

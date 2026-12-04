@@ -296,6 +296,10 @@ export function managedRestoreState(sessionId: string): string | undefined {
 }
 
 export const RECENT_CLOSED_EPISODE_LIMIT = 50;
+/** An accepted episode in `ended`, looked up by id, not limited to the recent history window. */
+export function episodeEnded(id: string): boolean {
+  return !!openDb().prepare("SELECT 1 FROM managed_episodes WHERE id=? AND refusal IS NULL AND state='ended'").get(id);
+}
 export function episodeHistory(): ManagedEpisodeView[] {
   const db = openDb();
   const pending = db.prepare(select + " WHERE refusal IS NULL AND state IN ('ending','recoverable') ORDER BY rowid DESC").all();

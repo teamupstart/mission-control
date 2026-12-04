@@ -33,8 +33,10 @@ const IDENTITY = {
 // executable bit actually on disk: a repository with core.filemode=false would otherwise hash
 // a chmod-only edit as unchanged, and Restore would write the committed mode instead.
 /**
- * Configuration every maintenance read passes on the command line, so no repository-configured
- * fsmonitor, hook or automatic maintenance can run, and nothing can write, while it reads.
+ * Configuration every maintenance read passes on the command line. It turns off the
+ * repository's fsmonitor, hooks, untracked cache, automatic gc and maintenance, and reflog
+ * writes, and forces executable-bit tracking. It does not make a command read-only: filter
+ * drivers still run and the command itself may write, so callers keep their own write controls.
  */
 export const SAFE_GIT_CONFIG: readonly string[] = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "core.untrackedCache=false",
   "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.filemode=true", "-c", "core.logAllRefUpdates=false"];

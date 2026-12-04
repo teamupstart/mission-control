@@ -1047,9 +1047,12 @@ is held and kept as it is. A successful Git exit is not enough on its own: a pat
 is gone while Git still lists its registration is held, whether Git just reported the removal or a
 replay finds it later, and so is a removal whose registrations cannot be read to confirm it. Paths are compared under their
 symlink-resolved spelling, resolving the nearest existing parent when the directory itself is
-gone. A different registration at the path,
+gone. A registration is identified by its administrative directory's device, inode and birth
+time, because a filesystem such as ext4 gives a removed directory's inode to the next one at
+once. A different registration at the path,
 with the original administrative registration provably gone, also settles once and the
-replacement is never touched. Files that remain at an unregistered path are kept, and the path
+replacement is never touched. Where the filesystem reports no birth time, an equal identity
+proves nothing, so replay holds the checkout instead of resuming the removal. Files that remain at an unregistered path are kept, and the path
 stays reserved, until someone identifies them. When Git still registers the original checkout,
 the removal resumes only if its fingerprint still matches the one the intent recorded. Any change
 since authorization, including files a partial removal deleted or contents written before Git

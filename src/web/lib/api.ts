@@ -2155,7 +2155,7 @@ export const api = {
   }),
   resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
   /** Retry the guarded return of an ended episode's held checkouts; every guard is rechecked. */
-  retryEpisodeReturn: (id: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/return`),
+  retryEpisodeReturn: (id: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/return`, {}),
   /** Restore a recovery diff to a separate checkout. The daemon replays and verifies before handoff. */
   restoreRecoveryItem: (itemId: string, destination: string) =>
     post<ActionResult & { restore?: import("@shared/types.ts").RecoveryRestoreView; baseOid?: string }>(

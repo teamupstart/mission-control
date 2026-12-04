@@ -400,7 +400,8 @@ let db: DatabaseSync | undefined;
 // 108: bind relayed Goal amendments to reviews and freeze them on a conversation’s first workflow run.
 // 109: record recovery diff captures and restores for ended managed sessions, and why a capture is held.
 // 110: persist storage ledger measurements, walk history, and scheduling handoffs.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 110;
+// 111: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 111;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

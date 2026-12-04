@@ -26,4 +26,4 @@ export const REPORT_ONLY_RECOVERY_HOLD =
   "Report-only cleanup mode: recovery capture waits until cleanup is configured or enforced.";
 
 export const REPORT_ONLY_RETURN_HOLD =
-  "Report-only cleanup mode: the checkout stays held and nothing is reset, removed or released until cleanup is configured or enforced.";
+  "Report-only cleanup mode: no further reset, removal, release or settlement runs until cleanup is configured or enforced.";

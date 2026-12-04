@@ -7,7 +7,8 @@ import { tempDir } from "./temp-root.mjs";
 import { getTask, managedRemovalPendingAt, openDb, upsertTask } from "../src/server/db.ts";
 import type { ManagedCleanupMode } from "../src/server/managed-cleanup-mode.ts";
 import { REPORT_ONLY_RETURN_HOLD } from "../src/server/managed-cleanup-mode.ts";
-import { FILTER_DRIVER_HOLD, fencedGitRemove, heldCheckoutNextSteps, ManagedReturnCoordinator, processGroupAlive, type ReturnStep } from "../src/server/recovery/return.ts";
+import { FILTER_DRIVER_HOLD, fencedGitRemove, heldCheckoutNextSteps, ManagedReturnCoordinator, originalRegistrationGone, processGroupAlive,
+  registrationBirthKnown, registrationIdentity, type ReturnStep } from "../src/server/recovery/return.ts";
 import { intentBindsEvidence } from "../src/server/recovery/return-intents.ts";
 import { SAFE_GIT_CONFIG } from "../src/server/recovery/git.ts";
 
@@ -28,7 +29,7 @@ import type { Registry } from "../src/server/registry.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
 import type { QueueManager } from "../src/server/queue.ts";
-import { episodeHistory, ownedCheckoutCurrent } from "../src/server/managed-episodes.ts";
+import { episodeHistory, ownedCheckoutCurrent, RECENT_CLOSED_EPISODE_LIMIT } from "../src/server/managed-episodes.ts";
 import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
 import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { ignoredSweepMode } from "../src/server/worktrees/native-lease-return.ts";
@@ -674,22 +675,29 @@ test("a paused removal worker blocks replay, settlement and same-path allocation
   await first.c.tick();
   const pid = Number(intents(episode.episodeId)[0]!.worker_pid);
   assert.ok(pid > 0 && processGroupAlive(pid));
-  const removal = observedRemoval();
-  const restarted = coordinator(worker, { exclusion: testExclusion().acquire, removeWorktree: removal.removeWorktree });
-  await restarted.c.tick();
-  assert.deepEqual(restarted.steps, []);
-  assert.deepEqual(removal.forces, []);
-  assert.match(recoveryViews(episode.episodeId)[0]!.returnReason!, /earlier removal worker may still be running/);
-  assert.equal(managedRemovalPendingAt(repo.checkout), true);
-  assert.equal(existsSync(repo.checkout), true);
-  // The prior worker dies without ever starting Git.
-  process.kill(-pid, "SIGKILL");
-  while (processGroupAlive(pid)) await new Promise(resolve => setTimeout(resolve, 20));
-  await restarted.c.retry(episode.episodeId);
-  assert.deepEqual(restarted.steps, ["exclusion", "remove", "settle"], "resumes the same intent");
-  assert.deepEqual(removal.forces, [true], "the unchanged saved-item checkout resumes under its original evidence");
-  assert.equal(intents(episode.episodeId).length, 1);
-  assert.equal(existsSync(repo.checkout), false);
+  try {
+    const removal = observedRemoval();
+    const restarted = coordinator(worker, { exclusion: testExclusion().acquire, removeWorktree: removal.removeWorktree });
+    await restarted.c.tick();
+    assert.deepEqual(restarted.steps, []);
+    assert.deepEqual(removal.forces, []);
+    assert.match(recoveryViews(episode.episodeId)[0]!.returnReason!, /earlier removal worker may still be running/);
+    assert.equal(managedRemovalPendingAt(repo.checkout), true);
+    assert.equal(existsSync(repo.checkout), true);
+    // The prior worker dies without ever starting Git.
+    process.kill(-pid, "SIGKILL");
+    while (processGroupAlive(pid)) await new Promise(resolve => setTimeout(resolve, 20));
+    await restarted.c.retry(episode.episodeId);
+    assert.deepEqual(restarted.steps, ["exclusion", "remove", "settle"], "resumes the same intent");
+    assert.deepEqual(removal.forces, [true], "the unchanged saved-item checkout resumes under its original evidence");
+    assert.equal(intents(episode.episodeId).length, 1);
+    assert.equal(existsSync(repo.checkout), false);
+  } finally {
+    // A failed assertion must not leave the paused worker blocked on its gate past the test.
+    try { process.kill(-pid, "SIGKILL"); } catch { /* already exited */ }
+    const deadline = Date.now() + 5000;
+    while (processGroupAlive(pid) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+  }
 });
 
 test("a failed write of the worker's process group closes the Git start gate: the worker exits on its own and Git never starts", async () => {
@@ -741,9 +749,10 @@ test("a failed write of the worker's process group closes the Git start gate: th
   assert.equal(existsSync(repo.checkout), false);
 });
 
-test("recovery evidence that expires after authorization stops the worker at the Git start gate", async () => {
+for (const [at, recorded] of [["git:authorized", false], ["git:started", true]] as const) {
+test(`recovery evidence that expires at ${at} stops the worker at the Git start gate`, async () => {
   isolate();
-  const repo = recoveryRepo("expiry-at-gate");
+  const repo = recoveryRepo(`expiry-at-${at.replace(":", "-")}`);
   dirtyRecoverable(repo.checkout);
   const episode = endedEpisode(repo.repo, repo.checkout);
   const worker = await captured(repo.repo, repo.checkout, episode);
@@ -769,11 +778,12 @@ test("recovery evidence that expires after authorization stops the worker at the
       return authorized;
     }, started);
   const { c, steps } = coordinator(worker, { exclusion: acquire, mode: () => "enforce", now: () => clock, removeWorktree,
-    // The intent is written; the saved item reaches its expiry before the worker may start Git.
-    checkpoint: name => { if (name === "git:authorized") clock = expiresAt; } });
+    // The saved item reaches its expiry after the intent is written, or after the worker's group is
+    // recorded but before the gate opens: either way Git must not start on expired evidence.
+    checkpoint: name => { if (name === at) clock = expiresAt; } });
   await c.tick();
   assert.deepEqual(steps, ["exclusion", "intent", "remove"]);
-  assert.deepEqual(gate, [{ exclusionValid: true, authorized: false }], "exclusion stayed valid; expiry alone closed the gate");
+  assert.deepEqual(gate, [{ exclusionValid: true, authorized: recorded }], "exclusion stayed valid; expiry alone closed the gate");
   assert.deepEqual(removal.calls(), [], "Git never started");
   assert.deepEqual(snapshot(repo.checkout), before, "the checkout's contents are unchanged");
   assert.ok(registeredPaths(repo.repo).some(path => path.endsWith("/slot")), "the registration is intact");
@@ -784,6 +794,7 @@ test("recovery evidence that expires after authorization stops the worker at the
   assert.equal(view.returnState, "held");
   assert.equal(view.returnReason, "Git kept the checkout: the removal was not authorized to start");
 });
+}
 
 test("a checkout ownership change after authorization closes the Git start gate while evidence and exclusion stay valid", async () => {
   isolate();
@@ -1042,6 +1053,22 @@ writeFileSync(${JSON.stringify(report)}, JSON.stringify({ pgid, unexpected: "the
   assert.ok(registeredPaths(repo.repo).some(path => path.endsWith("/slot")), "its registration is intact");
 });
 
+test("a registration marker tells a directory that reused the original's inode apart by its birth time", () => {
+  const root = tempDir("registration-identity-");
+  const admin = join(root, "slot");
+  mkdirSync(admin);
+  const recorded = `${admin}\0${registrationIdentity(admin)}`;
+  assert.equal(registrationBirthKnown(recorded), true, "this filesystem reports birth times");
+  assert.equal(originalRegistrationGone(recorded), false, "the same directory is not gone");
+  // A replacement with the original's device and inode (as ext4 hands out at once) but its own birth.
+  const [dev, ino, birth] = registrationIdentity(admin).split(":");
+  assert.equal(originalRegistrationGone(`${admin}\0${dev}:${ino}:${BigInt(birth!) - 1n}`), true, "a different birth is a different directory");
+  // Without a birth time an equal marker proves nothing; replay holds instead of resuming removal.
+  assert.equal(registrationBirthKnown(`${admin}\0${dev}:${ino}:0`), false);
+  rmSync(admin, { recursive: true });
+  assert.equal(originalRegistrationGone(recorded), true, "an absent directory is gone");
+});
+
 test("a revoked exclusion before Git starts keeps the checkout and the intent", async () => {
   isolate();
   const repo = recoveryRepo("revoked");
@@ -1076,6 +1103,10 @@ test("a removal worker that started Git and outlives its timeout has its whole p
   assert.ok(leader && child, "the started worker and its child recorded their pids");
   const intent = intents(episode.episodeId)[0]!;
   assert.equal(Number(intent.worker_pid), leader, "the recorded process group is the worker that started Git");
+  // A killed child orphaned by its killed parent stays a zombie until init reaps it, and a
+  // zombie still answers signal 0 on Linux: allow the reaping a bounded moment.
+  const deadline = Date.now() + 5000;
+  while ((processGroupAlive(leader!) || [leader!, child!].some(pid => { try { process.kill(pid, 0); return true; } catch { return false; } })) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(processGroupAlive(leader!), false, "the timeout stopped the whole process group");
   for (const pid of [leader!, child!]) assert.throws(() => process.kill(pid, 0), /ESRCH/, `pid ${pid} is gone`);
   assert.equal(intent.state, "authorized", "the intent stays pending");
@@ -2548,6 +2579,25 @@ test("Retry return refuses an episode that has not ended, without reaching the c
   const accepted = await post(ended.episodeId);
   assert.equal(accepted.status, 200);
   assert.deepEqual(retried, [ended.episodeId]);
+
+  // A cross-site form post or a request from another origin is refused before any lookup.
+  for (const headers of [{ host: "127.0.0.1:7317", "content-type": "text/plain" } as Record<string, string>,
+    { host: "127.0.0.1:7317", "content-type": "application/json", origin: "https://example.com" }]) {
+    const forbidden = await app.request(`/api/managed-episodes/${encodeURIComponent(ended.episodeId)}/return`, { method: "POST", headers, body: "{}" });
+    assert.equal(forbidden.status, 403);
+  }
+  assert.deepEqual(retried, [ended.episodeId], "a refused request never reaches the coordinator");
+
+  // An ended episode older than the recent Session history window is still found by its id.
+  const db = openDb();
+  const columns = (db.prepare("PRAGMA table_info(managed_episodes)").all() as { name: string }[]).map(c => c.name);
+  const copy = db.prepare(`INSERT INTO managed_episodes (${columns.join(",")}) SELECT ${columns.map(c =>
+    c === "id" ? "?" : c === "receipt" ? "NULL" : c === "shutdown_at" ? "shutdown_at+1000+?" : c).join(",")} FROM managed_episodes WHERE id=?`);
+  for (let n = 0; n <= RECENT_CLOSED_EPISODE_LIMIT; n++) copy.run(`newer-${n}`, n, ended.episodeId);
+  assert.ok(!episodeHistory().some(episode => episode.id === ended.episodeId), "outside the history window");
+  const older = await post(ended.episodeId);
+  assert.equal(older.status, 200);
+  assert.deepEqual(retried, [ended.episodeId, ended.episodeId]);
 });
 
 test("a crash after publication settles from A's own receipt even after B leased and returned the same slot", async () => {

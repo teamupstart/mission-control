@@ -24,8 +24,11 @@ import { BUILTIN_RESIDENT_SOURCES } from "./builtin-residents.generated.ts";
  * is **Duplicate to edit**, which makes an ordinary profile.
  *
  * The instructions are the exact bytes of `residents/<slug>.md`; its first heading is the name
- * and the paragraph under it the description. Every other setting is stated here, beside the
- * slug it belongs to. A slug with no entry here, or an entry with no document, fails at load.
+ * and the paragraph under it the description. A built-in whose instructions must be exactly
+ * operator-supplied text, with no heading of their own, states `identity.name` and
+ * `identity.description` here instead, and its document is the instructions alone. Every other
+ * setting is stated here, beside the slug it belongs to. A slug with no entry here, or an entry
+ * with no document, fails at load.
  */
 export interface BuiltinResident {
   id: string;
@@ -34,7 +37,11 @@ export interface BuiltinResident {
 
 /** Everything a built-in states besides the document. Sections omitted take schema defaults. */
 type BuiltinResidentSettings = Omit<ResidentProfileRevisionInput, "identity" | "persona" | "instructions"> & {
-  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName">;
+  /**
+   * `name` and `description`, when given, replace the ones read from the document's heading and
+   * first paragraph, so the document can be the instructions verbatim. Give both or neither.
+   */
+  identity?: Pick<ResidentProfileRevisionInput["identity"], "referenceName"> & { name?: string; description?: string };
 };
 
 const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
@@ -55,6 +62,23 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     // operator's desktop Launch click; see docs/residents.md#session-control.
     authority: { controlOtherSessions: true },
   },
+  sidekick: {
+    // The project manager on call. Settings follow Agent Shepherd, the closest built-in, except its MCP sources. Its
+    // document is the operator-supplied seed verbatim, so the name and description live here.
+    identity: {
+      name: "Sidekick",
+      description: "The project manager on call. Knows what work is in progress and what is in the backlog, and helps the operator plan and schedule new work.",
+      referenceName: "Sidekick",
+    },
+    // The operator chose all native sources: the seed tells Sidekick to use the MCP servers it has,
+    // claude.ai connectors included, and Claude Code handles their sign-in itself.
+    mcp: { nativeSources: "all" },
+    execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },
+    board: { colorId: "teal", label: null, pin: true },
+    loop: { spendCapUsd: 40 },
+    // Like Agent Shepherd, the grant is only ever given by an operator's desktop Launch click.
+    authority: { controlOtherSessions: true },
+  },
 };
 
 /** The durable profile id of a shipped document. Append-only, like every built-in id. */
@@ -73,14 +97,19 @@ export function builtinResidentsFrom(
   return sources.map((source) => {
     const rest = settings[source.slug];
     if (!rest) throw new Error(`residents/${source.slug}.md has no settings in builtin-residents.ts`);
+    const stated = rest.identity;
+    if ((stated?.name === undefined) !== (stated?.description === undefined)) {
+      throw new Error(`built-in resident ${source.slug} states only one of identity.name and identity.description`);
+    }
     return {
       id: builtinResidentProfileId(source.slug),
       settings: NewResidentProfileSettingsSchema.parse({
         ...rest,
         identity: {
-          ...rest.identity,
-          name: personaNameFromMarkdown(source.instructionsMarkdown, source.slug),
-          description: personaDescriptionFromMarkdown(source.instructionsMarkdown, RESIDENT_LIMITS.descriptionLength),
+          ...stated,
+          name: stated?.name ?? personaNameFromMarkdown(source.instructionsMarkdown, source.slug),
+          description: stated?.description
+            ?? personaDescriptionFromMarkdown(source.instructionsMarkdown, RESIDENT_LIMITS.descriptionLength),
         },
         persona: { personaId: "" },
         instructions: { markdown: source.instructionsMarkdown },

@@ -2597,7 +2597,7 @@ test("a file the operator adds inside the replayed checkout during replay is nev
         kept = statManifest(workspace);
       } });
       const result = await w.restore(item.itemId!, destination);
-      assert.deepEqual(seen, ["restore:replay-written"]);
+      assert.deepEqual(seen, ["restore:workspace-ready", "restore:replay-written"]);
       const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
       assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
       assert.equal(attempt.state, "blocked");
@@ -3100,4 +3100,112 @@ test("a hold whose message quotes a path containing \"expired\" is settled as th
   // Before expiry, an ownership hold never removes the promoted checkout or the operator's workspace.
   assert.deepEqual(treeBytes(destination), promoted);
   assert.deepEqual(treeBytes(String(journal.private_path)), kept);
+});
+
+test("a file put in the displaced reservation while the writer pauses after the exchange is never journaled or removed", async () => {
+  let now = Date.now();
+  const { root, item } = await savedItem("exchange-pause-operator", () => now);
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "paused-exchange");
+  let workspace = "";
+  const { w } = worker({ root, now: () => now, checkpoint: name => {
+    if (name !== "restore:exchanged") return;
+    workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+    // The reservation now sits at the workspace's checkout path; the operator writes into it.
+    writeFileSync(join(workspace, "checkout", "operator.txt"), "operator bytes\n");
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.equal(attempt.completed_at, null);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  assert.ok(String(attempt.error).includes(`The restore workspace at ${workspace} holds files this attempt cannot prove it created`), String(attempt.error));
+  // The post-exchange read holding the operator's file was never journaled: the reservation is
+  // still the journaled one, and the workspace journal is still the one written at reservation.
+  assert.notEqual(attempt.reserved_identity, null);
+  assert.equal(String(attempt.workspace_manifest).split("\n").length, 2);
+  assert.equal(readFileSync(join(workspace, "checkout", "operator.txt"), "utf8"), "operator bytes\n");
+  now = Number(item.expiresAt) + 1;
+  await w.tick();
+  closeDb();
+  await worker({ root, now: () => now }).w.tick();
+  assert.equal(readFileSync(join(workspace, "checkout", "operator.txt"), "utf8"), "operator bytes\n");
+});
+
+test("the reservation is removed only while it is the directory the attempt created, after a redirect, at abort and on restart", async t => {
+  await t.test("a parent swapped right after reserving leaves the new occupant and removes only the attempt's own reservation", async () => {
+    const { root, item } = await savedItem("reserve-parent-swapped");
+    const parent = realpathSync(tempDir("recovery-dest-"));
+    const moved = `${parent}-moved`;
+    const destination = join(parent, "reserved");
+    let occupant = "";
+    const { w } = worker({ root, hook: name => {
+      if (name !== "restore:reserved-unchecked") return;
+      renameSync(parent, moved);
+      mkdirSync(destination, { recursive: true });
+      const s = statSync(destination);
+      occupant = `${s.dev}:${s.ino}`;
+    } });
+    const result = await w.restore(item.itemId!, destination);
+    const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+    assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+    assert.notEqual(attempt.state, "completed");
+    assert.equal(attempt.reserved_identity, null, "the operator's directory is never journaled as the reservation");
+    const s = statSync(destination);
+    assert.equal(`${s.dev}:${s.ino}`, occupant);
+    assert.deepEqual(readdirSync(destination), []);
+    assert.deepEqual(readdirSync(moved), [], "the attempt's reservation was removed through the held parent");
+  });
+  for (const late of [false, true]) {
+    await t.test(late ? "an abort after expiry keeps a different directory that took the reservation's path" : "a restart before expiry keeps a different directory that took the reservation's path", async () => {
+      let now = Date.now();
+      const { root, item } = await savedItem(`unreserve-${late ? "late" : "live"}`, () => now);
+      const destination = join(realpathSync(tempDir("recovery-dest-")), "swapped-reservation");
+      const crashed = await worker({ root, now: () => now, checkpoint: name => { if (name === "restore:reserved") throw new Error("crash"); } })
+        .w.restore(item.itemId!, destination);
+      assert.equal(crashed.ok, false);
+      const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+      assert.notEqual(journal.reserved_identity, null);
+      if (late) now = Number(item.expiresAt) + 1;
+      let replacement = "";
+      closeDb();
+      await worker({ root, now: () => now, hook: name => {
+        if (name !== "restore:unreserving") return;
+        // Checked as the attempt's own reservation; then a different empty directory takes the path.
+        renameSync(destination, `${destination}-ours`);
+        mkdirSync(destination);
+        const s = statSync(destination);
+        replacement = `${s.dev}:${s.ino}`;
+      } }).w.tick();
+      const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+      assert.equal(settled.state, "blocked", String(settled.error));
+      assert.ok(String(settled.error).includes(`The reserved destination is no longer the empty directory this attempt created${late ? "." : " and was left untouched."}`), String(settled.error));
+      assert.ok(replacement);
+      const s = statSync(destination);
+      assert.equal(`${s.dev}:${s.ino}`, replacement);
+      assert.deepEqual(readdirSync(dirname(destination)).filter(entry => entry.startsWith(".mission-control-removing-")), []);
+    });
+  }
+});
+
+test("replay's configuration probe never takes over or removes a directory the operator puts in the workspace", async () => {
+  const { root, item } = await savedItem("probe-operator");
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "probe-operator");
+  let workspace = "";
+  let kept: Record<string, string> = {};
+  const { w } = worker({ root, hook: name => {
+    if (name !== "restore:workspace-ready") return;
+    workspace = String(openDb().prepare("SELECT private_path FROM managed_recovery_restores WHERE destination=?").get(destination)!.private_path);
+    mkdirSync(join(workspace, "config-probe"));
+    writeFileSync(join(workspace, "config-probe", "operator.txt"), "operator bytes\n");
+    kept = treeBytes(join(workspace, "config-probe"));
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.ok(String(attempt.error).includes(`The restore workspace at ${workspace} holds files this attempt cannot prove it created`), String(attempt.error));
+  assert.deepEqual(treeBytes(join(workspace, "config-probe")), kept);
+  assert.equal(existsSync(join(workspace, "config-probe", ".git")), false, "Git never initialized the operator's directory");
+  assert.deepEqual(readdirSync(workspace).filter(entry => entry.startsWith(".config-probe-")), [], "the attempt's own probe was removed");
 });

@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { run } from "../util/exec.ts";
-import { manifestLines } from "./manifest.ts";
+import { linePath, manifestLines, removeListed } from "./manifest.ts";
 
 /**
  * Git mechanics for recovery diffs. Nothing here writes to the source checkout or its
@@ -415,12 +415,16 @@ export interface ReplayExpectation {
 export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: string, expected: ReplayExpectation, label: string): Promise<ReplayRecord> {
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
   // The configuration replay will leave, written by the same commands into a probe beside `dest`
-  // (same filesystem, so the same probed settings) and read back before `dest` exists.
-  const probe = join(dirname(dest), "config-probe");
+  // (same filesystem, so the same probed settings) and read back before `dest` exists. The probe
+  // is created exclusively under a random name, and removed only while it holds exactly what those
+  // commands create, each entry bound to the read that proved it; anything else keeps it in place.
+  const probe = mkdtempSync(join(dirname(dest), ".config-probe-"));
   await git(["init", "-q", "--template=", probe]);
   if (expected.originUrl) await git(["-C", probe, "remote", "add", "origin", expected.originUrl]);
   const config = readFileSync(join(probe, ".git", "config"), "utf8");
-  rmSync(probe, { recursive: true, force: true });
+  const created = manifestLines(probe);
+  if (!created || !created.every(line => PROBE_ENTRIES.get(linePath(line)) === line.slice(0, 1)) || !removeListed(probe, created))
+    throw new RecoveryHold(`The configuration probe at ${probe} holds files replay did not create and was left in place; review or remove it.`);
   // No template: the repository holds only what the commands below write (see `replayedEntries`).
   await git(["init", "-q", "--template=", dest]);
   await git(["-C", dest, "fetch", "-q", "--no-tags", "--update-shallow", "--no-write-fetch-head", itemRepo, "+refs/recovery/*:refs/recovery/*"]);
@@ -482,6 +486,9 @@ function replayBranch(expected: ReplayExpectation, label: string): string {
 }
 
 type EntryKind = "d" | "f" | "l" | "o";
+/** Every entry `git init --template=` and `git remote add` create in the configuration probe. */
+const PROBE_ENTRIES = new Map<string, EntryKind>([[".git", "d"], [".git/HEAD", "f"], [".git/config", "f"], [".git/objects", "d"],
+  [".git/objects/info", "d"], [".git/objects/pack", "d"], [".git/refs", "d"], [".git/refs/heads", "d"], [".git/refs/tags", "d"]]);
 const LOOSE_OBJECT_DIR = /^\.git\/objects\/[0-9a-f]{2}$/;
 const LOOSE_OBJECT = /^\.git\/objects\/[0-9a-f]{2}\/[0-9a-f]{38}(?:[0-9a-f]{24})?$/;
 const PACK_FILE = /^\.git\/objects\/pack\/pack-[0-9a-f]{40}(?:[0-9a-f]{24})?\.(?:pack|idx|rev)$/;

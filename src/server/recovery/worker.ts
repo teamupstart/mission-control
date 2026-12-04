@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, realpathSync, fsyncSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, renameSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, realpathSync, fsyncSync, lstatSync, mkdirSync, openSync, closeSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { RecoveryCheckoutView, RecoveryRestoreView } from "@shared/types.ts";
 import { RETENTION_DAY_MS } from "@shared/worktree-retention.ts";
@@ -15,7 +15,8 @@ import {
 import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadGrantOk } from "./read-access.ts";
 import { nativePlanFiles } from "../plans/native.ts";
 import {
-  contentManifest, digestLines, heldAt, heldIdentity, holdDirectory, linePath, linesUnder, linesWithout, manifestLines, onlyRemovedFrom, removeListed,
+  contentManifest, digestLines, directoryIdentityAt, emptyDirectoryAt, heldAt, heldIdentity, holdDirectory, linesUnder, linesWithout, manifestLines,
+  onlyRemovedFrom, recordsDirectory, removeEmptyDirectory, removeListed,
 } from "./manifest.ts";
 
 /**
@@ -92,20 +93,6 @@ function workspaceNotOwned(path: string): string {
 
 const DESTINATION_PATH_CHANGED = "The destination path changed during restore. Choose a separate location.";
 
-/** `identity` of the directory `name` in the directory held at `parent`, or null when it is not one. */
-function entryIdentity(parent: number, name: string): string | null {
-  let fd: number;
-  try { fd = nativePlanFiles().openPlanDirectory(parent, Buffer.from(name)); } catch { return null; }
-  try { return heldIdentity(fd); } finally { closeSync(fd); }
-}
-
-/** True when the directory `name` in the directory held at `parent` is empty. */
-function emptyEntry(parent: number, name: string): boolean {
-  const native = nativePlanFiles();
-  let fd: number;
-  try { fd = native.openPlanDirectory(parent, Buffer.from(name)); } catch { return false; }
-  try { return native.readPlanDirectory(fd).length === 0; } catch { return false; } finally { closeSync(fd); }
-}
 
 function workspaceUnproven(path: string): string {
   return `The restore workspace at ${path} holds files this attempt cannot prove it created and was left in place; review or remove it.`;
@@ -498,9 +485,7 @@ export class RecoveryDiffWorker {
     if (digests.includes(digestLines(lines))) return lines;
     // A crash just after the promotion exchange, before its journal, leaves the attempt's own empty
     // reservation where the checkout was, beside a workspace that is otherwise as journaled.
-    const swapped = lines.find(line => linePath(line) === "checkout");
-    if (journaled.reserved_identity && swapped?.startsWith("d\0") && !linesUnder(lines, "checkout").length
-      && journaled.reserved_identity.split(":").at(-1) === swapped.split("\0")[2]
+    if (recordsDirectory(lines, "checkout", journaled.reserved_identity, { empty: true })
       && digests.includes(digestLines(linesWithout(lines, "checkout")))) return lines;
     return workspaceUnproven(row.private_path);
   }
@@ -520,6 +505,52 @@ export class RecoveryDiffWorker {
 
 
   /**
+   * Reserve the destination exclusively and return the reservation's identity. The directory is
+   * made under a random private name in the destination's parent, held open, and then renamed to
+   * the destination without replacing anything there, so the attempt knows exactly which directory
+   * it created. When the parent is no longer the one the destination path names, only that
+   * directory is removed again, through the held parent, while it is still that empty directory.
+   */
+  private reserve(row: RestoreRow, capture: CaptureRow): string {
+    if (!this.destinationResolves(row, capture.path, false)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
+    const native = nativePlanFiles();
+    const name = basename(row.destination);
+    const parent = holdDirectory(dirname(row.destination));
+    if (parent === null) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
+    try {
+      const making = `.mission-control-reserving-${randomUUID()}`;
+      let reserved: string | null = null;
+      try { native.makePlanDirectory(parent, making); reserved = directoryIdentityAt(parent, making); } catch { /* reported below */ }
+      if (!reserved || !emptyDirectoryAt(parent, making)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
+      try { native.renamePlanEntry(parent, making, name, false); } catch {
+        removeEmptyDirectory(parent, making, reserved);
+        throw new RecoveryHold("The destination is occupied.");
+      }
+      this.hook("restore:reserved-unchecked", row.id);
+      if (!heldAt(parent, dirname(row.destination)) || !this.destinationResolves(row, capture.path, true) || identity(row.destination) !== reserved) {
+        removeEmptyDirectory(parent, name, reserved);
+        throw new RecoveryHold(DESTINATION_PATH_CHANGED);
+      }
+      return reserved;
+    } finally { closeSync(parent); }
+  }
+
+  /**
+   * Remove the journaled empty reservation through the destination's parent held open, only while
+   * that parent is the one the path names and the entry is the directory this attempt created.
+   * Null once it is gone; otherwise why it was kept, without a final period.
+   */
+  private removeReservation(row: RestoreRow): string | null {
+    const replaced = "The reserved destination is no longer the empty directory this attempt created";
+    const parent = row.reserved_identity ? holdDirectory(dirname(row.destination)) : null;
+    if (parent === null) return replaced;
+    try {
+      if (removeEmptyDirectory(parent, basename(row.destination), row.reserved_identity!, () => this.hook("restore:unreserving", row.id))) return null;
+      return directoryIdentityAt(parent, basename(row.destination)) === row.reserved_identity ? "The reserved destination is no longer empty" : replaced;
+    } finally { closeSync(parent); }
+  }
+
+  /**
    * Promotion: one atomic exchange of the replayed checkout with the empty reservation, made
    * between the workspace and the destination's parent, both held open and proven to be the
    * journaled workspace and the resolved parent. Nothing at the destination is ever replaced or
@@ -535,24 +566,24 @@ export class RecoveryDiffWorker {
     const parent = holdDirectory(dirname(row.destination));
     try {
       if (workspace === null || heldIdentity(workspace) !== (this.restore_(row.id) ?? row).workspace_identity
-        || entryIdentity(workspace, "checkout") !== promoted) throw new RecoveryHold(workspaceUnproven(row.private_path));
+        || directoryIdentityAt(workspace, "checkout") !== promoted) throw new RecoveryHold(workspaceUnproven(row.private_path));
       // The destination is checked last, with no walk between it and the exchange.
       if (parent === null || !this.destinationResolves(row, capture.path, true)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
-      if (entryIdentity(parent, name) !== reserved || !emptyEntry(parent, name)) throw new RecoveryHold("The destination is occupied.");
+      if (directoryIdentityAt(parent, name) !== reserved || !emptyDirectoryAt(parent, name)) throw new RecoveryHold("The destination is occupied.");
       this.hook("restore:renaming", row.id);
       try { native.renamePlanEntry(workspace, "checkout", name, true, parent); } catch (error) {
         throw new RecoveryHold(/cross-device/i.test(String(error))
           ? "The destination moved to a different filesystem during restore. Choose the location again." : DESTINATION_PATH_CHANGED);
       }
       this.hook("restore:exchange-check", row.id);
-      const back = entryIdentity(workspace, "checkout");
-      const there = entryIdentity(parent, name);
-      const problem = back !== reserved || !emptyEntry(workspace, "checkout") ? "The destination is occupied."
+      const back = directoryIdentityAt(workspace, "checkout");
+      const there = directoryIdentityAt(parent, name);
+      const problem = back !== reserved || !emptyDirectoryAt(workspace, "checkout") ? "The destination is occupied."
         : there !== promoted || !heldAt(parent, dirname(row.destination)) || !this.destinationResolves(row, capture.path, true)
           || identity(row.destination) !== promoted ? DESTINATION_PATH_CHANGED : null;
       if (!problem) return;
       const kept = `The destination changed during promotion. The replayed checkout and what was at ${row.destination} were left where they are; review them.`;
-      if (back === null || there !== promoted || entryIdentity(workspace, "checkout") !== back || entryIdentity(parent, name) !== promoted)
+      if (back === null || there !== promoted || directoryIdentityAt(workspace, "checkout") !== back || directoryIdentityAt(parent, name) !== promoted)
         throw new RecoveryHold(kept);
       try { native.renamePlanEntry(workspace, "checkout", name, true, parent); } catch { throw new RecoveryHold(kept); }
       throw new RecoveryHold(problem);
@@ -611,7 +642,10 @@ export class RecoveryDiffWorker {
           blocked = `The restored checkout at ${row.destination} changed while it was being removed and was left untouched; review or remove it.`;
         }
       } else blocked = `The restored checkout at ${row.destination} changed after it was moved into place and was left untouched; review or remove it.`;
-    } else if (current && current === row.reserved_identity) { try { rmdirSync(row.destination); } catch { blocked = "The reserved destination is no longer empty."; } }
+    } else if (current && current === row.reserved_identity) {
+      const kept = this.removeReservation(row);
+      if (kept) blocked = `${kept}.`;
+    }
     else if (current && row.state === "promoting") blocked = "The destination changed during restore and was left untouched.";
     const blocker = joinReasons(blocked, workspace);
     this.db().prepare("UPDATE managed_recovery_restores SET state=?,error=? WHERE id=? AND state IN ('restoring','promoting')")
@@ -648,12 +682,11 @@ export class RecoveryDiffWorker {
         .run(joinReasons("The destination path changed during restore and was left untouched.", this.releaseWorkspace(row)), row.id);
       return;
     }
-    if (current) {
-      try { rmdirSync(row.destination); } catch {
-        this.db().prepare("UPDATE managed_recovery_restores SET state='blocked',error=? WHERE id=?")
-          .run(joinReasons("The reserved destination is no longer empty and was left untouched.", this.releaseWorkspace(row)), row.id);
-        return;
-      }
+    const kept = current ? this.removeReservation(row) : null;
+    if (kept) {
+      this.db().prepare("UPDATE managed_recovery_restores SET state='blocked',error=? WHERE id=?")
+        .run(joinReasons(`${kept} and was left untouched.`, this.releaseWorkspace(row)), row.id);
+      return;
     }
     // Retry from a fresh workspace, but never by discarding one this attempt cannot prove it owns.
     const workspace = this.releaseWorkspace(row);
@@ -763,6 +796,7 @@ export class RecoveryDiffWorker {
     try {
       if (digestTree(capture.item_path) !== capture.digest) throw new RecoveryHold("The recovery item failed its integrity check.");
       this.ensureWorkspace(row);
+      this.hook("restore:workspace-ready", row.id);
       const label = row.id.slice(0, 8);
       // Replay's private indexes go to the daemon's own scratch, never into the workspace, so the
       // workspace holds the replayed checkout and nothing else.
@@ -801,18 +835,9 @@ export class RecoveryDiffWorker {
       const proven = this.ownedWorkspace(row);
       if (typeof proven === "string") throw new RecoveryHold(proven);
       const promoted = identity(checkout);
-      const checkoutLine = proven.find(line => linePath(line) === "checkout");
-      if (!promoted || !checkoutLine || promoted.split(":").at(-1) !== checkoutLine.split("\0")[2]) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      if (!recordsDirectory(proven, "checkout", promoted)) throw new RecoveryHold(workspaceUnproven(row.private_path));
       const manifest = digestLines(linesUnder(proven, "checkout"));
-      // Reserve the final path exclusively; never replace an occupant. An ancestor swapped for a
-      // symlink after validation would redirect the reservation, so check before and after.
-      if (!this.destinationResolves(row, capture.path, false)) throw new RecoveryHold(DESTINATION_PATH_CHANGED);
-      try { mkdirSync(row.destination, { mode: 0o755 }); } catch { throw new RecoveryHold("The destination is occupied."); }
-      if (!this.destinationResolves(row, capture.path, true)) {
-        try { rmdirSync(row.destination); } catch { /* left for the operator; never non-empty here */ }
-        throw new RecoveryHold(DESTINATION_PATH_CHANGED);
-      }
-      const reserved = identity(row.destination);
+      const reserved = this.reserve(row, capture);
       this.db().prepare("UPDATE managed_recovery_restores SET state='promoting',reserved_identity=?,promoted_identity=?,promoted_manifest=? WHERE id=? AND writer=?")
         .run(reserved, promoted, manifest, row.id, this.writer);
       this.journalWorkspace(row, [digestLines(proven), digestLines(linesWithout(proven, "checkout"))]);
@@ -823,13 +848,17 @@ export class RecoveryDiffWorker {
       const source = this.ownedWorkspace(journaled);
       if (typeof source === "string") throw new RecoveryHold(source);
       if (identity(checkout) !== promoted || digestLines(linesUnder(source, "checkout")) !== manifest) throw new RecoveryHold(workspaceUnproven(row.private_path));
-      this.promote(row, capture, reserved!, promoted);
+      this.promote(row, capture, reserved, promoted!);
       await this.crashPoint("restore:exchanged", row.id);
       // The reservation now sits in the workspace. That state is journaled, and the reservation
       // stops being named, before it is removed: its inode is never freed while the journal names it.
+      // The read journaled is adopted only while it shows the same reservation, still empty, beside
+      // a workspace that is otherwise as journaled: a file the operator put in it during the pause
+      // keeps the whole workspace unrecorded and blocks the restore.
       const swapped = manifestLines(row.private_path);
       const kept = digestLines(linesWithout(source, "checkout"));
-      if (!swapped || digestLines(linesWithout(swapped, "checkout")) !== kept) throw new RecoveryHold(workspaceUnproven(row.private_path));
+      if (!swapped || digestLines(linesWithout(swapped, "checkout")) !== kept
+        || !recordsDirectory(swapped, "checkout", reserved, { empty: true })) throw new RecoveryHold(workspaceUnproven(row.private_path));
       this.db().prepare("UPDATE managed_recovery_restores SET reserved_identity=NULL WHERE id=? AND writer=?").run(row.id, this.writer);
       this.journalWorkspace(row, [kept, digestLines(swapped)]);
       removeListed(checkout, []);

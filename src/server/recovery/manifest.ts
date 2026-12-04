@@ -91,6 +91,51 @@ export function heldIdentity(fd: number): string | null {
   try { const s = fstatSync(fd); return s.isDirectory() ? `${s.dev}:${s.ino}` : null; } catch { return null; }
 }
 
+/** `dev:ino` of the directory `name` in the directory held at `parent`, or null when it is not one. */
+export function directoryIdentityAt(parent: number, name: string): string | null {
+  let fd: number;
+  try { fd = nativePlanFiles().openPlanDirectory(parent, Buffer.from(name)); } catch { return null; }
+  try { return heldIdentity(fd); } finally { closeSync(fd); }
+}
+
+/** True when the directory `name` in the directory held at `parent` is empty. */
+export function emptyDirectoryAt(parent: number, name: string): boolean {
+  const native = nativePlanFiles();
+  let fd: number;
+  try { fd = native.openPlanDirectory(parent, Buffer.from(name)); } catch { return false; }
+  try { return native.readPlanDirectory(fd).length === 0; } catch { return false; } finally { closeSync(fd); }
+}
+
+/**
+ * True when `lines` record the top-level entry `name` as the directory journaled as `identity`
+ * (`dev:ino`, as `identity` and `heldIdentity` give it), and, with `empty`, nothing under it.
+ * Every ownership decision about a named directory in a manifest goes through here.
+ */
+export function recordsDirectory(lines: string[], name: string, identity: string | null, { empty = false } = {}): boolean {
+  const line = lines.find(candidate => linePath(candidate) === name);
+  if (!identity || !line?.startsWith("d\0") || identity.split(":").at(-1) !== line.split("\0")[2]) return false;
+  return !empty || !lines.some(candidate => linePath(candidate).startsWith(`${name}/`));
+}
+
+/**
+ * Remove the empty directory `name` from the directory held at `parent` only while it is the
+ * directory journaled as `identity`. Like `removeEntry`, it is checked where it is, moved to a
+ * random private name in the same held directory, checked again there and only then removed, so a
+ * directory that replaced it in between, or one that gained an entry, is given its name back.
+ */
+export function removeEmptyDirectory(parent: number, name: string, identity: string, onChecked: () => void = () => {}): boolean {
+  const native = nativePlanFiles();
+  if (directoryIdentityAt(parent, name) !== identity) return false;
+  onChecked();
+  const aside = `.mission-control-removing-${randomUUID()}`;
+  try { native.renamePlanEntry(parent, name, aside, false); } catch { return false; }
+  if (directoryIdentityAt(parent, aside) === identity) {
+    try { native.unlinkPlanEntry(parent, aside, true); return true; } catch { /* it gained an entry */ }
+  }
+  try { native.renamePlanEntry(parent, aside, name, false); } catch { /* kept under its private name */ }
+  return false;
+}
+
 /**
  * Remove one proven entry from the directory held at `parent` (named `dir`). It is checked where it
  * is, then moved in one rename to a random private name in the same held directory, checked again

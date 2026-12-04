@@ -837,8 +837,12 @@ before retrying.
 to the original remote. It puts a recovery branch at the original HEAD commit, with the
 unpublished commits on the exact base, restores the saved index and leaves the working files
 unstaged. Verification checks the HEAD commit and tree and that the base is an ancestor. The daemon replays and
-verifies the result in a private directory. It then reserves the destination exclusively and
-moves the checkout in with a single atomic exchange (`renameatx_np` with `RENAME_SWAP` on macOS,
+verifies the result in a private directory. It then reserves the destination exclusively: it
+makes an empty directory under a random private name in the destination's parent, held open, and
+renames it to the destination without replacing anything there, so it knows exactly which
+directory it created. If the parent no longer resolves to itself right after, only that
+directory is removed again, through the held parent, and an occupant that took the path is never
+touched. It then moves the checkout in with a single atomic exchange (`renameatx_np` with `RENAME_SWAP` on macOS,
 `renameat2` with `RENAME_EXCHANGE` on Linux, from the daemon's native addon). That private directory is under the state home when
 the destination is on the same filesystem. Otherwise it is a hidden `.mission-control-restore-<id>`
 directory beside the destination, readable only by the operator. An exchange cannot cross
@@ -856,7 +860,9 @@ entry replay recorded, every file is proven to hold what replay wrote, and a sec
 the first. The proof is read-only: the commit, index and working bytes verify, every object
 hashes to its name (`git fsck --strict`), the object store holds exactly the item's objects, each
 stored once, and HEAD, the branch, the shallow list and `.git/config` hold their exact bytes. The configuration is compared with one written by the same commands into a
-probe beside the checkout before the checkout exists. A note added in `.git`, an added object
+probe beside the checkout before the checkout exists. The probe is created exclusively under a
+random name and removed only while it holds exactly what those commands create, so a directory
+the operator puts in the workspace is never initialized or removed. A note added in `.git`, an added object
 (even a valid one, or a second copy of one), an empty directory, an edited working file or
 configuration, a file swapped for an identical copy, or any change while the proof runs keeps the
 workspace unrecorded, so cleanup leaves it. Every later manifest is derived from one proven
@@ -875,7 +881,9 @@ exchange is undone at once through the same two held directories, so a directory
 parent's path meanwhile is never reached. Both stay where they were and the restore is blocked.
 When the undo cannot prove the two entries the exchange swapped are still there, it moves
 neither and the restore is blocked with both paths to review. The reservation is then inside the
-workspace. That state is journaled, and the reservation stops being named, before it is removed,
+workspace. That state is journaled only from a read that shows the same reservation, still empty,
+beside a workspace that is otherwise as journaled; a file put in it while the writer pauses keeps
+the workspace unrecorded and blocks the restore. The reservation stops being named before it is removed,
 so its inode is never freed while the journal names it, and a restart after a crash in between
 recognizes it. Restart, expiry and handoff use or remove the directory only while its identity
 and manifest still match. Removal deletes only the entries that read proved: a file or link while
@@ -899,7 +907,9 @@ and change time. The change time catches an in-place edit whose modification tim
 because no program can reset it. If anything was added, removed or rewritten, the abort keeps the directory and history
 shows the restore as blocked with the path to review. An abort, and a restart that would remove
 an empty reservation, remove nothing through a destination whose parent no longer resolves to
-itself; the restore is blocked instead. Removing a matching checkout also deletes only the
+itself; the restore is blocked instead. They remove the reservation through its parent held open,
+only while it is the directory the attempt created and empty, with the same move-aside check, so
+a different directory that took its path stays. Removing a matching checkout also deletes only the
 entries the manifest check read, under the same per-entry rule, so a file written or rewritten
 while removal runs stays and the restore is blocked. Verification only reads that checkout: it
 compares private copies of the indexes in its private scratch directory and writes no object, so

@@ -424,6 +424,9 @@ dismissal already hides the row there, there is nothing left to show and no mess
 With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, you choose what reaches the
 inbox, and a Stuck row or a report can be set aside without waiting for it to report something new.
 With the flag off, everything in this section is inert and the inbox behaves as described above.
+It is an ordinary preview: **Enable all feature flags**, which **Alpha updates** switches on,
+turns it on unless you switched it off yourself. With Enable all off it stays off until you turn it
+on in **Settings > Feature flags**.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
 ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until

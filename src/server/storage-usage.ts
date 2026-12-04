@@ -991,8 +991,15 @@ export class StorageUsageMonitor {
       clearInterval(flushLoop);
       clearTimeout(legacyFirst);
       clearInterval(volumeLoop);
-      if (this.pendingDeactivation) this.flush(this.pendingDeactivation.ledger, this.pendingDeactivation.updatedAt);
-      else this.flush();
+      if (this.pendingDeactivation) {
+        try {
+          this.flush(this.pendingDeactivation.ledger, this.pendingDeactivation.updatedAt);
+        } catch (error) {
+          console.warn("[mission-control] could not save pending storage ledger changes at shutdown", error);
+        }
+      } else {
+        this.flush();
+      }
       // Only now is the last start final. A surviving active baseline may predate
       // a walk-only start whose history and timestamp writes both failed.
       try { this.deps.store?.setScheduleBaseline(this.schedulingBaseline(boot), "handoff"); }

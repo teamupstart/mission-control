@@ -89,8 +89,10 @@ handed off by the immediately preceding owner can set the inherited deadline. St
 in walk-only mode requires no SQLite write. Disabling the preview switches
 measurement to walk-only immediately. The daemon flushes pending ledger updates
 and attempts to clear its scheduling baseline. If SQLite rejects either write,
-the daemon logs the error and Measure again still runs. At orderly shutdown, the daemon stops accepting walks and
-marks its final baseline for its successor in the same write. If the daemon exits
+the daemon logs the error and Measure again still runs. At orderly shutdown, the daemon
+stops accepting walks. In walk-only mode it retries pending ledger changes, logs
+any failure, and proceeds with the scheduling handoff. The handoff saves the
+final baseline and its marker in one write. If the daemon exits
 before that handoff, a surviving baseline could predate an unrecorded walk.
 The next daemon waits six hours from startup and shows the last saved size with its original age.
 If SQLite rejects a walk-only history insert, the daemon also attempts to save

@@ -1337,6 +1337,29 @@ test("a rejected shutdown flush leaves the last committed slot total and timesta
   } finally { db.exec("DROP TRIGGER reject_shutdown_flush"); }
 });
 
+test("walk-only shutdown completes its handoff when the pending deactivation flush fails again", async t => {
+  t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
+  const {db, store, monitor, stop, checkReopened} = await removeMeasuredSlotBeforeFlush(t);
+  db.exec(`CREATE TEMP TRIGGER reject_pending_flush BEFORE DELETE ON storage_units
+    BEGIN SELECT RAISE(ABORT, 'slot removal rejected'); END`);
+  try {
+    assert.throws(() => monitor.setLedgerEnabled(false), /slot removal rejected/);
+    assert.equal(monitor.usage().tracking?.mode, "walk-only");
+    assert.equal(store.scheduleBaseline("previous"), null);
+    const writes = t.mock.method(store, "writeUnits");
+    const warnings = t.mock.method(console, "warn");
+    assert.doesNotThrow(stop);
+    assert.equal(writes.mock.callCount(), 1);
+    assert.match(String(writes.mock.calls[0]?.error), /slot removal rejected/);
+    assert.ok(warnings.mock.calls.some(call => call.arguments.join(" ").includes("slot removal rejected")));
+    assert.equal(store.scheduleBaseline("previous"), 100_000);
+    checkReopened(false);
+  } finally {
+    db.exec("DROP TRIGGER reject_pending_flush");
+    stop();
+  }
+});
+
 test("a failed periodic flush retries the slot removal on the next interval", async t => {
   t.mock.timers.enable({apis: ["setInterval", "setTimeout", "Date"], now: 100_000});
   const {db, store, monitor, slot, stop, checkReopened} = await removeMeasuredSlotBeforeFlush(t);
@@ -1492,6 +1515,48 @@ test("full walk history records root-file growth and shrinkage in both flag mode
     if (enabled) baseline = measured;
     assert.equal(store.readUnits().find(unit => unit.key === "harness.db")?.bytes, baseline);
   }
+});
+
+test("walk-only du publishes the measurement and aggregate drift when the opening root inventory fails", async t => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const kib = 1024;
+  store.writeUnits(["archives", "uploads"].map(key => ({
+    key, bytes: 8 * kib, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null,
+    topLevelDirectory: true,
+  })), []);
+  const units = store.readUnits();
+  const root = join(tempDir("opening-inventory-"), "state");
+  const bin = tempDir("opening-inventory-bin-");
+  const { executableLocator } = await import("../src/server/executables/locator.ts");
+  const resolve = executableLocator.resolveCommand.bind(executableLocator);
+  t.mock.method(executableLocator, "resolveCommand", (command: string) =>
+    resolve(command, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+  // The root is absent for the opening lstat. Make it readable for the closing
+  // inventory, so only the opening failure can require an aggregate comparison.
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh", "set -eu", "for root do :; done",
+    '[ ! -e "$root" ]',
+    'mkdir -p "$root/archives" "$root/uploads"',
+    'printf "2\\t%s/archives\\n10\\t%s/uploads\\n12\\t%s\\n" "$root" "$root" "$root"',
+  ].join("\n"), {mode: 0o755});
+  const monitor = new StorageUsageMonitor({root, store, onChange() {}});
+  await monitor.measure();
+  const usage = monitor.usage();
+  assert.equal(usage.tracking?.mode, "walk-only");
+  assert.equal(usage.totalBytes, 12 * kib);
+  assert.equal(usage.error, null);
+  const row = store.latestReconcile()!;
+  assert.equal(row.outcome, "complete");
+  assert.equal(row.finishedAt, usage.measuredAt);
+  assert.equal(row.ledgerBytes, 16 * kib);
+  assert.equal(row.walkedBytes, 12 * kib);
+  assert.equal(row.driftBytes, -4 * kib);
+  assert.equal(row.absDriftBytes, 4 * kib);
+  assert.deepEqual(row.detail.byCategory, {});
+  assert.deepEqual(row.detail.topUnits, []);
+  assert.deepEqual(store.readUnits(), units);
 });
 
 test("production du partial listing keeps only the shrinking unit named by stderr", async t => {

@@ -7888,6 +7888,7 @@ export const ManualWorkflowSubmitSchema = SubmitWorkflowSchema;
 
 export const ResubmitWorkflowSchema = z.object({
   requestId: z.string().min(1).max(200),
+  captureSubmissionId: WorkflowIdSchema.optional(),
   resubmitUnchanged: z.boolean().optional().default(false),
   evidence: WorkflowUploadEvidenceLocatorsSchema
     .optional()

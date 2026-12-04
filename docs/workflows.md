@@ -1408,6 +1408,19 @@ changed, missing, oversized, or invalid source blocks the whole run in the histo
 `image_evidence_capture` recovery phase. Explicit retry of a capture fault revives the same
 submission and therefore the same reserved bytes.
 
+A repository snapshot can also block capture. The free-space guard records
+`artifact_storage_space` when a write would cut into the 64 MiB reserve.
+`ENOSPC` means the filesystem reported that it ran out of space during capture.
+Free space on the volume holding Mission Control state. For the latest failed
+manual or session-triggered submission, **Retry repository capture** reuses the
+same round and its reserved evidence, even at the repair limit. If the operator
+chose **Review it anyway**, retry honors that decision for the same submission.
+The dashboard keeps retry as the primary action if a fresh request reaches the round
+limit. To include new evidence, grant more rounds if needed, then start a fresh
+repair round and select its images. Granting rounds alone leaves the reservation intact. Other submissions keep their usual resubmission
+or external-source replay path. Prior review evidence and snapshots remain available
+under the normal retention policy.
+
 The refusal names the registered item's display name and client id. The run page shows what
 capture found, which item failed, that no reviewer ran and no repair round was spent, and the
 recovery path that applies.
@@ -2423,14 +2436,14 @@ snapshots its budget when its row is created, and editing the binding changes wh
 run may spend.
 
 What the grant does depends on what stopped the run, and the difference is not cosmetic.
-Every arm restores a status something watches, because nothing polls a blocked run.
+The grant itself does not spend a round.
 
-- A **parked repair round on a self-resuming review** - `auto` resumption and `Live`
-  delivery - is put back in `waiting_for_session` at the phase it was parked in, which the
-  round-limit block records when it writes itself. That is the arm the grant used to be
-  missing, and its absence is what made the button look broken: it raised the number and left
-  the run `blocked`, a status `sweepResumptions` does not look at, so the rounds it had just
-  bought could only be spent by a human clicking the resume.
+- A **self-resuming review** with `auto` resumption and `Live` delivery returns to
+  `waiting_for_session` when the recorded phase supports that status. For example, a grant
+  from parked Persona feedback lets the session observer pick up the next repair.
+- **Blocked-only phases**, including `capture_error` and `resumption_failed`, stay blocked
+  after the grant. Use **Resubmit** to capture the current checkout on the same run and
+  send it through the review gates.
 - A **parked round on any other posture** keeps the number alone and stays blocked, correctly:
   a `manual` version or a `Preview` binding has no observer to be handed back to, so the next
   round is the operator's to start and the header says so.

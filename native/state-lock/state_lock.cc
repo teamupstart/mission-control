@@ -11,6 +11,8 @@
 #include <poll.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
 #elif defined(__APPLE__)
 #include <sys/event.h>
 #endif
@@ -186,6 +188,71 @@ napi_value CaptureProcessExited(napi_env env, napi_callback_info info) {
     return ThrowTypeError(env, "Expected process watch descriptor");
   struct pollfd pfd = {fd, POLLIN, 0};
   napi_get_boolean(env, poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN), &result);
+  return result;
+}
+
+// Watch the held directory itself. Writes to its children (e.g. packed-refs)
+// must stay quiet. A temporary move or ownership change invalidates the sample.
+napi_value WatchDirectoryIdentity(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory descriptor");
+#if defined(__APPLE__)
+  const int watch = kqueue();
+  struct kevent change;
+  EV_SET(&change, fd, EVFILT_VNODE, EV_ADD | EV_ONESHOT, NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE | NOTE_ATTRIB, 0, nullptr);
+  const bool armed = watch >= 0 && fcntl(watch, F_SETFD, FD_CLOEXEC) == 0 &&
+      kevent(watch, &change, 1, nullptr, 0, nullptr) == 0;
+#else
+  const int watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+  const auto path = "/proc/self/fd/" + std::to_string(fd);
+  const bool armed = watch >= 0 && inotify_add_watch(watch, path.c_str(), IN_ONLYDIR | IN_MOVE_SELF | IN_DELETE_SELF | IN_ATTRIB) >= 0;
+#endif
+  if (!armed || napi_create_int32(env, watch, &result) != napi_ok) {
+    const std::string message = std::strerror(errno);
+    if (watch >= 0) close(watch);
+    return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot watch directory identity: " + message);
+  }
+  return result;
+}
+
+napi_value DirectoryWatchChanged(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory watch descriptor");
+#if defined(__linux__)
+  // IN_ATTRIB also reports named children, including a ref lockfile Git chmods.
+  // Inspect the queue at this boundary. A stream of later child events must not
+  // keep the sampler draining forever. Self events and queue overflow have no name.
+  int pending;
+  if (ioctl(fd, FIONREAD, &pending) < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  bool changed = false;
+  alignas(struct inotify_event) char buffer[4096];
+  while (pending > 0 && !changed) {
+    const ssize_t count = read(fd, buffer, sizeof(buffer));
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot read queued directory events");
+    for (ssize_t offset = 0; offset < count;) {
+      const auto* event = reinterpret_cast<const struct inotify_event*>(buffer + offset);
+      if (!event->len) { changed = true; break; }
+      offset += sizeof(*event) + event->len;
+    }
+    pending -= count;
+  }
+#else
+  struct pollfd pfd = {fd, POLLIN, 0};
+  int ready;
+  do { ready = poll(&pfd, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  const bool changed = ready != 0;
+#endif
+  napi_get_boolean(env, changed, &result);
   return result;
 }
 
@@ -1317,6 +1384,8 @@ NAPI_MODULE_INIT() {
       {"prepareCleanupReceipt", nullptr, PrepareCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"finalizeCleanupReceipt", nullptr, FinishCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
       {"renameNoReplaceAsync", nullptr, RenameNoReplaceAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchDirectoryIdentity", nullptr, WatchDirectoryIdentity, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"directoryWatchChanged", nullptr, DirectoryWatchChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readRepositoryLink", nullptr, ReadRepositoryLink, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanEntry", nullptr, OpenPlanEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanDirectory", nullptr, OpenPlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},

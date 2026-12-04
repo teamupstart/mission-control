@@ -1017,9 +1017,16 @@ test("direct wrap-up consumes the expected generation before injecting", async (
 
   const consume = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   const inject = stub.to("POST", "/api/sessions/s1/inject");
+  const receipts = stub.to("PUT", "/api/sessions/s1/queue/wrapup");
   assert.equal(consume.length, 1, out);
   assert.equal(inject.length, 1, out);
+  assert.equal(receipts.length, 1, out);
   assert.ok(stub.calls.indexOf(consume[0]!) < stub.calls.indexOf(inject[0]!), "injected before consume");
+  assert.ok(stub.calls.indexOf(inject[0]!) < stub.calls.indexOf(receipts[0]!), "recorded receipt before inject");
+  assert.deepEqual((receipts[0]!.body as { expectedDirectHandoff: unknown }).expectedDirectHandoff, {
+    logicalKey: session.workCycle?.logicalKey,
+    generation: 1,
+  });
   assert.equal(queue.promptedConsumedGeneration, 1);
   assert.equal(claudeCalls(fake.log).length, 1, out);
 });

@@ -4681,11 +4681,11 @@ export class WorkflowManager {
       return { hold, notAfter: askedAt };
     }
 
-    // Direct delivery does not stamp an ask. A prior launch's ask and answer can still
-    // be on this row; only an answer recorded for this handoff releases its prompt.
+    // A direct handoff does not stamp an ask. Only its own delivery receipt releases
+    // the prompt; ordinary answer writes do not establish that receipt.
     if (decision?.outcome !== "direct_handoff" || cycle?.generation !== generation) return null;
-    const answeredAt = queue.wrapupAnsweredAt;
-    return !hold && answeredAt !== null && answeredAt >= decision.decidedAt
+    const deliveredAt = queue.directHandoffDeliveredAt;
+    return !hold && deliveredAt !== null && deliveredAt >= decision.decidedAt
       ? { hold: false, notAfter: decision.decidedAt } : null;
   }
 

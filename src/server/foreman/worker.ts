@@ -2819,7 +2819,10 @@ export async function processPromptedWrapup(
   // that trigger's once-only guard and has to be written. This trigger's guard is
   // the consumed work-cycle generation, already stamped above, so there is nothing
   // forcing the same trade-off: leaving the ask unstamped means no card can ever double-offer.
-  await client.setWrapupAnswer(current.session.id, plan.payload).catch(() => {});
+  await client.setWrapupAnswer(current.session.id, plan.payload, {
+    logicalKey: current.candidate.logicalKey,
+    generation: current.candidate.generation,
+  }).catch(() => {});
   log(`${session.name}: prompted work complete - sent "${plan.payload}"`);
   return true;
 }

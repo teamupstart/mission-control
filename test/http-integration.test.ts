@@ -24,7 +24,11 @@ process.env.MISSION_HOME = tempDir("mission-http-");
 const {
   openDb,
   adoptInspectorPr,
+  completeWorkCycle,
+  consumePromptedGeneration,
+  getQueueRow,
   loadInspectorComments,
+  markWorkCycleActive,
   resolveInspectorFindings,
   updateInspectorPr,
   upsertInspectorComment,
@@ -1298,6 +1302,60 @@ test("an undelivered direct handoff is corrected over its own route, and only th
     body: JSON.stringify({ logicalKey, generation: 1 }),
   });
   assert.equal(again.status, 409, "the correction is idempotent, so a best-effort retry is safe");
+});
+
+test("only an answer naming the current direct handoff can record its recovery receipt", async () => {
+  seedSession();
+  const key = "agent-wrapup-answer-replay";
+  const bound = await app.request("/hooks/UserPromptSubmit", {
+    method: "POST",
+    headers: authed,
+    body: JSON.stringify({ env: { tmuxPane: "%3" }, sessionId: key, prompt: "Finish the task" }),
+  });
+  assert.equal(bound.status, 204);
+  const now = Date.now();
+  const answer = (body: object) => app.request("/api/sessions/sess-1/queue/wrapup", {
+    method: "PUT", headers: jsonHeaders, body: JSON.stringify(body),
+  });
+  const handoff = (generation: number) => ({ logicalKey: key, generation });
+  for (const generation of [1, 2]) {
+    markWorkCycleActive(key, now - 5);
+    completeWorkCycle(key, now - 5, now - 5);
+    assert.equal(consumePromptedGeneration({
+      noteKey: key, generation, sessionCwd: "/repo/app", ask: false,
+      decision: { outcome: "direct_handoff", summary: "Done.", gaps: [] },
+      now: now - 1,
+    }), true);
+    if (generation === 1) {
+      assert.equal((await answer({ answer: "First handoff", expectedDirectHandoff: handoff(1) })).status, 200);
+      assert.ok((getQueueRow(key)?.directHandoffDeliveredAt ?? 0) >= now);
+    }
+  }
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null, "a new decision retires the previous receipt");
+
+  assert.equal((await answer({ answer: "Old card answer" })).status, 200);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Old card answer", "existing card clients can still save");
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null, "a card replay cannot confirm a direct handoff");
+
+  for (const expectedDirectHandoff of [
+    handoff(1),
+    { logicalKey: "other-conversation", generation: 2 },
+  ]) {
+    assert.equal((await answer({ answer: "Stale handoff", expectedDirectHandoff })).status, 409);
+  }
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Old card answer");
+  assert.equal(getQueueRow(key)?.directHandoffDeliveredAt, null);
+
+  assert.equal((await answer({
+    answer: "Current handoff",
+    expectedDirectHandoff: handoff(2),
+  })).status, 200);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, "Current handoff");
+  assert.ok((getQueueRow(key)?.directHandoffDeliveredAt ?? 0) >= now);
+
+  queues.markWrapupAsked(key, Date.now(), { clearAnswer: true });
+  assert.equal((await answer({ answer: "Current handoff", expectedDirectHandoff: handoff(2) })).status, 409);
+  assert.equal(getQueueRow(key)?.wrapupAnswer, null, "a later ask stays open after a delayed receipt");
 });
 
 test("a second in-flight item is refused with a clean 409, not a raw 500", async () => {

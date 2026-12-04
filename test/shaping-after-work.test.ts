@@ -313,6 +313,7 @@ test("a skipped wrap-up's marker releases a held prompt through the queue", asyn
   const { Registry } = await import("../src/server/registry.ts");
   const { QueueManager } = await import("../src/server/queue.ts");
   const queues = new QueueManager(new Registry());
+  db.openDb().prepare("INSERT INTO foreman_queues (note_key, updated_at) VALUES ('note-1', 0), ('note-2', 0)").run();
   const answered: string[] = [];
   queues.onWrapupAnswered((key) => answered.push(key));
   queues.setWrapupAnswer("note-1", "foreman:automatic-wrapup-skipped");
@@ -917,17 +918,17 @@ test("the upgrade from schema 110 preserves old wrap-up answers without inventin
     VALUES (?, 10, 'Old answer', 50)`).run(key);
   db.closeDb();
   const raw = new DatabaseSync(join(home, "harness.db"));
-  raw.exec("ALTER TABLE foreman_queues DROP COLUMN wrapup_answered_at; PRAGMA user_version = 110;");
+  raw.exec("ALTER TABLE foreman_queues DROP COLUMN direct_handoff_delivered_at; PRAGMA user_version = 110;");
   raw.close();
   const row = db.getQueueRow(key);
   assert.equal(row?.wrapupAskedAt, 10);
   assert.equal(row?.wrapupAnswer, "Old answer");
-  assert.equal(row?.wrapupAnsweredAt, null);
+  assert.equal(row?.directHandoffDeliveredAt, null);
   assert.equal(db.openDb().prepare("PRAGMA user_version").get()?.user_version, db.CURRENT_DATABASE_SCHEMA_VERSION);
 });
 
 for (const wrapup of [
-  "asked", "answered", "answered-on-enable", "direct", "direct-after-old-ask", "direct-before-answer",
+  "asked", "answered", "answered-on-enable", "direct", "direct-after-old-ask", "direct-before-answer", "direct-replayed-answer",
   "later-drain-asked", "later-drain-answered", "stale-drain-ask", "stale", "stale-generation", "bound",
 ] as const) {
   test(`lost first no-workflow after-work prompt on restart: ${wrapup} wrap-up`, async (t) => {
@@ -944,10 +945,13 @@ for (const wrapup of [
     const oldAsk = wrapup === "direct-after-old-ask" || wrapup === "direct-before-answer";
     const laterDrain = wrapup === "later-drain-asked" || wrapup === "later-drain-answered" || wrapup === "stale-drain-ask";
     const askedAt = laterDrain ? 250 : promptedAt;
-    const direct = wrapup === "direct" || wrapup === "stale-generation" || oldAsk || laterDrain;
+    const replayedAnswer = wrapup === "direct-replayed-answer";
+    const unconfirmedHandoff = wrapup === "direct-before-answer" || replayedAnswer;
+    const direct = wrapup === "direct" || wrapup === "stale-generation" || oldAsk || laterDrain || replayedAnswer;
     const enableAfterRestore = wrapup === "answered-on-enable";
     const answered = wrapup === "answered" || enableAfterRestore || wrapup === "later-drain-answered"
-      || (direct && !laterDrain && wrapup !== "direct-before-answer");
+      || (direct && !laterDrain && !unconfirmedHandoff);
+    const handoff = { expectedDirectHandoff: { logicalKey: noteKey, generation: 1 } };
     const expectedTurnId = afterWorkTurnId(taskId, sessionId, launchAt);
     const scheduled: Array<{ cancelled: boolean }> = [];
     function daemon(enabled = true) {
@@ -1045,7 +1049,7 @@ for (const wrapup of [
       }), true);
     } else before.queues.markWrapupAsked(noteKey, askedAt);
     if (laterDrain) {
-      before.queues.setWrapupAnswer(noteKey, "Earlier prompted handoff", promptedAt + 1);
+      assert.equal(before.queues.setWrapupAnswer(noteKey, "Earlier prompted handoff", promptedAt + 1, handoff), true);
       const item = before.queues.add(sessionId, "Later queued work", 210);
       assert.ok(item);
       db.markWorkCycleActive(noteKey, 220);
@@ -1053,7 +1057,10 @@ for (const wrapup of [
       assert.equal(before.queues.setState(item.id, { state: "verified" }, 245).ok, true);
       before.queues.markWrapupAsked(noteKey, askedAt);
     }
-    if (answered) before.queues.setWrapupAnswer(noteKey, answer, askedAt + 1);
+    if (answered || replayedAnswer) {
+      const options = direct && !laterDrain && !replayedAnswer ? handoff : undefined;
+      assert.equal(before.queues.setWrapupAnswer(noteKey, answer, askedAt + 1, options), true);
+    }
     before.stop();
     assert.deepEqual(scheduled, [{ cancelled: true }], "shutdown discarded the retry without running it");
     if (wrapup === "stale") {
@@ -1082,7 +1089,7 @@ for (const wrapup of [
     const restarted = daemon(!enableAfterRestore);
     const queue = restarted.registry.getQueueByKey(noteKey);
     assert.equal(queue?.wrapupAskedAt, oldAsk ? launchAt - 10 : direct && !laterDrain ? null : askedAt);
-    assert.equal(queue?.wrapupAnswer, answered ? answer : oldAsk ? "Earlier wrap-up" : null);
+    assert.equal(queue?.wrapupAnswer, answered || replayedAnswer ? answer : oldAsk ? "Earlier wrap-up" : null);
     if (laterDrain) {
       assert.equal(queue?.promptedConsumedGeneration, 1);
       assert.equal(db.workCycleFor(noteKey)?.generation, wrapup === "stale-drain-ask" ? 3 : 2);
@@ -1097,8 +1104,8 @@ for (const wrapup of [
       assert.deepEqual(turns(), []);
       restarted.setEnabled(true);
     }
-    if (wrapup === "stale" || wrapup === "stale-generation" || wrapup === "stale-drain-ask" || wrapup === "bound" || wrapup === "direct-before-answer") {
-      assert.deepEqual(rows(), [], "stale wrap-up, unrecorded answers and workflow-bound sessions are ineligible");
+    if (wrapup === "stale" || wrapup === "stale-generation" || wrapup === "stale-drain-ask" || wrapup === "bound" || unconfirmedHandoff) {
+      assert.deepEqual(rows(), [], "stale wrap-ups, unconfirmed handoffs and workflow-bound sessions are ineligible");
       assert.deepEqual(turns(), []);
       return;
     }

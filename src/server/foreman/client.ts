@@ -49,6 +49,7 @@ import type {
   SetWorkItemState,
   SpendReportBody,
   SubmitOptions,
+  Wrapup,
   WrapupAsked,
 } from "@shared/protocol.ts";
 import type { PipelineActionResult, PipelineForemanView, PipelineRun } from "@shared/pipeline.ts";
@@ -1429,8 +1430,8 @@ export class ForemanClient implements ForemanActions {
    * must land in the same durable field. Anything else and the card would re-offer an
    * instruction the agent already has.
    */
-  async setWrapupAnswer(sessionId: string, answer: string): Promise<void> {
-    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer });
+  async setWrapupAnswer(sessionId: string, answer: string, expectedDirectHandoff?: Wrapup["expectedDirectHandoff"]): Promise<void> {
+    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer, expectedDirectHandoff });
     if (!res.ok) throw new Error(`setWrapupAnswer ${sessionId} -> ${res.status}`);
   }
 

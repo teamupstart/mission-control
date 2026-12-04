@@ -21,13 +21,18 @@ interface HeldWrite {
 const writes: HeldWrite[] = [];
 Object.defineProperty(globalThis, "fetch", {
   configurable: true,
-  value: async (_path: string, init?: RequestInit) =>
-    new Promise<Response>((resolve) => {
-      writes.push({ body: JSON.parse(String(init?.body ?? "{}")), finish: resolve });
-    }),
+  value: async (path: string, init?: RequestInit) => {
+    // Only config writes are held; anything else (a timed-out write's telemetry) is answered at once.
+    if (init?.method !== "PUT" || path !== "/api/ui/config") return new Response("{}", { status: 200 });
+    return new Promise<Response>((resolve, reject) => {
+      // A write's deadline aborts it the way the browser's fetch does.
+      init.signal?.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      writes.push({ body: JSON.parse(String(init.body ?? "{}")), finish: resolve });
+    });
+  },
 });
 
-const { uiConfig, updateUiConfig } = await import("../src/web/lib/uiConfig.ts");
+const { uiConfig, updateUiConfig, INBOX_REQUEST_TIMEOUT_MS } = await import("../src/web/lib/uiConfig.ts");
 const { setInboxCategory } = await import("../src/web/lib/inbox-categories.ts");
 
 const ok = () => new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -79,4 +84,22 @@ test("other preferences are not held behind a pending category write", async () 
   assert.equal(writes.length, 2, "an unrelated preference waited for the category write");
   for (const write of writes) write.finish(ok());
   assert.equal(await other, true);
+});
+
+test("a category write the daemon never answers is given up on, and the next one is sent", async () => {
+  writes.length = 0;
+  setInboxCategory("reports", true);
+  setInboxCategory("stuck", false);
+  await settle();
+  assert.equal(writes.length, 1);
+  // The first write is never answered. Its deadline releases the queue.
+  await new Promise((resolve) => setTimeout(resolve, INBOX_REQUEST_TIMEOUT_MS + 250));
+  await settle();
+  assert.equal(writes.length, 2, "an unanswered write held every later category save");
+  assert.equal(writes[1]!.body.inbox?.categories?.stuck, false);
+  writes[1]!.finish(ok());
+  await settle();
+  // The later write owns the field, so the timed-out one rolls nothing back.
+  assert.equal(uiConfig().inbox.categories.stuck, false);
+  assert.equal(uiConfig().inbox.categories.reports, true);
 });

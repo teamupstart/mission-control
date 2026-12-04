@@ -72,6 +72,11 @@ let residentCardNameWriteTail = Promise.resolve();
  * back a category the operator had just changed.
  */
 let inboxWriteTail = Promise.resolve();
+/**
+ * How long one inbox write may hold the queue. A request the daemon never answers is aborted and
+ * reported as refused, which rolls back the fields it still owns and releases the next write.
+ */
+export const INBOX_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Fetch just the skin into the live store after a daemon invalidation or reconnect. */
 export async function refreshUiSkin(): Promise<void> {
@@ -259,7 +264,7 @@ export async function updateUiConfig(patch: UiConfigPatch): Promise<boolean> {
     : residentCardNames
       ? residentCardNameWriteTail.then(() => api.setUiConfig(patch))
       : inbox
-        ? inboxWriteTail.then(() => api.setUiConfig(patch))
+        ? inboxWriteTail.then(() => api.setUiConfig(patch, AbortSignal.timeout(INBOX_REQUEST_TIMEOUT_MS)))
         : api.setUiConfig(patch);
   if (skin !== undefined) skinWriteTail = request.then(() => {});
   if (residentCardNames) residentCardNameWriteTail = request.then(() => {}, () => {});

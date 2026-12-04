@@ -58,6 +58,7 @@ const TABLE: Array<[string, unknown, unknown]> = [
   ["HomeDispatchOptionsRequestSchema", { sessionId: "s1", cwd: "/repo", entry: "command" }, { sessionId: "s1", cwd: "/repo", entry: "other" }],
   ["HomeDispatchQuestionSchema", question, { ...question, id: "harness" }],
   ["HomeDispatchOptionsResponseSchema", { questions: [question] }, { questions: [{}] }],
+  ["HomeDispatchAgentChoiceSchema", { default: "claude", options: [{ value: "pi", label: "Pi" }] }, { default: "gpt", options: [] }],
   ["HomeDispatchDraftCreateSchema", { sessionId: "s1", kind: "ship" }, { sessionId: "s1" }],
   ["HomeDispatchDraftUpdateSchema", { sessionId: "s1", words: "x" }, { words: "x" }],
   ["HomeDispatchDraftConfirmSchema", { sessionId: "s1", choice: "start" }, { sessionId: "s1", choice: "go" }],

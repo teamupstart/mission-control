@@ -129,13 +129,15 @@ test("the pane extras routes and their capability follow headless mode alone", a
   }
 });
 
-test("nothing headless is reachable with the flag off, and headless-mode is the only headless flag", async () => {
+test("nothing headless is reachable with the flag off, and headless-mode is the only flag that gates the routes", async () => {
   // Read the app's own route table, not the declared one, so a route added without a table entry is still caught.
   const registered = app.routes.filter((route) => route.path.startsWith("/dispatch") && route.method !== "ALL");
   assert.ok(registered.length >= HOME_DISPATCH_ROUTES.length);
   const registryModule = await import("../src/shared/feature-flag-registry.ts");
   const headlessIds = registryModule.FEATURE_FLAGS.map((f) => f.id).filter((id) => /headless|dispatch/.test(id));
-  assert.deepEqual(headlessIds, ["headless-mode"]);
+  // `pi-headless` gates one client's registration (`homeClientPolicy`), never a route: with
+  // headless-mode off, every route below still answers the headless-mode refusal.
+  assert.deepEqual(headlessIds, ["headless-mode", "pi-headless"]);
   for (const route of registered) {
     for (const headers of [authed, loopback]) {
       const res = await call(route, headers);

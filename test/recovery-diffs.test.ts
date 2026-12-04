@@ -9,7 +9,7 @@ import { confirmManagedShutdown } from "../src/server/managed-episodes.ts";
 import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RECOVERY_HOLD, type ManagedCleanupMode } from "../src/server/managed-cleanup-mode.ts";
 import { readSourceState } from "../src/server/recovery/git.ts";
 import { recoveryEvidence, recoveryEvidenceMatches, recoveryViews, RecoveryDiffWorker, type RecoveryStep } from "../src/server/recovery/worker.ts";
-import { openRecoveryReadAccess, type RecoveryReadAccess } from "../src/server/recovery/read-access.ts";
+import { openRecoveryReadAccess, type RecoveryReadAccess, type RecoveryReadRequest } from "../src/server/recovery/read-access.ts";
 import { getWorktreesConfig, setWorktreesConfig } from "../src/server/worktrees/config.ts";
 import { dirtyEverything, endedEpisode, git, isolatedReader, recoveryRepo, separateFilesystem, snapshot } from "./helpers/recovery-fixture.ts";
 
@@ -177,9 +177,38 @@ test("an unavailable or mismatched detached-volume grant holds capture with zero
   assert.match(recoveryViews(episode.episodeId)[0]!.reason!, /marker does not match/);
   assert.deepEqual(captures(episode.episodeId), []);
 
+  // One worker on an injected clock: its first grant is denied, then the provider makes a grant
+  // available. The worker keeps its own retry deadline, so it neither asks again early nor waits forever.
   const matching = isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo });
-  const { w } = worker({ readAccess: matching.access, root: production.root });
+  let available = false;
+  const requests: RecoveryReadRequest[] = [];
+  let now = Date.now();
+  const deniedAt = now;
+  const { w } = worker({ root: production.root, now: () => now, readAccess: async request => {
+    requests.push(request);
+    return available ? matching.access(request) : { ok: false, reason: "The provider has not granted read access yet." };
+  } });
   await w.tick();
+  assert.equal(requests.length, 1);
+  assert.match(recoveryViews(episode.episodeId)[0]!.reason!, /has not granted read access yet/);
+  available = true;
+  // HOLD_RETRY_MS in the worker: five minutes after the denial.
+  const deadline = deniedAt + 5 * 60_000;
+  now = deadline - 1;
+  await w.tick();
+  assert.equal(requests.length, 1, "no second grant request before the retry deadline");
+  assert.equal(matching.calls.length, 0);
+  assert.deepEqual(captures(episode.episodeId), []);
+  assert.deepEqual(inventory(join(production.root, "items")), []);
+  assert.notEqual(recoveryViews(episode.episodeId)[0]!.state, "saved");
+  now = deadline;
+  await w.tick();
+  assert.equal(requests.length, 2, "the same worker asks for a new grant at the deadline");
+  assert.equal(matching.calls.length, 1);
+  assert.deepEqual(requests[1], requests[0]);
+  const [saved] = captures(episode.episodeId);
+  assert.equal(saved!.state, "published");
+  assert.equal(inventory(join(production.root, "items")).length, 1);
   assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved", JSON.stringify(recoveryViews(episode.episodeId)));
 });
 

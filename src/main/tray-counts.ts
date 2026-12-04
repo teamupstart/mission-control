@@ -10,13 +10,37 @@ import type { MissionReport } from "@shared/types.ts";
 
 const FALLBACK_MS = 30_000;
 const count = z.number().int().nonnegative();
+/**
+ * The Inbox figures (`MissionReport.counts.inbox`). Only a daemon advertising `inbox-figures`
+ * sends them, and only while the `inbox-title-bar` preview is on, so their absence is the
+ * fallback to `needsYou`. A malformed object is dropped the same way rather than failing the frame.
+ */
+const InboxFigures = z.object({
+  asks: count,
+  blocking: count,
+  stillWorking: count,
+  unreadReports: count,
+  held: z.boolean(),
+  needYou: count.optional(),
+  working: count.optional(),
+});
 const Counts = z.object({
   needsYou: count,
   working: count,
   idle: count,
   backlog: count,
+  inbox: InboxFigures.optional().catch(undefined),
 });
-export type TrayCounts = Pick<MissionReport["counts"], keyof z.infer<typeof Counts>>;
+export type TrayInboxFigures = z.infer<typeof InboxFigures>;
+export type TrayCounts = Pick<MissionReport["counts"], "needsYou" | "working" | "idle" | "backlog"> & {
+  inbox?: TrayInboxFigures;
+};
+
+/** Counts as `onCounts` delivers them: `inbox` only when the daemon sent it. */
+function delivered(counts: z.infer<typeof Counts>): TrayCounts {
+  const { inbox, ...rest } = counts;
+  return inbox ? { ...rest, inbox } : rest;
+}
 
 export function startTrayCounts(baseUrl: string, onCounts: (counts: TrayCounts | null) => void): () => void {
   let stream: EventSource | undefined;
@@ -32,7 +56,7 @@ export function startTrayCounts(baseUrl: string, onCounts: (counts: TrayCounts |
       const missing = res.status === 404 || (res.ok && res.headers.get("content-type")?.startsWith("text/html"));
       if (res.ok && !missing) {
         const counts = Counts.safeParse(await res.json());
-        return counts.success ? counts.data : undefined;
+        return counts.success ? delivered(counts.data) : undefined;
       }
       await res.body?.cancel();
       if (!missing || signal.aborted) return;
@@ -103,7 +127,7 @@ export function startTrayCounts(baseUrl: string, onCounts: (counts: TrayCounts |
       if (stream !== source) return;
       let counts: TrayCounts;
       try {
-        counts = Counts.parse(JSON.parse(data));
+        counts = delivered(Counts.parse(JSON.parse(data)));
       } catch {
         disconnected();
         return;

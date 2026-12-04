@@ -119,11 +119,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
   // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
   // JSON request with 403.
+  // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 526);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "1fe9d6fe74f81cfca48878423895c692b521da2f932165a074d1b0018d9c9ad1");
+    "329f75683140637319e3ed8d0caeee9270f6ad464e8f3874706857da4f945c8e");
 });
 
 function sourceFiles(dir: string): string[] {

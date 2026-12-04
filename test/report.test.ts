@@ -243,6 +243,12 @@ test("counts HTTP and SSE match the full report without snapshots, title present
   const { ReviewManager } = await import("../src/server/reviews.ts");
   const { QueueManager } = await import("../src/server/queue.ts");
   const { buildApp } = await import("../src/server/routes.ts");
+  const { featureEnabled } = await import("../src/server/feature-flags/index.ts");
+  const { INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  // The counts read the `inbox-title-bar` flag, whose config is read from SQLite once per
+  // connection and cached. A running daemon has long since loaded it; load it here before the
+  // observation starts, so what is asserted is the per-request path.
+  assert.equal(featureEnabled(INBOX_TITLE_BAR_FLAG_ID), false);
   const registry = new Registry();
   const app = buildApp({
     registry, tasks: new TaskManager(registry), reviews: new ReviewManager(registry), queues: new QueueManager(registry),

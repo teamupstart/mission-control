@@ -14,7 +14,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { checkBlockedReason, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -22,6 +22,7 @@ import { previousEvidenceSubmission, submissionCoverageSelection } from "./cover
 import { checkoutDigest, continuationDigest, evidenceContract, packetDigest } from "./continuation-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { operatorAnswersDigest } from "./operator-answers.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import { paneToken } from "@shared/pane.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -37,6 +38,7 @@ import type {
   CreateWorkflow,
   CreateWorkflowBinding,
   GrantWorkflowRepairRounds,
+  RecordWorkflowDecision,
   RecoverStaleInspectorGrant,
   ResolveWorkflowDelivery,
   ResubmitWorkflow,
@@ -59,6 +61,7 @@ import type {
   SessionActionWaitReason,
   WorkflowBinding,
   WorkflowNodeAttempt,
+  WorkflowOperatorAnswer,
   WorkflowPersonaDirective,
   WorkflowSessionActionNode,
   WorkflowCaptureExpectation,
@@ -126,6 +129,7 @@ import {
 } from "@shared/workflow.ts";
 import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   WORKFLOW_RUN_PHASE_STATUSES,
   workflowResumption,
   workflowPreparationRecovery,
@@ -145,6 +149,8 @@ import {
   SessionActionCompletedOutputSchema,
   WorkflowCaptureExpectationSchema,
   WorkflowContextSnapshotSchema,
+  WorkflowOperatorAnswersSchema,
+  WorkflowRunDecisionSchema,
 } from "@shared/protocol.ts";
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
@@ -268,6 +274,8 @@ import {
   loadInspectorComments,
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
+  loadWorkflowOperatorAnswers,
+  workflowDecisionRecordingOrder,
   newestOpenInspectorPr,
   primaryRepoPrForTask,
   workEpisodeRepoPr,
@@ -591,6 +599,7 @@ interface PublicationReadback {
  * someone is watching.
  */
 const WORKFLOW_SESSION_ACTION_SESSION_GRACE_MS = 10 * 60_000;
+const SESSION_ACTION_DECISIONS_STALE = "session_action_operator_decisions_stale";
 
 /**
  * The recovery half of a recoverable `session_lost` block's stored detail.
@@ -1075,6 +1084,11 @@ export class WorkflowManager {
         ...(options.checkCleanupAttention
           ? { checkCleanupAttention: options.checkCleanupAttention }
           : {}),
+        operatorDecisionHold: (run, submission) => {
+          if (!run.intent) return null;
+          const binding = this.store.getBinding(run.bindingId);
+          return binding ? this.operatorAnswersFreshness(run, binding, submission)?.message ?? null : null;
+        },
         onSubmissionWaiting: (submissionId) => {
           this.scheduleWaitingDelivery(submissionId);
           configuredWaiting?.(submissionId);
@@ -1616,7 +1630,12 @@ export class WorkflowManager {
   }
 
   private decorateRun(detail: WorkflowRunDetail): WorkflowRunDetail {
-    const latest = detail.submissions.at(-1);
+    const latest = detail.submissions.at(-1) ?? null;
+    if (externallySourced(detail.run) && this.externalFeedbackDecisionsChanged(detail.run, detail.binding, latest)
+        && this.store.externalExpectationFor(detail.run.id)) {
+      const summary = this.store.runSummary(detail.run.id, true);
+      if (summary) detail = { ...detail, summary, run: { ...detail.run, recovery: summary.recovery } };
+    }
     detail = { ...detail, evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null };
     const state = this.gateState(detail.run);
     if (!state) return detail;
@@ -1758,12 +1777,15 @@ export class WorkflowManager {
     binding: WorkflowBinding,
     now: number,
   ): WorkflowRunIntentSnapshot | null {
-    return (this.options.readIntentSnapshot ?? readWorkflowIntentSnapshot)(
+    // The daemon is the only writer, and the snapshot reads synchronously in this turn.
+    const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
+    const snapshot = (this.options.readIntentSnapshot ?? readWorkflowIntentSnapshot)(
       this.registry,
       binding,
       this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
       now,
     );
+    return snapshot && { ...snapshot, decisionOrderAtFreeze };
   }
 
   /**
@@ -2024,6 +2046,114 @@ export class WorkflowManager {
     const binding = this.store.activeBindingForNote(noteKeyFor(session));
     const version = binding ? this.store.getWorkflowVersionById(binding.workflowVersionId) : null;
     return binding && version && versionSupportsWorkflowEvidence(version) ? binding : null;
+  }
+
+  /** Foreman's diff is the session checkout. Sibling repositories have their own submissions. */
+  completionOperatorAnswers(sessionId: string): WorkflowRuntimeMutation<WorkflowOperatorAnswer[]> {
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.state === "exited") {
+      return { ok: false, reason: "session_unavailable", message: "No such live workflow session" };
+    }
+    const binding = this.store.activeBindingForNote(noteKeyFor(session));
+    const run = binding?.sessionId === sessionId ? this.store.activeRunForBinding(binding.id) : null;
+    const answers = binding && run?.intent
+      ? this.operatorAnswers(sessionId, run.intent, run.id, binding)
+      : [];
+    return answers
+      ? { ok: true, value: answers }
+      : { ok: false, reason: "conflict", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+  }
+
+  private *recordedRunDecisions(runId: string, binding: WorkflowBinding) {
+    for (const { event, recordingOrder } of this.store.recordedOperatorDecisionEvents(runId)) {
+      const decision = WorkflowRunDecisionSchema.parse(event.payload);
+      const record = { ...decision, scope: decision.scope ?? {
+        runId, repositoryRoot: binding.repoRoot || binding.sessionRepoRoot || null,
+      } };
+      yield { record, recordingOrder };
+    }
+  }
+
+  private operatorAnswers(sessionId: string, intent: WorkflowRunIntentSnapshot,
+    runId: string, binding: WorkflowBinding, extra: WorkflowOperatorAnswer[] = []) {
+    const answers: { record: WorkflowOperatorAnswer; recordingOrder: number | null }[] = [];
+    let bytes = 2;
+    const sources = [
+      loadWorkflowOperatorAnswers(runId, sessionId, intent.frozenAt, intent.decisionOrderAtFreeze),
+      this.recordedRunDecisions(runId, binding),
+      extra.map(record => ({ record, recordingOrder: Number.MAX_SAFE_INTEGER })),
+    ];
+    for (const source of sources) {
+      for (const answer of source) {
+        bytes += Buffer.byteLength(JSON.stringify(answer.record)) + (answers.length ? 1 : 0);
+        if (bytes > WORKFLOW_OPERATOR_ANSWERS_BYTES) return null;
+        answers.push(answer);
+      }
+    }
+    // Legacy answers predate the shared sequence. Keep them first in timestamp order.
+    return answers.sort((a, b) => (a.recordingOrder ?? 0) - (b.recordingOrder ?? 0)
+      || a.record.answeredAt - b.record.answeredAt).map(answer => answer.record);
+  }
+
+  private operatorAnswersFreshness(run: WorkflowRun, binding: WorkflowBinding, captured: WorkflowSubmission | string):
+    { kind: "changed" | "unavailable"; message: string } | null {
+    if (!run.intent || !binding.sessionId) return null;
+    let capturedDigest: string;
+    if (typeof captured === "string") {
+      capturedDigest = captured;
+    } else {
+      const context = captured.context;
+      const records = context && typeof context === "object" && !Array.isArray(context) ? context.operatorAnswers : undefined;
+      const parsed = WorkflowOperatorAnswersSchema.safeParse(records === undefined ? [] : records);
+      if (!parsed.success) {
+        return { kind: "unavailable", message: "The captured decision history could not be read. Resubmit to capture it again." };
+      }
+      capturedDigest = operatorAnswersDigest(parsed.data);
+    }
+    try {
+      const current = this.operatorAnswers(binding.sessionId, run.intent, run.id, binding);
+      if (current === null) return { kind: "unavailable", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+      if (operatorAnswersDigest(current) === capturedDigest) return null;
+      return { kind: "changed", message: "Operator decisions changed after capture. Resubmit to review the current decisions." };
+    } catch {
+      return { kind: "unavailable", message: "The current decision history could not be read. Resubmit to capture it again." };
+    }
+  }
+
+  private externalFeedbackDecisionsChanged(run: WorkflowRun, binding: WorkflowBinding, latest: WorkflowSubmission | null): boolean {
+    return run.status === "waiting_for_session" && run.currentPhase === "persona_feedback"
+      && latest?.status === "waiting_for_session"
+      && this.operatorAnswersFreshness(run, binding, latest)?.kind === "changed";
+  }
+
+  /** Record a requirement decision on this run with no need for an open review. */
+  recordOperatorDecision(runId: string, input: RecordWorkflowDecision, now = Date.now()): WorkflowRuntimeMutation<WorkflowOperatorAnswer> {
+    const run = this.store.getRun(runId);
+    if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    for (const { record: decision } of this.recordedRunDecisions(runId, binding)) {
+      if (decision.decisionId !== input.requestId) continue;
+      return decision.answer === input.decision
+        ? { ok: true, value: decision, idempotent: true }
+        : { ok: false, reason: "conflict", message: "This request ID already recorded a different decision" };
+    }
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    if (runIsTerminal(run) || !run.intent || binding.state !== "active"
+        || !session || session.state === "exited" || binding.noteKey !== noteKeyFor(session)) {
+      return { ok: false, reason: "conflict", message: "Decisions can be recorded on an active run with frozen intent and an attached session" };
+    }
+    const decision = { decisionId: input.requestId, answeredAt: now, answer: input.decision,
+      scope: { runId, repositoryRoot: binding.repoRoot || binding.sessionRepoRoot || null } };
+    if (!WorkflowRunDecisionSchema.safeParse(decision).success) {
+      return { ok: false, reason: "conflict", message: "The complete decision exceeds the run event size limit" };
+    }
+    if (!this.operatorAnswers(session.id, run.intent, runId, binding, [decision])) {
+      return { ok: false, reason: "conflict", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+    }
+    this.store.appendEvent(run.id, "operator_decision_recorded", decision, now);
+    this.publishRun(run.id);
+    return { ok: true, value: decision };
   }
 
   /** Resume obligations include secondary repository bindings and exited projections. */
@@ -2682,10 +2812,15 @@ export class WorkflowManager {
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    const external = externallySourced(run);
+    const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+      || (external && this.externalFeedbackDecisionsChanged(run, binding, this.store.latestSubmission(run.id)));
     const activeGate = this.gateState(run);
     const activeGateSubmission = activeGate ? this.store.latestSubmission(run.id) : null;
     if (
-      activeGate
+      activeGate && !decisionRefresh
       && (
         run.status === "waiting_for_new_head"
         || activeGateSubmission?.mode === "inspector_only"
@@ -2696,11 +2831,6 @@ export class WorkflowManager {
         reason: "run_not_waiting",
         message: "GitHub Inspector-only repair resumes on a new head or through the confirmed full restart action",
       };
-    }
-    const binding = this.store.getBinding(run.bindingId);
-    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
-    if (externallySourced(run)) {
-      return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
     const key = manualWorkflowTriggerKey(binding.id, input.requestId);
     let existing: WorkflowSubmission | null;
@@ -2716,6 +2846,10 @@ export class WorkflowManager {
     } else {
       if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
       existing = this.store.submissionByTrigger(key);
+    }
+    if (external && (!this.store.externalExpectationFor(run.id) || (!decisionRefresh
+      && (existing?.runId !== run.id || existing.triggerSource !== "manual")))) {
+      return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
     if (existing) {
       if (existing.runId !== run.id) {
@@ -2848,11 +2982,13 @@ export class WorkflowManager {
     this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
-    if (!input.resubmitUnchanged && !reviewUnchanged) {
+    if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
-      if (unchanged) {
+      // The checkout probe cannot see a recorded decision. The capture's work fingerprint
+      // includes it, so defer to capture when the applicable history has changed.
+      if (unchanged && !this.operatorAnswersFreshness(run, binding, latest)) {
         this.store.setRunState(
           run.id,
           run.status,
@@ -4606,6 +4742,15 @@ export class WorkflowManager {
     now = Date.now(),
   ): Promise<WorkflowCompletionClaimResult> {
     let session = this.currentCompletionSession(sessionId, claim);
+    const verifyOperatorAnswers = () => {
+      if (claim.completionKind !== "prompted") return;
+      // A prompted caller without a digest can only have verified an empty history.
+      const expected = claim.expectedOperatorAnswersDigest ?? operatorAnswersDigest();
+      const current = this.completionOperatorAnswers(sessionId);
+      if (!current.ok || operatorAnswersDigest(current.value) !== expected) {
+        throw new Error("Foreman workflow input decisions changed before completion claim");
+      }
+    };
     // Resolve a matching historical prompted guard before entering the claim
     // transaction. A rejected legacy replay must persist its compatibility consume;
     // doing this inside the transaction would roll that migration back with the claim.
@@ -4616,6 +4761,7 @@ export class WorkflowManager {
     const anchor = this.store.activeBindingForNote(noteKeyFor(session));
     if (claim.expectedContinuationPacket && !anchor) throw new Error("Continuation evidence binding changed");
     if (!anchor) {
+      verifyOperatorAnswers();
       // Foreman judged the work complete on a task with no workflow (D16). The after-work prompt
       // is held until Foreman's wrap-up is answered, so the wrap-up reaches the session first.
       this.options.afterWorkSkills?.prompt(session.id, { hold: true });
@@ -4630,6 +4776,7 @@ export class WorkflowManager {
           throw new Error("Continuation evidence changed before handoff");
         }
       }
+      verifyOperatorAnswers();
       return { claimed: false, reason: "manual_trigger" };
     }
     // One settled turn, one run per repository it changed. `repoRunTargets` returns
@@ -4708,7 +4855,9 @@ export class WorkflowManager {
       intent,
       now,
     }));
-    const reservations = this.store.claimForemanCompletions(inputs, validated?.remainingMs ?? remainingVerificationMs);
+    const reservations = this.store.claimForemanCompletions(
+      inputs, validated?.remainingMs ?? remainingVerificationMs, verifyOperatorAnswers,
+    );
     const answer = reservations[0]?.result;
     if (!answer) throw new Error("Claimed Foreman completion produced no run");
     if (!answer.claimed) return answer;
@@ -5263,23 +5412,29 @@ export class WorkflowManager {
           current: pinned,
         };
       }
-      if (existing.status !== "failed") {
+      const latest = this.store.latestSubmission(existingRun.id);
+      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+          || this.externalFeedbackDecisionsChanged(existingRun, binding, latest)) {
+        return this.resubmit(existingRun.id, { requestId: `external-decisions:${latest?.id ?? existing.id}` }, now);
+      }
+      const receipt = latest?.triggerSource === "manual" ? latest : existing;
+      if (receipt.status !== "failed") {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
       const resumed = this.store.resumeCapture(
         existingRun.id,
-        existing.id,
+        receipt.id,
         CAPTURE_RESUMABLE_PHASES,
         now,
       );
       if (!resumed) {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
@@ -5599,6 +5754,29 @@ export class WorkflowManager {
     eventPayload: WorkflowJson,
     now: number,
   ): WorkflowRun | null {
+    if (status === "completed") {
+      const current = this.store.getRun(run.id);
+      const binding = current ? this.store.getBinding(current.bindingId) : null;
+      const latest = this.store.latestSubmission(run.id);
+      const reviewed = latest?.mode === "inspector_only"
+        ? this.store.listSubmissions(run.id).findLast(submission => submission.mode !== "inspector_only")
+        : latest;
+      if (current && binding && latest && reviewed && !runIsTerminal(current)
+          && JSON.stringify(this.gateState(current)) === JSON.stringify(expectedState)) {
+        if (current.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return null;
+        const stale = this.operatorAnswersFreshness(current, binding, reviewed);
+        if (stale) {
+          const detail = { submissionId: latest.id, error: stale.message };
+          this.store.transact(() => {
+            this.store.appendEvent(run.id, "submission_operator_decisions_stale", { ...detail, submissionId: reviewed.id }, now);
+            this.store.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+              withInspectorGate(detail, expectedState), now);
+          });
+          this.publishRun(run.id);
+          return null;
+        }
+      }
+    }
     const updated = this.store.updateInspectorGate({
       runId: run.id,
       expectedState,
@@ -5734,6 +5912,7 @@ export class WorkflowManager {
     recoveryCheck?: PendingInspectorRecoveryCheck,
   ): Promise<void> {
     let run = this.store.getRun(runId);
+    if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
     let state = run ? this.gateState(run) : null;
     if (recoveryCheck && !state?.grantObservation?.verifiedHeadSha) return;
     const tiedObservation = observation && state?.lastObservedAt != null
@@ -6623,7 +6802,10 @@ export class WorkflowManager {
       || !summary
       || !binding.sessionId
     ) return;
-    const attempts = this.store.listAttempts(submission.id);
+    const staleDecisions = this.store.submissionRequiresOperatorDecisionRefresh(run.id, submission.id);
+    const attempts = this.store.listAttempts(submission.id)
+      .filter(attempt => !staleDecisions || version.graph.nodes.some(node => node.id === attempt.nodeId && node.kind === "check"));
+    if (staleDecisions && attempts.length === 0) return;
     const rendered = renderWorkflowFeedback({
       workflowName: summary.workflowName,
       version,
@@ -7165,6 +7347,40 @@ export class WorkflowManager {
     return { attempt, snapshot: attempt.sessionAction, state, submission, run, binding, version, node };
   }
 
+  private sessionActionDecisionError(resolved: NonNullable<ReturnType<WorkflowManager["resolveSessionAction"]>>): string | null {
+    const { run, submission, binding, version, node } = resolved;
+    if (!run.intent) return null;
+    // Follow the receipts that activated this action through joins and Checks. A Session
+    // or a completed action starts a new capture, so earlier segments stop at that boundary.
+    const receipts = new Set(this.store.listReceipts(submission.id).map(receipt => receipt.edgeId));
+    const pending = [node.id];
+    const visited = new Set<string>();
+    while (pending.length) {
+      const target = pending.pop()!;
+      if (visited.has(target)) continue;
+      visited.add(target);
+      for (const edge of version.graph.edges) {
+        if (edge.target !== target || !receipts.has(edge.id)) continue;
+        const source = version.graph.nodes.find(candidate => candidate.id === edge.source);
+        if (source?.kind === "persona") return this.operatorAnswersFreshness(run, binding, submission)?.message ?? null;
+        if (source?.kind === "all_pass" || source?.kind === "check") pending.push(source.id);
+      }
+    }
+    return null;
+  }
+
+  private holdSessionActionForOperatorDecisions(runId: string, submissionId: string, error: string,
+    action: { attemptId: string; refusedDeliveryId?: string }, now = Date.now()): boolean {
+    const hold = this.store.holdSubmissionForOperatorDecisions(runId, submissionId, error, now, action);
+    if (hold === "parked") this.scheduleWaitingDelivery(submissionId);
+    if (!hold) return false;
+    this.publishRun(runId);
+    const run = this.store.getRun(runId);
+    const binding = run ? this.store.getBinding(run.bindingId) : null;
+    if (binding) this.scheduleQueuedDeliveries(binding.noteKey);
+    return true;
+  }
+
   /**
    * Render and persist the one packet this action attempt owns.
    *
@@ -7177,6 +7393,11 @@ export class WorkflowManager {
     if (!resolved) return;
     const { attempt, snapshot, submission, run, binding, version } = resolved;
     if (this.store.liveDeliveryForAttempt(attempt.id)) return;
+    const staleDecisions = this.sessionActionDecisionError(resolved);
+    if (staleDecisions !== null) {
+      this.holdSessionActionForOperatorDecisions(run.id, submission.id, staleDecisions, { attemptId }, now);
+      return;
+    }
 
     // The adapter is asked BEFORE anything is typed. A published version naming an adapter
     // this build cannot run must refuse without writing into somebody's pane, and publish
@@ -8183,6 +8404,37 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
       return;
     }
+    const actionAttemptId = delivery.kind === "session_action" ? delivery.nodeAttemptId : null;
+    const readDeliveryDecisionError = () => {
+      const action = actionAttemptId ? this.resolveSessionAction(actionAttemptId) : null;
+      if (action) return this.sessionActionDecisionError(action);
+      if (delivery.kind !== "persona_feedback"
+          || this.store.submissionRequiresOperatorDecisionRefresh(delivery.runId, delivery.submissionId)) return null;
+      const run = this.store.getRun(delivery.runId);
+      const binding = run ? this.store.getBinding(run.bindingId) : null;
+      const submission = this.store.latestSubmission(delivery.runId);
+      if (!run || !binding || submission?.id !== delivery.submissionId) return null;
+      const version = this.store.getWorkflowVersionById(run.workflowVersionId);
+      if (!version?.graph.nodes.some(node => node.kind === "persona"
+        && PersonaVerdictSchema.safeParse(this.store.latestAttemptForNode(submission.id, node.id)?.verdict)
+          .data?.verdict === "fail")) return null;
+      return this.operatorAnswersFreshness(run, binding, submission)?.message ?? null;
+    };
+    const retireStaleDelivery = (error: string, neverPasted: boolean) => {
+      if (actionAttemptId) return this.holdSessionActionForOperatorDecisions(delivery.runId, delivery.submissionId,
+        error, { attemptId: actionAttemptId, ...(neverPasted ? { refusedDeliveryId: delivery.id } : {}) });
+      if (!this.store.retireUnsentDecisionFeedback(delivery.id, error, neverPasted)) return false;
+      this.queuedDeliveries.delete(delivery.id);
+      this.scheduleWaitingDelivery(delivery.submissionId);
+      this.scheduleQueuedDeliveries(delivery.noteKey);
+      this.publishRun(delivery.runId);
+      return true;
+    };
+    let staleDecisions = readDeliveryDecisionError();
+    if (staleDecisions !== null) {
+      retireStaleDelivery(staleDecisions, false);
+      return;
+    }
     // AFTER the consent gate and before the first byte. A packet that is going to be refused
     // should be refused now rather than after waiting its turn, and a packet that is going to
     // be typed must not be typed while a sibling repository's review still owns the turn.
@@ -8218,6 +8470,8 @@ export class WorkflowManager {
         return null;
       }
       if (receipt) return null;
+      staleDecisions = readDeliveryDecisionError();
+      if (staleDecisions !== null) return SESSION_ACTION_DECISIONS_STALE;
       // Sample after the pane mode check or SDK send queue, immediately before writing.
       // A human copy already in the transcript must stay on the earlier side of the offset.
       try {
@@ -8271,6 +8525,11 @@ export class WorkflowManager {
     }
     if (!result.ok) {
       if (result.pasted === false) {
+        if (result.error === SESSION_ACTION_DECISIONS_STALE && staleDecisions !== null) {
+          const held = retireStaleDelivery(staleDecisions, true);
+          if (!held) this.store.finishDeliverySend(sending.id, "refused", SESSION_ACTION_DECISIONS_STALE);
+          return;
+        }
         // `pasted === false` is this codebase's one definition of positive evidence that
         // nothing reached the pane, so no echo is coming and the claim goes back. Every other
         // outcome here is ambiguous and keeps it: an echo that may still arrive must find
@@ -8460,6 +8719,10 @@ export class WorkflowManager {
     allowUnchanged = false,
     expectation?: WorkflowCaptureExpectation,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
+    if (externallySourced(run)) {
+      expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
+      if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
+    }
     // The reserved child carries its parent action on every capture entry point, including explicit retries.
     const actionAttempt = submission.continuationNodeAttemptId;
     allowUnchanged ||= Boolean(actionAttempt) || this.store.submissionAllowsUnchangedReview(submission.id);
@@ -9029,8 +9292,13 @@ export class WorkflowManager {
         };
       }
       const selectionSource = previousEvidenceSubmission(this.store, submission);
+      const operatorAnswers = frozenIntent && binding.sessionId
+        ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
+        : [];
+      if (!operatorAnswers) throw new Error(WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE);
       context = WorkflowContextSnapshotSchema.parse({
         ...context,
+        ...(operatorAnswers.length ? { operatorAnswers } : {}),
         coverageSelection: selectWorkflowCoverageClaims({
           canonicalCriteria: context.canonicalCriteria ?? [],
           criterionMappings: context.criterionMappings ?? [],
@@ -9155,8 +9423,17 @@ export class WorkflowManager {
           message: "Evidence has not changed; explicitly confirm an unchanged resubmission to continue",
         };
       }
+      const operatorAnswerIds = {
+        operatorAnswerReviewIds: operatorAnswers.flatMap(answer => "reviewId" in answer ? [answer.reviewId] : []),
+        operatorDecisionIds: operatorAnswers.flatMap(answer => "decisionId" in answer ? [answer.decisionId] : []),
+      };
       this.store.appendEvent(run.id, "submission_captured", {
         submissionId: submission.id,
+        ...(context.operatorAnswers?.length ? {
+          operatorAnswerCount: context.operatorAnswers.length,
+          operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers),
+          ...(Buffer.byteLength(JSON.stringify(operatorAnswerIds)) < WORKFLOW_LIMITS.eventPayloadBytes / 2 ? operatorAnswerIds : {}),
+        } : {}),
         evidenceFingerprint: fingerprint,
         previousFingerprint: previousFingerprint ?? null,
         compaction: context.compaction.status,
@@ -9309,11 +9586,13 @@ export class WorkflowManager {
       (version?.graph.nodes ?? []).filter(isVerdictNode).map((node) => [node.id, node]),
     );
     const submissions = this.store.listSubmissions(runId);
-    return submissions.flatMap((submission) =>
-      this.store.listAttempts(submission.id).flatMap((attempt) => {
+    return submissions.flatMap((submission) => {
+      const staleDecisions = this.store.submissionRequiresOperatorDecisionRefresh(runId, submission.id);
+      return this.store.listAttempts(submission.id).flatMap((attempt) => {
         const parsed = PersonaVerdictSchema.safeParse(attempt.verdict);
         const node = nodes.get(attempt.nodeId);
         if (!parsed.success || parsed.data.verdict !== "fail" || !node) return [];
+        if (staleDecisions && node.kind === "persona") return [];
         const verdict: PersonaVerdict = parsed.data;
         return [{
           personaName: verdictAuthor(node),
@@ -9321,8 +9600,8 @@ export class WorkflowManager {
           summary: verdict.summary,
           requestedChanges: verdict.requestedChanges.map((item) => item.title),
         }];
-      }),
-    );
+      });
+    });
   }
 
   private captureIsActive(runId: string, submissionId: string): boolean {
@@ -10705,7 +10984,18 @@ export class WorkflowManager {
         && delivery.state === "delivered"
         && delivery.deliveredAt !== null
         && (current?.lastActivity ?? 0) > delivery.deliveredAt);
+    let reviewUpdatedDecisions = false;
     if (unchanged && !reviewAfterDeliveredFindings) {
+      const currentRun = this.store.getRun(runId);
+      if (currentRun?.intent) {
+        const { count, digest } = this.store.submissionOperatorAnswerSummary(runId, latest.id);
+        // Older capture events carry the full count. Only a non-empty history without a
+        // digest needs its retained snapshot, keeping quiet probes off the large context.
+        const captured = digest ?? (count ? this.store.getSubmission(latest.id) : operatorAnswersDigest());
+        reviewUpdatedDecisions = !!captured && this.operatorAnswersFreshness(currentRun, binding, captured)?.kind === "changed";
+      }
+    }
+    if (unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions) {
       this.recordResumptionWithheld(run, latest, "repository_unchanged", now);
       this.maybeRemindParkedRound(run, binding, latest, now);
       if (run.currentPhase === "pr_handoff") {

@@ -17,6 +17,25 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
+`workflow_decision_recording_order` (schema 104) gives human input answers and direct run
+decisions a shared sequence within their recording transactions. Each sequence entry is
+removed with its source row. See
+[decision ordering and the freeze cutoff](workflows.md#operator-decision-cutoff).
+
+`workflow_run_retained_review_answers` (schema 105) links a departing session's eligible
+answers to its active run before the attachment changes. The original review stores the
+answer and attribution. Deleting a run or a review removes its links.
+`workflow_run_review_attachment_boundaries` (schema 106) records the start time and
+recording order of the current attachment. The live history and the links saved at
+detachment use that same boundary, so returning to a session does not admit answers
+recorded during the gap.
+For a run reattached before the boundary was stored, the reader uses the latest
+`binding_reattached` event time. Answers at that timestamp lack proof they followed the move.
+
+`reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
+the operator's answer. The daemon writes it with the review resolution. Existing answers
+have no verified attribution under this mechanism.
+
 `claude_rate_limit_cache` holds one validated snapshot of Claude's last reported subscription
 windows, including each window's recording time. The Registry restores it before serving a
 snapshot; terminal statusLine and SDK usage reports update the same record. Expired readings
@@ -376,7 +395,7 @@ clearing. Existing runs upgrade with no streak.
 
 ### Storage usage ledger
 
-Schema version 103 adds `storage_units`, keyed by relative accounting path with
+Schema version 108 adds `storage_units`, keyed by relative accounting path with
 allocated bytes, measurement time, source and unit-walk timing, and
 `storage_reconciles`, the newest 200 full walk results and their drift detail.
 `storage_top_level_directories` marks measured directories by unit key so a

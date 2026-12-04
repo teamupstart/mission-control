@@ -134,6 +134,7 @@ import {
   promptedCompletionClaim,
   tryWorkflowCompletionClaim,
 } from "./workflow-claim.ts";
+import { operatorAnswersDigest } from "../workflows/operator-answers.ts";
 import { automaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
@@ -2465,6 +2466,12 @@ export async function processPromptedWrapup(
   }
 
   const { standards, instructions } = await judgingContext(client, session, diff.patch);
+  const operatorAnswers = await client.workflowInputDecisions(session.id).catch(() => null);
+  if (!operatorAnswers) {
+    log(`${session.name}: prompted wrap-up held - could not read workflow input decisions`);
+    return false;
+  }
+  const verifiedAnswersDigest = operatorAnswersDigest(operatorAnswers);
   const verificationHistory = promptedVerificationHistory(queue, candidate);
 
   // The SAME verifier the queue uses, deliberately. "Did this diff satisfy the durable
@@ -2501,6 +2508,7 @@ export async function processPromptedWrapup(
     // handoff only under current workflow ownership; personal sessions carry neither.
     completionContract,
     registeredEvidence,
+    operatorAnswers,
   }, ...roleModelOptions(cfg, "verify"))), () => client.planPublicationContext(session.id));
   if (!result) {
     log(`${session.name}: prompted wrap-up held - plan publication ownership changed during verification`);
@@ -2562,6 +2570,12 @@ export async function processPromptedWrapup(
     }
   }
 
+  const freshAnswers = await client.workflowInputDecisions(current.session.id).catch(() => null);
+  if (!freshAnswers || operatorAnswersDigest(freshAnswers) !== verifiedAnswersDigest) {
+    log(`${session.name}: prompted wrap-up held - workflow input decisions changed or are unavailable`);
+    return false;
+  }
+
   // A clean model answer cannot turn excluded registrations into completion proof.
   if (registeredEvidence?.registrationEligible && registeredEvidence.excludedCount &&
       registeredEvidence.totalCount === 0 && !result.verdict.gaps.some(gap => gap.severity === "blocking")) {
@@ -2605,6 +2619,7 @@ export async function processPromptedWrapup(
         headSha: diff.headSha,
         transcriptAnchor,
         summary: claimSummary,
+        expectedOperatorAnswersDigest: verifiedAnswersDigest,
         ...(evidenceRead.value?.continuation?.status === "revalidated"
           ? { expectedContinuationPacket: evidenceRead.value.continuation.packet } : {}),
         ...(planPublication ? { expectedPlanPublication: planPublication } : {}),

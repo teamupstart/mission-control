@@ -300,10 +300,10 @@ test("v98 slots have no evidence for ordinary files from earlier returns", () =>
   } finally { d.close(); }
 });
 
-test("schema 102 gains empty storage tables and preserves units when reopened", () => {
+test("schema 107 gains empty storage tables and preserves units when reopened", () => {
   const { d, path } = freshDatabase();
   upgradeDatabaseToCurrentSchema(d);
-  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; DROP TABLE storage_schedule; PRAGMA user_version = 102");
+  d.exec("DROP TABLE storage_ledger_update; DROP TABLE storage_retained_walk; DROP TABLE storage_top_level_directories; DROP TABLE storage_units; DROP TABLE storage_reconciles; DROP TABLE storage_ledger_adoption; DROP TABLE storage_schedule; PRAGMA user_version = 107");
   upgradeDatabaseToCurrentSchema(d);
   assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_adoption").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_ledger_update").all(), []);

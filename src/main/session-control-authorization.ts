@@ -1,8 +1,9 @@
 import type { UtilityProcess } from "electron";
 import type { z } from "zod";
 import {
-  ResidentLaunchAuthorizationSchema, SessionControlAuthorizationSchema, SessionSettingsAuthorizationSchema,
+  ResidentLaunchAuthorizationSchema, SessionControlAuthorizationSchema, SessionSettingsAuthorizationSchema, WorkflowDecisionAuthorizationSchema,
   type ResidentLaunchAuthorizationReply, type SessionControlAuthorizationReply, type SessionSettingsAuthorizationReply,
+  type WorkflowDecisionAuthorizationReply,
 } from "../shared/session-control-authorization.ts";
 
 /**
@@ -41,6 +42,11 @@ const sessionSettings = clickAuthorizations(SessionSettingsAuthorizationSchema,
   (armed, asked) => armed.enabled === asked.enabled);
 const residentLaunch = clickAuthorizations(ResidentLaunchAuthorizationSchema,
   (armed, asked) => armed.profileId === asked.profileId && armed.revision === asked.revision);
+const workflowDecision = clickAuthorizations(WorkflowDecisionAuthorizationSchema,
+  (armed, asked) => armed.decision === asked.decision
+    && ("runId" in armed
+      ? "runId" in asked && armed.runId === asked.runId
+      : "reviewId" in asked && armed.reviewId === asked.reviewId));
 
 /** Called only by IPC from the main dashboard's trusted-click preload capability. */
 export function armSessionControlAuthorization(value: unknown, now = Date.now()): boolean {
@@ -49,6 +55,10 @@ export function armSessionControlAuthorization(value: unknown, now = Date.now())
 
 export function armSessionSettingsAuthorization(value: unknown, now = Date.now()): boolean {
   return sessionSettings.arm(value, now);
+}
+
+export function armWorkflowDecisionAuthorization(value: unknown, now = Date.now()): boolean {
+  return workflowDecision.arm(value, now);
 }
 
 /**
@@ -64,6 +74,7 @@ export function serveSessionControlAuthorization(child: UtilityProcess): void {
   sessionControl.clear();
   sessionSettings.clear();
   residentLaunch.clear();
+  workflowDecision.clear();
   child.on("message", (value: unknown) => {
     if (!value || typeof value !== "object") return;
     const { type, id, ...input } = value as Record<string, unknown>;
@@ -77,6 +88,9 @@ export function serveSessionControlAuthorization(child: UtilityProcess): void {
     } else if (type === "mission:resident-launch-authorization") {
       const granted = residentLaunch.consume(input);
       child.postMessage({ type: "mission:resident-launch-authorization-reply", id, granted } satisfies ResidentLaunchAuthorizationReply);
+    } else if (type === "mission:workflow-decision-authorization") {
+      const granted = workflowDecision.consume(input);
+      child.postMessage({ type: "mission:workflow-decision-authorization-reply", id, granted } satisfies WorkflowDecisionAuthorizationReply);
     }
   });
 }

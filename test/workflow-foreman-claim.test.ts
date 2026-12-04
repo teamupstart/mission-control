@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { SessionQueue } from "../src/shared/types.ts";
+import { operatorAnswersDigest } from "../src/server/workflows/operator-answers.ts";
 import {
   drainCompletionClaim,
   promptedCompletionClaim,
@@ -47,6 +48,26 @@ const queue: SessionQueue = {
     completedAt: 2,
   }],
 };
+
+test("operator decision history identity covers complete records in evaluator order", () => {
+  const review = { reviewId: "review", answeredAt: 10, answer: "Use automatic recovery.", question: "Which recovery?" };
+  const direct = {
+    decisionId: "12345678-1234-4234-8234-123456789abc",
+    answeredAt: 20,
+    answer: "Allow a manual exception for pre-upgrade remnants.",
+    scope: { runId: "run", repositoryRoot: "/repo" },
+  };
+  const digest = operatorAnswersDigest([review, direct]);
+  assert.equal(operatorAnswersDigest(), operatorAnswersDigest([]));
+  assert.equal(digest, operatorAnswersDigest([
+    { question: review.question, answer: review.answer, answeredAt: review.answeredAt, reviewId: review.reviewId },
+    { scope: { repositoryRoot: "/repo", runId: "run" }, answer: direct.answer, answeredAt: 20, decisionId: direct.decisionId },
+  ]));
+  assert.notEqual(digest, operatorAnswersDigest([direct, review]));
+  // Future evaluator-visible fields must affect the digest without updating a projection.
+  const enriched = { ...direct, scope: { ...direct.scope, repositorySlot: "repo-01" } };
+  assert.notEqual(digest, operatorAnswersDigest([review, enriched]));
+});
 
 test("drain and prompted markers are stable proof hashes and change with a re-armed episode", () => {
   const drain = drainCompletionClaim(queue, "head", 100);

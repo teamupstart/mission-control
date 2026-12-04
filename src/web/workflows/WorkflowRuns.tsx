@@ -1,6 +1,6 @@
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { repositoryCitationLabel } from "@shared/repository-access.ts";
 import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQueryHistory.tsx";
@@ -40,10 +40,14 @@ import {
   sessionActionCompletionLabel,
   sessionActionSkillLabel,
   workflowEvidenceReadinessPolicyEnforces,
+  WORKFLOW_LIMITS,
+  workflowRunIsOpen,
 } from "@shared/workflow.ts";
+import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import { nodeLabel } from "@shared/workflow-stages.ts";
 import { workflowRequest } from "./workflowApi.ts";
+import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { RunPipeline } from "./RunPipeline.tsx";
 import { PersonaDirectiveEditor } from "./PersonaDirectiveEditor.tsx";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
@@ -2992,6 +2996,63 @@ function GoalProvenanceBadge(
   );
 }
 
+function RecordWorkflowDecision({ runId }: { runId: string }): React.JSX.Element {
+  const [decision, setDecision] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [recorded, setRecorded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const record = async (trusted: boolean): Promise<void> => {
+    const answer = decision.trim();
+    if (!answer || saving) return;
+    const request = { requestId: crypto.randomUUID(), decision: answer };
+    setRecorded(false);
+    if (!trusted || !authorizeWorkflowDecision({ runId, ...request })) {
+      setError(WORKFLOW_DECISION_DESKTOP_REQUIRED);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await workflowRequest(`/api/workflow-runs/${encodeURIComponent(runId)}/record-decision`, {
+        method: "POST", body: JSON.stringify(request),
+      });
+      setDecision("");
+      setRecorded(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The decision could not be recorded.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="field">
+      <label className="field">
+        <span className="field-label">Decision for this run</span>
+        <textarea
+          className="field-input"
+          rows={3}
+          maxLength={WORKFLOW_LIMITS.eventPayloadBytes}
+          value={decision}
+          disabled={saving}
+          onChange={(event) => { setDecision(event.currentTarget.value); setRecorded(false); }}
+        />
+      </label>
+      <div className="wf-run-actions">
+        <Tooltip label="Record this decision for the next workflow review">
+          <button type="button" className="btn" disabled={saving || !decision.trim()}
+            onClick={(event) => void record(event.nativeEvent.isTrusted)}>
+            {saving ? "Recording…" : "Record decision"}
+          </button>
+        </Tooltip>
+      </div>
+      {error && <p role="alert" className="wf-run-error">{error}</p>}
+      {recorded && <p role="status">Decision recorded. It will be included in the next review.</p>}
+    </div>
+  );
+}
+
 /**
  * What this round was trying to do, and who decided it.
  *
@@ -3120,13 +3181,23 @@ function IntentPane({
         meta={humanDecisionsSummary(intent)}
         tooltip="Show every decision a human recorded for this work, one row each"
       >
-        {context.humanDecisions.length === 0 ? (
+        {intent.decisionCount === 0 ? (
           <p className="wf-run-empty">None captured.</p>
         ) : context.humanDecisions.map((decision) => (
           <CapturedDecision
             key={`${decision.source.kind}:${decision.source.id}`}
             decision={decision}
           />
+        ))}
+        {context.operatorAnswers?.map((answer) => (
+          <div className="wf-run-decision" key={"reviewId" in answer ? `review:${answer.reviewId}` : `run:${answer.decisionId}`}>
+            <p className="wf-run-meta">
+              {"reviewId" in answer ? "Input review answer" : "Recorded on this run"}
+              {" · "}<time dateTime={new Date(answer.answeredAt).toISOString()}>{when(answer.answeredAt)}</time>
+            </p>
+            {"reviewId" in answer && <p>{answer.question}</p>}
+            <pre>{answer.answer}</pre>
+          </div>
         ))}
       </RunDisclosure>
       {intent.acceptanceCriterionCount > 0 && (
@@ -3596,6 +3667,7 @@ export function WorkflowRunView({
   isActionPending?: (id: RunActionId) => boolean;
 }): React.JSX.Element {
   const version = detail.version;
+  const decisionRecordingPreview = useFeatureFlag(WORKFLOW_DECISION_RECORDING_FLAG);
   // Declared before the scrubber rather than beside the timeline, because a continuation
   // entry names the action it came from and a published action node carries its own snapshot
   // name - so the resolver is the one thing standing between "evidence 2" and "evidence 2,
@@ -4455,12 +4527,17 @@ export function WorkflowRunView({
             count: record.intent.state === "captured" ? record.intent.decisionCount : null,
             blocking: record.intent.blocking,
             render: () => (
-              <IntentPane
-                detail={detail}
-                intent={record.intent}
-                context={context}
-                evidenceFingerprint={viewed?.evidenceFingerprint}
-              />
+              <>
+                {isLatest && detail.run.intent && workflowRunIsOpen(detail.run.status)
+                  && detail.binding.state === "active" && detail.binding.sessionId && decisionRecordingPreview && canAuthorizeWorkflowDecision()
+                  && <RecordWorkflowDecision key={detail.run.id} runId={detail.run.id} />}
+                <IntentPane
+                  detail={detail}
+                  intent={record.intent}
+                  context={context}
+                  evidenceFingerprint={viewed?.evidenceFingerprint}
+                />
+              </>
             ),
           },
           {

@@ -9871,6 +9871,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     ...taskSourceSettings({ read: getTaskSourcesConfig, apply: applyTaskSourceSettings, changed: settingsChanged }),
   ]);
 
+  app.get("/api/storage/reconciles", (c) => {
+    if (!storageUsage) return storageUnavailable(c);
+    return c.json({ reconciles: storageUsage.listReconciles() });
+  });
+
   app.post("/api/storage/usage/measure", (c) => {
     if (!storageUsage || !storageHealth) return storageUnavailable(c);
     void storageUsage.measure();

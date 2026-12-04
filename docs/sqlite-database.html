@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 166 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 173 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>166</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>173</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -598,6 +598,19 @@ LIMIT 20;
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>
                 <div class="table-row"><code>session_actions</code><p>Reusable workflow instructions with exact Markdown prompts, required skill capabilities, and server-owned completion proof kinds.</p></div>
                 <div class="table-row"><code>builtin_session_action_overrides</code><p>The operator's instruction for an editable built-in session action, today only Grill, keyed by action id and overlaid on the shipped text by the workflow store. A NULL instruction is a reset to the shipped text; the row stays so its revision only moves forward. Not read by any settings backup domain.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Storage usage</strong><span>7 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>storage_units</code><p>Allocated bytes, source and measurement time for each accounting path.</p></div>
+                <div class="table-row"><code>storage_top_level_directories</code><p>Marks directory units so a later walk can distinguish them from root files.</p></div>
+                <div class="table-row"><code>storage_reconciles</code><p>Start and finish times, outcome and drift for the latest 200 full walks.</p></div>
+                <div class="table-row"><code>storage_schedule</code><p>The walk scheduling baseline, its daemon generation and orderly handoff status.</p></div>
+                <div class="table-row"><code>storage_retained_walk</code><p>A completed measurement displayed until its unit sizes can be adopted.</p></div>
+                <div class="table-row"><code>storage_ledger_update</code><p>When a saved unit change last updated the displayed figures.</p></div>
+                <div class="table-row"><code>storage_ledger_adoption</code><p>Timing and any partial-read warning of the full walk that supplied the saved units.</p></div>
               </div>
             </details>
 

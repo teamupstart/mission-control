@@ -199,7 +199,8 @@ dismissal keys, the flag and the snooze launch settings.
     equals `inbox.asks` from `/api/report/counts`, with the dashboard's dismissals readable
     and `held` false. Both Phases 3 and 4 keep that tab, so the spec holds in either merge
     order. Phase 3 ties the mark's total, from its accessible name, to the same tab count, and
-    checks the held dashboard against the live daemon. These compare totals: above 99 the mark
+    checks the held dashboard. The phased plan's final verification checks it against the live
+    daemon once both phases are present. These compare totals: above 99 the mark
     shows `99+` while the tray and dock show the full number.
 - **Gates:** `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`,
   `npm run build`, `npm run smoke` and `npm run test:e2e`. If tray behaviour is reachable in

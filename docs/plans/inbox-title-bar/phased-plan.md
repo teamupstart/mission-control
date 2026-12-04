@@ -141,8 +141,10 @@ After Phase 4 and Phase 3 have both merged, on `main`:
 - With the flag on:
   - with neither surface held, the mark's total, read from its accessible name, equals the
     **To answer** tab count, which equals `/api/report/counts` `inbox.asks`;
-  - with the dashboard held and the daemon not, the mark shows its held state and the tray
-    keeps the daemon's full figure;
+  - with the dashboard held and the daemon not: with the browser's dismissals request
+    failing and a question pending, the mark shows its held state without the question, while
+    `/api/report/counts` counts it in `inbox.asks` with `held: false` and the tray keeps that
+    figure. Only this verification, with both phases present, checks it;
   - with an Inbox open and a stall persisting, a Stuck snooze expires on its own, and the row
     and the badge come back with no click or other event;
   - with no dashboard window, the `/events` stream carries a `REPORT_COUNTS_EVENT` whose

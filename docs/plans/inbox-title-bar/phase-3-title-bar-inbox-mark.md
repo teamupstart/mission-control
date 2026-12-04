@@ -298,9 +298,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - **Held dashboard, live daemon.** Make the browser's `GET /api/attention/dismissals` fail,
     as `attention-inbox-dismiss.spec.ts` routes it, with a question pending. The mark shows
     the dashed track, no amber badge for the question, and a held accessible name, and the
-    `need you` tooltip names the hold. `/api/report/counts` still counts the question with
-    `held: false`, which is the desktop figure. Let the request succeed again: the mark
-    returns to the full rule and its badge counts the question.
+    `need you` tooltip names the hold. Let the request succeed again: the mark returns to the
+    full rule and its badge counts the question. It reads no daemon field. The daemon's
+    `held: false` side belongs to the phased plan's final verification.
   - The Needs you dots match.
   - A click opens Inbox. `i` opens it and closes it, with focus back on the opener.
   - **`i` stands down while typing.** Focus the conversation composer and type `i`: the

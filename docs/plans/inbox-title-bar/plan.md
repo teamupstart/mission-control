@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 23. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 23 correct gaps that
+Status: revision 24. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 24 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -823,7 +823,8 @@ flowchart LR
   - Held dashboard, live daemon: with the browser's dismissals request failing, as
     `attention-inbox-dismiss.spec.ts` routes it, and a question pending, the mark shows the
     dashed held state without counting the question, and the `need you` tooltip names the
-    hold. `/api/report/counts` still counts the question with `held: false`.
+    hold. Once the daemon figures are present too, `/api/report/counts` still counts the
+    question with `held: false`; the phased plan's final verification owns that check.
   - `inbox-daemon-figures.spec.ts`: `/api/report/counts` `inbox.asks` equals the **To
     answer** tab count. With no dashboard window, the `/events` stream delivers a
     `REPORT_COUNTS_EVENT` whose `inbox.asks` drops by one on a snooze and rises by one on its

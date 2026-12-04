@@ -1863,3 +1863,52 @@ test("a live restore whose own reservation gains an operator file before promoti
   assert.equal(readFileSync(join(destination, "operator.txt"), "utf8"), "operator bytes\n");
   assert.equal(existsSync(String(attempt.private_path)), false);
 });
+
+test("a live restore whose empty reservation is replaced by a different empty directory before promotion is blocked and leaves the replacement untouched", async () => {
+  isolate();
+  const repo = recoveryRepo("live-reserved-replaced");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const parent = realpathSync(tempDir("recovery-dest-"));
+  const destination = join(parent, "reserved-replaced");
+  const aside = join(parent, "original-reservation");
+  const seen: string[] = [];
+  let reservedIdentity = "";
+  let replacementIdentity = "";
+  // The same writer pauses after journaling its reservation. The reservation is moved aside, which
+  // keeps its inode alive, and a different empty directory takes its place; then the writer continues.
+  const { w } = worker({ root, checkpoint: name => {
+    seen.push(name);
+    if (name !== "restore:reserved") return;
+    const journal = openDb().prepare("SELECT reserved_identity FROM managed_recovery_restores WHERE destination=?").get(destination)!;
+    const reservation = statSync(destination);
+    reservedIdentity = `${reservation.dev}:${reservation.ino}`;
+    assert.equal(journal.reserved_identity, reservedIdentity);
+    renameSync(destination, aside);
+    mkdirSync(destination);
+    const replacement = statSync(destination);
+    replacementIdentity = `${replacement.dev}:${replacement.ino}`;
+    assert.notEqual(replacementIdentity, reservedIdentity);
+    assert.deepEqual(readdirSync(destination), []);
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  // Promotion is refused on identity alone: the replacement is empty, so emptiness and rename would both allow it.
+  assert.deepEqual(seen, ["restore:replayed", "restore:reserved"]);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.equal(attempt.error, "The destination changed during restore and was left untouched.");
+  assert.equal(attempt.completed_at, null);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  // The replacement keeps its identity and stays empty; the moved-aside reservation is not touched either.
+  const kept = statSync(destination);
+  assert.equal(`${kept.dev}:${kept.ino}`, replacementIdentity);
+  assert.deepEqual(readdirSync(destination), []);
+  const original = statSync(aside);
+  assert.equal(`${original.dev}:${original.ino}`, reservedIdentity);
+  assert.deepEqual(readdirSync(aside), []);
+  assert.equal(existsSync(String(attempt.private_path)), false);
+});

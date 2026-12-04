@@ -120,9 +120,10 @@ export function KeepAwakeControl({
       ? "live · awake"
       : status?.state === "error"
         ? "live · awake failed"
-        : status?.supported && status.state === "off" && !busy
-          ? "live · awake off"
-          : "live";
+        : "live";
+  /** Settled off on a host that has the mode: say so (issue #1732). A separate span so the
+   *  title bar ladder can shed it first - see `.pulse-link-off` in styles.css. */
+  const offSuffix = connected && status?.supported === true && status.state === "off" && !busy;
   const tooltip = connected
     ? `Live - these figures are streaming from the daemon. ${keepAwakeTooltipState(status, busy)}Open the Keep awake menu`
     : "Reconnecting to the daemon - these figures may be stale";
@@ -151,7 +152,10 @@ export function KeepAwakeControl({
           onClick={() => setOpen((o) => !o)}
         >
           <span className="pulse-dot" aria-hidden />
-          <span className="pulse-link-label">{label}</span>
+          <span className="pulse-link-label">
+            {label}
+            {offSuffix && <span className="pulse-link-off"> · awake off</span>}
+          </span>
         </button>
       </Tooltip>
       {open && (

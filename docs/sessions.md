@@ -120,8 +120,9 @@ the display awake or simulates activity. It does use more battery than letting t
 sleep, and the dropdown says so.
 
 While Keep awake is off, the indicator reads **`live · awake off`** with the green connection
-dot. While it is on, it reads **`live · awake`** with a purple dot. When the title bar collapses
-the label, hover over the indicator to read the state. The segment reads **`live`** while the
+dot. While it is on, it reads **`live · awake`** with a purple dot. The off words are the first
+thing a narrowing title bar drops, so they never cost another control its label. When the title
+bar collapses the label, hover over the indicator to read the state. The segment reads **`live`** while the
 daemon reports a transition, the status is unknown, or the host has no Keep awake provider.
 
 A native load failure makes the control unavailable for that daemon run. If assertion creation

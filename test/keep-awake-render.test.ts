@@ -60,7 +60,7 @@ function renderPanel(over: {
 test("off: the segment says `live · awake off` in words, is a dialog trigger, and carries a stateful name", () => {
   // Issue #1732: a bare `live` beside the green dot read as "Keep awake is on".
   const html = renderTrigger(true, mkStatus());
-  assert.match(html, />live · awake off</);
+  assert.match(html, />live<span class="pulse-link-off"> · awake off<\/span></);
   assert.match(html, /Keep awake is off/);
   assert.match(html, /aria-haspopup="dialog"/);
   assert.match(html, /aria-expanded="false"/);

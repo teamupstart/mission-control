@@ -57,7 +57,6 @@ import type {
   PersonaVerdict,
   SessionActionAttemptState,
   SessionActionBlockCode,
-  SessionActionContinuationExpectation,
   SessionActionSnapshot,
   SessionActionWaitReason,
   WorkflowBinding,
@@ -249,7 +248,13 @@ import {
   type WorkflowStoreWrite,
 } from "./store.ts";
 import { workflowJson } from "./store.ts";
-import { infrastructureRecoveryAvailable, inspectorRecoveryCanRecheck } from "./recovery.ts";
+import {
+  canGrantRepairBudget,
+  infrastructureRecoveryAvailable,
+  inspectorRecoveryCanRecheck,
+  supportsRepositoryCaptureRetry,
+  repositoryCaptureNeedsSpace,
+} from "./recovery.ts";
 import { TOUR_DEMO_RUN_ID, seedWorkflowsTourDemoRun } from "./tour-demo-run.ts";
 import { getWorkflowPolicy, getWorkflowRetentionForSweep } from "./config.ts";
 import {
@@ -280,7 +285,7 @@ import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
-import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
+import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { stackPrInstruction } from "../stacking/lineage.ts";
@@ -2695,10 +2700,13 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     now: number,
   ): PreparedWorkflowRun | null {
+    const retrySpaceFailure = repositoryCaptureNeedsSpace(run) && binding.state === "active"
+      && supportsRepositoryCaptureRetry(binding.id, submission)
+      && this.store.latestSubmission(run.id)?.id === submission.id;
     const resumed = this.store.resumeCapture(
       run.id,
       submission.id,
-      MANUAL_CAPTURE_RESUMABLE_PHASES,
+      retrySpaceFailure ? [run.currentPhase] : MANUAL_CAPTURE_RESUMABLE_PHASES,
       now,
     );
     if (!resumed) return null;
@@ -2812,17 +2820,29 @@ export class WorkflowManager {
     const binding = this.store.getBinding(run.bindingId);
     if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
     const key = manualWorkflowTriggerKey(binding.id, input.requestId);
-    const pinned = externallySourced(run) ? this.store.externalExpectationFor(run.id) : null;
-    if (externallySourced(run) && (!pinned || (!decisionRefresh
-      && this.store.submissionByTrigger(key)?.runId !== run.id))) {
+    let existing: WorkflowSubmission | null;
+    if (input.captureSubmissionId !== undefined) {
+      // This operation addresses a reservation. Even a stale click must never
+      // fall through to staging uploads or allocating a fresh repair round.
+      existing = this.store.latestSubmission(run.id);
+      if (!existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
+        || !supportsRepositoryCaptureRetry(binding.id, existing) || existing.status === "cancelled"
+        || (existing.status === "failed" && !repositoryCaptureNeedsSpace(run))) {
+        return { ok: false, reason: "conflict", message: "This submission is no longer eligible for repository capture retry" };
+      }
+    } else {
+      if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
+      existing = this.store.submissionByTrigger(key);
+    }
+    if (externallySourced(run) && (!this.store.externalExpectationFor(run.id) || (!decisionRefresh
+      && (existing?.runId !== run.id || existing.triggerSource !== "manual")))) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
-    if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
-    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
-    const existing = this.store.submissionByTrigger(key);
     if (existing) {
-      const existingRun = this.store.getRun(existing.runId) ?? run;
-      const resumed = this.resumeReservedCapture(binding, existingRun, existing, now);
+      if (existing.runId !== run.id) {
+        return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
+      }
+      const resumed = this.resumeReservedCapture(binding, run, existing, now);
       if (resumed) {
         return this.captureAndActivate(
           resumed.binding,
@@ -2834,20 +2854,20 @@ export class WorkflowManager {
       }
       if (
         existing.status === "failed"
-        && existingRun.currentPhase === "unchanged_evidence"
+        && run.currentPhase === "unchanged_evidence"
       ) {
         if (
           input.resubmitUnchanged
           && binding.state === "active"
-          && existingRun.status === "waiting_for_session"
+          && run.status === "waiting_for_session"
         ) {
-          const version = this.store.getWorkflowVersionById(existingRun.workflowVersionId);
+          const version = this.store.getWorkflowVersionById(run.workflowVersionId);
           if (!version || (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(existing.evidence), existing) && !this.store.hasActiveRepositoryClaim(existing.id))) {
             return { ok: false, reason: "conflict", message: "The original submitted checkout is unavailable. Submit a new capture." };
           }
           const revived = this.store.reviveFailedSubmission(
             existing.id,
-            existingRun.id,
+            run.id,
             "unchanged_evidence",
             now,
           );
@@ -2859,12 +2879,12 @@ export class WorkflowManager {
               current: this.store.getSubmission(existing.id),
             };
           }
-          this.store.appendEvent(existingRun.id, "resubmit_unchanged_confirmed", {
+          this.store.appendEvent(run.id, "resubmit_unchanged_confirmed", {
             submissionId: existing.id,
             triggerKey: existing.triggerKey,
           }, now);
           this.engine.activateSubmission(existing.id);
-          const activatedRun = this.store.getRun(existingRun.id) ?? existingRun;
+          const activatedRun = this.store.getRun(run.id) ?? run;
           this.publishRun(activatedRun.id);
           return {
             ok: true,
@@ -2879,12 +2899,12 @@ export class WorkflowManager {
           ok: false,
           reason: "unchanged_evidence",
           message: "The evidence snapshot is unchanged; confirm this same resubmission to continue",
-          current: this.presentRunResult({ run: existingRun, submission: existing }),
+          current: this.presentRunResult({ run, submission: existing }),
         };
       }
       return {
         ok: true,
-        value: { run: existingRun, submission: existing },
+        value: { run, submission: existing },
         idempotent: true,
       };
     }
@@ -2946,6 +2966,7 @@ export class WorkflowManager {
      */
     // The latest snapshot is packaging evidence, not a semantic review of this tree.
     // An explicit fresh-review request must not demand another code change first.
+    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
     if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
@@ -2988,6 +3009,7 @@ export class WorkflowManager {
       triggerSource: "manual",
       triggerKey: key,
       evidenceGroupKey: `manual:${binding.noteKey}:${input.requestId}`,
+      allowUnchanged: input.resubmitUnchanged || reviewUnchanged,
       context: {},
       evidence: {},
       now,
@@ -3001,7 +3023,6 @@ export class WorkflowManager {
       created.run,
       created.submission,
       latest.evidenceFingerprint,
-      input.resubmitUnchanged || reviewUnchanged,
     );
   }
 
@@ -3917,12 +3938,12 @@ export class WorkflowManager {
     }
     const latest = this.store.latestSubmission(run.id);
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
-    if (!workflowRunPhaseRecognized(run.currentPhase) || !workflowRunGaveUp({
+    if (!workflowRunPhaseRecognized(run.currentPhase) || !canGrantRepairBudget({
       status: run.status,
       phase: run.currentPhase,
       round: latest.round,
       maxRepairRounds: run.maxRepairRounds,
-    })) {
+    }, repositoryCaptureNeedsSpace(run))) {
       return {
         ok: false,
         reason: "run_not_waiting",
@@ -8010,7 +8031,7 @@ export class WorkflowManager {
   private async captureReservedActionContinuation(attemptId: string, now: number): Promise<void> {
     const resolved = this.resolveSessionAction(attemptId);
     if (!resolved) return;
-    const { attempt, snapshot, state, submission, binding, version, node } = resolved;
+    const { attempt, submission, binding } = resolved;
     const reservation = this.store.reserveSessionActionContinuation({
       attemptId: attempt.id,
       submissionId: randomUUID(),
@@ -8029,12 +8050,6 @@ export class WorkflowManager {
     this.publishRun(child.runId);
     const run = this.store.getRun(child.runId);
     if (!run) return;
-    const expectation = state.expectation ?? { kind: "none" as const };
-    const adapter = sessionActionAdapter(snapshot.completion.kind);
-    // Resolved once, from the binding's own record of the repository, rather than per seal.
-    // `binding.sessionRepoRoot` is the same root the Inspector gate matches adoptions against,
-    // so the two cannot disagree about which repository a run belongs to.
-    const captureRoot = binding.sessionRepoRoot ?? null;
     // A child that is already captured cannot be captured again - the capture guard requires
     // the run and the submission to both be `capturing`, and a completed capture left neither.
     // It gets here when a previous pass captured the evidence and the adapter did not seal it,
@@ -8062,17 +8077,6 @@ export class WorkflowManager {
       // fire for it.
       undefined,
       true,
-      undefined,
-      (capturedSubmission) => this.prepareSessionActionContinuation({
-        attempt,
-        snapshot,
-        version,
-        node,
-        expectation,
-        adapter,
-        child: capturedSubmission,
-        repositoryRoot: captureRoot,
-      }),
     );
     if (!captured.ok) {
       workflowLog("error", {
@@ -8094,28 +8098,26 @@ export class WorkflowManager {
    * capture guard requires the run and submission to be `capturing`, and neither is any more -
    * so recovery has to be able to seal an already-captured child directly.
    */
-  private async prepareSessionActionContinuation(input: {
-    attempt: WorkflowNodeAttempt;
-    snapshot: SessionActionSnapshot;
-    version: WorkflowVersion;
-    node: WorkflowSessionActionNode;
-    expectation: SessionActionContinuationExpectation;
-    adapter: ReturnType<typeof sessionActionAdapter>;
-    child: WorkflowSubmission;
-    /** Where to resolve the captured abbreviation, or null when it cannot be resolved. */
-    repositoryRoot: string | null;
-  }): Promise<false | (() => boolean)> {
-    const { attempt, snapshot, version, node, expectation, adapter, child } = input;
+  private async prepareSessionActionContinuation(
+    child: WorkflowSubmission,
+    resolved: ReturnType<WorkflowManager["resolveSessionAction"]>,
+  ): Promise<false | (() => boolean)> {
+    if (!resolved || resolved.submission.id !== child.parentSubmissionId
+      || (resolved.state.continuationSubmissionId && resolved.state.continuationSubmissionId !== child.id)) return false;
+    const { attempt, snapshot, version, node, binding, state } = resolved;
+    const expectation = state.expectation ?? { kind: "none" as const };
+    const adapter = sessionActionAdapter(snapshot.completion.kind);
+    const repositoryRoot = binding.sessionRepoRoot ?? null;
     const context = WorkflowContextSnapshotSchema.safeParse(child.context);
     if (!context.success) {
       this.blockSessionAction(attempt.id, "capture_failed",
         "The continuation evidence could not be read back after capture.", Date.now());
       return false;
     }
-    const capturedHeadOid = await this.capturedContinuationHead(child, input.repositoryRoot);
-    const capturedCommitTreeOid = capturedHeadOid && input.repositoryRoot
+    const capturedHeadOid = await this.capturedContinuationHead(child, repositoryRoot);
+    const capturedCommitTreeOid = capturedHeadOid && repositoryRoot
       ? await (this.options.resolveCommitTree ?? resolveCommitTree)(
-          input.repositoryRoot,
+          repositoryRoot,
           capturedHeadOid,
         ).catch(() => null)
       : null;
@@ -8669,15 +8671,6 @@ export class WorkflowManager {
     return { coverage: [], mappings: [] };
   }
 
-  /**
-   * `beforeActivate` is the seam a continuation commits through.
-   *
-   * It runs after the captured evidence is durable and runnable, and before the engine
-   * activates anything, which is the only window where the child segment's own receipts can
-   * be seeded atomically with closing the action attempt. Returning false leaves the capture
-   * persisted and the graph untouched - a diagnosable waiting state rather than a run that
-   * advanced on evidence its expectation had not matched.
-   */
   /** Snapshot the current capture tail before new captures begin waiting on the hold. */
   runtimeTransferCaptureBoundary(noteKey: string): Promise<void> | undefined {
     return this.captureLocks.get(noteKey);
@@ -8711,16 +8704,14 @@ export class WorkflowManager {
     previousFingerprint?: string,
     allowUnchanged = false,
     expectation?: WorkflowCaptureExpectation,
-    // Awaited, because the one guard that uses it has to ask git which commit the capture
-    // actually holds before it can say whether the capture is the one the adapter proved.
-    beforeActivate?: (captured: WorkflowSubmission) => Promise<false | (() => boolean)>,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    // The root's durable boundary also covers Foreman capture and interrupted retries.
     if (externallySourced(run)) {
       expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
       if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
     }
-    allowUnchanged ||= this.store.submissionRequiresFreshPublishedReview(submission.id);
+    // The reserved child carries its parent action on every capture entry point, including explicit retries.
+    const actionAttempt = submission.continuationNodeAttemptId;
+    allowUnchanged ||= Boolean(actionAttempt) || this.store.submissionAllowsUnchangedReview(submission.id);
     let candidate: WorkflowRepositoryArtifactCandidate | undefined;
     let releaseClaim = false;
     let digest: string | undefined;
@@ -8745,6 +8736,7 @@ export class WorkflowManager {
         return { ok: false, reason: "conflict", message, current: this.presentRun(this.store.getRun(run.id)) };
       }
       binding = this.store.getBinding(binding.id) ?? binding;
+      const action = actionAttempt ? this.resolveSessionAction(actionAttempt) : null;
       return await this.withCaptureLock(binding.noteKey, async () => {
       binding = this.store.getBinding(binding.id) ?? binding;
       if (!this.captureIsActive(run.id, submission.id)) {
@@ -9436,7 +9428,7 @@ export class WorkflowManager {
           context.compaction.reusedFromSubmissionId ?? submission.id,
         readiness: readiness?.status ?? "not_evaluated",
       }, Date.now());
-      const sealAction = beforeActivate ? await beforeActivate(runnable) : undefined;
+      const sealAction = actionAttempt ? await this.prepareSessionActionContinuation(runnable, action) : undefined;
       const guardConflict = (): WorkflowRuntimeMutation<WorkflowSubmitResult> => {
         this.publishRun(run.id);
         return {
@@ -9528,9 +9520,11 @@ export class WorkflowManager {
         // Omitted rather than null when there is no item: the decoder reads absent and null
         // alike, so `capture_error` keeps declaring only the two keys it always did.
         const failingItem = imageFailure ? error.item : null;
+        const captureCode = sealing && error instanceof RepositoryCaptureSpaceError
+          ? error.code : "repository_capture_unavailable";
         const detail = {
           error: message,
-          ...(imageFailure ? { code: error.code } : sealing ? { code: "repository_capture_unavailable" } : {}),
+          ...(imageFailure ? { code: error.code } : sealing ? { code: captureCode } : {}),
           ...(failingItem
             ? { itemName: failingItem.displayName, itemClientId: failingItem.clientItemId }
             : {}),
@@ -9876,23 +9870,14 @@ export class WorkflowManager {
   ): Promise<boolean> {
     const resolved = this.resolveSessionAction(attemptId);
     if (!resolved) return false;
-    const { attempt, snapshot, state, binding, version, node } = resolved;
+    const { binding, version } = resolved;
     if (!WorkflowContextSnapshotSchema.safeParse(child.context).success) return false;
     if (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(child.evidence), child) && !this.store.hasActiveRepositoryClaim(child.id)) return false;
-    const seal = await this.prepareSessionActionContinuation({
-      attempt,
-      snapshot,
-      version,
-      node,
-      expectation: state.expectation ?? { kind: "none" },
-      adapter: sessionActionAdapter(snapshot.completion.kind),
-      child,
-      repositoryRoot: binding.sessionRepoRoot ?? null,
-    });
+    const seal = await this.prepareSessionActionContinuation(child, resolved);
     if (!seal || !seal()) return false;
     this.scheduleQueuedDeliveries(binding.noteKey);
     this.store.appendEvent(child.runId, "session_action_continuation_resealed", {
-      attemptId: attempt.id,
+      attemptId,
       submissionId: child.id,
     });
     this.engine.activateSubmission(child.id);

@@ -357,9 +357,15 @@ test("Restore interrupted after unpublished replay, after an empty reservation o
     const replayed = await crash("restore:replayed", "late-replayed");
     const reserved = await crash("restore:reserved", "late-reserved");
     const promoted = await crash("restore:promoted", "late-promoted");
+    // Another attempt's own journaled reservation gains an operator file while the daemon is down.
+    const occupied = await crash("restore:reserved", "late-reserved-occupied");
+    writeFileSync(join(occupied, "operator.txt"), "operator bytes\n");
+    const operatorBytes = treeBytes(occupied);
+    const occupiedIdentity = String(restoreRow(occupied).reserved_identity);
     const completed = snapshot(join(parent, "replayed"));
     closeDb();
-    now = Number(item.expiresAt) + 1;
+    // Restart exactly at the deadline: the link is no longer valid.
+    now = Number(item.expiresAt);
     await worker({ root, now: () => now }).w.tick();
     for (const destination of [replayed, reserved, promoted]) {
       const settled = restoreRow(destination);
@@ -368,6 +374,17 @@ test("Restore interrupted after unpublished replay, after an empty reservation o
       assert.equal(existsSync(destination), false);
       assert.equal(existsSync(String(settled.private_path)), false);
     }
+    // The expiry abort never deletes the operator's file: the attempt is blocked, its workspace removed.
+    const blocked = restoreRow(occupied);
+    assert.equal(blocked.state, "blocked");
+    assert.equal(blocked.error, "The reserved destination is no longer empty.");
+    assert.equal(blocked.completed_at, null);
+    assert.equal(existsSync(String(blocked.private_path)), false);
+    const kept = statSync(join(realpathSync(dirname(occupied)), basename(occupied)));
+    assert.equal(`${kept.dev}:${kept.ino}`, occupiedIdentity);
+    assert.deepEqual(readdirSync(occupied), ["operator.txt"]);
+    assert.deepEqual(treeBytes(occupied), operatorBytes);
+    assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed' AND destination LIKE '%late-%'").get()!.n, 0);
     assert.deepEqual(inventory(join(root, "restores")), []);
     assert.equal(captures(episode.episodeId)[0]!.state, "expired");
     assert.deepEqual(snapshot(join(parent, "replayed")), completed);

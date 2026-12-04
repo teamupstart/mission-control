@@ -2004,3 +2004,67 @@ test("a live restore whose promoted checkout is edited before verification is bl
   const [restore] = recoveryViews(episode.episodeId)[0]!.restores;
   assert.deepEqual([restore!.state, restore!.error], ["blocked", attempt.error]);
 });
+
+test("capture reads the checkout through the provider's granted path, not the recorded volume, and Restore reproduces what only that path holds", async () => {
+  isolate();
+  const repo = recoveryRepo("granted-path");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  // The maintenance reader sees the checkout at a different path from the recorded volume, as a
+  // detached copy of the volume with its own repository. The copy then diverges: it gains a commit,
+  // a staged file and working edits the recorded volume never has, and the volume gains a file the
+  // copy lacks. Only a capture that reads and builds from the granted path can reproduce the copy.
+  const mount = join(realpathSync(tempDir("recovery-granted-")), "detached");
+  execFileSync("cp", ["-Rp", repo.root, mount]);
+  const granted = join(mount, "slot");
+  git(join(mount, "repo"), "worktree", "repair", granted);
+  assert.equal(realpathSync(git(granted, "rev-parse", "--path-format=absolute", "--git-common-dir")), join(mount, "repo", ".git"));
+  writeFileSync(join(granted, "granted-commit.txt"), "committed only in the granted view\n");
+  git(granted, "add", "granted-commit.txt");
+  git(granted, "commit", "-qm", "only in the granted view");
+  writeFileSync(join(granted, "granted-staged.txt"), "staged only in the granted view\n");
+  git(granted, "add", "granted-staged.txt");
+  writeFileSync(join(granted, "granted-only.txt"), "visible only through the granted path\n");
+  writeFileSync(join(granted, "bin.dat"), Buffer.from([4, 0, 4, 255]));
+  writeFileSync(join(repo.checkout, "volume-only.txt"), "only at the recorded volume\n");
+  assert.notEqual(git(granted, "rev-parse", "HEAD"), git(repo.checkout, "rev-parse", "HEAD"));
+  assert.throws(() => git(repo.checkout, "cat-file", "-e", git(granted, "rev-parse", "HEAD")), "the volume lacks the granted commit");
+  const grantedState = snapshot(granted);
+  const volumeState = snapshot(repo.checkout);
+  assert.notDeepEqual(grantedState.files, volumeState.files);
+  const requests: RecoveryReadRequest[] = [];
+  const access: RecoveryReadAccess = async request => {
+    requests.push(request);
+    if (request.volume !== repo.checkout || request.generation !== episode.generation)
+      return { ok: false, reason: "The isolated reader holds a different checkout generation." };
+    return { ok: true, path: granted, volume: request.volume, generation: request.generation, valid: () => true, release: () => {} };
+  };
+  const { w, steps } = worker({ readAccess: access });
+  await w.tick();
+  assert.deepEqual(requests.map(r => [r.volume, r.generation]), [[repo.checkout, episode.generation]]);
+  assert.deepEqual(steps, ["read", "fetch", "pin", "payload", "publish"], JSON.stringify(captures(episode.episodeId)));
+  const [view] = recoveryViews(episode.episodeId);
+  assert.equal(view!.state, "saved", JSON.stringify(view));
+  // The capture is still recorded against the owned volume, and its fingerprint is the granted path's.
+  assert.equal(view!.path, repo.checkout);
+  const evidence = recoveryEvidence(episode.episodeId, repo.repo, episode.generation)!;
+  assert.equal(recoveryEvidenceMatches(evidence, await readSourceState(granted, tempDir("recovery-proof-"), "granted")), true);
+  assert.equal(recoveryEvidenceMatches(evidence, await readSourceState(repo.checkout, tempDir("recovery-proof-"), "volume")), false);
+
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "restored");
+  const restored = await w.restore(view!.itemId!, destination);
+  assert.equal(restored.ok, true, JSON.stringify(restored));
+  const after = snapshot(destination);
+  assert.deepEqual(after.files, grantedState.files);
+  assert.equal(after.headTree, grantedState.headTree);
+  assert.equal(after.index, grantedState.index);
+  assert.equal(after.status, grantedState.status);
+  assert.equal(git(destination, "rev-parse", "HEAD"), git(granted, "rev-parse", "HEAD"));
+  assert.equal(git(destination, "log", "-1", "--format=%s"), "only in the granted view");
+  assert.equal(git(destination, "show", ":granted-staged.txt"), "staged only in the granted view");
+  assert.equal(readFileSync(join(destination, "granted-only.txt"), "utf8"), "visible only through the granted path\n");
+  assert.equal(existsSync(join(destination, "volume-only.txt")), false);
+  // Neither the recorded volume nor the granted view was changed by capture or Restore.
+  assert.deepEqual(snapshot(repo.checkout), volumeState);
+  assert.deepEqual(snapshot(granted), grantedState);
+});

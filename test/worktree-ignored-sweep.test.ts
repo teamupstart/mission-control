@@ -417,6 +417,8 @@ test("an exact returning lease finishes selective cleanup after the sweep is tur
   const files = Array.from({ length: 33 }, (_, i) => `ordinary-${String(i).padStart(2, "0")}`);
   for (const file of files) put(path, file);
   put(path, "node_modules/pkg/index.js", "keep this install");
+  mkdirSync(join(path, "node_modules/.bin"));
+  symlinkSync("../pkg/index.js", join(path, "node_modules/.bin/index"));
   put(origin, ".gitignore", readFileSync(join(origin, ".gitignore"), "utf8").replace("node_modules/\n", ""));
   gitIn(origin, "commit", "-qam", "stop ignoring the installed dependency");
   const target = gitIn(origin, "rev-parse", "HEAD");
@@ -429,13 +431,20 @@ test("an exact returning lease finishes selective cleanup after the sweep is tur
   gitIn(origin, "commit", "--allow-empty", "-qm", "advance origin");
   const retry = manager.lookupLease({ leaseId: lease.leaseId, path, owner: lease.owner });
   assert.equal(retry.state, "active");
-  assert.deepEqual(await manager.release(retry.lease, { ownerAuthorized: true }), { outcome: "released" });
+  assert.equal(await manager.retentionReturnTarget(path), null, "opt-out planning requires the exact returning lease");
+  const archive = await collectNativeLocalWork(path, () => manager.retentionReturnTarget(path, retry.lease));
+  assert.equal(archive.kind, "files");
+  assert.equal(archive.files.length, 1, "only the remaining ordinary output needs an archive");
+  assert.equal(archive.retainedUnder?.sha, target);
+  assert.ok(archive.retainedUnder?.omittedPaths.includes("node_modules/.bin/index"));
+  assert.deepEqual(await manager.release(retry.lease, { ownerAuthorized: true, retainedUnder: archive.retainedUnder }), { outcome: "released" });
   assert.equal(detaches, 1);
   assert.equal(batches, 2);
   assert.equal(gitIn(path, "rev-parse", "HEAD"), target);
   for (const file of files) assert.equal(existsSync(join(path, file)), false, file);
   assert.equal(readFileSync(join(path, "dist/late-output"), "utf8"), "leave this ignored file alone");
   assert.equal(readFileSync(join(path, "node_modules/pkg/index.js"), "utf8"), "keep this install");
+  assert.equal(readlinkSync(join(path, "node_modules/.bin/index")), "../pkg/index.js");
   assert.ok(manager.store.slot(lease.slotId)?.returnedInstallProof);
 });
 

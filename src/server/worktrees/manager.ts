@@ -591,13 +591,16 @@ export class WorktreeManager {
     const identity = this.identity(repositoryPath);
     if (!identity) throw new Error("Could not identify retention repository");
     const policy = this.sweepPolicy(identity.gitCommonDirectory);
-    if (policy?.mode !== "enforce") return null;
     const slot = lease ? this.store.slotByLeaseId(lease.leaseId) : null;
     if (slot?.state === "returning" && slot.activeLeaseId === lease?.leaseId && slot.path === lease.path &&
         this.store.poolForSlot(slot.id)?.gitCommonDirectory === identity.gitCommonDirectory) {
+      const preservePaths = policy?.mode === "enforce" ? policy.preservePaths
+        : this.interruptedOptOutPaths(slot, identity.gitCommonDirectory, policy);
+      if (preservePaths === undefined) return null;
       if (!slot.requestedHeadSha || !SHA.test(slot.requestedHeadSha)) throw new Error("Interrupted return has no exact target HEAD");
-      return { sha: slot.requestedHeadSha, preservePaths: policy.preservePaths };
+      return { sha: slot.requestedHeadSha, preservePaths };
     }
+    if (policy?.mode !== "enforce") return null;
     const target = await this.deps.git.fetchDefaultSha(identity);
     if (!target.ok) throw new Error(target.reason);
     return { sha: target.value, preservePaths: policy.preservePaths };
@@ -726,6 +729,12 @@ export class WorktreeManager {
       this.store.poolByCommonDirectory(commonDirectory));
     // Setup runs only for newly created slots. Existing tools may be in arbitrary ignored paths.
     return { mode, preservePaths: resolved.preservePaths ?? [], paused: needsSetupPreservation(resolved) };
+  }
+
+  private interruptedOptOutPaths(slot: WorktreeSlotRow, commonDirectory: string, policy?: SweepPolicy) {
+    return !policy && slot.returnCleanupIgnored !== null
+      ? this.deps.resolvePolicy(commonDirectory).preservePaths ?? []
+      : undefined;
   }
 
   private withSetupHistory(policy: WorktreePolicy, pool: WorktreePoolRow | null): WorktreePolicy {
@@ -2029,10 +2038,6 @@ export class WorktreeManager {
     const { beforeReset, retainedUnder, requireClean } = options;
     const target = slot.requestedHeadSha;
     const policy = this.sweepPolicy(pool.gitCommonDirectory);
-    if (retainedUnder && (policy?.mode !== "enforce" || retainedUnder.sha !== target ||
-        JSON.stringify(retainedUnder.preservePaths) !== JSON.stringify(policy.preservePaths))) {
-      return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
-    }
     // The write-ahead already passed authorization for this lease. The same domain reference
     // can remain until the caller observes completion; the checkout still has to be empty.
     const occupancy = async () => await this.occupancyBlocker(slot.path) ?? await beforeReset?.() ?? null;
@@ -2042,8 +2047,12 @@ export class WorktreeManager {
     const resumeCleanup = pending !== null && !authorizeSweep;
     // A return that already reset can finish selective cleanup after an opt-out.
     // The legacy clean would discard paths the original return meant to keep.
-    const offPreservePaths = resumeCleanup && !policy
-      ? this.deps.resolvePolicy(pool.gitCommonDirectory).preservePaths ?? [] : undefined;
+    const offPreservePaths = resumeCleanup ? this.interruptedOptOutPaths(slot, pool.gitCommonDirectory, policy) : undefined;
+    const archivePaths = policy?.mode === "enforce" ? policy.preservePaths : offPreservePaths;
+    if (retainedUnder && (archivePaths === undefined || retainedUnder.sha !== target ||
+        JSON.stringify(retainedUnder.preservePaths) !== JSON.stringify(archivePaths))) {
+      return { outcome: "refused", reason: "pool return target or dependency policy changed after local work was archived" };
+    }
     const verify = async (allowPendingCleanup = false): Promise<string | null> => {
       const observed = await this.deps.git.inspect(slot.path, policy?.preservePaths ?? offPreservePaths);
       if (!observed.ok) return observed.reason;

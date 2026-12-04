@@ -3357,7 +3357,7 @@ receipt instead of waiting inside the call:
   inbox and the review modal, carries a line under the title: **Still working** with the agent's `meanwhile` line, or
   **Stopped, waiting on this answer**, and how long ago it was asked. While the agent works, the
   state badge reads **N questions open** in the working colour and opens them, as **e** does once
-  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag. The
+  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag, which opens them as the badge does. The
   conversation shows an **Asked** entry where the question was filed. While it is open, the entry
   says **Still working** or **Stopped, waiting on this answer** and offers **Answer**; once it has
   ended, the entry says how instead: answered (your answer is the gold entry, where its agent

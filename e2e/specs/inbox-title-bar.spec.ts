@@ -678,3 +678,62 @@ test("questions and plan forms from a session and a resident each open in Inbox 
   await expect(toAnswerCount(inbox)).toHaveText(String(before));
   await expect.poll(() => asksOf(daemon, task.id)).toBe(0);
 });
+
+test("a Board card's ask flag opens the review queue with the flag off, and the Inbox on that session's first pending item with it on", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const linter = await startSession(daemon, "Pick the Linter");
+  const cache = await startSession(daemon, "Tune the Cache");
+  // Filed first, so the Linter question is the Inbox's top row: a targeted open must skip it.
+  await ask(daemon, linter.cwd!, "Which linter should this repo use?");
+  await ask(daemon, cache.cwd!, "How long should cache entries live?");
+  await askForm(daemon, cache.cwd!, "Cache layer plan", ["store", "invalidation"]);
+  await expect.poll(() => asksOf(daemon, cache.id)).toBe(2);
+
+  const tile = (name: string) => page.locator("section.board-col .tile").filter({ hasText: name });
+  // `review` stands for the reviews a session waits on (its filed plan); `N questions open` for
+  // the questions it works past. Both are the card's ask flags.
+  const reviewFlag = tile("Tune the Cache").getByRole("button", { name: "review", exact: true });
+  const questionFlag = tile("Pick the Linter").getByRole("button", { name: "1 question open", exact: true });
+
+  // Flag off: the card's flag opens that session's review queue, and no Inbox.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await useLayout(page, daemon, { layout: "board" });
+  await expect(inboxMark(page)).toHaveCount(0);
+  await reviewFlag.click();
+  const queue = page.getByRole("dialog", { name: "Review request" });
+  await expect(queue).toBeVisible();
+  await expect(queue).toContainText("Cache layer plan");
+  await expect(inboxDialog(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(queue).toBeHidden();
+  // The click stayed on the flag: the card behind it did not also open the session.
+  await expect(page.locator(".console-detail")).toHaveCount(0);
+
+  // Flag on: the same flag opens the Inbox on that session's first pending item, not the top row.
+  await enablePreview(page, daemon);
+  await useLayout(page, daemon, { layout: "board" });
+  await capture(tile("Tune the Cache"), "13-card-ask-flags", page);
+  await reviewFlag.click();
+  const inbox = inboxDialog(page);
+  await expect(inbox).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Review request" })).toHaveCount(0);
+  await expect(rows(inbox).first()).toContainText("Which linter should this repo use?");
+  const cacheQuestion = row(inbox, "How long should cache entries live?");
+  await expect(cacheQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(cacheQuestion).toBeFocused();
+  await expect(rows(inbox).first()).toHaveAttribute("aria-selected", "false");
+  await capture(inbox, "14-card-flag-opens-its-session", page);
+  await closeInbox(page);
+  await expect(reviewFlag).toBeFocused();
+  await expect(page.locator(".console-detail")).toHaveCount(0);
+
+  // The other ask flag does the same for its own session.
+  await questionFlag.click();
+  await expect(inbox).toBeVisible();
+  const linterQuestion = row(inbox, "Which linter should this repo use?");
+  await expect(linterQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(linterQuestion).toBeFocused();
+  await closeInbox(page);
+  await expect(questionFlag).toBeFocused();
+});

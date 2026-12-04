@@ -1231,7 +1231,7 @@ test("the worker itself rejects a granted read whose volume, generation or valid
   assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved");
 });
 
-test("capture that is invalidated after admission holds with the reason and leaves no attempt bytes or evidence", async () => {
+test("capture that is invalidated after admission holds with the reason, leaves no attempt bytes or evidence, and the same worker retries at the deadline", async () => {
   isolate();
   type Case = { name: string; at: string; reason: string; act: (state: { revoke(): void; reportOnly(): void; checkout: string }) => void };
   const cases: Case[] = [
@@ -1250,8 +1250,11 @@ test("capture that is invalidated after admission holds with the reason and leav
     let mode: ManagedCleanupMode = "enforce";
     const access: RecoveryReadAccess = async r => ({ ok: true, path: r.volume, volume: r.volume, generation: r.generation, valid: () => valid, release: () => {} });
     let reached = false;
-    const { w, steps, root } = worker({ readAccess: access, mode: () => mode, checkpoint: name => {
-      if (name !== c.at) return;
+    let now = Date.now();
+    const failedAt = now;
+    const { w, steps, root } = worker({ readAccess: access, mode: () => mode, now: () => now, checkpoint: name => {
+      // Only the first attempt is invalidated; the retry runs against a stable, permitted source.
+      if (name !== c.at || reached) return;
       reached = true;
       // The attempt's bytes exist at this point: staged scratch, and after promotion the item.
       const [row] = captures(episode.episodeId);
@@ -1270,6 +1273,29 @@ test("capture that is invalidated after admission holds with the reason and leav
     assert.equal(existsSync(String(rows[0]!.item_path)), false, c.name);
     assert.deepEqual(inventory(join(root, "attempts")), [], c.name);
     assert.deepEqual(inventory(join(root, "items")), [], c.name);
+
+    // The condition clears (the late edit stays put as the new stable source). The same worker keeps
+    // the retry deadline the failure set: HOLD_RETRY_MS, five minutes after the failed attempt.
+    valid = true;
+    mode = "enforce";
+    const deadline = failedAt + 5 * 60_000;
+    const stepsAtFailure = steps.length;
+    now = deadline - 1;
+    await w.tick();
+    assert.equal(steps.length, stepsAtFailure, `${c.name}: no new attempt before the retry deadline`);
+    assert.deepEqual(captures(episode.episodeId).map(r => [r.id, r.state]), [[rows[0]!.id, "failed"]], c.name);
+    assert.deepEqual(inventory(join(root, "items")), [], c.name);
+    now = deadline;
+    await w.tick();
+    assert.equal(steps.includes("publish"), true, `${c.name}: the same worker retries at the deadline`);
+    const retried = captures(episode.episodeId).filter(r => r.state === "published");
+    assert.equal(retried.length, 1, c.name);
+    assert.notEqual(retried[0]!.id, rows[0]!.id, c.name);
+    assert.equal(inventory(join(root, "items")).length, 1, c.name);
+    assert.equal(recoveryViews(episode.episodeId)[0]!.state, "saved", c.name);
+    const evidence = recoveryEvidence(episode.episodeId, repo.repo, episode.generation);
+    assert.equal(evidence?.kind, "published", c.name);
+    assert.equal(recoveryEvidenceMatches(evidence!, await readSourceState(repo.checkout, tempDir("recovery-proof-"), "retry")), true, c.name);
   }
 });
 

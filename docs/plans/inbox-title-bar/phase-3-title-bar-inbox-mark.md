@@ -118,7 +118,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
 
    The ring and badges are `aria-hidden`. The accessible name is, for example, "Inbox, 6 to
    answer, 4 blocking, 2 still working, 2 unread reports". The tooltip names the key, using
-   the current chord through `formatChord`.
+   the current chord through `formatChord`. The accessible name always gives the full total,
+   so 100 asks read "Inbox, 100 to answer" while the badge shows `99+`.
 2. **Placement.** Under the flag, render `InboxMark` as the last child of `.topbar-actions`,
    after the `tb-tools` group, and never compact it. Drop the `to answer`, `snoozed` and
    `to read` `PulseStat`s and the `inbox unavailable` segment, whose state moves into the mark.
@@ -257,7 +258,8 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
     reports gives no badges. The unavailable state asserts both badges in three cases, each
     with a dashed track and a held accessible name: one held control request and no reports
     (amber `1`, no neutral badge); no control request and two unread reports (no amber badge,
-    neutral `2`); and neither (no badges).
+    neutral `2`); and neither (no badges). The `99+` case uses 100 asks: the badge reads `99+`
+    and the accessible name says 100 to answer.
   - The ring arc proportions.
   - The dots limited to 8 plus `+n`.
   - The keybinding round-trip.
@@ -284,8 +286,9 @@ Phase 2 has merged. That provides the flag, the categories, the snoozes, and the
   - **Zero asks, unread reports.** With nothing to answer and one unread report, the mark
     draws an all-track ring with no amber badge and a neutral `1`, and its accessible name
     still reports the unread report.
-  - The mark's badge equals the Inbox's **To answer** tab count. Phase 4's spec ties that tab
-    count to the daemon's `inbox.asks`. Both hold over known dismissals.
+  - The mark's total, read from its accessible name, equals the Inbox's **To answer** tab
+    count. Phase 4's spec ties that tab count to the daemon's `inbox.asks`. Both hold over
+    known dismissals and compare totals, never the displayed badge.
   - **Held dashboard, live daemon.** Make the browser's `GET /api/attention/dismissals` fail,
     as `attention-inbox-dismiss.spec.ts` routes it, with a question pending. The mark shows
     the dashed track, no amber badge for the question, and a held accessible name, and the
@@ -381,5 +384,5 @@ Phase 4 does not consume anything from this phase.
 - **Checked against Phase 4.** There are no shared files beyond read-only `@shared/inbox`, so
   either merge order is safe. The daemon's `inbox.asks` reaches the mark through the
   **To answer** tab count: Phase 4's spec asserts the daemon figure equals the tab, and this
-  phase asserts the badge equals the tab. Neither spec reads a control the other phase
+  phase asserts the mark's total equals the tab. Neither spec reads a control the other phase
   removes, so neither needs migrating, whichever merges first.

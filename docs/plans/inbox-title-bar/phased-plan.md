@@ -114,7 +114,7 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
 - **`e2e/specs/inbox-daemon-figures.spec.ts`** (Phase 4, whatever the merge order): it
   compares the daemon's `inbox.asks` with the Inbox's **To answer** tab count, which both
   Phases 3 and 4 keep, never with a title-bar control. So it needs no migration. Phase 3
-  asserts the mark's badge equals the same tab count, and re-runs this spec when it exists.
+  asserts the mark's total equals the same tab count, and re-runs this spec when it exists.
 - **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
   Electron main consumes them. The dashboard never reads them. `inbox.held` is true only when
@@ -139,8 +139,8 @@ After Phase 4 and Phase 3 have both merged, on `main`:
 - `npm run typecheck`, `npm run lint`, `npm run konsistent`, `npm test`, `npm run build`,
   `npm run smoke` and `npm run test:e2e`.
 - With the flag on:
-  - with neither surface held, the mark's badge equals the **To answer** tab count, which
-    equals `/api/report/counts` `inbox.asks`;
+  - with neither surface held, the mark's total, read from its accessible name, equals the
+    **To answer** tab count, which equals `/api/report/counts` `inbox.asks`;
   - with the dashboard held and the daemon not, the mark shows its held state and the tray
     keeps the daemon's full figure;
   - with an Inbox open and a stall persisting, a Stuck snooze expires on its own, and the row
@@ -149,6 +149,10 @@ After Phase 4 and Phase 3 have both merged, on `main`:
     `inbox.asks` drops on the snooze and rises on its expiry;
   - with no Board filter and no drawer residents, `need you` equals the Needs you header pill;
   - with a Board search active, `need you` keeps the whole-fleet count;
-  - with neither surface held, the tray title equals the badge;
+  - with neither surface held, the tray's `inbox.asks` equals the mark's total. Parity
+    compares totals, never displayed strings;
+  - each surface's display rule holds on its own, at 0 and at 100 asks: the mark hides its
+    amber badge at 0 and shows `99+` at 100, while the tray title and dock badge are empty at
+    0 and show `100` at 100;
   - the dock badge follows the daemon's `inbox.asks` and clears when it is zero.
 - With the flag off, the title bar, tray and every pre-existing spec are unchanged.

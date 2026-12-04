@@ -1,7 +1,7 @@
 # Inbox: one title-bar entry for everything waiting on you
 
-Status: revision 18. It records the decisions from two grilling rounds, a design selection and
-the revision 1 plan review, and was approved as revision 2. Revisions 3 to 18 correct gaps that
+Status: revision 19. It records the decisions from two grilling rounds, a design selection and
+the revision 1 plan review, and was approved as revision 2. Revisions 3 to 19 correct gaps that
 reviews found, without changing any decision:
 
 - The `need you` bubble counts the whole fleet, so its tests no longer expect it to equal a
@@ -53,6 +53,10 @@ reviews found, without changing any decision:
   the `need you` causes and the badge-to-daemon parity apply to a fold over known
   dismissals. The daemon publishes its own held flag, and each surface says when it is held
   (sections 2, 4, 9 and Tests).
+- Parity compares action totals, never displayed strings. The mark's total is read from its
+  accessible name. Each surface's display rule is tested on its own, at zero and above 99,
+  where the mark shows `99+` and the tray and dock show the full number (sections 2, 9 and
+  Tests).
 
 This task delivers the plan and its phases only. No product code changes here.
 `phased-plan.md` splits the implementation into four phases.
@@ -209,7 +213,7 @@ alerts), so it anchors the bar's right edge. It sits outside `FleetPulse`, which
     included.
   - The arc lengths are proportional to the two counts, and together the arcs fill the ring.
 - **Amber badge.** An 18 px pill overlapping the ring's top-right edge. It holds the action
-  total from section 3, and `99+` above 99.
+  total from section 3, and `99+` above 99. The accessible name always gives the full total.
 - **Neutral badge.** A smaller grey pill overlapping the bottom-right edge. It holds the
   unread reports count.
 - **Zero state.** Each badge follows its own count. With zero asks the ring is all track and
@@ -251,7 +255,7 @@ same split as the ring, restricted to that column.
   Inbox with neither shows no badge.
 - **What a held mark promises.** The held fold counts only session control requests, so a
   held `asks` can be lower than the questions and other asks that are really pending. While
-  held, the mark promises only that its amber badge equals the held fold's total. Section 4's
+  held, the mark promises only that its total equals the held fold's. Section 4's
   invariants and named causes, and section 9's parity with the daemon, apply only to a fold
   over known dismissals. The `need you` tooltip names the hold instead of per-session causes,
   for example "Your Inbox is held until your dismissals can be read, so its asks are not
@@ -645,7 +649,11 @@ mark, so neither depends on which phase merges first:
 
 - The daemon-figures spec asserts that `/api/report/counts` `inbox.asks` equals the Inbox's
   **To answer** tab count. Both phases keep that tab.
-- The title-bar spec asserts that the mark's badge equals the same tab count.
+- The title-bar spec asserts that the mark's total, read from its accessible name, equals
+  the same tab count.
+
+These compare action totals, never displayed strings: above 99 the mark shows `99+` while the
+tray and dock show the full number. Each surface's display rule has its own test.
 
 Parity is promised only while neither surface is held. When the dashboard is held and the
 daemon is not, the two figures can differ: the mark shows the dashed held state and its
@@ -743,6 +751,10 @@ flowchart LR
   - The question-heading focus: with the flag on, no heading is marked for focus on open in
     any case above; with the flag off, the focused session's first question is, as today.
   - Tooltip coverage for the mark.
+  - Display rules from the same `asks`, each surface on its own. The mark's amber badge is
+    hidden at 0, shows 1 to 99 as is and `99+` above 99, and its accessible name gives the
+    full total. The tray title and dock badge are empty at 0 and show the full number
+    otherwise. At 100 asks the mark shows `99+` and its name says 100; the tray shows `100`.
   - The mark's zero states: zero asks and two unread reports give an all-track ring, no
     amber badge and a neutral `2`; zero asks and zero unread reports give no badges.
   - The mark while dismissals are unavailable: a dashed track in every case. One held control
@@ -789,7 +801,7 @@ flowchart LR
     Waiting on you row is listed for it before the toggle. Turning Reports off removes the
     report row and lowers the unread count, while that Waiting on you row and the **To
     answer** tab count stay.
-  - The mark's badge equals the **To answer** tab count.
+  - The mark's total, read from its accessible name, equals the **To answer** tab count.
   - Held dashboard, live daemon: with the browser's dismissals request failing, as
     `attention-inbox-dismiss.spec.ts` routes it, and a question pending, the mark shows the
     dashed held state without counting the question, and the `need you` tooltip names the

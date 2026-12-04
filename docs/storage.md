@@ -137,6 +137,11 @@ Older measurements without a recorded directory keep their figures until a
 new walk supplies the directory. A partial walk of a different target can save only units it measured there.
 A subsequent walk can count a new slot at the same path.
 
+A saved partial measurement keeps its warning across restart. Settings shows
+the next scheduled check even if the last walk's history could not be written.
+If SQLite rejects a start transaction in ledger mode, the schedule stays
+anchored to the last walk that actually began.
+
 A walk-only scan still publishes its figures if it could not inventory the root
 before running `du`. Its total remains in history and cannot seed the preview.
 A slot file can gain a hard link elsewhere even after its size was measured.
@@ -145,13 +150,8 @@ until the next full walk accounts for any surviving links. A zero-byte slot can
 be forgotten immediately. With the preview off, Settings continues to subtract
 a missing slot from the walk-only display.
 
-Every full walk logs its start and finish to daemon.log. GET
-A partial walk keeps its low-size warning with the saved measurement across restart.
-A restored total shows the next scheduled check even when its walk history could
-not be written. A rejected start transaction in ledger mode leaves the schedule
-anchored to the last walk that actually began.
-
-`/api/storage/reconciles` returns the newest 200 attempts, including failed
+Every full walk logs its start and finish to `daemon.log`.
+`GET /api/storage/reconciles` returns the newest 200 attempts, including failed
 and partial walks. The daemon records each start before launching the walk. Until
 completion, its finish time is null and its provisional outcome is failed. An
 interrupted attempt keeps that record and its place in the six-hour schedule.

@@ -1576,6 +1576,34 @@ test("relayed Goal proposal checks caller, task, resolved intent and exact edit 
   assert.ok(f.registry.getReview(accepted.amendmentReviewId)?.body.includes("a".repeat(7998) + "ok"));
 });
 
+test("relayed Goal controller rejects blank instructions and empty edit passages before delivery, and accepts one character per field", async t => {
+  const { loadPendingReviews, openDb } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  const filed = openDb().prepare("SELECT id FROM reviews WHERE session_id = ?");
+  const propose = (text: string, replaces: string, replacement: string) =>
+    f.act({ action: "propose_goal_amendment", text, edit: { replaces, replacement } });
+
+  for (const [text, replaces, replacement] of [
+    [" \t\n", ".", "!"],
+    ["!", "", "!"],
+    ["!", ".", ""],
+  ] as const) {
+    const response = await propose(text, replaces, replacement);
+    assert.equal(response.status, 400, JSON.stringify({ text, replaces, replacement }));
+    assert.deepEqual(f.messages, []);
+    assert.deepEqual(filed.all(f.target.id), []);
+  }
+
+  const accepted = await propose("!", ".", "!");
+  assert.equal(accepted.status, 200);
+  const receipt = await accepted.json();
+  assert.equal(receipt.submitVerified, true);
+  assert.deepEqual(f.messages, [{ id: f.target.id, text: "!" }]);
+  const pending = loadPendingReviews(f.target.id);
+  assert.deepEqual(pending.map(review => review.id), [receipt.amendmentReviewId]);
+  assert.equal(pending[0]?.goalAmendment?.proposedGoal, "Limit voice to two minutes!");
+});
+
 for (const field of ["text", "replacement"] as const) test(`relayed Goal controller accepts 4000 characters of ${field} and rejects 4001 before delivery`, async t => {
   const f = await amendmentFixture(t);
   const propose = (length: number) => f.act({
@@ -1602,7 +1630,36 @@ for (const field of ["text", "replacement"] as const) test(`relayed Goal control
   assert.deepEqual(f.registry.getGoal(f.target.id), f.original);
 });
 
+test("relayed Goal controller files an exact 8000-character match and rejects 8001 before delivery or filing", async t => {
+  const { loadReview, openDb } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  const passage = "a".repeat(8000);
+  f.seed(passage);
+  const text = "Apply the five-minute limit.";
+  const replacement = "Limit voice to five minutes.";
+  const propose = (replaces: string) => f.act({ action: "propose_goal_amendment", text, edit: { replaces, replacement } });
+
+  const accepted = await propose(passage);
+  assert.equal(accepted.status, 200);
+  const receipt = await accepted.json();
+  assert.equal(receipt.submitVerified, true);
+  const delivery = { id: f.target.id, text };
+  assert.deepEqual(f.messages, [delivery]);
+  const review = loadReview(receipt.amendmentReviewId);
+  assert.equal(review?.status, "pending");
+  assert.equal(review.goalAmendment?.currentGoal, passage);
+  assert.equal(review.goalAmendment?.proposedGoal, replacement);
+
+  const rejected = await propose(passage + "a");
+  assert.equal(rejected.status, 400);
+  assert.match((await rejected.json()).error, /replaces/);
+  assert.deepEqual(f.messages, [delivery]);
+  const filed = openDb().prepare("SELECT id FROM reviews WHERE session_id = ?").all(f.target.id);
+  assert.deepEqual(filed.map(row => row.id), [review.id]);
+});
+
 test("relayed Goal review rejects invalid choices and records Keep current Goal without holding completion", async t => {
+  const { GOAL_AMENDMENT_DECISION } = await import("../src/shared/goal.ts");
   const { pendingFor } = await import("../src/server/home-dispatch/approval.ts");
   const { loadReview, getSessionGoal } = await import("../src/server/db.ts");
   const f = await amendmentFixture(t);
@@ -1611,11 +1668,21 @@ test("relayed Goal review rejects invalid choices and records Keep current Goal 
     reviewId: id, kind: "question", question: "Amend this session's Goal?", allowsText: false, dashboardOnly: true, decisions: 1,
   });
   assert.ok(f.registry.completionHeldByQuestion(f.target));
-  const invalid = await f.answer(id, ["confirm", "decline"]);
-  assert.equal(invalid.status, 400);
-  assert.match((await invalid.json()).error, /Choose whether to confirm/);
-  assert.equal(loadReview(id)?.status, "pending");
-  assert.deepEqual(getSessionGoal(f.original.noteKey), f.original);
+  for (const selection of [
+    { selected: ["confirm", "decline"] },
+    { selected: ["confirm"], chat: true },
+    { selected: ["confirm"], other: "Use a different limit." },
+    { selected: ["confirm"], note: "Only for browser messages." },
+  ]) {
+    const invalid = await f.request(`/api/reviews/${id}/resolve`, {
+      action: "answer", goalAmendmentClick: f.click(id),
+      selections: [{ decisionId: GOAL_AMENDMENT_DECISION, ...selection }],
+    }, f.headers);
+    assert.equal(invalid.status, 400, JSON.stringify(selection));
+    assert.match((await invalid.json()).error, /Choose whether to confirm/);
+    assert.equal(loadReview(id)?.status, "pending");
+    assert.deepEqual(getSessionGoal(f.original.noteKey), f.original);
+  }
   assert.equal((await f.answer(id, ["decline"])).status, 200);
   const review = loadReview(id)!;
   assert.equal(review.status, "answered");
@@ -1655,6 +1722,14 @@ test("relayed Goal desktop clicks bind the review, distinguish grants, and are s
   assert.equal((await f.answer(second, ["confirm"], wrong)).status, 403);
   assert.equal((await f.answer(first, ["confirm"], wrong)).status, 403);
   assert.equal((await f.answer(first, ["confirm"], f.click())).status, 403);
+
+  assert.equal(f.registry.sessionControlEnabled(f.target.id), false);
+  const grant = await f.request(`/api/sessions/${f.target.id}/session-control`, {
+    enabled: true, requestId: f.click(first),
+  }, f.headers, "PUT");
+  assert.equal(grant.status, 403);
+  assert.equal(f.registry.sessionControlEnabled(f.target.id), false);
+
   assert.equal(f.registry.pendingReviews(f.target.id).length, 2);
   assert.deepEqual(f.registry.getGoal(f.target.id), f.original);
   const right = f.click(first);
@@ -2096,10 +2171,21 @@ test("relayed Goal refuses delivery and a pending confirmation when the same imp
 });
 
 test("a relayed Goal amendment holds completion without blocking an addressed follow-up as a review call", async t => {
+  const { getSessionGoal } = await import("../src/server/db.ts");
   const f = await amendmentFixture(t);
   const id = await f.file();
   assert.equal(f.registry.getSession(f.target.id)?.pendingReviews, 1);
   assert.equal(f.registry.hasPendingReviewCall(f.target.id), false);
+  assert.equal(f.registry.completionHeldByQuestion(f.target), true);
+  const text = "Please include browser evidence for the duration limit.";
+  const followUp = await f.act({ action: "message", text }, f.target.id);
+  assert.equal(followUp.status, 200);
+  const receipt = await followUp.json();
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.submitVerified, true);
+  assert.deepEqual(f.messages.at(-1), { id: f.target.id, text });
+  assert.deepEqual(getSessionGoal(f.original.noteKey), f.original);
+  assert.equal(f.registry.getReview(id)?.status, "pending");
   assert.equal(f.registry.completionHeldByQuestion(f.target), true);
   f.registry.upsertTask({ ...f.task, kind: "scout" });
   f.reviews.create(f.target.id, "plan-decisions", "Choose the plan", "Review the plan.", null, { waitMode: "message" });
@@ -2184,6 +2270,53 @@ test("a relayed Goal filing returns the committed review ID when a publication l
   assert.deepEqual(f.registry.getGoal(f.target.id), f.original);
   assert.equal(f.messages.length, 1);
   assert.ok(logged.mock.calls.some(call => call.arguments.some(arg => String(arg).includes("fixture subscriber failed"))));
+});
+
+test("a session listener throwing during Goal publication leaves the operator's confirmation settled exactly once", async t => {
+  const { getSessionGoal, loadReview } = await import("../src/server/db.ts");
+  const f = await amendmentFixture(t);
+  const id = await f.file();
+  let interrupted = false;
+  let receivedGoal: Session["goal"] | undefined;
+  let inboxStatus: string | undefined;
+  const logged = t.mock.method(console, "warn", () => {});
+  t.after(f.registry.subscribe(event => {
+    if (event.type === "session_upsert" && event.session.id === f.target.id && event.session.goal?.promptRevision === 2) {
+      interrupted = true;
+      throw new Error("fixture Goal subscriber failed");
+    }
+  }));
+  t.after(f.registry.subscribe(event => {
+    if (event.type === "session_upsert" && event.session.id === f.target.id && interrupted) receivedGoal ??= event.session.goal;
+    if (event.type === "review_upsert" && event.review.id === id) inboxStatus = event.review.status;
+  }));
+  const waiter = f.reviews.wait(id, 2000);
+  const response = await f.answer(id, ["confirm"], f.click(id));
+  assert.equal(interrupted, true);
+  assert.equal(receivedGoal?.text, "Limit voice to five minutes.");
+  assert.equal(receivedGoal.promptRevision, 2);
+  assert.ok(logged.mock.calls.some(call => call.arguments.some(arg => String(arg).includes("fixture Goal subscriber failed"))));
+  assert.equal(response.status, 200);
+  const recorded = loadReview(id);
+  assert.equal(recorded?.status, "answered");
+  assert.equal(recorded.resolvedBy, "human");
+  assert.deepEqual(recorded.selections?.[0]?.selected, ["confirm"]);
+  const live = f.registry.getReview(id);
+  assert.equal(live?.status, "answered");
+  assert.equal(live.resolvedAt, recorded.resolvedAt);
+  assert.deepEqual(await response.json(), live);
+  assert.equal(inboxStatus, "answered");
+  assert.equal((await waiter)?.status, "answered");
+  assert.deepEqual(f.registry.pendingReviews(f.target.id), []);
+  assert.equal(f.registry.getSession(f.target.id)?.pendingReviews, 0);
+  assert.equal(f.registry.completionHeldByQuestion(f.target), false);
+  const goal = getSessionGoal(f.original.noteKey);
+  assert.equal(goal?.objective, "Limit voice to five minutes.");
+  assert.equal(goal.promptRevision, 2);
+  assert.deepEqual(f.registry.getGoal(f.target.id), goal);
+  assert.equal((await f.answer(id, ["confirm"], f.click(id))).status, 409);
+  assert.deepEqual(loadReview(id), recorded);
+  assert.deepEqual(getSessionGoal(f.original.noteKey), goal);
 });
 
 test("a merge closure during relayed Goal publication preserves the committed human confirmation", async t => {

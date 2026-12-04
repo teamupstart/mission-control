@@ -114,10 +114,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
+  // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 521);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e028b39063c7a66e5e469cf85254bc669a39fb240b355c0eccbec17e00fa9243");
+    "69a29e76cd421c0f04217ec54caf19212e463604f94ccecec6997cddf231628c");
 });
 
 function sourceFiles(dir: string): string[] {

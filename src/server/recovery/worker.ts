@@ -58,6 +58,11 @@ interface CheckoutRow {
 
 const RESULT_STATES = "('capturing','published','empty','expired')";
 const HOLD_RETRY_MS = 5 * 60_000;
+/** The promoted checkout is no longer exactly what this attempt moved into place; its message says it was kept. */
+class PromotedChanged extends RecoveryHold {}
+const ADMITTED = Symbol("admitted");
+const GENERATION_CHANGED = "The checkout generation changed after the end request. Recovery capture is held.";
+const ADMISSION_CHANGED = "The end request or its verified shutdown changed during capture. Recovery capture is held.";
 
 export function recoveryRoot(): string {
   return join(STATE_DIR, "recovery-diffs");
@@ -205,16 +210,8 @@ export class RecoveryDiffWorker {
   private async capture(checkout: CheckoutRow): Promise<void> {
     const key = `${checkout.episode_id}\0${checkout.repo_root}`;
     if ((this.heldUntil.get(key) ?? 0) > this.now()) return;
-    const episode = this.db().prepare("SELECT state, receipt, end_session_id FROM managed_episodes WHERE id=?").get(checkout.episode_id);
-    if (!episode || episode.state !== "ended" || episode.receipt || !checkout.shutdown_at ||
-        checkout.shutdown_session_id !== checkout.end_session_id || checkout.end_session_id !== episode.end_session_id) {
-      this.hold(checkout, null);
-      return;
-    }
-    if (!ownedCheckoutCurrent(checkout.episode_id, checkout.repo_root, checkout.path, checkout.generation)) {
-      this.hold(checkout, "The checkout generation changed after the end request. Recovery capture is held.");
-      return;
-    }
+    const admission = this.admission(checkout);
+    if (admission !== ADMITTED) { this.hold(checkout, admission); return; }
     if (!managedCleanupPermits(this.mode())) { this.hold(checkout, REPORT_ONLY_RECOVERY_HOLD); return; }
     this.onStep("read", null);
     const grant = await this.readAccess({ repoRoot: checkout.repo_root, episodeId: checkout.episode_id,
@@ -226,6 +223,10 @@ export class RecoveryDiffWorker {
         this.heldUntil.set(key, this.now() + HOLD_RETRY_MS);
         return;
       }
+      // The grant can arrive long after admission: the end obligation, its verified shutdown and
+      // the owned generation must all still be the ones it was requested for.
+      const current = this.admission(checkout);
+      if (current !== ADMITTED) { this.hold(checkout, current ?? ADMISSION_CHANGED); return; }
       await this.captureWithGrant(checkout, grant, key);
     } finally { await grant.release(); }
   }
@@ -243,6 +244,8 @@ export class RecoveryDiffWorker {
     const stillPermitted = () => {
       if (!managedCleanupPermits(this.mode())) throw new RecoveryHold(REPORT_ONLY_RECOVERY_HOLD);
       if (!grant.valid()) throw new RecoveryHold("The provider revoked read access during capture.");
+      const admission = this.admission(checkout);
+      if (admission !== ADMITTED) throw new RecoveryHold(admission ?? ADMISSION_CHANGED);
     };
     try {
       mkdirSync(staging, { recursive: true, mode: 0o700 });
@@ -305,10 +308,29 @@ export class RecoveryDiffWorker {
     if (fresh.fingerprint !== expected) throw new RecoveryHold("The checkout changed during capture. Capture will retry.");
   }
 
+  /**
+   * Whether `checkout` may be captured now, read fresh: ADMITTED, null while the end request has
+   * no matching verified shutdown (or a launch receipt is unresolved), or the hold reason.
+   */
+  private admission(checkout: CheckoutRow): typeof ADMITTED | string | null {
+    const row = this.db().prepare(`SELECT path, generation, end_requested_at, end_session_id, shutdown_at, shutdown_session_id
+      FROM managed_episode_checkouts WHERE episode_id=? AND repo_root=?`).get(checkout.episode_id, checkout.repo_root);
+    if (!row || row.path !== checkout.path || row.generation !== checkout.generation) return GENERATION_CHANGED;
+    const episode = this.db().prepare("SELECT state, receipt, end_session_id FROM managed_episodes WHERE id=?").get(checkout.episode_id);
+    if (!episode || episode.state !== "ended" || episode.receipt || !row.end_requested_at || !row.shutdown_at ||
+        row.end_session_id !== checkout.end_session_id || row.shutdown_session_id !== row.end_session_id ||
+        row.end_session_id !== episode.end_session_id) return null;
+    if (!ownedCheckoutCurrent(checkout.episode_id, checkout.repo_root, checkout.path, checkout.generation)) return GENERATION_CHANGED;
+    return ADMITTED;
+  }
+
   /** Publish the result, its expiry and ownership of its bytes and pin in one transaction. */
   private finish(id: string, checkout: CheckoutRow, state: "published" | "empty", columns: Record<string, string | null>,
     digest: string | null, expiresAt: number | null): void {
     inTransaction(() => {
+      // The publication boundary: nothing is published for an obligation or generation that changed.
+      const admission = this.admission(checkout);
+      if (admission !== ADMITTED) throw new RecoveryHold(admission ?? ADMISSION_CHANGED);
       const changed = this.db().prepare(`UPDATE managed_recovery_captures SET state=?,base_oid=?,head_oid=?,head_tree=?,
           index_tree=?,work_tree=?,work_bytes=?,fingerprint=?,origin_url=?,branch=?,digest=?,published_at=?,expires_at=?,cleanup_pending=1
         WHERE id=? AND state='capturing' AND writer=?`).run(state, columns.base_oid ?? null, columns.head_oid ?? null,
@@ -398,7 +420,18 @@ export class RecoveryDiffWorker {
       if (owned) throw new RecoveryHold(owned);
       return;
     }
-    if (dirname(row.private_path) === join(this.root, "restores")) mkdirSync(dirname(row.private_path), { recursive: true, mode: 0o700 });
+    const parent = dirname(row.private_path);
+    if (parent === join(this.root, "restores")) mkdirSync(parent, { recursive: true, mode: 0o700 });
+    else {
+      // A cross-filesystem workspace is a sibling of the destination. Its parent was resolved when
+      // the restore was requested; one swapped for a symlink since (while the daemon was down, or
+      // during an await) would redirect replay writes, possibly into a managed checkout.
+      let resolved: string | null = null;
+      try { resolved = realpathSync(parent); } catch { /* reported below */ }
+      const capture = this.capture_(row.capture_id);
+      if (resolved !== parent || parent !== dirname(row.destination) || !capture || this.insideManagedPath(parent, capture.path))
+        throw new RecoveryHold("The destination path changed during restore. Choose a separate location.");
+    }
     try { mkdirSync(row.private_path, { mode: 0o700 }); } catch { throw new RecoveryHold(workspaceNotOwned(row.private_path)); }
     this.db().prepare("UPDATE managed_recovery_restores SET workspace_identity=?,workspace_manifest=? WHERE id=? AND writer=?")
       .run(identity(row.private_path), contentManifest(row.private_path), row.id, this.writer);
@@ -517,9 +550,11 @@ export class RecoveryDiffWorker {
     if (error instanceof RecoveryHold && /expired/.test(error.message)) { this.abortRestore(latest); return; }
     const workspace = this.releaseWorkspace(latest);
     const reason = error instanceof Error ? error.message : String(error);
+    // A changed or replaced destination already says it was left untouched.
+    const kept = error instanceof PromotedChanged ? reason
+      : `${reason} The checkout at ${row.destination} was left in place; review or remove it, then restore to another location.`;
     this.db().prepare("UPDATE managed_recovery_restores SET state='blocked',error=? WHERE id=? AND state='promoting'")
-      .run(joinReasons(`${reason} The checkout at ${row.destination} was left in place; review or remove it, then restore to another location.`,
-        workspace === reason ? null : workspace), row.id);
+      .run(joinReasons(kept, workspace === reason ? null : workspace), row.id);
   }
 
   /**
@@ -640,20 +675,36 @@ export class RecoveryDiffWorker {
     }
   }
 
+  /**
+   * The promoted checkout is still the attempt's own: the same directory at the same resolved
+   * location, holding exactly what was journaled at promotion. Verification is read-only, so that
+   * journal stays the ownership proof an expiry abort compares against; anything the operator
+   * adds, even a file Git ignores, fails this and the checkout is kept, never handed off.
+   */
+  private promotedStillOwned(row: RestoreRow): void {
+    let resolved: string | null = null;
+    try { resolved = realpathSync(row.destination); } catch { /* reported below */ }
+    if (resolved !== row.destination || identity(row.destination) !== row.promoted_identity)
+      throw new PromotedChanged("The destination changed during restore and was left untouched.");
+    const manifest = contentManifest(row.destination);
+    if (manifest === null || manifest !== row.promoted_manifest)
+      throw new PromotedChanged(`The restored checkout at ${row.destination} changed after it was moved into place and was left untouched; review or remove it.`);
+  }
+
   /** Only a durable verified handoff before expiry transfers the checkout and exposes its path. */
   private async handoff(row: RestoreRow, capture: CaptureRow): Promise<void> {
     this.fenced(row, capture);
-    // Verification scratch goes only into the workspace this attempt still owns.
+    this.promotedStillOwned(row);
+    // Verification scratch goes only into the workspace this attempt still owns, never the destination.
     this.ensureWorkspace(row);
     try {
       mkdirSync(join(row.private_path, "tmp"), { recursive: true, mode: 0o700 });
       await verifyReplay(row.destination, join(row.private_path, "tmp"), expectation(capture, ""));
-      // Verification refreshes Git's own index and object times, and the checkout it just proved
-      // is the attempt's own, so a later expiry abort may still take it back.
-      this.db().prepare("UPDATE managed_recovery_restores SET promoted_manifest=? WHERE id=? AND writer=?")
-        .run(contentManifest(row.destination), row.id, this.writer);
     } finally { this.journalWorkspace(row, [contentManifest(row.private_path)]); }
+    this.promotedStillOwned(row);
     await this.crashPoint("restore:verified", row.id);
+    // The receipt names the directory that was verified: check it once more just before writing it.
+    this.promotedStillOwned(row);
     const done = this.db().prepare(`UPDATE managed_recovery_restores SET state='completed',completed_at=?,error=NULL
       WHERE id=? AND writer=? AND state='promoting' AND expires_at>?`).run(this.now(), row.id, this.writer, this.now());
     if (!done.changes) throw new RecoveryHold("The recovery link expired before the restore was handed off.");

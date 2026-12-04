@@ -360,18 +360,41 @@ export async function replayRecoveryItem(itemRepo: string, dest: string, tmp: st
   await verifyReplay(dest, tmp, expected);
 }
 
-/** Verify a replayed checkout's HEAD content, index and working files against the capture. */
+/** True when a quiet Git comparison finds no difference (exit 0), false when it finds one (exit 1). */
+async function gitSame(args: string[], env: NodeJS.ProcessEnv): Promise<boolean> {
+  const result = await run("git", [...SAFE, ...args], {
+    env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", ...env }), timeoutMs: GIT_TIMEOUT_MS,
+  });
+  if (result.code === 0 || result.code === 1) return result.code === 0;
+  throw new Error(`git ${args[2] ?? args[0]} failed: ${(result.stderr || result.stdout).trim()}`);
+}
+
+/**
+ * Verify a replayed checkout's HEAD content, index and working files against the capture.
+ * Verification only reads `dest`: both indexes it compares are private copies in `tmp`, and no
+ * object is written or freshened there, so a verified destination still holds exactly what was
+ * promoted and the ownership proof journaled at promotion still describes it.
+ */
 export async function verifyReplay(dest: string, tmp: string, expected: ReplayExpectation): Promise<void> {
+  mkdirSync(tmp, { recursive: true, mode: 0o700 });
   // The exact original commit, which fixes its whole unpublished history, on top of the base.
   const [headOid, headTree] = (await git(["-C", dest, "rev-parse", "HEAD", "HEAD^{tree}"])).trim().split("\n");
   const onBase = await git(["-C", dest, "merge-base", "--is-ancestor", expected.baseOid, "HEAD"]).then(() => true, () => false);
   if (headOid !== expected.headOid || headTree !== expected.headTree || !onBase) throw new RecoveryHold("The restored commit content did not verify.");
-  const indexTree = (await git(["-C", dest, "write-tree"], { GIT_INDEX_FILE: join(dest, ".git", "index") })).trim();
-  if (indexTree !== expected.indexTree) throw new RecoveryHold("The restored index did not verify.");
+  // The saved index, read from a private copy and compared entry by entry with the captured tree.
+  const staged = join(tmp, "verify-staged.index");
+  try { copyFileSync(join(dest, ".git", "index"), staged); } catch { throw new RecoveryHold("The restored index did not verify."); }
+  if (!(await gitSame(["-C", dest, "diff-index", "--cached", "--quiet", expected.indexTree, "--"], { GIT_INDEX_FILE: staged })))
+    throw new RecoveryHold("The restored index did not verify.");
+  // The working files the way `add -A` sees them: every captured path matches on disk, in
+  // content and mode, and no other file that is not ignored is present.
   const index = join(tmp, "verify.index");
-  await git(["-C", dest, "read-tree", indexTree], { GIT_INDEX_FILE: index });
-  await git(["-C", dest, "add", "-A", "--", ":/"], { GIT_INDEX_FILE: index });
-  if ((await git(["-C", dest, "write-tree"], { GIT_INDEX_FILE: index })).trim() !== expected.workTree)
+  rmSync(index, { force: true });
+  await git(["-C", dest, "read-tree", expected.workTree], { GIT_INDEX_FILE: index });
+  await run("git", [...SAFE, "-C", dest, "update-index", "-q", "--refresh"],
+    { env: isolatedGitEnvironment({ GIT_OPTIONAL_LOCKS: "0", GIT_INDEX_FILE: index }), timeoutMs: GIT_TIMEOUT_MS });
+  const others = await git(["-C", dest, "ls-files", "-z", "--others", "--exclude-standard"], { GIT_INDEX_FILE: index });
+  if (others || !(await gitSame(["-C", dest, "diff-files", "--quiet"], { GIT_INDEX_FILE: index })))
     throw new RecoveryHold("The restored working files did not verify.");
   // The tree check goes through Git's conversion; the bytes on disk must match exactly too.
   if (await workingBytes(dest, expected.workTree) !== expected.workBytes) throw new RecoveryHold(CONVERTED_BYTES);

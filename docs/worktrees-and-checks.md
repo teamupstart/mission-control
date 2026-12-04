@@ -761,6 +761,9 @@ test adapters reach this path today.
 Capture starts only after Phase 1's durable end request has a verified shutdown for the same
 session incarnation, every resume launch receipt is resolved, and the checkout generation still
 matches. An end request alone authorizes no fetch, pin, scratch write or publication. The worker
+checks all three again after the provider's grant arrives, after each capture step and inside the
+transaction that publishes the item or clean proof, so a generation that changes while a grant is
+outstanding or during capture holds capture with the reason and publishes nothing. The worker
 then consults the shared managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
 `MISSION_WORKTREE_CLEANUP_PREVIEW` unset (configured) and `enforce` permit capture. Report-only
 holds it, shows the reason in history and leaves the request queued. Recovery capture and
@@ -823,7 +826,9 @@ verifies the result in a private directory. It then reserves the destination exc
 moves the checkout in with a single rename. That private directory is under the state home when
 the destination is on the same filesystem. Otherwise it is a hidden `.mission-control-restore-<id>`
 directory beside the destination, readable only by the operator. A rename cannot cross
-filesystems, so this keeps the move atomic on any volume. The attempt creates that directory
+filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
+daemon checks again that the destination's parent still resolves to itself and is outside
+managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
 exclusively and records its identity. Each time the attempt finishes writing there (replay,
 the move into place, verification), it records a manifest of everything inside, including
 its `checkout` and `tmp` subdirectories. Restart, expiry and handoff use or remove the
@@ -840,8 +845,12 @@ place counts as created only while its contents still match the manifest recorde
 every path, including ignored files and `.git`, with its inode, mode, size, modification time
 and change time. The change time catches an in-place edit whose modification time was put back,
 because no program can reset it. If anything was added, removed or rewritten, the abort keeps the directory and history
-shows the restore as blocked with the path to review. Final verification refreshes Git's own
-index and object times in that checkout, so the manifest is recorded again after it succeeds.
+shows the restore as blocked with the path to review. Verification only reads that checkout: it
+compares private copies of the indexes in the attempt's own directory and writes no object, so
+the manifest recorded at the move stays the proof. Before verification, after it and again just
+before the receipt, the handoff requires the same directory at the same resolved path, with
+contents that still match the manifest. A replaced directory, or any added file, even one Git
+ignores, keeps the checkout and blocks the restore, also when the deadline arrives meanwhile.
 If a matching checkout cannot be removed, the restore is never recorded as aborted. It stays
 open with the path and reason in history, the item is kept past its expiry, and the next sweep
 or restart retries the removal. When a checkout that was already
@@ -851,7 +860,8 @@ the restore as blocked, with the reason and the path to review. A new Restore to
 still works.
 
 At expiry, Restore is refused and a sweep removes the item and its pinned base, also after a
-restart. History keeps an "expired" entry. A completed restore is independent and stays. The
+restart. History keeps an "expired" entry. A completed restore is independent and stays. An open
+Session history reads again at a saved link's expiry, so Restore disappears without a reload. The
 retention period is [Recovery diff retention](configuration.md#recovery-diff-retention).
 
 #### Orphaned task checkouts

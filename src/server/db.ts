@@ -1,3 +1,5 @@
+import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
+import { isGoalAmendmentReview } from "@shared/goal.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
@@ -391,7 +393,8 @@ let db: DatabaseSync | undefined;
 // 100: persist the published citation on every frozen text artifact, including historical rows.
 // 101: bind a delivered instruction and its target revision to an operator review.
 // 102: invalidate in-flight Goal amendment deliveries when a workflow starts on their conversation.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 102;
+// 103: index and freeze filed Goal amendments by their stored conversation key.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 103;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4367,10 +4370,6 @@ function migrate(d: DatabaseSync): void {
   // daemon restart exactly as long as its review does. `outcome` is written in the same
   // transaction as the review's resolution and never rewritten.
   d.exec(`
-    CREATE TABLE IF NOT EXISTS goal_amendment_proposals (
-      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
-      proposal TEXT NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS resident_instruction_proposals (
       review_id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL,
@@ -4551,14 +4550,34 @@ function migrate(d: DatabaseSync): void {
 
   // Freeze open proposals in the same transaction as the run, even if its binding was
   // installed after filing. Keep the binding id when reset or retention removes history.
-  addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
+  const createAmendments = `
+    CREATE TABLE IF NOT EXISTS goal_amendment_proposals (
+      review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+      note_key TEXT NOT NULL,
+      proposal TEXT NOT NULL,
+      frozen_by_binding_id TEXT
+    )`;
+  d.exec(createAmendments);
+  if (!hasColumn(d, "goal_amendment_proposals", "note_key")) {
+    addColumn(d, "goal_amendment_proposals", "frozen_by_binding_id", "TEXT");
+    d.exec(`
+      DROP TRIGGER IF EXISTS freeze_goal_amendments_on_workflow_run;
+      DROP INDEX IF EXISTS idx_goal_amendments_unfrozen_note;
+      ALTER TABLE goal_amendment_proposals RENAME TO legacy_goal_amendment_proposals;
+      ${createAmendments};
+      INSERT INTO goal_amendment_proposals (review_id, note_key, proposal, frozen_by_binding_id)
+        SELECT review_id, json_extract(proposal, '$.noteKey'), json_remove(proposal, '$.noteKey'), frozen_by_binding_id
+        FROM legacy_goal_amendment_proposals;
+      DROP TABLE legacy_goal_amendment_proposals;
+    `);
+  }
   d.exec(`
     CREATE INDEX IF NOT EXISTS idx_goal_amendments_unfrozen_note
-      ON goal_amendment_proposals(json_extract(proposal, '$.noteKey')) WHERE frozen_by_binding_id IS NULL;
+      ON goal_amendment_proposals(note_key) WHERE frozen_by_binding_id IS NULL;
     CREATE TRIGGER IF NOT EXISTS freeze_goal_amendments_on_workflow_run AFTER INSERT ON workflow_runs BEGIN
       UPDATE goal_amendment_proposals SET frozen_by_binding_id = NEW.binding_id
       WHERE frozen_by_binding_id IS NULL
-        AND json_extract(proposal, '$.noteKey') = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
+        AND note_key = (SELECT note_key FROM workflow_bindings WHERE id = NEW.binding_id)
         AND EXISTS (SELECT 1 FROM reviews WHERE reviews.id = goal_amendment_proposals.review_id AND status IN ('pending', 'snoozed'));
     END;
   `);
@@ -6533,10 +6552,12 @@ function rowToReview(r: ReviewRow): ReviewItem {
   const kind = r.kind as ReviewKind;
   const status = r.status as ReviewStatus;
   const decisions = parseJsonArray<PlanDecision>(r.decisions);
+  const proposal = isGoalAmendmentReview({ kind, decisions }) ? loadAmendmentProposal(openDb(), r.id) : null;
   return {
     id: r.id,
     sessionId: r.session_id,
     kind,
+    ...(proposal ? { goalAmendment: amendmentDetails(proposal) } : {}),
     title: r.title,
     body: r.body,
     status,

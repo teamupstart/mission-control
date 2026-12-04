@@ -1,4 +1,3 @@
-import { isGoalAmendmentReview } from "@shared/goal.ts";
 import { authorizeSessionControl } from "../lib/session-control-authorization.ts";
 import { useCallback, useContext, useEffect, useRef, useState, type Ref } from "react";
 import type { PaneDialog, PlanDecisionAnswer, ReviewItem, Session, SessionNoteSummary } from "@shared/types.ts";
@@ -208,7 +207,7 @@ export function ReviewCard({
   const question = review.kind === "input";
   const foremanTriggerRef = useRef<HTMLButtonElement>(null);
   const decisions = reviewDecisions(review);
-  const goalAmendment = isGoalAmendmentReview(review);
+  const goalAmendment = review.goalAmendment;
   const voiceAnswers = useContext(VoiceAnswersContext);
   const voicePlan = review.kind === "plan-decisions" && !!voiceAnswers && voiceAnswers.planFormsByVoice !== false;
   const drawnQuestion = question && voiceAnswers !== null && !snoozing;
@@ -386,13 +385,30 @@ export function ReviewCard({
       <QuestionStatus review={review} session={agent} />
       <ReminderBanner review={review} />
 
-      {showsBody(review) && (
+      {(goalAmendment || showsBody(review)) && (
         <div className="review-content">
           {review.kind === "diff" && <DiffView diff={review.body} />}
           {(review.kind === "plan" || review.kind === "plan-decisions") && (
             <PlanView markdown={review.body} />
           )}
-          {goalAmendment && <div className="question" style={{ whiteSpace: "pre-wrap" }}>{review.body}</div>}
+          {goalAmendment && (
+            <div className="goal-amendment">
+              <dl>
+                <AmendmentField label="Sender" value={`${goalAmendment.senderName} (${goalAmendment.senderId})`} />
+                <AmendmentField label="Delivered instruction" value={goalAmendment.instruction} />
+                <AmendmentField label={`Current Goal (revision ${goalAmendment.promptRevision})`} value={goalAmendment.currentGoal} />
+                <AmendmentField label="Proposed Goal" value={goalAmendment.proposedGoal} />
+              </dl>
+              <details>
+                <summary>Delivery details</summary>
+                <dl>
+                  <AmendmentField label="Target session" value={goalAmendment.targetSessionId} />
+                  <AmendmentField label="Task" value={goalAmendment.taskId} />
+                  {goalAmendment.deliveryId && <AmendmentField label="Delivery" value={goalAmendment.deliveryId} />}
+                </dl>
+              </details>
+            </div>
+          )}
           {review.kind === "input" && !goalAmendment && (
             <QuestionBody
               className="question"
@@ -567,4 +583,8 @@ function QuestionStatus({
       <span className="review-wait-asked">{line.asked}</span>
     </p>
   );
+}
+
+function AmendmentField({ label, value }: { label: string; value: string }) {
+  return <div><dt>{label}</dt><dd>{value}</dd></div>;
 }

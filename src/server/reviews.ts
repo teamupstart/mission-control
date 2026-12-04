@@ -486,13 +486,14 @@ export class ReviewManager {
     // The replaced form's withdrawal is published before the revision, so no subscriber ever
     // holds both open cards between the two events.
     revision?.withdrawal?.publish();
-    this.registry.upsertReview(review);
+    const filed = options.persistWith ? loadReview(review.id)! : review;
+    this.registry.upsertReview(filed);
     for (const older of replaced) {
       this.publishSettled({ ...older, status: "superseded", response: null, resolvedAt, resolvedBy: null, selections: null });
     }
     // After the commit and its publication: a filing is announced once, and never fails for it.
-    this.announcements.questionFiled(review, replaced);
-    return review;
+    this.announcements.questionFiled(filed, replaced);
+    return filed;
   }
 
   /**

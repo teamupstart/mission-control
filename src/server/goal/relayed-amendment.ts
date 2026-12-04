@@ -3,28 +3,15 @@ import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { WorkflowStore } from "../workflows/store.ts";
 import { INTENT_MAX, type ResolveReview } from "@shared/protocol.ts";
-import type { ReviewActor, ReviewItem, Session, SessionIntentGuard } from "@shared/types.ts";
+import type { ReviewActor, ReviewItem, Session } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
 import type { ReviewManager } from "../reviews.ts";
+import { loadAmendmentProposal, type GoalAmendmentProposal } from "./amendment-proposal.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 
-interface Proposal {
-  sessionId: string;
-  taskId: string;
-  identity: string;
-  intent: SessionIntentGuard;
-  noteKey: string;
-  workflowBindingIds: string[];
-  frozenByBindingId?: string;
-  senderId: string;
-  senderName: string;
-  instruction: string;
-  objective: string;
-}
-
 interface AmendmentDelivery {
-  proposal: Proposal;
+  proposal: GoalAmendmentProposal;
   token: string;
 }
 
@@ -68,7 +55,7 @@ export function amendmentDeliveryCurrent(registry: Registry, { proposal, token }
     && amendmentCurrent(registry, proposal);
 }
 
-function amendmentCurrent(registry: Registry, p: Proposal, episode: "live" | "recorded" = "live"): boolean {
+function amendmentCurrent(registry: Registry, p: GoalAmendmentProposal, episode: "live" | "recorded" = "live"): boolean {
   // Earlier preview records did not capture binding identity. They need a fresh proposal.
   if (!featureEnabled(RELAYED_GOAL_FLAG) || p.frozenByBindingId || !Array.isArray(p.workflowBindingIds)) return false;
   const task = currentImplementationTask(registry, registry.getSession(p.sessionId));
@@ -79,7 +66,7 @@ function amendmentCurrent(registry: Registry, p: Proposal, episode: "live" | "re
     && !workflows.goalAmendmentBlockedByWorkflow(p.noteKey, p.workflowBindingIds);
 }
 
-export function fileAmendment(reviews: ReviewManager, p: Proposal, deliveryId: string) {
+export function fileAmendment(reviews: ReviewManager, p: GoalAmendmentProposal, deliveryId: string) {
   const body = [
     `From ${p.senderName} (${p.senderId}) to session ${p.sessionId}, task ${p.taskId}.`,
     `Delivered instruction\n${p.instruction}`,
@@ -91,22 +78,16 @@ export function fileAmendment(reviews: ReviewManager, p: Proposal, deliveryId: s
     id: GOAL_AMENDMENT_DECISION, question: "Use the proposed Goal for completion and workflow review?",
     options: [{ id: "confirm", label: "Confirm amendment" }, { id: "decline", label: "Keep current Goal" }],
   }], { persistWith(review) {
-    openDb().prepare("INSERT INTO goal_amendment_proposals (review_id, proposal) VALUES (?, ?)").run(review.id, JSON.stringify(p));
+    const { noteKey, ...fields } = p;
+    openDb().prepare("INSERT INTO goal_amendment_proposals (review_id, note_key, proposal) VALUES (?, ?, ?)")
+      .run(review.id, noteKey, JSON.stringify({ ...fields, deliveryId }));
   } });
-}
-
-function amendmentForReview(reviewId: string): Proposal | null {
-  const row = openDb().prepare("SELECT proposal, frozen_by_binding_id FROM goal_amendment_proposals WHERE review_id = ?").get(reviewId);
-  if (!row) return null;
-  const proposal: Proposal = JSON.parse(String(row.proposal));
-  if (typeof row.frozen_by_binding_id === "string") proposal.frozenByBindingId = row.frozen_by_binding_id;
-  return proposal;
 }
 
 /** Project the hold from the recorded work episode. Reading a review must never start or rotate an episode. */
 export function isInactiveGoalAmendment(registry: Registry, review: ReviewItem): boolean {
   if (!isGoalAmendmentReview(review)) return false;
-  const proposal = amendmentForReview(review.id);
+  const proposal = loadAmendmentProposal(openDb(), review.id);
   return proposal !== null && (review.sessionId !== proposal.sessionId || !amendmentCurrent(registry, proposal, "recorded"));
 }
 
@@ -115,7 +96,7 @@ export function resolveGoalAmendment(registry: Registry, reviews: ReviewManager,
   resolution: ResolveReview, by: ReviewActor, desktopConfirmed: boolean) {
   const review = registry.getReview(id);
   if (!review || !isGoalAmendmentReview(review)) return null;
-  const proposal = amendmentForReview(id);
+  const proposal = loadAmendmentProposal(openDb(), id);
   if (!proposal) return null;
   const refused = (status: 400 | 403 | 409, error: string) => ({ kind: "refused" as const, status, error });
   if (by !== "human") return refused(403, "Only the operator can decide a Goal amendment.");

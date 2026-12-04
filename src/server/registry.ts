@@ -8257,7 +8257,7 @@ export class Registry extends EventEmitter {
   /** A filed plan still gates completion, but its agent can receive an addressed message. */
   hasPendingReviewCall(sessionId: string): boolean {
     if (!this.sessions.get(sessionId)?.pendingReviews) return false;
-    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !isInactiveGoalAmendment(this, review));
+    return this.pendingReviews(sessionId).some(review => review.waitMode !== "message" && !review.goalAmendment);
   }
 
   /**

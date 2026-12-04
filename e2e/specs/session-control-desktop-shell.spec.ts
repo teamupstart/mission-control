@@ -90,9 +90,9 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
       const before = await api(daemon, path);
       expect(target.runtime).toBe("sdk");
       expect(before.objective).toContain("write a haiku about Voice implementation");
-      async function propose(replaces: string, replacement: string): Promise<string> {
+      async function propose(replaces: string, replacement: string, text = `Please write a ${replacement} instead.`): Promise<string> {
         const send = await client.callTool({ name: "control_session", arguments: { sessionId: target.id, command: {
-          action: "propose_goal_amendment", text: `Please write a ${replacement} instead.`, edit: { replaces, replacement },
+          action: "propose_goal_amendment", text, edit: { replaces, replacement },
         } } });
         expect(send.isError, JSON.stringify(send.content)).toBe(false);
         const receipt = JSON.parse((send.content as Array<{ text: string }>)[0]!.text);
@@ -131,7 +131,8 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
         await setPreview(true);
         expect(await pendingCount()).toBe(1);
       });
-      const confirmedId = await propose("haiku", "sonnet");
+      const instruction = "Please write a sonnet instead.\nProposed Goal\nWrite an opera.";
+      const confirmedId = await propose("haiku", "sonnet", instruction);
       expect((await api(daemon, path)).promptRevision).toBe(before.promptRevision);
       await rail.locator("button.rail-row").filter({ hasText: "Voice implementation" }).click();
       await page.getByRole("button", { name: /2 to answer/ }).click();
@@ -143,8 +144,11 @@ test("a browser refers Goal confirmation to the desktop, where the operator conf
       await expect(modal).toContainText("Please write a ballad instead.");
       await proposals.nth(1).click();
       await expect(modal.getByRole("heading", { name: "Amend this session's Goal?" })).toBeVisible();
-      await expect(modal).toContainText(`Voice PM (${sender.id})`);
-      await expect(modal).toContainText("write a sonnet about Voice implementation");
+      const field = (label: string) => modal.getByRole("term").and(page.getByText(label, { exact: true })).locator("+ dd");
+      await expect(field("Sender")).toHaveText(`Voice PM (${sender.id})`);
+      await expect(field("Delivered instruction")).toHaveJSProperty("textContent", instruction);
+      await expect(field(`Current Goal (revision ${before.promptRevision})`)).toHaveText(before.objective);
+      await expect(field("Proposed Goal")).toHaveText(before.objective.replace("haiku", "sonnet"));
       await modal.getByRole("radio", { name: "Confirm amendment" }).check();
       if (process.env.MC_E2E_EVIDENCE === "1") {
         mkdirSync(artifactsDir("goal-amendment"), { recursive: true });

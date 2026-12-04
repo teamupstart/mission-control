@@ -2095,9 +2095,12 @@ test("relayed Goal refuses delivery and a pending confirmation when the same imp
   assert.deepEqual(getSessionGoal(f.original.noteKey), f.original);
 });
 
-test("a stale relayed Goal amendment does not count as a review call alongside a filed plan", async t => {
+test("a relayed Goal amendment holds completion without blocking an addressed follow-up as a review call", async t => {
   const f = await amendmentFixture(t);
   const id = await f.file();
+  assert.equal(f.registry.getSession(f.target.id)?.pendingReviews, 1);
+  assert.equal(f.registry.hasPendingReviewCall(f.target.id), false);
+  assert.equal(f.registry.completionHeldByQuestion(f.target), true);
   f.registry.upsertTask({ ...f.task, kind: "scout" });
   f.reviews.create(f.target.id, "plan-decisions", "Choose the plan", "Review the plan.", null, { waitMode: "message" });
   assert.equal(f.registry.getReview(id)?.status, "pending");
@@ -2130,7 +2133,7 @@ test("disabling the relayed Goal preview releases only the amendment hold and re
   f.flag(true);
   assert.equal(f.registry.getSession(f.target.id)?.pendingReviews, 1);
   assert.equal(f.registry.completionHeldByQuestion(f.target), true);
-  assert.equal(f.registry.hasPendingReviewCall(f.target.id), true);
+  assert.equal(f.registry.hasPendingReviewCall(f.target.id), false);
   assert.equal((await f.answer(id, ["confirm"], f.click(id))).status, 200);
 });
 

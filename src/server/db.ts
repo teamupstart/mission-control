@@ -402,7 +402,8 @@ let db: DatabaseSync | undefined;
 // 110: persist storage ledger measurements, walk history, and scheduling handoffs.
 // 111: record the pull requests a ship session created beside its primary (work_episode_sibling_prs).
 // 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 112;
+// 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 113;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6174,6 +6175,21 @@ function migrate(d: DatabaseSync): void {
       item_id      TEXT NOT NULL UNIQUE,
       occurrence   TEXT NOT NULL,
       dismissed_at INTEGER NOT NULL
+    );
+  `);
+
+  // Stuck rows held back by "Remind me later" (schema 113, `src/server/attention-snoozes.ts`).
+  // One row per Stuck row, keyed by its item id `stuck:<sessionId>`, so a newer snooze of the same
+  // session replaces the older one. `rule` is the stall kind it hides: a stall under any other
+  // rule shows the row at once. `until` is the daemon's own clock, never a browser's; the review
+  // snooze sweep deletes the row once it has passed. A new table, so it is created here beside
+  // its upgrade path, and an upgraded database opens with no snoozes.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS attention_snoozes (
+      item_id    TEXT PRIMARY KEY,
+      rule       TEXT NOT NULL,
+      until      INTEGER NOT NULL,
+      snoozed_at INTEGER NOT NULL
     );
   `);
 

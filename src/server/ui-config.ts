@@ -192,7 +192,7 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
   const stored = getAppConfig(CONFIG_ENTRY);
   const current = getUiConfig();
   const next = UiConfigSchema.parse({ ...current, ...patch });
-  persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts"]);
+  persistConfigPatch(CONFIG_ENTRY, current, next, patch, ["alerts", "inbox"]);
   if (patch.voice) {
     voiceIndicatorVersion(next.voice, true);
     for (const listener of indicatorListeners) {
@@ -208,6 +208,24 @@ export function setUiConfig(patch: UiConfigPatch): UiConfig {
     }
   }
   return next;
+}
+
+/**
+ * Give the Inbox's Reports category the old "Agent reports are listed in the inbox" switch's
+ * value, once, the first time the `inbox-title-bar` preview is seen on: an operator who had turned
+ * reports out of the inbox keeps them out. Run in the daemon, at launch and on every feature-flag
+ * change, so every window reads one answer. Returns whether it wrote anything; a record already
+ * seeded, or a flag that is off, is left alone.
+ */
+export function seedInboxCategories(flagOn: boolean): boolean {
+  if (!flagOn) return false;
+  const current = getUiConfig();
+  if (current.inboxCategoriesSeeded) return false;
+  setUiConfig({
+    inbox: { ...current.inbox, categories: { ...current.inbox.categories, reports: current.alerts.reportsInInbox } },
+    inboxCategoriesSeeded: true,
+  });
+  return true;
 }
 
 export const uiSkinSetting: SettingDescriptor = {

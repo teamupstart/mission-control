@@ -32,8 +32,15 @@ const {
   visibleSettingsCategories,
 } = await import("../src/web/lib/settings-registry.ts");
 const { settingsControls } = await import("../src/web/lib/settings-search.ts");
-// Every preview on, so the only category withheld is the one the build hides.
-const ALL_FLAGS_ON = { enableAll: true, overrides: {} };
+const { FEATURE_FLAGS } = await import("../src/shared/feature-flag-registry.ts");
+// Every preview on, so the only category withheld is the one the build hides. `enableAll` leaves
+// opt-in previews off, so each is named too (Settings > Inbox sits behind one).
+const ALL_FLAGS_ON = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(ALL_FLAGS_ON);
 const SETTINGS_CONTROLS = settingsControls(ALL_FLAGS_ON);
 const { parseMissionRoute } = await import("../src/web/workflows/useWorkflowRoute.ts");

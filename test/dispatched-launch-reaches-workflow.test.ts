@@ -902,7 +902,7 @@ for (const scenario of [
         assert.ok(typeof prompt === "string");
         assert.deepEqual(options.tools, []);
         let reply: object;
-        if (prompt.includes("## The specific unresolved instruction to classify now")) {
+        if (!options.outputFormat) {
           modelPrompts.push(prompt);
           const initial = readGoal()?.promptRevision === 1;
           if (!initial) {
@@ -1320,7 +1320,9 @@ for (const scenario of [
         assert.ok(typeof prompt === "string");
         assert.deepEqual(options.tools, []);
         let reply: object;
-        if (prompt.includes("## The specific unresolved instruction to classify now")) {
+        // Only the verifier requests an SDK output schema. The transcript itself can
+        // quote the classifier heading, as the instruction-like reply scenario does.
+        if (!options.outputFormat) {
           // The instruction under classification, read from the prompt: one refiner run can
           // reconcile several queued revisions.
           const instruction = prompt.split("## The specific unresolved instruction to classify now\n")[1]!.split("\n")[0]!;
@@ -1928,9 +1930,9 @@ for (const boundary of [
     const prompts: string[] = [];
     t.after(configureClaudeRunnerTransport(() => "sdk", {
       executable: async () => "/fake/bin/claude", env: () => ({ PATH: "/usr/bin" }),
-      query: async ({ prompt }) => {
+      query: async ({ prompt, options }) => {
         assert.equal(typeof prompt, "string");
-        const refining = String(prompt).includes("## The specific unresolved instruction to classify now");
+        const refining = !options.outputFormat;
         if (!refining) prompts.push(String(prompt));
         const reply = refining
           ? { relationship: "steer", objective: "Implement the repair and pass the full suite",

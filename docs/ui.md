@@ -881,6 +881,9 @@ on **Board**; an install that already stored a layout keeps it:
 | **Board** (default) | A column per state; clicking a card - or pressing <kbd>Enter</kbd> on the one the arrow keys are on - drills that column into the console's detail. | Reading the fleet's shape at a glance. "How many need me" is a column's height, not eight badges. |
 | **Console** | A dense rail of every session with one always-open detail pane beside it. | Working *one* session while keeping an eye on the rest - the conversation is permanent, not a click away. |
 
+In both layouts, the session rail shows the title beside the state. Pull request status and
+other marks sit below and wrap when space is tight.
+
 ### Folding the session rail
 
 The session rail beside an open session folds down to a 40px strip, so the conversation, the

@@ -30902,8 +30902,32 @@ span.line-run-prov {
   align-items: center;
   gap: 6px;
 }
-/* The state word and, on a held row, the pill that qualifies it - one line of the
-   `.rail-right` column, so the held mark never spends the row's second line. */
+/* Give the title and state their own row. Long PR status labels and crowded marks
+   share the width below it and wrap there when the rail is narrow. */
+.rail-row > .rail-state-line {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+.rail-details {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  column-gap: 9px;
+  min-width: 0;
+}
+.rail-details > .rail-sub {
+  flex: 1;
+}
+.rail-details > .rail-sub:empty {
+  display: none;
+}
+.rail-details > .rail-meta {
+  min-width: 0;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .rail-state-line {
   display: flex;
   align-items: center;

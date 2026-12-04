@@ -4698,3 +4698,91 @@ for (const retained of [false, true]) {
     assert.equal(store.listReconciles(200).length, fullWalks);
   });
 }
+
+test("deactivation restores the plain walk's kept-backup baseline after a newer ledger walk", async () => {
+  let kept = GIB;
+  let ledgerWalk = false;
+  let now = 1000;
+  const usage = new StorageUsageMonitor({root: ROOT, now: () => now,
+    directoryBytes: () => kept, rootFiles: async () => new Map([["", 0]]),
+    listDirectories: async () => fixtureListing({partial: null, traversal: ledgerWalk ? "root-files-first" : "plain",
+      directories: new Map([["", kept], ["backups", kept], ["backups/database", kept]])}),
+    onChange: () => health.recompute(),
+  });
+  const health = new StorageHealthService({usage, publish() {},
+    backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => [], keptDiskBytes: () => kept},
+    limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 2 * GIB, warnAtPercent: 100})});
+  await usage.measure();
+  await usage.setLedgerEnabled(true);
+  kept = 3 * GIB;
+  usage.backupsChanged();
+  ledgerWalk = true;
+  now++;
+  await usage.measure();
+  const before = health.recompute();
+  usage.setLedgerEnabled(false);
+  const after = health.recompute();
+  assert.equal(after.usage.measuredAt, 1000);
+  assert.equal(after.usage.totalBytes, 3 * GIB);
+  assert.equal(after.usage.categories.find(c => c.id === "backups")?.bytes, kept);
+  assert.ok(before.problems.some(p => p.kind === "storage-limit"));
+  assert.deepEqual(after.problems, before.problems);
+});
+
+test("reactivation replays a grown idle row and retries its rejected write with its timestamp", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 100_000});
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const key = "worktree-pools/p/1";
+  const path = join(ROOT, key, "repo");
+  store.writeUnits([{key, bytes: 100, source: "reconcile", measuredAt: 1000, intervalMs: null, walkMs: null}], [], 1000);
+  const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {},
+    measureUnit: async () => ({kind: "ok" as const, bytes: 270, durationMs: 0})};
+  const monitor = new StorageUsageMonitor(deps);
+  monitor.touched(path, "released");
+  t.mock.timers.tick(10);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const updatedAt = monitor.usage().updatedAt;
+  assert.equal(monitor.slotBytes(path), 270);
+  db.exec("CREATE TEMP TRIGGER reject_grown_slot BEFORE INSERT ON storage_units BEGIN SELECT RAISE(ABORT, 'reject new size'); END");
+  try {
+    assert.throws(() => monitor.setLedgerEnabled(false), /reject new size/);
+    await monitor.setLedgerEnabled(true);
+    assert.equal(monitor.slotBytes(path), 270);
+    assert.equal(monitor.usage().totalBytes, 270);
+    assert.equal(monitor.usage().tracking?.restored, false);
+    assert.equal(monitor.usage().updatedAt, updatedAt);
+    assert.equal(store.readUnits()[0]?.bytes, 100);
+  } finally { db.exec("DROP TRIGGER reject_grown_slot"); }
+  monitor.setLedgerEnabled(false);
+  const restored = new StorageUsageMonitor(deps);
+  assert.equal(restored.slotBytes(path), 270);
+  assert.equal(restored.usage().updatedAt, updatedAt);
+  assert.deepEqual(store.readPoolSlotRetries(), []);
+});
+
+test("incomplete slot walks preserve a full-walk charge through restart and verified removal", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 100_000});
+  const db = openDb();
+  const store = new StorageLedgerStore(db);
+  const key = "worktree-pools/shared/1";
+  const path = join(ROOT, key, "repo");
+  for (const outcome of [{kind: "failed"}, {kind: "partial", bytes: 190}, {kind: "partial", bytes: 310}] as const) {
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+    store.writeUnits([{key, bytes: 270, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null}], [], 1000);
+    const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {},
+      measureUnit: async () => ({...outcome, durationMs: 1})};
+    const monitor = new StorageUsageMonitor(deps);
+    monitor.touched(path, "released");
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const expected = outcome.kind === "partial" ? Math.max(270, outcome.bytes) : 270;
+    const restart = new StorageUsageMonitor(deps);
+    for (const live of [monitor, restart]) {
+      live.touched(path, "removed");
+      assert.equal(live.usage().totalBytes, expected);
+      assert.equal(live.slotBytes(path), expected);
+    }
+  }
+});

@@ -60,8 +60,13 @@ function failure(result: { error?: string; message?: string }): string {
  * same walk, a finished or failed answer is further along than one still measuring.
  */
 export function mergeStorageHealth(shown: StorageHealth | null, next: StorageHealth): StorageHealth {
-  if (!shown) return next;
-  return measurementOrder(shown.usage, next.usage) > 0 ? { ...next, usage: shown.usage } : next;
+  if (!shown || measurementOrder(shown.usage, next.usage) <= 0) return next;
+  // The daemon evaluated the storage-limit occurrence against the selected total.
+  // Backup failures, free-space warnings and configuration arrive independently.
+  return {...next, usage: shown.usage, problems: [
+    ...next.problems.filter(problem => problem.kind !== "storage-limit"),
+    ...shown.problems.filter(problem => problem.kind === "storage-limit"),
+  ]};
 }
 
 /** Positive when `a` describes a later point in the measurement than `b`. */

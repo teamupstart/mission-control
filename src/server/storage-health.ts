@@ -30,6 +30,7 @@ interface StorageHealthDeps {
   };
   /** The state directory's last measurement and its volume. Absent: nothing measured. */
   usage?: {
+    readonly walkOnlyRevision?: number;
     usage(): StorageUsage;
     volume(): StorageVolume | null;
   };
@@ -106,7 +107,7 @@ export class StorageHealthService {
    * The kept copies' on-disk bytes when this service first saw the current walk: the baseline a
    * change in them is measured from, in the walk's own allocated-block basis.
    */
-  private backupBaseline: { measuredAt: number; keptBytes: number } | null = null;
+  private backupBaseline: { revision: number; keptBytes: number } | null = null;
 
   constructor(private readonly deps: StorageHealthDeps) {}
 
@@ -126,10 +127,11 @@ export class StorageHealthService {
     const backupDiskBytes = this.attempt(
       "backup disk bytes", () => this.deps.backups.keptDiskBytes?.() ?? backupBytes, backupBytes,
     );
-    if (measuredUsage.measuredAt !== null && this.backupBaseline?.measuredAt !== measuredUsage.measuredAt) {
-      this.backupBaseline = { measuredAt: measuredUsage.measuredAt, keptBytes: backupDiskBytes };
-    }
     const ledger = measuredUsage.tracking?.mode === "ledger";
+    const revision = this.deps.usage?.walkOnlyRevision ?? (ledger ? null : measuredUsage.measuredAt);
+    if (revision != null && revision !== this.backupBaseline?.revision) {
+      this.backupBaseline = { revision, keptBytes: backupDiskBytes };
+    }
     const usage = ledger ? measuredUsage : withLiveBackups(
       measuredUsage,
       this.backupBaseline && measuredUsage.measuredAt !== null ? backupDiskBytes - this.backupBaseline.keptBytes : 0,

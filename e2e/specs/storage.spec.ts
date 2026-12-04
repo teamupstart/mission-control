@@ -751,15 +751,21 @@ test("Settings offers a manual check after a ledger restart with no recoverable 
   expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
     data: {kind: "flag", id: "storage-ledger", enabled: true},
   })).ok()).toBe(true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  expect((await dashboard.request.post(daemon.baseURL + "/api/storage/backups")).ok()).toBe(true);
+  await expect(dashboard.getByText(/^Running estimate\. Updated /)).toBeVisible();
   await daemon.shutdown();
   await daemon.restart();
   await dashboard.goto(daemon.baseURL + "/#/settings/storage");
-  const status = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
+  const status = dashboard.getByText(/^Restored running estimate\. Updated /);
   await expect(status).toBeVisible();
   const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
   expect((await history.json()).reconciles).toHaveLength(0);
   await status.scrollIntoViewIfNeeded();
-  await shoot(dashboard, "ledger-no-start-restored");
+  const measure = dashboard.getByRole("button", {name: "Measure now"});
+  await measure.hover();
+  await expect(dashboard.locator(".tooltip")).toContainText("Checkout and backup sizes update between full checks.");
+  await shoot(dashboard, "ledger-running-estimate-restored");
   await dashboard.getByRole("button", {name: "Measure now"}).click();
   await expect(dashboard.getByText(/^Updated/)).toBeVisible();
 });
@@ -801,6 +807,46 @@ test("a delayed walk-only read cannot undo a live preview activation", async ({d
     release.resolve();
     await dashboard.waitForFunction(() => performance.getEntriesByName("stale-storage-read").length > 0);
     await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
+
+test("a delayed Storage read keeps the limit warning with the newer ledger total", async ({dashboard, daemon}) => {
+  const api = dashboard.request;
+  const url = daemon.baseURL;
+  expect((await api.put(url + "/api/storage/limits", {data: {
+    limitBytes: 256 * MIB, warnAtPercent: 50, freeFloorBytes: null,
+  }})).ok()).toBe(true);
+  expect((await api.put(url + "/api/feature-flags", {data: {kind: "flag", id: "storage-ledger", enabled: true}})).ok()).toBe(true);
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const before = await api.get(url + "/api/storage");
+  expect(((await before.json()) as StorageView).health.problems).toEqual([]);
+  await dashboard.route("**/api/storage", async route => {
+    held.resolve();
+    await release.promise;
+    await route.fulfill({response: before});
+  });
+  await dashboard.goto(url + "/#/settings/storage");
+  const warning = dashboard.getByRole("list", {name: "Storage problems"}).getByText("Near the storage limit");
+  try {
+    await held.promise;
+    mkdirSync(backupRoot(daemon), {recursive: true});
+    writeFileSync(join(backupRoot(daemon), "growth"), Buffer.alloc(128 * MIB, 1));
+    expect((await api.post(url + "/api/storage/backups")).ok()).toBe(true);
+    await expect(warning).toBeVisible();
+    const health = ((await (await api.get(url + "/api/storage")).json()) as StorageView).health;
+    const size = formatBytes(health.usage.totalBytes!);
+    const delivered = dashboard.waitForResponse(response => response.url() === url + "/api/storage");
+    release.resolve();
+    await (await delivered).finished();
+    // The route carries the form configuration. Its arrival makes the Backups form usable.
+    await openTab(dashboard, "Backups");
+    await expect(dashboard.getByLabel("Scheduled copies kept")).toBeEnabled();
+    await openTab(dashboard, "Overview");
+    await expect(warning).toBeVisible();
+    await expect(dashboard.getByText(size, {exact: true}).first()).toBeVisible();
   } finally {
     release.resolve();
   }
@@ -1015,7 +1061,7 @@ for (const operand of ["file", "directory", "plain directory", "directory during
     await daemon.shutdown();
     await daemon.restart();
     await dashboard.reload();
-    const unmeasured = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
+    const unmeasured = dashboard.getByText(/Measure now (?:for a full check|or wait for the next full check)\./);
     await expect(unmeasured).toBeVisible();
     if (activateDuring || activateAfter) {
       await unmeasured.scrollIntoViewIfNeeded();

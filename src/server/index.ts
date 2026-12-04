@@ -44,12 +44,13 @@ import { fileURLToPath, URL } from "node:url";
 import { HOST, LOOP_STALL_REPORTS_DIR, PORT, residentLaunchWaitMs, STATE_DIR } from "./config.ts";
 import { startLoopWatchdog, type LoopWatchdog } from "./loop-watchdog.ts";
 import { resolveLoopWatchdogConfig, resolveLoopWatchdogTuning } from "./loop-watchdog-policy.ts";
-import { closeDb, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
+import { closeDb, databaseCreatedOnOpen, databaseMigratedOnOpen, getAppConfig, getTask as getDurableTask, loadFinishedTasksWithCallSign, taskNameRetirement, openDb, setAppConfig } from "./db.ts";
 import { PauseManager } from "./pause/manager.ts";
 import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
+import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
@@ -155,6 +156,7 @@ import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
+import { StorageLedgerStore } from "./storage-ledger-store.ts";
 import { StorageUsageMonitor } from "./storage-usage.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
@@ -614,6 +616,9 @@ let stopShaperSignIns = async () => {};
 // The state directory's measured size and its volume's free space. `storageHealth` is assigned
 // on the next line, before any measurement or volume check can finish and call back.
 const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  store: new StorageLedgerStore(database, stateOwnership.generations),
+  newStateDatabase: databaseCreatedOnOpen(),
+  ledgerEnabled: featureEnabled("storage-ledger"),
   root: STATE_DIR,
   onChange: () => storageHealth.recompute(),
   // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
@@ -629,6 +634,7 @@ const storageHealth: StorageHealthService = new StorageHealthService({
   alerts: { read: getStorageAlertState, write: setStorageAlertState },
   publish: (health) => registry.setStorageHealth(health),
 });
+const stopLedgerFlag = onFeatureFlagsChanged(() => storageUsage.setLedgerEnabled(featureEnabled("storage-ledger")));
 databaseBackups.onChange(() => storageHealth.recompute());
 onWorktreesChanged = () => storageUsage.forgetRemovedSlots();
 currentIdleSelection = (status) => {
@@ -916,7 +922,14 @@ onArchivesPruned = (keys) => {
 // at that field's own declaration in `routes.ts` rather than listed here - an inventory kept in
 // this comment goes stale the next time a dependency is added, which is exactly how
 // `focusTerminals` came to be missing from it.
+// Recovery diffs for explicitly ended managed episodes: capture, expiry and Restore. The
+// first pass reconciles attempts a previous daemon left before it sweeps expired items.
+// `RECOVERY_POLL_MS` exists for browser tests, like `WORKFLOW_SWEEP_MS`.
+const recovery = new RecoveryDiffWorker();
+recovery.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
+
 const app = buildApp({
+  recovery,
   sessionTransfers,
   registry,
   reviews,
@@ -1256,6 +1269,7 @@ async function shutdown(): Promise<void> {
   await stopDatabaseBackups();
   await databaseBackups.stop();
   await stopShaperSignIns();
+  stopLedgerFlag();
   stopStorageUsage();
   stopSettingsBackups();
   stopPoller();
@@ -1310,6 +1324,7 @@ async function shutdown(): Promise<void> {
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
   await retentionObserver.stop();
+  await recovery.stop();
   // Owed closures are durable, so stopping the sweep loses nothing: the next daemon picks up
   // any recurring mission run whose agent it has not yet observed leave.
   await tasks.stop();

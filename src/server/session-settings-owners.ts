@@ -307,7 +307,7 @@ export function typedSettings(
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),
 
     ]),
-    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "maxSlots"].map(id =>
+    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "recoveryDiffRetentionDays", "maxSlots"].map(id =>
       field("worktrees", id, "worktree-policy", { label: `Worktrees ${id}` }))) : [],
     ...owners.storageLimits ? bindTypedSettings({
       schema: StorageLimitsConfigPatchSchema, read: getStorageLimitsConfig, apply: owners.storageLimits,

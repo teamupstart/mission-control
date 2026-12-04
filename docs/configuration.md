@@ -574,6 +574,17 @@ or no value, is the normal behavior.
 See [task worktree retention](worktrees-and-checks.md#task-worktree-retention) for deadline
 recomputation, grace periods, and the destructive cleanup boundary.
 
+### Recovery diff retention
+
+**Settings > Worktrees > Recovery diffs** stores `worktrees.recoveryDiffRetentionDays` in the
+daemon-owned configuration. It controls how long a managed session's
+[recovery diff](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) stays
+restorable. It defaults to **14 days** and accepts whole days from **1 to 365**. The dashboard and
+`mission_settings` share its validation, persistence and access policy, the same as task worktree
+retention. Invalid writes are rejected without a change. A damaged stored value reads as 14. A
+change applies to recovery diffs saved afterwards: each saved diff keeps the expiry it was given.
+The panel shows the setting while the `managed-session-completion` preview is on.
+
 ## Agent environment
 
 In Settings > Harnesses, find **Agent environment** below the per-harness model and effort

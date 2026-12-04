@@ -167,6 +167,7 @@ const terminalsFields = {
 
 const worktreesFields = {
   taskRetentionDays: "setting",
+  recoveryDiffRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
   repositories: "setting",

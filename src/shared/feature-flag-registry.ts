@@ -57,6 +57,14 @@ export const FEATURE_FLAGS = [
     keywords: ["workflow", "intent", "decision", "review"],
   },
   {
+    id: "storage-ledger",
+    label: "Storage usage ledger",
+    description: "Restore the last known storage usage and full-check schedule after restarting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how storage measurements are persisted.",
+    keywords: ["storage", "ledger", "disk", "measurement"],
+  },
+  {
     id: RELAYED_GOAL_FLAG,
     label: "Relayed Goal amendments",
     description: "Confirm a change to an implementation session's Goal from the attention inbox.",

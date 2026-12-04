@@ -495,3 +495,17 @@ test("a session outside a repository trusts nothing and its answer carries no tr
   assert.equal(answer.trust, undefined);
   assert.deepEqual(getWorkflowPolicy().repoAllowlist, []);
 });
+
+test("registration tells the mod whether the modv2-keys flag numbers its cards", async () => {
+  const set = (enabled: boolean) => assert.equal(flags.applyFeatureFlagIntent({ kind: "flag", id: "modv2-keys", enabled }).ok, true);
+  try {
+    set(false);
+    const off = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-off" }))).json());
+    assert.equal(off.keyboardShortcuts, false);
+    set(true);
+    const on = shared.HomeSessionRegistrationAnswerSchema.parse(await (await register(registration({ sessionId: "keys-on" }))).json());
+    assert.equal(on.keyboardShortcuts, true);
+  } finally {
+    set(false);
+  }
+});

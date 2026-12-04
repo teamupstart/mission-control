@@ -34,7 +34,8 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
     const { next, added, skipped } = mergeShortcuts(file);
     if (next) await writeKeybindings(path, next);
     const parts = [next ? `bound ${chordCount(added)} in ${path}` : `the keyboard shortcuts are already bound in ${path}`];
-    if (skipped.length > 0) parts.push(`left ${skippedText(skipped)} as you bound ${skipped.length === 1 ? "it" : "them"}`);
+    const taken = skippedChords(skipped);
+    if (taken.length > 0) parts.push(`left ${taken.join(", ")} as you bound ${taken.length === 1 ? "it" : "them"}`);
     return { id, status: "ok", message: parts.join("; ") };
   } catch (error) {
     return { id, status: "failed", message: `could not write ${path}: ${error instanceof Error ? error.message : String(error)}` };
@@ -50,9 +51,8 @@ function chordCount(entries: number): string {
 }
 
 /** The skipped chords once each, whichever contexts they were skipped in. */
-function skippedText(skipped: readonly SkippedChord[]): string {
-  const chords = [...new Set(skipped.map((s) => s.chord))];
-  return chords.join(", ");
+function skippedChords(skipped: readonly SkippedChord[]): string[] {
+  return [...new Set(skipped.map((s) => s.chord))];
 }
 
 /**

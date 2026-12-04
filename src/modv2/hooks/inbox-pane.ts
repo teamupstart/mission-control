@@ -119,6 +119,19 @@ export async function followInboxFocused($: EngineInterface, target: FollowTarge
   if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
 }
 
+/**
+ * The inbox command while the pane shows a conversation or the sheet and the shortcuts are on: back
+ * to the docked list with the keyboard on it, so `ctrl+x i` steps back before it closes. False when
+ * there was nothing to step back from, and the command shows or hides the pane instead.
+ */
+export async function inboxToList($: EngineInterface): Promise<boolean> {
+  const ctl = controller;
+  if (!ctl || !(await inboxShown($)) || !ctl.toList()) return false;
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, focus: true });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+  return true;
+}
+
 /** The session or resident a shortcut opens, from the controller (`slot`, `step`). */
 export async function inboxJump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<JumpOutcome | null> {
   const ctl = controller;

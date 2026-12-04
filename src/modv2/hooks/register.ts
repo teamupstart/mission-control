@@ -35,6 +35,7 @@ import {
   inboxAvailable,
   inboxChord,
   inboxJump,
+  inboxToList,
   refreshInboxChords,
   renderInbox,
   setInboxShortcuts,
@@ -260,6 +261,16 @@ async function toggleComponent($: EngineInterface, name: Component): Promise<{ t
   return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
 }
 
+/**
+ * `/mission-control-inbox`, which `ctrl+x i` runs: with the shortcuts on, a pane showing a
+ * conversation or the sheet goes back to the list first, and only the list closes. The banner's
+ * toggle stays a plain show-and-hide (`inboxToggle`), as its label says.
+ */
+async function inboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
+  if (inboxAvailable() && (await inboxToList($))) return { text: "Mission Control inbox: back to the list." };
+  return toggleComponent($, "inbox");
+}
+
 /** Puts the keyboard on the inbox pane, opening it first when it is hidden. */
 async function focusInboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
   if (!inboxAvailable()) return { text: "The Mission Control inbox needs an interactive session.", exitCode: 1 };
@@ -300,7 +311,8 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
   if (answer.value.keyboardShortcuts !== true) return toastRefusal($, SHORTCUTS_FLAG_OFF);
   switch (target.kind) {
     case "pane":
-      return toggleComponent($, "inbox");
+      // Not reached from its chord, which runs the inbox's own command (`SHORTCUT_COMMANDS`); kept the same.
+      return inboxCommand($);
     case "dispatch": {
       const refused = await toggleLauncher($);
       return refused === null ? {} : toastRefusal($, refused);
@@ -458,7 +470,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: FOCUS_COMMAND.name }, async ($) => focusInboxCommand($));
 
   for (const name of COMPONENT_NAMES) {
-    on("command.run", { command: COMPONENTS[name].command }, async ($) => toggleComponent($, name));
+    on("command.run", { command: COMPONENTS[name].command }, async ($) => (name === "inbox" ? inboxCommand($) : toggleComponent($, name)));
   }
 
   for (const shortcut of SHORTCUT_COMMANDS) {

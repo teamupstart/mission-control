@@ -49,7 +49,7 @@ const slots = (make: (slot: number) => HeadlessShortcut): HeadlessShortcut[] =>
   Array.from({ length: SHORTCUT_SLOTS }, (_, i) => make(i + 1));
 
 export const HEADLESS_SHORTCUTS: readonly HeadlessShortcut[] = [
-  { chord: "ctrl+x i", command: PANE_TOGGLE_COMMAND, description: "Open or close the inbox pane", target: { kind: "pane" } },
+  { chord: "ctrl+x i", command: PANE_TOGGLE_COMMAND, description: "Open, close, or back to list", target: { kind: "pane" } },
   { chord: "ctrl+x d", command: "mission-key-dispatch", description: "Open the dispatch launcher", target: { kind: "dispatch" } },
   ...slots((slot) => ({
     chord: `ctrl+x ${slot}`,
@@ -63,8 +63,8 @@ export const HEADLESS_SHORTCUTS: readonly HeadlessShortcut[] = [
     description: `Open resident chat ${slot}`,
     target: { kind: "resident", slot },
   })),
-  { chord: "ctrl+x ]", command: "mission-next", description: "Next session, or next resident while in one", target: { kind: "step", delta: 1 } },
-  { chord: "ctrl+x [", command: "mission-previous", description: "Previous session, or previous resident while in one", target: { kind: "step", delta: -1 } },
+  { chord: "ctrl+x ]", command: "mission-next", description: "Next session or resident", target: { kind: "step", delta: 1 } },
+  { chord: "ctrl+x [", command: "mission-previous", description: "Previous session or resident", target: { kind: "step", delta: -1 } },
   { chord: "ctrl+x /", command: "mission-keys", description: "Show or hide these shortcuts", target: { kind: "sheet" } },
 ];
 

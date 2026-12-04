@@ -28,7 +28,7 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
 
    | Chord              | Command                                  | Does                                     |
    | ------------------ | ---------------------------------------- | ---------------------------------------- |
-   | `ctrl+x i`         | `mission-control-inbox` (existing)       | Open or close the inbox pane             |
+   | `ctrl+x i`         | `mission-control-inbox` (existing)       | Open, close, or back to the list         |
    | `ctrl+x d`         | `mission-key-dispatch`                   | Open the launcher; again closes the menu |
    | `ctrl+x 1` to `9`  | `mission-session-1` to `mission-session-9`   | Open running session N               |
    | `ctrl+x r 1` to `9`| `mission-resident-1` to `mission-resident-9` | Open resident chat N                 |
@@ -51,7 +51,9 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
 4. **Cycling stays within one kind.** `ctrl+x ]` and `[` step through sessions while a session is
    followed and through residents while a resident is, wrapping at either end, and reach past nine.
    With nothing followed they open the first (or last) session.
-5. **Reopening the pane shows the list**, as it does today.
+5. **Reopening the pane shows the list**, as it does today. **`ctrl+x i` steps back first:** while
+   the pane shows a conversation or the sheet, it goes back to the list with the keyboard there; on
+   the list it closes the pane. The banner's toggle stays a plain open and close.
 6. **Keycaps and a cheat sheet.** Each numbered card shows its chord, dim, after its title
    (`⌃x 2`). `ctrl+x /` shows every shortcut in the pane. Both read the chords the person actually
    bound, from their keybindings file; a shortcut not bound says so and names `mctl setup`.
@@ -75,7 +77,8 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
 
 - `test/headless-shortcuts.test.ts`: the registry, the chord lookup and keycap text.
 - `test/cli-keybindings.test.ts`: merging into and removing from a keybindings file.
-- `test/setup-keys-step.test.ts`: the step's messages, `--off` and `--mod v1`.
-- `test/modv2-inbox-model.test.ts`, `test/modv2-inbox-controller.test.ts`, `test/modv2-inbox-view.test.ts`:
-  numbering, cycling, keycaps and the sheet.
-- `src/modv2/engine-tests/inbox.test.ts`: a jump command follows the numbered session in the pane.
+- `test/cli-keybindings.test.ts` also runs the `keys` step: its messages, `--off`, `--mod v1` and
+  the doctor check.
+- `test/modv2-shortcuts.test.ts` and `test/modv2-inbox-controller.test.ts`: numbering, cycling,
+  the step back, keycaps and the sheet.
+- `src/modv2/engine-tests/shortcuts.test.ts`: a jump, `]`, the step back, the sheet and the flag off, in the engine.

@@ -272,6 +272,11 @@ test("the inbox lists a repository's tasks by state, with needs-you ordered by a
   assert.equal(byId["run-1"]!.runtime, "terminal");
   assert.equal(typeof byId["run-1"]!.canMessage, "boolean");
   assert.ok(byId["run-1"]!.elapsedMs! >= 60_000);
+  // When it started, which the mod's shortcuts number sessions by; a task in the backlog has not.
+  assert.equal(typeof byId["run-1"]!.startedAt, "number");
+  assert.ok(byId["run-1"]!.startedAt! <= Date.now() - 60_000);
+  assert.equal(byId["q-1"]!.startedAt, undefined);
+  assert.equal(byId["shelf"]!.startedAt, undefined);
   const pending = byId["ask-early"]!.pending!;
   assert.deepEqual(
     { kind: pending.kind, question: pending.question, options: pending.options, allowsText: pending.allowsText, dashboardOnly: pending.dashboardOnly },

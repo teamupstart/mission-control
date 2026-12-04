@@ -102,6 +102,12 @@ export interface InboxController {
   setChords: (chords: ReadonlyMap<string, string>) => void;
   /** Shows or hides the shortcut sheet, and says whether it now shows. */
   toggleSheet: () => boolean;
+  /**
+   * `ctrl+x i` while the shortcuts are on: leaves a followed conversation, or the sheet, for the list,
+   * and says it did. False when the list already shows or the flag is off, so the chord shows or hides
+   * the pane as `/mission-control-inbox` always has.
+   */
+  toList: () => boolean;
   /** Session (or resident) `slot`, from 1, to follow; read fresh first when the last read is old. */
   slot: (kind: "session" | "resident", slot: number) => Promise<JumpOutcome>;
   /**
@@ -510,6 +516,14 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       sheet = !sheet;
       deps.redraw();
       return sheet;
+    },
+    toList: () => {
+      if (!shortcuts || (chat === null && !sheet)) return false;
+      sheet = false;
+      leaveChat();
+      notice = null;
+      deps.redraw();
+      return true;
     },
     slot: async (kind, slot) => {
       const current = await freshSections();

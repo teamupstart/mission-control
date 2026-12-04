@@ -3,12 +3,17 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FeatureFlagsConfig } from "../src/shared/feature-flags.ts";
-import { currentShaping, shapingView, taskShapingRead, withCurrentShaping, type TaskShaping } from "../src/shared/shaping.ts";
-import type { Session, TaskSummary } from "../src/shared/types.ts";
+import {
+  announcedSkills, currentShaping, shapingCountsLabel, shapingView, taskShapingRead, withCurrentShaping, type TaskShaping,
+} from "../src/shared/shaping.ts";
+import type { Session, TaskSummary, TranscriptMessage } from "../src/shared/types.ts";
 import { FeatureFlagsContext } from "../src/web/useFeatureFlag.ts";
 import {
   RoutedSkills, ShapingChip, ShapingRailMark, ShapingTileFlag, afterWorkPromptWords, deliveredState, shapingChipLabel,
 } from "../src/web/components/ShapingChip.tsx";
+import {
+  shapedTurnFor, ShapingTurnCard, shapingTurnLine, useDeliveredShaping, type ShapedTurn,
+} from "../src/web/components/ShapingTurnCard.tsx";
 import type { ShapingSkillSummary, TaskSkillPrompt } from "../src/shared/shaping.ts";
 import { mkSession } from "./helpers/session-fixture.ts";
 
@@ -198,4 +203,105 @@ test("a lifecycle point named after an object property renders as text", () => {
   }));
   assert.match(html, /__proto__ · routed by router/);
   assert.match(html, /toString · routed by router/);
+});
+
+// ---------------------------------------------------------------------------------------------
+// The conversation card (`ShapingTurnCard`): its line, its states, and the turn it is drawn on.
+
+const DELIVERED = "## Task context\n\n### Acme guidance: A\nbody";
+
+function shapedTurn(record: TaskShaping, delivered: ShapedTurn["delivered"] = { kind: "text", text: DELIVERED }): ShapedTurn {
+  return { taskId: "t1", record, delivered, id: "m1", split: null };
+}
+
+function userTurn(id: string, text: string, presentation?: TranscriptMessage["presentation"]): TranscriptMessage {
+  return { id, role: "user", text, ts: 1, tools: [], ...(presentation ? { presentation } : {}) } as TranscriptMessage;
+}
+
+function card(shaped: ShapedTurn): string {
+  return renderToStaticMarkup(createElement(ShapingTurnCard, { shaped }));
+}
+
+test("the card's collapsed line uses the chip's counts and the section's size", () => {
+  const skills = [skill("lint-fix", "announced"), skill("wrap-notes", "announced", "after-work"), skill("odd", "dropped")];
+  assert.equal(shapingTurnLine({ ...record("s1", "ok", 4), bytes: 2048 }), "Task context added by Mission Control · 4 entries · 2.0 KiB");
+  assert.equal(shapingTurnLine({ ...record("s1", "ok", 1), skills: skills.slice(0, 1) }), "Task context added by Mission Control · 1 entry, 1 skill · 120 B");
+  assert.equal(shapingTurnLine({ ...record("s1", "ok", 0), skills: skills.slice(0, 1) }), "Task context added by Mission Control · 1 skill · 120 B");
+  assert.equal(shapingTurnLine({ ...record("s1", "ok", 2), truncated: true }), "Task context added by Mission Control · 2 entries · 120 B · truncated");
+  // The chip words the same counts, so the two cannot disagree.
+  assert.equal(shapingChipLabel(record("s1", "ok", 3)), "Context: " + shapingCountsLabel(record("s1", "ok", 3)));
+  assert.equal(shapingChipLabel({ ...record("s1", "ok", 3), skills }), "Context: " + shapingCountsLabel({ ...record("s1", "ok", 3), skills }));
+  assert.equal(shapingCountsLabel({ ...record("s1", "ok", 0), skills }), announcedSkills({ skills }).length + " skills");
+
+  const html = card(shapedTurn({ ...record("s1", "ok", 2), skills }));
+  assert.match(html, /^<details class="task-context-turn" aria-label="Task context">/, "a disclosure that starts closed");
+  assert.match(html, /<summary aria-describedby="[^"]+">Task context added by Mission Control · 2 entries, 2 skills · 120 B<\/summary>/);
+  assert.match(html, /class="tt-desc">Show the task context Mission Control added to this turn, exactly as the agent received it</, "the line says what opening it shows");
+  assert.match(html, /class="task-context-turn-skills">Skills: lint-fix, wrap-notes</);
+  assert.match(html, /aria-label="Task context as delivered"[^>]*>## Task context\n\n### Acme guidance: A\nbody</, "the text whole and literal");
+  assert.match(html, /<button type="button" class="task-context-turn-open" aria-describedby="[^"]+">Open details<\/button>/);
+  assert.match(html, /class="tt-desc">See each shaper&#x27;s answer and the full record of the context this session received</);
+  assert.doesNotMatch(card(shapedTurn(record("s1", "ok"))), /Skills:/, "no skills line without announced skills");
+});
+
+test("a shaper body is drawn as text, never as markup or markdown", () => {
+  const html = card(shapedTurn(record("s1", "ok"), { kind: "text", text: "## Task context\n\n### X: <img src=x onerror=alert(1)> **bold**" }));
+  assert.match(html, /### X: &lt;img src=x onerror=alert\(1\)&gt; \*\*bold\*\*/);
+  assert.doesNotMatch(html, /<img|<strong>|<h3>/);
+});
+
+test("a degraded card says why, and a degraded launch that delivered nothing cannot be opened", () => {
+  const degraded = card(shapedTurn(record("s1", "degraded")));
+  assert.match(degraded, /<details class="task-context-turn is-degraded"/);
+  assert.match(degraded, /<summary aria-describedby="[^"]+">Task context degraded · Acme guidance: Timed out after 5 s\.<\/summary>/);
+  assert.equal(card(shapedTurn(record("s1", "degraded", 0), { kind: "none" })),
+    '<p class="task-context-turn is-degraded" role="note">Task context degraded · nothing was added to this turn</p>');
+  assert.match(card(shapedTurn(record("s1", "ok"), { kind: "unavailable" })),
+    /role="note">The delivered text could not be loaded for this launch\.</);
+});
+
+test("a cut section says so and why, with nothing more to show", () => {
+  const cut = { ...record("s1", "ok"), truncated: true, limit: { bytes: 900, reason: "the pane paste had to fit the argument limit" } };
+  const html = card(shapedTurn(cut));
+  assert.match(html, /role="note">Cut to fit: some context did not fit and was cut or left out \(the pane paste had to fit the argument limit\)\.</);
+  assert.doesNotMatch(html, /show more/i);
+  assert.match(card(shapedTurn({ ...record("s1", "ok"), truncated: true })),
+    /role="note">Cut to fit: some context did not fit and was cut or left out\.</);
+});
+
+/** What `useDeliveredShaping` hands the panel for this session card, rendered to a string. */
+function deliveredFor(flags: FeatureFlagsConfig, sessionCard: Session): string {
+  function Probe(): React.ReactElement {
+    const shaping = useDeliveredShaping(sessionCard);
+    return createElement("i", null, shaping ? [shaping.record.sessionId, shaping.delivered.kind].join(" ") : "none");
+  }
+  return render(flags, createElement(Probe));
+}
+
+test("the card has a record only with the flag on and for this session's current delivery", () => {
+  assert.equal(deliveredFor(on, session(record("s1", "ok"))), "<i>s1 loading</i>", "the text is fetched after mount");
+  assert.equal(deliveredFor(off, session(record("s1", "ok"))), "<i>none</i>", "the flag off");
+  assert.equal(deliveredFor(on, session(record("s0", "ok"), "s1")), "<i>none</i>", "a record naming another session");
+  assert.equal(deliveredFor(on, session(record("s1", "ok"), "s1", "d-later")), "<i>none</i>", "a record from an earlier delivery");
+  assert.equal(deliveredFor(on, session(undefined)), "<i>none</i>");
+});
+
+test("the card goes on the handover turn that carried the text exactly, else on the launch turn", () => {
+  const shaping = (delivered: ShapedTurn["delivered"] | { kind: "loading" }, state: TaskShaping["state"] = "ok") =>
+    ({ taskId: "t1", record: record("s1", state), delivered });
+  const text = { kind: "text", text: DELIVERED } as const;
+  const launch = userTurn("launch", "Make charging idempotent.", { kind: "launch", displayText: "Make charging idempotent." });
+  const handover = userTurn("handover", "Cap the retries.\n\n" + DELIVERED);
+  const spoken = userTurn("spoken", "See:\n\n" + DELIVERED, { kind: "spoken", displayText: "See:", received: "See:" });
+  assert.equal(shapedTurnFor([launch], null), null);
+  assert.equal(shapedTurnFor([launch], shaping({ kind: "loading" })), null, "nothing is placed until the text is in hand");
+  assert.equal(shapedTurnFor([launch], shaping(text))?.id, "launch");
+  assert.equal(shapedTurnFor([launch], shaping(text))?.split, null, "a launch turn's drawn text is not cut");
+  const handed = shapedTurnFor([launch, handover, spoken], shaping(text));
+  assert.equal(handed?.id, "handover", "the turn that carries the text wins, and a turn with a presentation is never cut");
+  assert.deepEqual(handed?.split, { before: "Cap the retries.", section: DELIVERED, after: "" });
+  assert.equal(shapedTurnFor([handover], shaping({ kind: "text", text: "## Task context\n\nother" })), null, "no exact match and no launch turn");
+  assert.equal(shapedTurnFor([launch], shaping({ kind: "none" })), null, "a launch that added nothing and was not degraded");
+  assert.equal(shapedTurnFor([launch], shaping({ kind: "none" }, "degraded"))?.id, "launch");
+  assert.equal(shapedTurnFor([launch], shaping({ kind: "unavailable" }))?.id, "launch");
 });

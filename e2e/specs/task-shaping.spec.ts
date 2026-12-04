@@ -161,10 +161,48 @@ test("a shaped dispatch shows Shaping context, then the context its session rece
   await viewer.getByRole("button", { name: "Close" }).click();
   await expect(viewer).toBeHidden();
 
+  // In the conversation the launch turn still reads exactly the request, and the section it
+  // carried is one collapsed line under it that opens to the viewer's text.
+  const detail = dashboard.locator(".console-detail");
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1);
+  await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · \d+(\.\d)? (B|KiB)$/);
+  const cardText = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(cardText).toBeHidden();
+  await shoot(dashboard, "conversation-card-collapsed", detail);
+  await card.locator("summary").click();
+  await expect(cardText).toContainText("### Acme guidance: Idempotent charges");
+  expect((await cardText.innerText()).trim()).toBe(deliveredText.trim());
+  await shoot(dashboard, "conversation-card-open", detail);
+  // Per-shaper outcomes stay in the viewer, one click from the card.
+  await card.getByRole("button", { name: "Open details" }).click();
+  await expect(viewer.getByRole("listitem", { name: "Acme guidance: Answered" })).toBeVisible();
+  await viewer.getByRole("button", { name: "Close" }).click();
+  await expect(viewer).toBeHidden();
+
+  // The terminal rendering draws the same card under the same command line.
+  const conversationView = detail.getByRole("button", { name: "Conversation view" });
+  await conversationView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+  await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+  await expect(yours.locator(".pty-command")).toHaveText("Make charging idempotent.");
+  await expect(yours.getByRole("group", { name: "Task context" }).locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries/);
+  await shoot(dashboard, "conversation-card-terminal", detail);
+  await conversationView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
+
   // Task reads carry the same record, for the session it describes.
   const read = (await api<Array<{ id: string; sessionId: string | null; shaping?: { state: string; sessionId: string } }>>(daemon, "/api/tasks"))
     .find((entry) => entry.id === task.id);
   expect(read?.shaping).toMatchObject({ state: "ok", sessionId: read?.sessionId });
+
+  // Switched off live, the card leaves with the chip, with no reload, and the turn is unchanged.
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: false }, "PUT");
+  await expect(chip).toHaveCount(0);
+  await expect(yours.getByRole("group", { name: "Task context" })).toHaveCount(0);
+  await expect(yours.locator(".turn-text")).toHaveText("Make charging idempotent.");
 });
 
 test("a slow shaper still launches and shows Context degraded, and a redispatch without it shows nothing", async ({ dashboard, daemon }) => {
@@ -266,7 +304,7 @@ test.describe("handed over to a running agent", () => {
     // One entry per task, named for it, so two tasks' sections can be told apart.
     await registerShaper(daemon, "task-briefs", "Task briefs", ["brief"]);
     await useLayout(dashboard, daemon, "console");
-    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-shaped-handover", turns: true });
+    const pane = startPaneAgent(daemon, { prefix: "mc-e2e-shaped-handover", turns: true, transcript: true });
     try {
       const sessionId = await paneSession(daemon, pane);
       const backlogTask = (title: string, intent: string) => api<{ id: string }>(daemon, "/api/tasks", {
@@ -324,6 +362,50 @@ test.describe("handed over to a running agent", () => {
       await shoot(dashboard, "handover-viewer", viewer);
       await viewer.getByRole("button", { name: "Close" }).click();
       await expect(viewer).toBeHidden();
+
+      // In the conversation the handed-over turn is drawn literally, with no launch marker, so
+      // its section is cut out of the prose by exact match and drawn as the card instead. The
+      // handover's clear started a new transcript, and an open conversation reads the one it
+      // connected to, so the session is opened afresh.
+      await dashboard.reload();
+      await sessionRail(dashboard, title).click();
+      const turn = detail.locator(".transcript-log article").filter({ hasText: intent });
+      await expect(turn).toHaveCount(1, { timeout: 30_000 });
+      const card = turn.getByRole("group", { name: "Task context" });
+      await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 1 entry · /, { timeout: 30_000 });
+      const prose = turn.locator(".turn-text");
+      await expect(prose).toContainText(intent);
+      await expect(prose).not.toContainText(`Brief for ${title}`);
+      await expect(prose).not.toContainText("Mission Control added this context for the task");
+      await shoot(dashboard, "handover-conversation-card", detail);
+      await card.locator("summary").click();
+      const cardText = card.getByRole("region", { name: "Task context as delivered" });
+      expect((await cardText.innerText()).trim()).toBe(received);
+
+      // Find on a word inside the section draws the turn whole and literal, so the match it
+      // counts is visible; closing find puts the card back.
+      await detail.locator(".detail-body").focus();
+      await dashboard.keyboard.press("Meta+f");
+      const findBox = detail.getByRole("searchbox", { name: "Find in conversation" });
+      await findBox.fill(`Brief for ${title}`);
+      await expect(turn.locator("mark.find-hit").first()).toBeVisible();
+      await expect(turn.getByRole("group", { name: "Task context" })).toHaveCount(0);
+      await expect(turn.locator(".turn-text")).toContainText("Mission Control added this context for the task");
+      await findBox.press("Escape");
+      await expect(findBox).toHaveCount(0);
+      await expect(card).toBeVisible();
+
+      // The terminal rendering cuts it the same way.
+      const conversationView = detail.getByRole("button", { name: "Conversation view" });
+      await conversationView.click();
+      await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+      await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+      await expect(turn.locator(".pty-command")).toContainText(intent);
+      await expect(turn.locator(".pty-command")).not.toContainText(`Brief for ${title}`);
+      await expect(turn.getByRole("group", { name: "Task context" })).toBeVisible();
+      await shoot(dashboard, "handover-conversation-card-terminal", detail);
+      await conversationView.click();
+      await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
 
       // Every task read agrees: this task's record names the session that took the turn, and the
       // previous task's, which named the same session, is no longer shown by any reader.

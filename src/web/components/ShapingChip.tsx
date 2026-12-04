@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 import {
-  announcedSkills,
   currentShaping,
+  SHAPER_OUTCOME_WORDS,
+  shapingChipLabel,
+  shapingDegradedReason,
+  shapingEntriesLabel,
   type ShapingShaperSummary,
   type ShapingSkillSummary,
   type TaskShaping,
@@ -36,40 +39,9 @@ export function sessionShaping(session: Pick<Session, "id" | "task">): TaskShapi
   return currentShaping({ shaping: record, sessionId: session.id, shapingDelivery: session.task?.shapingDelivery ?? null });
 }
 
-function entriesLabel(entries: number): string {
-  return `${entries} ${entries === 1 ? "entry" : "entries"}`;
-}
-
-function skillsLabel(skills: number): string {
-  return `${skills} ${skills === 1 ? "skill" : "skills"}`;
-}
-
-/**
- * The chip's words for a record that is not degraded: "Context: 3 entries", "Context: 3 entries,
- * 2 skills" once routed skills were announced, or "Skills: 2" when only skills were.
- */
-export function shapingChipLabel(record: TaskShaping): string {
-  const skills = announcedSkills(record).length;
-  if (skills === 0) return `Context: ${entriesLabel(record.entries)}`;
-  if (record.entries === 0) return `Skills: ${skills}`;
-  return `Context: ${entriesLabel(record.entries)}, ${skillsLabel(skills)}`;
-}
-
-/** The reason a degraded record is degraded, in one sentence for a tooltip or a marker. */
-export function shapingDegradedReason(record: TaskShaping): string {
-  const problems = record.shapers.filter((shaper) => shaper.outcome !== "ok");
-  if (problems.length === 0) return "Task shaping reported a problem.";
-  return problems.map((shaper) => `${shaper.label}: ${shaper.reason ?? OUTCOME_WORDS[shaper.outcome]}`).join(" ");
-}
-
-const OUTCOME_WORDS: Record<ShapingShaperSummary["outcome"], string> = {
-  ok: "Answered",
-  degraded: "Reported degraded",
-  failed: "Failed",
-  timed_out: "Timed out",
-  invalid: "Invalid reply",
-  unavailable: "Unavailable",
-};
+// Moved to `@shared/shaping.ts` so the conversation card (and later the mod) words a record the
+// same way; re-exported so the chip's callers and tests keep their import.
+export { shapingChipLabel, shapingDegradedReason };
 
 /** Where a shaper came from, in the words Settings uses for it. */
 const ORIGIN_WORDS: Record<ShapingShaperSummary["origin"], string> = {
@@ -175,7 +147,7 @@ export function ShapingViewer({
         </p>
         <div className="modal-bleed task-context-body">
           <p className={`task-context-state${record.state === "degraded" ? " is-degraded" : ""}`}>
-            {record.state === "degraded" ? "Degraded" : "OK"}: {entriesLabel(record.entries)}, {record.bytes} bytes, in{" "}
+            {record.state === "degraded" ? "Degraded" : "OK"}: {shapingEntriesLabel(record.entries)}, {record.bytes} bytes, in{" "}
             {seconds(record.durationMs)}.
           </p>
           {record.truncated && (
@@ -186,13 +158,13 @@ export function ShapingViewer({
           )}
           <ul className="task-context-shapers" aria-label="Shapers">
             {record.shapers.map((shaper) => (
-              <li key={shaper.id} className={`task-context-shaper is-${shaper.outcome}`} aria-label={`${shaper.label}: ${OUTCOME_WORDS[shaper.outcome]}`}>
+              <li key={shaper.id} className={`task-context-shaper is-${shaper.outcome}`} aria-label={`${shaper.label}: ${SHAPER_OUTCOME_WORDS[shaper.outcome]}`}>
                 <span className="task-context-shaper-head">
                   <strong>{shaper.label}</strong>
-                  <span className="task-context-outcome">{OUTCOME_WORDS[shaper.outcome]}</span>
+                  <span className="task-context-outcome">{SHAPER_OUTCOME_WORDS[shaper.outcome]}</span>
                 </span>
                 <span className="task-context-shaper-facts">
-                  {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {seconds(shaper.durationMs)} · {entriesLabel(shaper.entries)}
+                  {shaper.stage} · {ORIGIN_WORDS[shaper.origin]} · {seconds(shaper.durationMs)} · {shapingEntriesLabel(shaper.entries)}
                   {shaper.version ? ` · version ${shaper.version}` : ""}
                   {shaper.truncated ? " · truncated" : ""}
                 </span>

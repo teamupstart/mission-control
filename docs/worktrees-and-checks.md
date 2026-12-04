@@ -765,7 +765,9 @@ checks all three again, with the cleanup mode below and the grant's validity, wh
 grant arrives, before every read of the source, after each capture step and inside the
 transaction that publishes the item or clean proof. A mode switched to report-only, a revoked
 grant or a generation that changes while a grant is outstanding or during capture holds capture
-with the reason, reads nothing more and publishes nothing. The cleanup mode is the shared
+with the reason, reads nothing more and publishes nothing. Inside each reading step the check runs
+again before every Git command in the source, the index copy and each working file, so a change
+that lands while one command runs stops the next read. The cleanup mode is the shared
 managed-cleanup mode (`src/server/managed-cleanup-mode.ts`).
 `MISSION_WORKTREE_CLEANUP_PREVIEW` unset (configured) and `enforce` permit capture. Report-only
 holds it, shows the reason in history and leaves the request queued. Recovery capture and
@@ -831,9 +833,10 @@ to the original remote. It puts a recovery branch at the original HEAD commit, w
 unpublished commits on the exact base, restores the saved index and leaves the working files
 unstaged. Verification checks the HEAD commit and tree and that the base is an ancestor. The daemon replays and
 verifies the result in a private directory. It then reserves the destination exclusively and
-moves the checkout in with a single rename. That private directory is under the state home when
+moves the checkout in with a single atomic exchange (`renameatx_np` with `RENAME_SWAP` on macOS,
+`renameat2` with `RENAME_EXCHANGE` on Linux, from the daemon's native addon). That private directory is under the state home when
 the destination is on the same filesystem. Otherwise it is a hidden `.mission-control-restore-<id>`
-directory beside the destination, readable only by the operator. A rename cannot cross
+directory beside the destination, readable only by the operator. An exchange cannot cross
 filesystems, so this keeps the move atomic on any volume. Before creating that directory, the
 daemon checks again that the destination's parent still resolves to itself and is outside
 managed checkouts, so a parent replaced by a link since the request cannot redirect replay writes. The attempt creates that directory
@@ -841,21 +844,30 @@ exclusively and records its identity. Replay initializes the repository with no 
 writes no reflogs, so every entry it creates is known: the captured working files and their
 directories, the Git metadata its own commands write, and its indexes in `tmp`. After replay the
 attempt reads the directory once and records that read as its manifest only when every entry in
-it is one of those. A note added in `.git`, or an empty directory, while replay ran keeps the
+it is one of those, every file is proven to hold what replay wrote, and a second read equals the
+first. The proof is read-only: the commit, index and working bytes verify, every object hashes
+to its name (`git fsck --strict`), and HEAD, the branch, the shallow list and `.git/config` hold
+their exact bytes. The configuration is compared with one written by the same commands into a
+probe beside the checkout before the checkout exists. A note added in `.git`, an empty
+directory, an edited working file or configuration, or any change while the proof runs keeps the
 workspace unrecorded, so cleanup leaves it. Every later manifest is derived from one proven
 read, never from a fresh one, including the manifest recorded when it reserves the destination. Verification writes nothing there; its scratch is a private
 directory under the state home. Before reserving the destination and again just before the
 rename, the attempt requires the directory and its `checkout` to still match what it recorded,
 and the destination's parent, and the reservation once it exists, to still resolve to themselves
 outside managed checkouts. A file added while the writer paused, a checkout replaced by a copy
-or a parent replaced by a link blocks the restore, and nothing is renamed. The destination is
-checked last, with no directory walk before the rename, and again after it: a rename that followed
-a parent linked away in that instant leaves the checkout where it landed and blocks the restore.
-Once the rename replaces the reservation, its identity is cleared from the journal, because
-ext4 and tmpfs can give its freed inode to the next directory created. Restart, expiry and
-handoff use or remove the directory only while its identity and manifest still match, and removal
-deletes only the entries that read proved, each while it is still the same inode. A directory that
-gained an entry is not removed. A replaced directory, one whose identity was never
+or a parent replaced by a link blocks the restore, and nothing is moved. The exchange never
+replaces or unlinks what the destination path names: it must hand back the attempt's own empty
+reservation and leave the checkout at the resolved destination. Otherwise, for a reservation
+replaced by another directory or a parent linked away in that instant, the exchange is undone at
+once, both stay where they were, and the restore is blocked. The reservation is then inside the
+workspace. That state is journaled, and the reservation stops being named, before it is removed,
+so its inode is never freed while the journal names it, and a restart after a crash in between
+recognizes it. Restart, expiry and handoff use or remove the directory only while its identity
+and manifest still match. Removal deletes only the entries that read proved: a file or link while
+its inode, mode, size, modification time and change time all still match, and a directory, by
+rmdir, while it is the same inode and mode. An entry rewritten in place or added meanwhile stops
+the removal and stays. A replaced directory, one whose identity was never
 recorded, or one where anything was added, removed or rewritten, even deep inside `checkout` or
 `tmp`, is kept whole. So is one left by a crash in the middle of a write. The restore is then
 marked blocked, with the path to review. Only a durable handoff before expiry
@@ -871,7 +883,8 @@ because no program can reset it. If anything was added, removed or rewritten, th
 shows the restore as blocked with the path to review. An abort, and a restart that would remove
 an empty reservation, remove nothing through a destination whose parent no longer resolves to
 itself; the restore is blocked instead. Removing a matching checkout also deletes only the
-entries the manifest check read, so a file written while removal runs stays. Verification only reads that checkout: it
+entries the manifest check read, under the same per-entry rule, so a file written or rewritten
+while removal runs stays and the restore is blocked. Verification only reads that checkout: it
 compares private copies of the indexes in its private scratch directory and writes no object, so
 the manifest recorded at the move stays the proof. Before verification, after it and again just
 before the receipt, the handoff requires the same directory at the same resolved path, with

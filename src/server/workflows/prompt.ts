@@ -14,7 +14,7 @@ import { REVIEW_LIMITS, reviewContract, untrustedFence } from "@shared/review.ts
 import { frozenPersonaCitations, type PersonaCitations } from "./persona-citations.ts";
 import { ModelReplyMiss } from "../llm/structured.ts";
 import { PersonaVerdictMiss } from "./verdict.ts";
-import { boundedSection, untrustedBlock, untrustedJsonBlock } from "../review/prompt.ts";
+import { boundedSection, operatorAnswersSection, untrustedBlock, untrustedJsonBlock } from "../review/prompt.ts";
 
 /**
  * The carry-forward mark, or nothing at all for evidence captured here.
@@ -157,6 +157,7 @@ function renderPersonaPrompt(
       ].join("\n")).join("\n\n")),
       "",
     ] : []),
+    ...operatorAnswersSection(context.operatorAnswers),
     "# Published Persona guidance",
     boundedSection(persona.guidanceMarkdown, REVIEW_LIMITS.guidance),
     "",

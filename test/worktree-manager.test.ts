@@ -1,3 +1,4 @@
+import { needsSetupPreservation } from "../src/shared/worktrees.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -107,7 +108,7 @@ test("maintenance reclaims domain leases even when no native pool exists", async
 });
 
 test("worktree config defaults on, is bounded, and merges repository patches", () => {
-  assert.deepEqual(getWorktreesConfig(), { enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7 });
+  assert.deepEqual(getWorktreesConfig(), { enabled: true, maxSlots: 16, repositories: {}, taskRetentionDays: 7, recoveryDiffRetentionDays: 14 });
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 0 }));
   assert.throws(() => WorktreesConfigSchema.parse({ maxSlots: 129 }));
   assert.throws(() =>
@@ -155,7 +156,44 @@ test("worktree config defaults on, is bounded, and merges repository patches", (
       repositories: { "/one/.git": { setupArgv: null } },
     }),
   );
-  assert.deepEqual(cleared.repositories["/one/.git"], { enabled: false, maxSlots: 4 });
+  assert.deepEqual(cleared.repositories["/one/.git"], { enabled: false, maxSlots: 4, setupPreservationPending: true });
+});
+
+test("changing setup pauses the sweep until the saved paths are confirmed again", () => {
+  const repo = "/setup/.git";
+  const original = ["install", "old"];
+  const updated = ["install", "new"];
+  setWorktreesConfig({ repositories: { [repo]: { setupArgv: original, preservePaths: [".old-tools"] } } });
+  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, undefined);
+
+  setWorktreesConfig({ repositories: { [repo]: { setupArgv: updated } } });
+  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, true);
+  assert.deepEqual(resolveWorktreePolicy(repo).preservePaths, [".old-tools"]);
+  setWorktreesConfig({ repositories: { [repo]: { maxSlots: 3, setupArgv: updated } } });
+  assert.equal(resolveWorktreePolicy(repo).setupPreservationPending, true);
+
+  setWorktreesConfig({ repositories: { [repo]: { setupArgv: null } } });
+  const withoutSetup = resolveWorktreePolicy(repo);
+  assert.equal(withoutSetup.setupArgv, null);
+  assert.equal(withoutSetup.setupPreservationPending, true);
+  assert.deepEqual(withoutSetup.preservePaths, [".old-tools"]);
+  assert.equal(needsSetupPreservation(withoutSetup), true);
+  setWorktreesConfig({ repositories: { [repo]: { preservePaths: [".old-tools", ".tools"] } } });
+  assert.equal(needsSetupPreservation(resolveWorktreePolicy(repo)), false);
+});
+
+test("resetting to global defaults keeps existing preservation until reviewed", () => {
+  const repo = "/setup-reset/.git";
+  setWorktreesConfig({ repositories: { [repo]: { enabled: false, maxSlots: 2, setupArgv: ["setup"], preservePaths: [".tools"] } } });
+  setWorktreesConfig({ repositories: { [repo]: null } });
+  assert.deepEqual(resolveWorktreePolicy(repo), {
+    enabled: true, maxSlots: 16, setupArgv: null, claim: null, preservePaths: [".tools"], setupPreservationPending: true,
+  });
+  setWorktreesConfig({ repositories: { [repo]: { preservePaths: [".tools"] } } });
+  assert.equal(needsSetupPreservation(resolveWorktreePolicy(repo)), false);
+  setWorktreesConfig({ repositories: { [repo]: null } });
+  const confirmed = setWorktreesConfig({ repositories: { [repo]: { preservePaths: [] } } });
+  assert.equal(confirmed.repositories[repo], undefined);
 });
 
 /**
@@ -821,7 +859,8 @@ test("an exact active lease can be released after a transient observation quaran
 test("reset removes nonignored work while preserving ignored warm caches", async () => {
   const { origin, clone } = mkOriginAndClone("mission-native-reset-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
-  gitIn(origin, "add", ".gitignore");
+  writeFileSync(join(origin, "package.json"), "{}\n");
+  gitIn(origin, "add", ".gitignore", "package.json");
   gitIn(origin, "commit", "-qm", "ignore warm cache");
   gitIn(clone, "fetch", "-q", "origin");
   gitIn(clone, "reset", "-q", "--hard", "origin/main");
@@ -835,7 +874,7 @@ test("reset removes nonignored work while preserving ignored warm caches", async
   writeFileSync(scratch, "discard\n");
 
   assert.equal((await m.release(first)).outcome, "released");
-  assert.equal(existsSync(cache), true, "git clean -fd must preserve ignored caches");
+  assert.equal(existsSync(cache), true, "the sweep must preserve the installed dependency root");
   assert.equal(existsSync(scratch), false, "nonignored untracked work is removed on release");
   assert.equal(detachedOnDisk(first.path), true, "a returned slot holds no branch");
   const second = lease(await acquire(m, clone, sha, "task-cache-2"));
@@ -1197,7 +1236,8 @@ test("a reused slot attached to the previous occupant's branch is leased detache
 test("a warm slot left attached by an older build is repaired on its next acquisition", async () => {
   const { origin, clone } = mkOriginAndClone("mission-native-legacy-attached-");
   writeFileSync(join(origin, ".gitignore"), "node_modules/\n");
-  gitIn(origin, "add", ".gitignore");
+  writeFileSync(join(origin, "package.json"), "{}\n");
+  gitIn(origin, "add", ".gitignore", "package.json");
   gitIn(origin, "commit", "-qm", "ignore warm cache");
   gitIn(clone, "fetch", "-q", "origin");
   gitIn(clone, "reset", "-q", "--hard", "origin/main");

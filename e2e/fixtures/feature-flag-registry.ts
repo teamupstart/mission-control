@@ -1,9 +1,12 @@
+export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
+export const DEFERRED_CRITERION_FLAG_ID = "deferred-workflow-criterion" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; the private builds that substitute it keep the export.

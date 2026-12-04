@@ -17,6 +17,25 @@ The practical implication is that a schema change is not just a new-table change
 also open safely against an operator's existing database. Keep the migration beside the
 schema and create dependent indexes only after the columns exist.
 
+`workflow_decision_recording_order` (schema 104) gives human input answers and direct run
+decisions a shared sequence within their recording transactions. Each sequence entry is
+removed with its source row. See
+[decision ordering and the freeze cutoff](workflows.md#operator-decision-cutoff).
+
+`workflow_run_retained_review_answers` (schema 105) links a departing session's eligible
+answers to its active run before the attachment changes. The original review stores the
+answer and attribution. Deleting a run or a review removes its links.
+`workflow_run_review_attachment_boundaries` (schema 106) records the start time and
+recording order of the current attachment. The live history and the links saved at
+detachment use that same boundary, so returning to a session does not admit answers
+recorded during the gap.
+For a run reattached before the boundary was stored, the reader uses the latest
+`binding_reattached` event time. Answers at that timestamp lack proof they followed the move.
+
+`reviews.workflow_decision_verified` (schema 107) records whether the desktop verified
+the operator's answer. The daemon writes it with the review resolution. Existing answers
+have no verified attribution under this mechanism.
+
 `claude_rate_limit_cache` holds one validated snapshot of Claude's last reported subscription
 windows, including each window's recording time. The Registry restores it before serving a
 snapshot; terminal statusLine and SDK usage reports update the same record. Expired readings
@@ -373,3 +392,34 @@ owns before either branch, so their streak is left as it is until they reach one
 states. A run that moves from `waiting_for_session` into an evidence-readiness state is in the
 readiness branch from then on, so a readiness failure records a new streak there rather than
 clearing. Existing runs upgrade with no streak.
+
+### Storage usage ledger
+
+Schema version 110 adds `storage_units`, keyed by relative accounting path with
+allocated bytes, measurement time, source and unit-walk timing, and
+`storage_reconciles`, the newest 200 full walk results and their drift detail.
+`storage_top_level_directories` marks measured directories by unit key so a
+subsequent walk can distinguish a vanished directory from a vanished root file.
+The history row includes the monotonic elapsed time in `duration_ms`. Older
+rows use the nonnegative difference between their wall-clock timestamps.
+A singleton in `storage_ledger_adoption` saves the start, finish and duration of the most
+recent adopted walk in the same transaction as its units. This preserves seeded
+state and measurement timing beyond the 200-attempt history limit. An existing
+ledger with retained adoption history seeds this row from its latest adoption.
+`storage_ledger_update` stores the displayed update time in the same transaction
+as a unit flush. This preserves the time of a deletion after its unit row is
+gone. A full adoption clears that timestamp and supplies the new finish time.
+A singleton in `storage_retained_walk` holds the last walk-only measurement
+and its update time when the preview turns on. This preserves the displayed
+figures when hard-link ownership is unresolved or a later inventory would
+change the displayed sizes. Adoption clears that singleton
+in the same transaction that saves the unit sizes.
+The singleton in `storage_schedule` stores the baseline for automatic checks.
+A ledger walk records its start and sets `handed_off` to zero in one transaction.
+Once shutdown stops walk admission, the daemon writes the final baseline with
+`handed_off` set to one. Recovery checks both this marker and the immediately
+preceding generation from the state-directory lock. A live baseline may
+survive failed writes after deactivation. Such a row, including one from a
+preview database that predates the marker, requires a full interval from boot.
+A walk first commits a history row with its start time.
+Completion updates that same row and commits adopted units in one transaction. Other dirty units are flushed every 30 seconds and on shutdown.

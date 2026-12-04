@@ -10,6 +10,8 @@ import { stateDisplay } from "../../lib/format.ts";
 import { backlogColumnMode, boardColumnModes } from "../../lib/tone.ts";
 import {
   BLOCKED_LABEL,
+  blockedDrawingOf,
+  boardColumnCount,
   clusterFallbackLabel,
   fleetColumnOf,
   fleetRows,
@@ -612,11 +614,13 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
           // fixture that has to show its rows whatever the overview had folded. The fold is
           // kept, so coming back to the board finds the column as it was left.
           const collapsed = width === "collapsed" && !isRail;
-          const lane = g !== null && c.blocked.length > 0 && blockedPlacement === "needs-you";
-          const frame = g !== null && c.blocked.length > 0 && blockedPlacement === "idle";
-          // A lane has its own head and count, so the column's count is its own cards; a frame
-          // is part of the column it sits in, so Idle's count includes it.
-          const count = (lane ? g.sessions.length : c.sessions.length) + (c.id === "working" ? starters : 0);
+          // How this column draws the Blocked sessions it hosts, and what its pill counts: the
+          // rule is owned by `blockedDrawingOf` and `boardColumnCount` in `@shared/inbox`.
+          const drawing = blockedDrawingOf(c, blockedPlacement);
+          // `g !== null` is implied by any drawing; spelled out so TypeScript narrows `g` below.
+          const lane = g !== null && drawing === "lane";
+          const frame = g !== null && drawing === "frame";
+          const count = boardColumnCount(c, blockedPlacement).sessions + (c.id === "working" ? starters : 0);
           if (collapsed) {
             return (
               <section

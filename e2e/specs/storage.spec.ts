@@ -1,9 +1,13 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import type { StorageView } from "../../src/shared/storage-health.ts";
+import type { WorktreeInventory } from "../../src/shared/worktrees.ts";
+import { formatBytes } from "../../src/web/lib/format.ts";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/test.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
+import { withDaemonDb } from "../fixtures/daemon-db.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import { tempDir } from "../../test/temp-root.mjs";
 
@@ -25,6 +29,12 @@ async function shoot(page: Page, name: string): Promise<void> {
   await page.mouse.move(0, 0);
   await page.screenshot({ path: `${EVIDENCE}${name}.png`, fullPage: true, animations: "disabled" });
   console.log(`CAPTURED e2e/.artifacts/storage/${name}.png`);
+}
+
+function inheritedWalkDeadline(daemon: DaemonHandle): number {
+  const baseline = withDaemonDb(daemon, db => db.prepare("SELECT baseline FROM storage_schedule WHERE handed_off=1").get()?.baseline);
+  expect(typeof baseline).toBe("number");
+  return Number(baseline) + 6 * 3600_000;
 }
 
 function backupRoot(daemon: DaemonHandle): string {
@@ -490,6 +500,10 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   daemon,
 }) => {
   await withoutFreeSpaceFloor(dashboard, daemon);
+  const config = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, {
+    data: { repositories: { [join(daemon.repo, ".git")]: { preservePaths: ["build-cache"] } } },
+  });
+  expect(config.ok()).toBe(true);
   const acquire = async (label: string) => {
     const response = await dashboard.request.post(`${daemon.baseURL}/api/worktrees/manual/acquire`, {
       data: { repositoryPath: daemon.repo, label },
@@ -499,8 +513,7 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   };
   const idle = await acquire("warm cache to remove");
   const held = await acquire("session still working");
-  // An ignored build cache, the kind of thing that makes a warm slot large. Ignored through the
-  // repository's own exclude file, so the slot stays clean and passes the Safe prune bar.
+  // A preserved build cache keeps the warm slot large while remaining ignored for Safe prune.
   appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nbuild-cache/\n");
   mkdirSync(join(idle.path, "build-cache"));
   writeFileSync(join(idle.path, "build-cache", "blob"), Buffer.alloc(300 * MIB, 1));
@@ -528,6 +541,14 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   const remove = dashboard.getByRole("list", { name: "Idle slots to remove" });
   await expect(remove.getByRole("listitem")).toHaveCount(1);
   await expect(dashboard.getByText("has not been measured yet", { exact: false })).toHaveCount(0);
+
+  const usage = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    expect(response.ok()).toBe(true);
+    return ((await response.json()) as StorageView).health.usage;
+  };
+  const poolBytes = async () => (await usage()).categories.find(category => category.id === "pools")!.bytes;
+  const beforeRemoval = await poolBytes();
 
   await openTab(dashboard, "Pool caches");
   await expect(dashboard.getByRole("img", { name: /Idle caches .* against a 256 MiB budget/ })).toBeVisible();
@@ -591,6 +612,33 @@ test("the idle-cache budget offers the least recently used idle slot, previews i
   await expect.poll(() => existsSync(idle.path), { timeout: 30_000 }).toBe(false);
   expect(existsSync(held.path)).toBe(true);
   await expect(dashboard.getByText("The idle caches already fit the budget.")).toBeVisible({ timeout: 30_000 });
+
+  await expect.poll(poolBytes).toBeLessThan(beforeRemoval - 250 * MIB);
+  const corrected = await poolBytes();
+  await openTab(dashboard, "Overview");
+  const poolRow = dashboard.getByRole("row").filter({hasText: "Native worktree pools"});
+  for (const enabled of [true, false, true]) {
+    const change = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled},
+    });
+    expect(change.ok()).toBe(true);
+    await expect(dashboard.getByText(enabled ? /^Updated .*Last checked/ : /^Measured .*in /)).toBeVisible();
+    await expect(poolRow).toContainText(formatBytes(enabled ? beforeRemoval : corrected));
+    expect(await poolBytes()).toBe(enabled ? beforeRemoval : corrected);
+  }
+  await shoot(dashboard, "ledger-toggle-after-slot-removal");
+  const saved = await usage();
+  expect(saved.updatedAt).toBe(saved.measuredAt!);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.clock.setFixedTime(new Date(saved.updatedAt! + 120_000));
+  await dashboard.reload();
+  const age = dashboard.getByText(/^As of 2m ago, from before the daemon restarted\./);
+  await expect(age).toBeVisible();
+  expect(await usage()).toMatchObject({totalBytes: saved.totalBytes, updatedAt: saved.updatedAt, measuredAt: saved.measuredAt});
+  await expect(poolRow).toContainText(formatBytes(beforeRemoval));
+  await age.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-slot-removal-age-restored");
 });
 
 test("a desktop notification fires once per new warning occurrence, and never while switched off or denied", async ({
@@ -669,4 +717,704 @@ test("a desktop notification fires once per new warning occurrence, and never wh
   const [second] = await toasts(dashboard);
   expect(second!.tag).toMatch(/^low-free-space:volume:\d+$/);
   expect(second!.tag).not.toBe(first!.tag);
+});
+
+test("Settings offers a manual check after a ledger restart with no recoverable walk start", async ({dashboard, daemon}) => {
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  const status = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
+  await expect(status).toBeVisible();
+  const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+  expect((await history.json()).reconciles).toHaveLength(0);
+  await status.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-no-start-restored");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+});
+
+test("a delayed walk-only read cannot undo a live preview activation", async ({dashboard, daemon}) => {
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const release = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  let activated = false;
+  await dashboard.route("**/api/storage", async route => {
+    if (activated) return route.continue();
+    const response = await route.fetch();
+    held.resolve();
+    await release.promise;
+    return route.fulfill({response, headers: {...response.headers(), "x-storage-fixture": "held"}});
+  });
+  // Signal after the app's JSON read and its continuation have run. Network
+  // headers alone can arrive while the stale body is still in transit.
+  await dashboard.addInitScript(() => {
+    const read = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await read.call(this);
+      if (this.headers.get("x-storage-fixture") === "held") {
+        requestAnimationFrame(() => requestAnimationFrame(() => performance.mark("stale-storage-read")));
+      }
+      return body;
+    };
+  });
+  await dashboard.reload();
+  await held.promise;
+  activated = true;
+  try {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled: true},
+    })).ok()).toBeTruthy();
+    await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+    release.resolve();
+    await dashboard.waitForFunction(() => performance.getEntriesByName("stale-storage-read").length > 0);
+    await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  } finally {
+    release.resolve();
+  }
+});
+
+test("a restored measurement shows its next check when walk history is unavailable", async ({dashboard, daemon}) => {
+  withDaemonDb(daemon, db => db.exec(`
+    CREATE TRIGGER reject_first_history BEFORE INSERT ON storage_reconciles
+      BEGIN SELECT RAISE(ABORT, 'history unavailable'); END`));
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_first_history"));
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/)).toBeVisible();
+  const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+  const {health} = await response.json() as StorageView;
+  expect(health.usage.reconcile).toBeNull();
+  expect(health.usage.nextDueAt).toBe(inheritedWalkDeadline(daemon));
+});
+
+test("Storage restores the partial walk's age when a kept unit predates a clock rollback", async ({dashboard, daemon}) => {
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await daemon.shutdown();
+  const adoptedAt = Date.now() - 120_000;
+  const warning = "Some files could not be read, so sizes may be low.";
+  withDaemonDb(daemon, db => {
+    // Archives kept its first measurement. Uploads was measured after the clock stepped back.
+    const unit = db.prepare("INSERT INTO storage_units (key, bytes, measured_at, source) VALUES (?, ?, ?, 'reconcile')");
+    unit.run("archives", 8192, adoptedAt + 60_000);
+    unit.run("uploads", 3072, adoptedAt);
+    db.prepare("INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at, duration_ms, partial, resolved_root) VALUES (1, ?, ?, 20, ?, ?)")
+      .run(adoptedAt - 20, adoptedAt, warning, daemon.home);
+  });
+  await daemon.restart();
+  await dashboard.clock.setFixedTime(new Date(adoptedAt + 120_000));
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await expect(dashboard.getByText(/^As of 2m ago, from before the daemon restarted/)).toBeVisible();
+  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(8192 + 3072)}`, {exact: true})).toBeVisible();
+  await expect(dashboard.getByText(warning, {exact: true})).toBeVisible();
+});
+
+test("storage ledger restores the measured total and check schedule across restart", async ({dashboard, daemon}) => {
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const result = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  });
+  expect(result.ok()).toBeTruthy();
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  for (let i = 0; i < 2; i++) {
+    await dashboard.getByRole("button", {name: "Measure again"}).click();
+    await expect.poll(async () => {
+      const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+      const {reconciles} = await history.json();
+      return reconciles.filter((walk: {finishedAt: number | null}) => walk.finishedAt !== null).length;
+    }).toBe(i + 2);
+  }
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk .*matched within/)).toBeVisible();
+  await shoot(dashboard, "ledger-checked");
+  const usage = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).health.usage;
+  };
+  const before = await usage();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/)).toBeVisible();
+  expect(await usage()).toMatchObject({ totalBytes: before.totalBytes, updatedAt: before.updatedAt, measuring: false });
+  await shoot(dashboard, "ledger-restored");
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: false},
+  })).ok()).toBeTruthy();
+  await expect(dashboard.getByText(/^Not measured yet\. The first measurement/)).toBeVisible();
+});
+
+for (const change of ["root-file growth", "growth on a later walk", "shrinkage before du", "replacement of a measured file operand"]) {
+  const rootFirst = change === "replacement of a measured file operand";
+  const shrink = change === "shrinkage before du";
+  const refresh = shrink || change === "growth on a later walk";
+  test(`Storage retains its ${refresh ? "newer" : "first"} walked total and age after ${change}`, async ({dashboard, daemon}) => {
+    const bin = tempDir("storage-first-walk-growth-");
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", "for root do :; done",
+      ...(shrink ? ['if [ -f "${0%/*}/truncate" ]; then : > "$root/growing-file"; fi'] : []),
+      '/usr/bin/du "$@"',
+      ...(rootFirst ? [
+        'test "$root" != "$STORAGE_WALK_ROOT"',
+        'mv "$STORAGE_WALK_ROOT/operand" "${0%/*}/original"',
+        'mkdir "$STORAGE_WALK_ROOT/operand"',
+        'dd if=/dev/zero of="$STORAGE_WALK_ROOT/operand/payload" bs=1024 count=64 2>/dev/null',
+      ] : shrink ? [] : ['dd if=/dev/zero bs=1024 count=256 >> "$root/growing-file" 2>/dev/null']),
+    ].join("\n"), {mode: 0o755});
+    await daemon.shutdown();
+    writeFileSync(join(daemon.home, "growing-file"), Buffer.alloc(shrink ? 16 * MIB : 4096, 1));
+    if (rootFirst) {
+      mkdirSync(join(daemon.home, "archives"), {recursive: true});
+      linkSync(join(daemon.home, "growing-file"), join(daemon.home, "archives", "alias"));
+      writeFileSync(join(daemon.home, "operand"), Buffer.alloc(8192, 1));
+    }
+    await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_WALK_ROOT: daemon.home});
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled: true},
+    })).ok()).toBe(true);
+    const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
+    await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+    await dashboard.getByRole("button", {name: "Measure now"}).click();
+    if (refresh) {
+      await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+      const previous = await usage();
+      if (shrink) writeFileSync(join(bin, "truncate"), "");
+      else writeFileSync(join(daemon.home, "new-payload"), Buffer.alloc(previous.totalBytes! + 1024 * 1024, 1));
+      await dashboard.getByRole("button", {name: "Measure again"}).click();
+      const total = expect.poll(async () => (await usage()).totalBytes ?? 0);
+      if (shrink) await total.toBeLessThan(previous.totalBytes!);
+      else await total.toBeGreaterThan(previous.totalBytes!);
+      expect((await usage()).updatedAt).toBeGreaterThan(previous.updatedAt!);
+    }
+    await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+    const measured = await usage();
+    const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+    const {reconciles} = await history.json();
+    expect(reconciles).toHaveLength(refresh ? 2 : 1);
+    expect(measured.totalBytes).toBeGreaterThan(0);
+    expect(reconciles[0]).toMatchObject({outcome: "complete", walkedBytes: measured.totalBytes, detail: {adopted: false}});
+    await daemon.shutdown();
+    await daemon.restart();
+    await dashboard.reload();
+    const age = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
+    await expect(age).toBeVisible();
+    await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(measured.totalBytes!)}`, {exact: true})).toBeVisible();
+    expect(await usage()).toMatchObject({totalBytes: measured.totalBytes, measuredAt: measured.measuredAt,
+      updatedAt: measured.updatedAt, categories: measured.categories, measuring: false});
+    await age.scrollIntoViewIfNeeded();
+    await shoot(dashboard, shrink ? "ledger-root-shrink-restored" : refresh ? "ledger-newer-aggregate-restored" : rootFirst ? "ledger-first-root-operand-restored" : "ledger-first-ambiguous-restored");
+  });
+}
+
+for (const operand of ["file", "directory", "plain directory", "directory during activation", "directory before activation"] as const) {
+  test(`Storage keeps an unverified first walk in history after a temporary ${operand} swap without restoring its total`, async ({dashboard, daemon}) => {
+    await daemon.shutdown();
+    const bin = tempDir("storage-swapped-operand-");
+    mkdirSync(join(daemon.home, "links"), {recursive: true});
+    const file = join(daemon.home, "swapped-file");
+    writeFileSync(file, Buffer.alloc(MIB, 1));
+    const activateAfter = operand === "directory before activation";
+    const activateDuring = operand === "directory during activation";
+    if (operand === "file" || operand === "directory") linkSync(file, join(daemon.home, "links", "alias"));
+    const directory = join(daemon.home, "archives");
+    if (operand !== "file") {
+      mkdirSync(directory, {recursive: true});
+      writeFileSync(join(directory, "payload"), Buffer.alloc(16 * MIB, 1));
+    }
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -eu", 'file="$STORAGE_WALK_ROOT/swapped-file"', 'original="${0%/*}/original"',
+      ...(operand !== "file" ? [
+        'dir="$STORAGE_WALK_ROOT/archives"', 'mv "$dir" "$original"', 'mkdir "$dir"',
+        '/usr/bin/du "$@"', 'rmdir "$dir"', 'mv "$original" "$dir"',
+      ] : [
+        'mv "$file" "$original"', 'dd if=/dev/zero of="$file" bs=1024 count=1024 2>/dev/null',
+        '/usr/bin/du "$@"', 'mv -f "$original" "$file"',
+      ]),
+      ...(activateDuring ? ['touch "${0%/*}/walked"', 'while [ -f "${0%/*}/hold" ]; do sleep 0.1; done'] : []),
+    ].join("\n"), {mode: 0o755});
+    await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_WALK_ROOT: daemon.home});
+    const enable = async () => expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled: true},
+    })).ok()).toBe(true);
+    if (activateDuring) writeFileSync(join(bin, "hold"), "");
+    else if (!activateAfter) await enable();
+    const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
+    await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+    try {
+      await dashboard.getByRole("button", {name: "Measure now"}).click();
+      if (activateDuring) {
+        await expect.poll(() => existsSync(join(bin, "walked"))).toBe(true);
+        await enable();
+      }
+    } finally {
+      if (activateDuring) rmSync(join(bin, "hold"), {force: true});
+    }
+    await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(0);
+    if (activateAfter) {
+      expect((await usage()).tracking?.mode).toBe("walk-only");
+      expect((await usage()).totalBytes).toBeGreaterThan(0);
+      await enable();
+      await expect.poll(async () => (await usage()).totalBytes).toBeNull();
+    }
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+    const [attempt] = (await response.json()).reconciles;
+    expect(attempt.outcome).toBe("complete");
+    expect(attempt.walkedBytes).toBeGreaterThanOrEqual(operand === "file" ? 2 * MIB : MIB);
+    expect(attempt.detail.adopted).toBe(false);
+    await daemon.shutdown();
+    await daemon.restart();
+    await dashboard.reload();
+    const unmeasured = dashboard.getByText("Not measured yet. Measure now or wait for the next full check.");
+    await expect(unmeasured).toBeVisible();
+    if (activateDuring || activateAfter) {
+      await unmeasured.scrollIntoViewIfNeeded();
+      await shoot(dashboard, activateAfter ? "ledger-unverified-completed-walk-restarted" : "ledger-unverified-activation-restarted");
+    }
+    expect(await usage()).toMatchObject({totalBytes: null, updatedAt: null, measuredAt: null, measuring: false,
+      reconcile: {startedAt: attempt.startedAt, finishedAt: attempt.finishedAt}});
+  });
+}
+
+test("preview activation after root-file growth restores the displayed walk and its age", async ({dashboard, daemon}) => {
+  const file = join(daemon.home, "growing-root-file");
+  writeFileSync(file, Buffer.alloc(64 * 1024, 1));
+  const usage = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    expect(response.ok()).toBe(true);
+    return ((await response.json()) as StorageView).health.usage;
+  };
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const measured = await usage();
+  const displayedTotal = dashboard.getByLabel(`Mission Control uses ${formatBytes(measured.totalBytes!)}`, {exact: true});
+  await expect(displayedTotal).toBeVisible();
+  appendFileSync(file, Buffer.alloc(4 * 1024 * 1024, 2));
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBe(true);
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  await expect(displayedTotal).toBeVisible();
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  const age = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
+  await expect(age).toBeVisible();
+  await expect(displayedTotal).toBeVisible();
+  expect(await usage()).toMatchObject({
+    totalBytes: measured.totalBytes, categories: measured.categories,
+    updatedAt: measured.measuredAt, measuredAt: measured.measuredAt, measuring: false,
+  });
+  await age.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-root-growth-restored");
+});
+
+type SlotFixture = "independent" | "retained" | "adopted" | "linked later";
+async function removeMeasuredSlot(dashboard: Page, daemon: DaemonHandle, fixture: SlotFixture) {
+  const sharedSlot = fixture !== "independent";
+  const linkAfterWalk = fixture === "linked later";
+  const adopted = fixture === "adopted" || linkAfterWalk;
+  const nested = join(daemon.home, adopted ? "archives" : "linked-directory");
+  const file = join(adopted ? nested : daemon.home, "linked-allocation");
+  mkdirSync(nested, {recursive: true});
+  writeFileSync(file, Buffer.alloc(sharedSlot ? 256 * 1024 : 8 * MIB, 1));
+
+  const acquired = await dashboard.request.post(daemon.baseURL + "/api/worktrees/manual/acquire", {
+    data: {repositoryPath: daemon.repo, label: "retained slot"},
+  });
+  expect(acquired.status()).toBe(201);
+  const slot = await acquired.json();
+  expect((await dashboard.request.post(daemon.baseURL + "/api/worktrees/manual/return", {
+    data: {leaseId: slot.leaseId},
+  })).ok()).toBe(true);
+  if (sharedSlot) {
+    appendFileSync(join(daemon.repo, ".git", "info", "exclude"), "\nslot-alias\nslot-cache\n");
+    if (linkAfterWalk) renameSync(file, join(slot.path, "slot-alias"));
+    else linkSync(file, join(slot.path, "slot-alias"));
+    writeFileSync(join(slot.path, "slot-cache"), Buffer.alloc(MIB, 2));
+  } else {
+    linkSync(file, join(nested, "alias"));
+  }
+  const usage = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    expect(response.ok()).toBeTruthy();
+    return (await response.json()).health.usage;
+  };
+  const enable = async () => expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBeTruthy();
+  if (adopted) await enable();
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(adopted ? /^Updated/ : /^Measured .*in \d+s\./)).toBeVisible();
+  const before = await usage();
+  if (linkAfterWalk) linkSync(join(slot.path, "slot-alias"), file);
+  if (!adopted) await enable();
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  if (adopted) {
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT count(*) AS count FROM storage_ledger_adoption").get()?.count)).toBe(1);
+  } else if (sharedSlot) {
+    const snapshot = withDaemonDb(daemon, db => db.prepare("SELECT measurement_json FROM storage_retained_walk").get());
+    const retained = JSON.parse(String(snapshot?.measurement_json));
+    const key = relative(daemon.home, dirname(slot.path));
+    expect(new Map(retained.slotBytes).has(key)).toBe(true);
+  }
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/)).toBeVisible();
+  expect(await usage()).toMatchObject({
+    totalBytes: before.totalBytes, updatedAt: before.measuredAt, measuring: false,
+    reconcile: {startedAt: before.startedAt, nextDueAt: inheritedWalkDeadline(daemon)},
+  });
+  await dashboard.getByText(/^As of .*from before the daemon restarted/).scrollIntoViewIfNeeded();
+  if (!sharedSlot) await shoot(dashboard, "ledger-hard-link-restored");
+
+  const inventory = await (await dashboard.request.get(daemon.baseURL + "/api/worktrees")).json() as WorktreeInventory;
+  const idle = inventory.repositories.flatMap(repo => repo.slots).find(entry => entry.path === slot.path)!;
+  const preview = await dashboard.request.post(daemon.baseURL + "/api/worktrees/actions/preview", {
+    data: {action: "destroy", target: {kind: "slot", slotId: idle.id}},
+  });
+  expect(preview.ok()).toBe(true);
+  const executed = await dashboard.request.post(daemon.baseURL + "/api/worktrees/actions/execute", {
+    data: {token: (await preview.json()).token, acknowledgements: []},
+  });
+  expect(executed.status()).toBe(202);
+  return {before, usage, nested, file, slot};
+}
+
+for (const [fixture, title, image] of [
+  ["linked later", "Storage preserves the measurement after a slot file gains an Archives link", "ledger-slot-linked-after-measurement"],
+  ["adopted", "Storage preserves an adopted slot charge shared with Archives after restart", "ledger-adopted-archives-link-restored"],
+  ["retained", "Storage preserves the total and age after deleting a slot with shared blocks", "ledger-shared-slot-removal-restored"],
+] as const) {
+  test(title, async ({dashboard, daemon}) => {
+    const {before, usage, file, slot} = await removeMeasuredSlot(dashboard, daemon, fixture);
+    await expect.poll(() => existsSync(slot.path)).toBe(false);
+    expect(existsSync(file)).toBe(true);
+    await daemon.shutdown();
+    await daemon.restart();
+    await dashboard.reload();
+    const age = dashboard.getByText(/^As of .*from before the daemon restarted/);
+    await expect(age).toBeVisible();
+    expect(await usage()).toMatchObject({totalBytes: before.totalBytes, categories: before.categories,
+      updatedAt: before.measuredAt, measuredAt: before.measuredAt});
+    await age.scrollIntoViewIfNeeded();
+    await shoot(dashboard, image);
+  });
+}
+
+test("preview activation with a nested hard link restores the walk-only total and age on restart", async ({dashboard, daemon}) => {
+  const {before, usage, nested, slot} = await removeMeasuredSlot(dashboard, daemon, "independent");
+  await expect.poll(() => existsSync(slot.path)).toBe(false);
+  const corrected = await usage();
+  expect(corrected.totalBytes).toBe(before.totalBytes);
+  expect(corrected.updatedAt).toBe(before.measuredAt);
+  expect(corrected.measuredAt).toBe(before.measuredAt);
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.clock.setFixedTime(new Date(corrected.updatedAt + 120_000));
+  await dashboard.reload();
+  const restoredAge = dashboard.getByText(/^As of 2m ago, from before the daemon restarted\. Next full check/);
+  await expect(restoredAge).toBeVisible();
+  expect(await usage()).toMatchObject({
+    totalBytes: corrected.totalBytes, updatedAt: corrected.updatedAt, measuredAt: before.measuredAt,
+    reconcile: {startedAt: before.startedAt, nextDueAt: inheritedWalkDeadline(daemon)},
+  });
+  await restoredAge.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-retained-slot-removal-restored");
+
+  // The daemon can release WAL space on restart. Make the new file larger
+  // than the entire saved fixture so the next walk must see net growth.
+  writeFileSync(join(nested, "growth"), Buffer.alloc(before.totalBytes + 1024 * 1024, 1));
+  await dashboard.getByRole("button", {name: "Measure again"}).click();
+  await expect.poll(async () => (await usage()).measuredAt).toBeGreaterThan(before.measuredAt);
+  const after = await usage();
+  const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+  expect(history.ok()).toBeTruthy();
+  const [walk] = (await history.json()).reconciles;
+  const delta = walk.walkedBytes - corrected.totalBytes;
+  expect(delta).toBeGreaterThan(0);
+  expect(walk).toMatchObject({ledgerBytes: corrected.totalBytes, driftBytes: delta, absDriftBytes: delta});
+  const percentage = (100 * delta / after.totalBytes).toFixed(2);
+  const comparison = dashboard.getByText(`matched within ${percentage}%`, {exact: false});
+  await expect(comparison).toBeVisible();
+  await comparison.scrollIntoViewIfNeeded();
+  await shoot(dashboard, "ledger-retained-total-drift");
+});
+
+test("Measure again works with the preview off after SQLite rejects deactivation and history writes", async ({dashboard, daemon}) => {
+  const flag = (enabled: boolean) => dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled},
+  });
+  const usage = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()).health.usage;
+  expect((await flag(true)).ok()).toBeTruthy();
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked/)).toBeVisible();
+  const before = await usage();
+  mkdirSync(join(daemon.home, ".storage-walk-start")); // Reject the fallback timestamp rename as well.
+  withDaemonDb(daemon, db => db.exec(`
+    CREATE TRIGGER reject_schedule_clear BEFORE DELETE ON storage_schedule
+      BEGIN SELECT RAISE(ABORT, 'schedule deletion rejected'); END;
+    CREATE TRIGGER reject_history BEFORE INSERT ON storage_reconciles
+      BEGIN SELECT RAISE(ABORT, 'history insert rejected'); END`));
+  try {
+    expect((await flag(false)).ok()).toBeTruthy();
+    await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+    writeFileSync(join(daemon.home, "walk-only-growth"), Buffer.alloc(2 * MIB, 1));
+    await dashboard.getByRole("button", {name: "Measure again"}).click();
+    await expect.poll(async () => (await usage()).measuredAt).toBeGreaterThan(before.measuredAt);
+    const after = await usage();
+    expect(after.tracking.mode).toBe("walk-only");
+    expect(after.totalBytes).toBeGreaterThan(before.totalBytes);
+    expect(after.error).toBeNull();
+    await shoot(dashboard, "ledger-deactivation-write-rejected");
+    await daemon.crash();
+    const earliestBoot = Date.now();
+    await daemon.restart();
+    expect((await flag(true)).ok()).toBeTruthy();
+    await dashboard.reload();
+    const status = dashboard.getByText(/^As of .*from before the daemon restarted\. Next full check/);
+    await expect(status).toBeVisible();
+    const restored = await usage();
+    expect(restored).toMatchObject({totalBytes: before.totalBytes, updatedAt: before.updatedAt,
+      measuredAt: before.measuredAt, measuring: false});
+    const interval = 6 * 3600_000;
+    expect(restored.reconcile.nextDueAt).toBeGreaterThanOrEqual(earliestBoot + interval);
+    expect(restored.reconcile.nextDueAt).toBeLessThanOrEqual(Date.now() + interval);
+    await status.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "ledger-abrupt-deactivation-restored");
+  } finally {
+    withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_schedule_clear; DROP TRIGGER reject_history"));
+  }
+});
+
+for (const traversal of ["plain", "root-files-first", "transient-alias"] as const) {
+  test(`Storage keeps its saved figures across restart when a root file gains an alias during a ${traversal} ledger walk`, async ({dashboard, daemon}) => {
+    const bin = tempDir("storage-new-alias-");
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -e",
+      'if [ -f "${0%/*}/link" ]; then',
+      traversal !== "root-files-first" ? '  ln "$STORAGE_TEST_ROOT/shared-file" "$STORAGE_TEST_ROOT/archives/alias"' :
+        '  ln "$STORAGE_TEST_ROOT/archives/alias" "$STORAGE_TEST_ROOT/new-root-file"',
+      ...(traversal === "transient-alias" ? [
+        // Force the legal ordering in which du charges the shared blocks to Archives.
+        '  archives="$STORAGE_TEST_ROOT/archives"',
+        '  kib=$(/usr/bin/du -sk "$archives" | cut -f1)',
+        '  /usr/bin/du "$@" > "${0%/*}/listing"',
+        '  unlink "$archives/alias"',
+        `  awk -F '\t' -v dir="$archives" -v kib="$kib" '$2 == dir {print kib "\t" dir; next} {print}' "\${0%/*}/listing"`,
+        '  exit 0',
+      ] : []),
+      "fi",
+      'exec /usr/bin/du "$@"',
+    ].join("\n"), {mode: 0o755});
+    await daemon.shutdown();
+    await daemon.restart({PATH: [bin, process.env.PATH].join(":"), STORAGE_TEST_ROOT: daemon.home});
+    mkdirSync(join(daemon.home, "archives"), {recursive: true});
+    writeFileSync(join(daemon.home, "shared-file"), Buffer.alloc(64 * 1024, 1));
+    if (traversal === "root-files-first") linkSync(join(daemon.home, "shared-file"), join(daemon.home, "archives", "existing"));
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled: true},
+    })).ok()).toBeTruthy();
+    const usage = async () => ((await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()) as StorageView).health.usage;
+    await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+    await dashboard.getByRole("button", {name: "Measure now"}).click();
+    await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+    const before = await usage();
+    if (traversal === "root-files-first") writeFileSync(join(daemon.home, "archives", "alias"), Buffer.alloc(32 * 1024, 1));
+    writeFileSync(join(bin, "link"), "");
+    await dashboard.getByRole("button", {name: "Measure again"}).click();
+    await expect.poll(async () => (await usage()).reconcile?.finishedAt ?? 0).toBeGreaterThan(before.measuredAt!);
+    expect(existsSync(join(daemon.home, traversal === "root-files-first" ? "new-root-file" : "archives/alias")))
+      .toBe(traversal !== "transient-alias");
+    if (traversal === "transient-alias") expect(existsSync(join(bin, "listing"))).toBe(true);
+    await daemon.shutdown();
+    await daemon.restart();
+    await dashboard.reload();
+    const restoredAge = dashboard.getByText(/^As of .*from before the daemon restarted/);
+    await expect(restoredAge).toBeVisible();
+    expect(await usage()).toMatchObject({totalBytes: before.totalBytes, updatedAt: before.updatedAt, categories: before.categories});
+    await restoredAge.scrollIntoViewIfNeeded();
+    const screenshot = {"plain": "ledger-new-alias-restored", "root-files-first": "ledger-new-root-operand-restored",
+      "transient-alias": "ledger-transient-alias-restored"} as const;
+    await shoot(dashboard, screenshot[traversal]);
+  });
+}
+
+test("disabling the preview preserves a backup that arrived after du measured the folder", async ({dashboard, daemon}) => {
+  const bin = tempDir("storage-backup-arrival-");
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh",
+    '/usr/bin/du "$@" || exit $?',
+    'if [ -f "${0%/*}/arrival" ]; then mv "${0%/*}/arrival" "$BACKUP_DESTINATION"; fi',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  mkdirSync(backupRoot(daemon), {recursive: true});
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":"), BACKUP_DESTINATION: join(backupRoot(daemon), "arrived.tmp")});
+  const flag = async (enabled: boolean) => {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled},
+    })).ok()).toBeTruthy();
+  };
+  await flag(true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  const arrivalBytes = 2 * 1024 * 1024;
+  writeFileSync(join(bin, "arrival"), Buffer.alloc(arrivalBytes, 1));
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const backupBytes = async () => {
+    const response = await dashboard.request.get(daemon.baseURL + "/api/storage");
+    const {health} = await response.json() as StorageView;
+    return health.usage.categories.find(category => category.id === "backups")!.bytes;
+  };
+  const walked = await backupBytes();
+  const row = dashboard.getByRole("row").filter({has: dashboard.getByRole("rowheader", {name: "Database backups"})});
+  await expect(row.getByRole("cell", {name: formatBytes(walked), exact: true})).toBeVisible();
+  await flag(false);
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const settled = await backupBytes();
+  expect(settled - walked).toBeGreaterThanOrEqual(arrivalBytes);
+  await expect(row.getByRole("cell", {name: formatBytes(settled), exact: true})).toBeVisible();
+});
+
+test("disabling the preview during a hard-linked walk keeps the walk-only figures and age", async ({dashboard, daemon}) => {
+  const bin = tempDir("storage-du-gate-");
+  const gate = join(bin, "hold");
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh",
+    'if [ -f "${0%/*}/hold" ]; then',
+    '  touch "${0%/*}/started"',
+    '  while [ -f "${0%/*}/hold" ]; do sleep 0.1; done',
+    "fi",
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":")});
+  const archives = join(daemon.home, "archives");
+  mkdirSync(archives, {recursive: true});
+  const file = join(daemon.home, "linked-root-file");
+  writeFileSync(file, Buffer.alloc(128 * 1024, 1));
+  linkSync(file, join(archives, "alias"));
+  const flag = async (enabled: boolean) => {
+    expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled},
+    })).ok()).toBeTruthy();
+  };
+  const usage = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()).health.usage;
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const before = await usage();
+  await flag(true);
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  await dashboard.clock.setFixedTime(new Date(before.measuredAt + 3600_000));
+  writeFileSync(gate, "");
+  try {
+    await dashboard.getByRole("button", {name: "Measure again"}).click();
+    await expect.poll(() => existsSync(join(bin, "started"))).toBe(true);
+    await flag(false);
+  } finally { rmSync(gate, {force: true}); }
+  await expect(dashboard.getByText(/^Measured 1h ago, in \d+s\./)).toBeVisible();
+  await expect.poll(usage).toMatchObject({measuring: false, tracking: {mode: "walk-only"},
+    totalBytes: before.totalBytes, measuredAt: before.measuredAt, categories: before.categories});
+  const history = await dashboard.request.get(daemon.baseURL + "/api/storage/reconciles");
+  const {reconciles} = await history.json();
+  expect(reconciles).toHaveLength(2);
+  expect(reconciles[0]).toMatchObject({outcome: "complete", detail: {adopted: false}});
+  expect(reconciles[0].finishedAt).toBeGreaterThan(before.measuredAt);
+  await shoot(dashboard, "ledger-deactivated-during-hard-link-walk");
+});
+
+test("storage ledger shows the last successful check when Measure again fails", async ({dashboard, daemon}) => {
+  const bin = join(daemon.home, "walk-fixture");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "du"), [
+    "#!/bin/sh",
+    'if [ -f "${0%/*}/fail" ]; then',
+    "  sleep 1",
+    "  echo 'Fixture storage walk failed.' >&2",
+    "  exit 1",
+    "fi",
+    'exec /usr/bin/du "$@"',
+  ].join("\n"), {mode: 0o755});
+  await daemon.shutdown();
+  await daemon.restart({PATH: [bin, process.env.PATH].join(":")});
+  expect((await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+    data: {kind: "flag", id: "storage-ledger", enabled: true},
+  })).ok()).toBeTruthy();
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated .*Last checked against a full walk/)).toBeVisible();
+  const snapshot = await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json();
+  await dashboard.clock.setFixedTime(new Date(snapshot.health.usage.measuredAt + 3600_000));
+  writeFileSync(join(bin, "fail"), "");
+  await dashboard.getByRole("button", {name: "Measure again"}).click();
+  await expect(dashboard.getByText("Fixture storage walk failed.")).toBeVisible();
+  await expect(dashboard.getByText("Updated 1h ago. Last checked against a full walk 1h ago.")).toBeVisible();
+  await shoot(dashboard, "ledger-failed-check");
+});
+
+test("Settings keeps the preview active and reports a rejected retained measurement", async ({dashboard, daemon}) => {
+  const flag = async (enabled: boolean) => {
+    const result = await dashboard.request.put(daemon.baseURL + "/api/feature-flags", {
+      data: {kind: "flag", id: "storage-ledger", enabled},
+    });
+    expect(result.ok()).toBeTruthy();
+  };
+  const usage = async () => (await (await dashboard.request.get(daemon.baseURL + "/api/storage")).json()).health.usage;
+  await flag(true);
+  await dashboard.goto(daemon.baseURL + "/#/settings/storage");
+  await dashboard.getByRole("button", {name: "Measure now"}).click();
+  await expect(dashboard.getByText(/^Updated/)).toBeVisible();
+  const saved = await usage();
+  await flag(false);
+  await expect(dashboard.getByText(/^Measured .*in \d+s\./)).toBeVisible();
+  const file = join(daemon.home, "linked-allocation");
+  const directory = join(daemon.home, "linked-directory");
+  mkdirSync(directory);
+  writeFileSync(file, Buffer.alloc(256 * 1024, 1));
+  linkSync(file, join(directory, "alias"));
+  await dashboard.getByRole("button", {name: "Measure again"}).click();
+  await expect.poll(async () => (await usage()).measuredAt).toBeGreaterThan(saved.measuredAt);
+  const latest = await usage();
+  withDaemonDb(daemon, db => db.exec(`CREATE TRIGGER reject_retained BEFORE INSERT ON storage_retained_walk
+    BEGIN SELECT RAISE(ABORT, 'fixture refused retained measurement'); END`));
+  try {
+    await flag(true);
+    const error = dashboard.getByText(/Could not save the retained storage measurement: fixture refused retained measurement/);
+    await expect(error).toBeVisible();
+    expect(await usage()).toMatchObject({tracking: {mode: "ledger"}, totalBytes: latest.totalBytes, updatedAt: latest.measuredAt});
+    await error.scrollIntoViewIfNeeded();
+    await shoot(dashboard, "ledger-retained-write-rejected");
+  } finally {
+    withDaemonDb(daemon, db => db.exec("DROP TRIGGER reject_retained"));
+  }
+  await daemon.shutdown();
+  await daemon.restart();
+  await dashboard.reload();
+  await expect(dashboard.getByText(/^As of .*from before the daemon restarted/)).toBeVisible();
+  await expect(dashboard.getByLabel(`Mission Control uses ${formatBytes(latest.totalBytes)}`, {exact: true})).toBeVisible();
+  expect(await usage()).toMatchObject({totalBytes: latest.totalBytes, categories: latest.categories,
+    measuredAt: latest.measuredAt, updatedAt: latest.measuredAt});
+  await shoot(dashboard, "ledger-retained-retry-restored");
 });

@@ -356,7 +356,7 @@ export class VoiceStateStore {
         resolve(reported);
       };
       // Without a healthy listener we cannot establish that the operator stayed silent.
-      const timeout = setTimeout(() => finish(false), 30_000);
+      const timeout = setTimeout(() => finish(false), 5_000);
       timeout.unref();
       this.onsetChecks.set(id, { owner, grant, deadlineUs, offered: false, finish });
       this.publish();

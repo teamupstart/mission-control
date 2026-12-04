@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 160 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 174 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>160</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>174</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -555,10 +555,11 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>38 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>41 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
+                <div class="table-row"><code>goal_amendment_proposals</code><p>Links an inbox review to the relayed instruction, sender, target task, Goal revision, and proposed wording. Records the binding that froze the proposal when its workflow started.</p></div>
                 <div class="table-row"><code>session_events</code><p>An append-only session event log. Hook ingestion writes most of it. The daemon also records each delegated session-control action (<code>session_control_action</code>, with the controller, target, action and HTTP status) and every blocker change (<code>session_blocker_set</code>, <code>session_blocker_updated</code>, <code>session_blocker_reply_flagged</code>, <code>session_blocker_cleared</code>), which names its <code>actor</code>, and every declared wait (<code>session_awaiting_set</code>, <code>session_awaiting_updated</code>, <code>session_awaiting_cleared</code>, the last with its <code>actor</code>, how long it lasted and whether it was overdue). It also proves whether precise hooks have ever been observed for a session.</p></div>
                 <div class="table-row"><code>session_work_cycles</code><p>The current normalized lifecycle projection for one logical conversation: completed generation, active state, completion and update times, and any Foreman hold for a delivered spoken turn.</p></div>
                 <div class="table-row"><code>session_notes</code><p>Current Foreman-facing note state for a stable note key: purpose, brief, recommendation, disposition, and last handled marker.</p></div>
@@ -577,7 +578,9 @@ LIMIT 20;
                 <div class="table-row"><code>terminal_launch_warnings</code><p>Stores the names of variables missing at a terminal launch. The launch directory identifies the warning until discovery binds it to the agent process, so its session can show the same warning after a daemon restart.</p></div>
                 <div class="table-row"><code>managed_launches</code><p>Terminal launch provenance and original directory grants.</p></div>
                 <div class="table-row"><code>managed_episodes</code><p>Recoverable work episodes, observed delivery, end intent and verified shutdown.</p></div>
-                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode.</p></div>
+                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode, with the visible reason a recovery capture is still pending.</p></div>
+                <div class="table-row"><code>managed_recovery_captures</code><p>Recovery diff capture attempts for an ended episode&#39;s owned checkout: the attempt&#39;s private staging and item paths, recorded before any resource exists, the verified published base, the source fingerprint (including a digest of the raw working-file bytes), and the published item&#39;s digest and expiry. A verified empty delta is a metadata-only proof with no item or expiry. The recovery bytes live under the state home&#39;s <code>recovery-diffs</code> directory, never in archives or backups.</p></div>
+                <div class="table-row"><code>managed_recovery_restores</code><p>Restore attempts from a recovery diff to a separate checkout: requested destination, attempt-private path, the reserved and promoted directory identities that let a restart finish or abort the same attempt, a manifest of the promoted contents that an abort must match before it removes them, the identity and content manifest of the attempt-private workspace that cleanup must match before it removes anything there, and the durable handoff time.</p></div>
                 <div class="table-row"><code>sdk_child_lifetimes</code><p>Unresolved SDK child process lifetimes. A confirmed child exit removes its row. The SDK session retains driver tracking and closure evidence.</p></div>
                 <div class="table-row"><code>sdk_sessions</code><p>Restorable daemon-owned session identity, runtime choices, lifecycle status, whether a turn was interrupted, and the measured resident native-compaction token limit replayed on resume.</p></div>
                 <div class="table-row"><code>session_runtime_transfers</code><p>Durable reservations for Continue in terminal: expected task and pinned workflow ownership, source process lifetime, prepared resume lease, launch proof, revision and recovery outcome. An unresolved row holds ownership across source removal and daemon restart until a proven successor is adopted or absence permits safe settlement. It contains neither credentials nor copied workflow evidence.</p></div>
@@ -595,6 +598,19 @@ LIMIT 20;
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>
                 <div class="table-row"><code>session_actions</code><p>Reusable workflow instructions with exact Markdown prompts, required skill capabilities, and server-owned completion proof kinds.</p></div>
                 <div class="table-row"><code>builtin_session_action_overrides</code><p>The operator's instruction for an editable built-in session action, today only Grill, keyed by action id and overlaid on the shipped text by the workflow store. A NULL instruction is a reset to the shipped text; the row stays so its revision only moves forward. Not read by any settings backup domain.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Storage usage</strong><span>7 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>storage_units</code><p>Allocated bytes, source and measurement time for each accounting path.</p></div>
+                <div class="table-row"><code>storage_top_level_directories</code><p>Marks directory units so a later walk can distinguish them from root files.</p></div>
+                <div class="table-row"><code>storage_reconciles</code><p>Start and finish times, outcome and drift for the latest 200 full walks.</p></div>
+                <div class="table-row"><code>storage_schedule</code><p>The walk scheduling baseline, its daemon generation and orderly handoff status.</p></div>
+                <div class="table-row"><code>storage_retained_walk</code><p>A completed measurement displayed until its unit sizes can be adopted.</p></div>
+                <div class="table-row"><code>storage_ledger_update</code><p>When a saved unit change last updated the displayed figures.</p></div>
+                <div class="table-row"><code>storage_ledger_adoption</code><p>Timing and any partial-read warning of the full walk that supplied the saved units.</p></div>
               </div>
             </details>
 
@@ -617,7 +633,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Workflow definitions and execution</strong><span>43 tables</span></summary>
+              <summary><strong>Workflow definitions and execution</strong><span>47 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>workflow_commands</code><p>The Global Command catalog: one row per built-in workflow slot holding its optional repository-neutral default argv, run budget, timeout, skip-or-block policies, revision, and timestamps. Seeded on first open, so all five rows exist before anything is configured.</p></div>
                 <div class="table-row"><code>workflow_command_overrides</code><p>One repository or subdirectory exception to a slot's default command, keyed uniquely by slot and repository root. The longest matching root wins at resolution time, which is how a monorepo package overrides its repository.</p></div>
@@ -651,6 +667,7 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_repository_snapshot_claims</code><p>Each submission holds its own provisional or active claim on a digest. Activation commits with the submission's transition to running.</p></div>
                 <div class="table-row"><code>workflow_submission_text_artifacts</code><p>Immutable submission-owned UTF-8 text and log evidence, including exact content, digest, order, repository scope, availability, and pruning state.</p></div>
                 <div class="table-row"><code>workflow_submission_readiness_overrides</code><p>Append-only operator decisions to continue one structurally incomplete submission, with durable request identity, actor, reason, explicit risk acknowledgement, and timestamp.</p></div>
+                <div class="table-row"><code>workflow_deferred_criteria</code><p>One operator-approved criterion deferral per workflow run, linking its follow-up task and downstream task. The row also stores the approved proof that clears the downstream gate.</p></div>
                 <div class="table-row"><code>workflow_image_cleanup</code><p>A retryable database-first ledger for moving retained image bodies through trash and deletion after pruning, reset, or run removal.</p></div>
                 <div class="table-row"><code>workflow_node_attempts</code><p>Each attempt to execute one graph node against one submission, including frozen Persona, session-action, or upstream Check evidence and its verdict or output.</p></div>
                 <div class="table-row"><code>workflow_edge_receipts</code><p>Deduplicated proof that a source attempt activated one graph edge for a submission.</p></div>
@@ -658,6 +675,9 @@ LIMIT 20;
                 <div class="table-row"><code>workflow_delivery_turns</code><p>Each workflow packet send records its transcript path, starting offset, and fingerprint. Its receipt binds to one native turn so frozen decisions preserve later human copies.</p></div>
                 <div class="table-row"><code>workflow_llm_calls</code><p>Provider/model, timing, bytes, cost, state, and error metadata for workflow-owned model calls.</p></div>
                 <div class="table-row"><code>workflow_events</code><p>Append-only operator-visible run audit events.</p></div>
+                <div class="table-row"><code>workflow_decision_recording_order</code><p>Shared recording sequence for human input answers and direct run decisions.</p></div>
+                <div class="table-row"><code>workflow_run_retained_review_answers</code><p>Links eligible review answers from former session attachments to the run.</p></div>
+                <div class="table-row"><code>workflow_run_review_attachment_boundaries</code><p>Start time and recording order for a run's current session attachment.</p></div>
                 <div class="table-row"><code>workflow_expired_review_owners</code><p>The newest expired review owner for each pull request, including one Inspector adopts after history cleanup.</p></div>
                 <div class="table-row"><code>workflow_expired_submission_receipts</code><p>Accepted manual request keys and external result keys with their pinned commits, kept on the binding after run history expires.</p></div>
                 <div class="table-row"><code>workflow_binding_claims</code><p>Idempotent external-orchestrator ownership of a workflow binding.</p></div>

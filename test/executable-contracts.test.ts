@@ -104,6 +104,9 @@ const CHILD_PROCESS_BOUNDARIES: Readonly<Record<string, readonly ChildProcessBou
   "src/server/executables/locator.ts": [
     { operation: "spawn", command: "shell", contract: "bootstrap-login-shell", reason: "bounded shell probe that constructs the locator snapshot" },
   ],
+  "src/server/git/patch-prefix.ts": [
+    { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "checkout verification streams a bounded patch from the locator-selected Git executable" },
+  ],
   "src/server/git/worktree-activity.ts": [
     { operation: "spawn", command: "executable.path", contract: "locator-result", reason: "resolved Git stream reader" },
   ],

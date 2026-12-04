@@ -1912,3 +1912,40 @@ test("a live restore whose empty reservation is replaced by a different empty di
   assert.deepEqual(readdirSync(aside), []);
   assert.equal(existsSync(String(attempt.private_path)), false);
 });
+
+test("a live restore whose promoted checkout is edited before verification is blocked without a receipt and keeps the edit", async () => {
+  isolate();
+  const repo = recoveryRepo("live-promoted-edited");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  await worker({ root, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const parent = realpathSync(tempDir("recovery-dest-"));
+  const destination = join(parent, "promoted-edited");
+  const seen: string[] = [];
+  let bytes: ReturnType<typeof snapshot> | null = null;
+  // The same writer pauses once the checkout is renamed into place. A tracked file is edited there,
+  // then the writer continues into verification in the same request: no restart is involved.
+  const { w } = worker({ root, checkpoint: name => {
+    seen.push(name);
+    if (name !== "restore:promoted") return;
+    writeFileSync(join(destination, "tracked.txt"), "edited after promotion\n");
+    bytes = snapshot(destination);
+  } });
+  const result = await w.restore(item.itemId!, destination);
+  // Verification rejects the edit, so the handoff checkpoint is never reached.
+  assert.deepEqual(seen, ["restore:replayed", "restore:reserved", "restore:promoted"]);
+  const attempt = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.deepEqual(result, { ok: false, status: 409, error: String(attempt.error) });
+  assert.equal(attempt.state, "blocked");
+  assert.equal(attempt.error, `The restored checkout at ${destination} changed after it was moved into place and was left untouched; review or remove it.`);
+  assert.equal(attempt.completed_at, null);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  // The edited checkout stays byte-for-byte, the edit included, and the private workspace is gone.
+  assert.equal(readFileSync(join(destination, "tracked.txt"), "utf8"), "edited after promotion\n");
+  assert.deepEqual(snapshot(destination), bytes);
+  assert.equal(existsSync(String(attempt.private_path)), false);
+  const [restore] = recoveryViews(episode.episodeId)[0]!.restores;
+  assert.deepEqual([restore!.state, restore!.error], ["blocked", attempt.error]);
+});

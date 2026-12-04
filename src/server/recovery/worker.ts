@@ -616,6 +616,7 @@ export class RecoveryDiffWorker {
       this.db().prepare("UPDATE managed_recovery_restores SET state='promoting',reserved_identity=?,promoted_identity=?,promoted_manifest=? WHERE id=? AND writer=?")
         .run(reserved, promoted, manifest, row.id, this.writer);
       this.journalWorkspace(row, [contentManifest(row.private_path), contentManifest(row.private_path, "checkout")]);
+      await this.crashPoint("restore:reserved", row.id);
       const journaled = { ...row, state: "promoting" as const, reserved_identity: reserved, promoted_identity: promoted, promoted_manifest: manifest };
       this.fenced(journaled, capture);
       if (identity(row.destination) !== reserved || readdirSync(row.destination).length) throw new RecoveryHold("The destination is occupied.");

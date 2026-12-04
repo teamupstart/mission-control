@@ -1306,7 +1306,7 @@ test("the deadline arriving during a live restore's final verification issues no
     if (name === "restore:verified") now = Number(item.expiresAt);
   } });
   const result = await w.restore(item.itemId!, destination);
-  assert.deepEqual(seen, ["restore:replayed", "restore:promoted", "restore:verified"]);
+  assert.deepEqual(seen, ["restore:replayed", "restore:reserved", "restore:promoted", "restore:verified"]);
   assert.deepEqual(result, { ok: false, status: 409, error: "The recovery link expired before the restore was handed off." });
   const [attempt] = openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").all(destination).map(row => ({ ...row }));
   assert.equal(attempt!.completed_at, null);
@@ -1746,4 +1746,47 @@ test("a promoted checkout whose HEAD moved to a different commit with the same t
   assert.equal(git(destination, "ls-files", "-s"), index);
   assert.equal(git(destination, "status", "--porcelain=v1", "--untracked-files=all"), status);
   assert.deepEqual(Object.fromEntries(Object.entries(treeBytes(destination)).filter(([path]) => !path.startsWith(".git/"))), files);
+});
+
+test("an operator file added to the interrupted attempt's own reservation keeps it blocked on restart and left byte-for-byte", async () => {
+  isolate();
+  const repo = recoveryRepo("restart-reserved-nonempty");
+  dirtyEverything(repo.checkout);
+  const episode = endedEpisode(repo.repo, repo.checkout);
+  const root = tempDir("recovery-root-");
+  const now = Date.now();
+  await worker({ root, now: () => now, readAccess: isolatedReader({ volume: repo.checkout, generation: episode.generation, repo: repo.repo }).access }).w.tick();
+  const item = recoveryViews(episode.episodeId)[0]!;
+  const destination = join(realpathSync(tempDir("recovery-dest-")), "reserved");
+  // The daemon stops after reserving and journaling the destination, before the checkout moves in.
+  const crashed = await worker({ root, now: () => now, checkpoint: name => { if (name === "restore:reserved") throw new Error("crash"); } })
+    .w.restore(item.itemId!, destination);
+  assert.equal(crashed.ok, false);
+  const journal = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE destination=?").get(destination)! };
+  assert.equal(journal.state, "promoting");
+  const reservation = statSync(destination);
+  assert.equal(journal.reserved_identity, `${reservation.dev}:${reservation.ino}`);
+  assert.deepEqual(readdirSync(destination), []);
+  // While the daemon is down the operator writes into that same reserved directory.
+  writeFileSync(join(destination, "operator.txt"), "operator bytes\n");
+  const kept = treeBytes(destination);
+  closeDb();
+  // Restart while the link is still valid.
+  const restarted = worker({ root, now: () => now });
+  await restarted.w.tick();
+  const settled = { ...openDb().prepare("SELECT * FROM managed_recovery_restores WHERE id=?").get(String(journal.id))! };
+  assert.equal(settled.state, "blocked");
+  assert.equal(settled.error, "The reserved destination is no longer empty and was left untouched.");
+  assert.equal(settled.completed_at, null);
+  assert.equal(openDb().prepare("SELECT COUNT(*) AS n FROM managed_recovery_restores WHERE state='completed'").get()!.n, 0);
+  // The directory keeps its identity and the operator's file, byte for byte; the owned workspace is gone.
+  const after = statSync(destination);
+  assert.equal(`${after.dev}:${after.ino}`, journal.reserved_identity);
+  assert.deepEqual(readdirSync(destination), ["operator.txt"]);
+  assert.deepEqual(treeBytes(destination), kept);
+  assert.equal(existsSync(String(settled.private_path)), false);
+  // A later tick leaves the blocked attempt and the operator's file alone.
+  await restarted.w.tick();
+  assert.equal(openDb().prepare("SELECT state FROM managed_recovery_restores WHERE id=?").get(String(journal.id))!.state, "blocked");
+  assert.deepEqual(treeBytes(destination), kept);
 });

@@ -188,7 +188,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.match(result.out, /ok {4}mod: installed the mod mission-controller@mission-control 2\.2\.0 at user scope/);
     assert.match(result.out, /- agents: step not available in this build/);
     assert.match(result.out, /- codex: step not available in this build/);
-    assert.match(result.out, /ok {4}doctor: all 14 checks passed/);
+    assert.match(result.out, /ok {4}doctor: all 15 checks passed/);
     assert.deepEqual(readdirSync(r.state), ["mod"]);
   } finally {
     await r.cleanup();
@@ -331,7 +331,7 @@ test("doctor passes on an installed machine and changes nothing", async () => {
     const files = readdirSync(r.state);
     const result = await r.run("doctor");
     assert.equal(result.code, 0, result.out + result.err);
-    for (const name of ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"]) assert.match(result.out, new RegExp("ok {4}" + name + ": "));
+    for (const name of ["claude", "daemon", "flag", "token", "mod-enabled", "mod-current", "mod-calls"]) assert.match(result.out, new RegExp("ok {4}" + name + ": "));
     const added = r.claude.invocations().slice(calls).filter((i) => i.argv[0] === "plugin").map((i) => i.argv.slice(1).join(" "));
     assert.ok(added.every((c) => c === "list --json" || c.startsWith("validate ") || c === "--help" || c === "test" || c === "marketplace list --json"), added.join(","));
     assert.deepEqual(readdirSync(r.state), files);
@@ -443,6 +443,38 @@ test("doctor names each failing check with its fix and exits 1", async () => {
     const down = await r.run("doctor");
     assert.match(down.out, /FAIL {2}daemon: no Mission Control daemon answered/);
     assert.match(down.out, /FAIL {2}flag: the flag cannot be read/);
+  } finally {
+    await r.cleanup();
+  }
+});
+
+test("doctor fails the token check when the daemon refuses the token the mod would send", async () => {
+  const r = await rig();
+  try {
+    assert.equal((await r.run("setup")).code, 0);
+    const good = await r.run("doctor");
+    assert.match(good.out, /ok {4}token: the daemon accepts the token the mod sends/);
+    assert.ok(
+      r.daemon.requests.some((q) => q.path === "/dispatch/inbox" && q.headers["x-harness-token"] === "fake-token" && q.query.repo === "*"),
+      "the check asks a token-checked route with the token the mod reads",
+    );
+
+    // A token from another state directory: health still answers, so every other check passes.
+    r.env.MISSION_API_TOKEN = "stale-token";
+    const refused = await r.run("doctor");
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /FAIL {2}token: the daemon refused the token in MISSION_API_TOKEN\n {8}fix: Point MISSION_HOME at the state directory/);
+    assert.match(refused.err, /1 of 15 checks failed/);
+
+    // No token anywhere: named by the file the mod would read.
+    delete r.env.MISSION_API_TOKEN;
+    const missing = await r.run("doctor");
+    assert.ok(missing.out.includes("FAIL  token: no daemon token in " + join(r.state, "token")), missing.out);
+
+    // Flag off: the check cannot run, and says which checks to fix first.
+    r.env.MISSION_API_TOKEN = "fake-token";
+    r.daemon.setFlag(false);
+    assert.match((await r.run("doctor")).out, /FAIL {2}token: cannot be checked until the daemon answers with the flag on\n {8}fix: Fix the daemon and flag checks first\./);
   } finally {
     await r.cleanup();
   }
@@ -1092,8 +1124,8 @@ test("a passing mod-calls check lists the daemon paths the bundle actually names
   }
 });
 
-test("doctor always prints all six checks, saying so when one cannot run", async () => {
-  const names = ["claude", "daemon", "flag", "mod-enabled", "mod-current", "mod-calls"];
+test("doctor always prints all seven checks, saying so when one cannot run", async () => {
+  const names = ["claude", "daemon", "flag", "token", "mod-enabled", "mod-current", "mod-calls"];
   const lines = (out: string) => names.map((n) => out.split("\n").find((l) => l.includes(" " + n + ": ")));
   const r = await rig();
   try {
@@ -1101,7 +1133,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const fresh = await r.run("doctor");
     assert.ok(lines(fresh.out).every(Boolean), fresh.out);
     assert.match(fresh.out, /FAIL {2}mod-current: cannot be checked: the mod is not installed/);
-    assert.match(fresh.err, /of 14 checks failed/);
+    assert.match(fresh.err, /of 15 checks failed/);
 
     // An unreadable listing.
     r.claude.update({ failures: { list: { exitCode: 1, stderr: "boom", times: 5 } } });
@@ -1114,7 +1146,7 @@ test("doctor always prints all six checks, saying so when one cannot run", async
     const none = await r.run("doctor");
     assert.ok(lines(none.out).every(Boolean), none.out);
     assert.match(none.out, /FAIL {2}mod-current: cannot be checked without claude/);
-    assert.match(none.err, /of 14 checks failed/);
+    assert.match(none.err, /of 15 checks failed/);
   } finally {
     await r.cleanup();
   }
@@ -1144,7 +1176,7 @@ test("an installed mod whose staged copy is missing or unreadable fails mod-curr
     }
     assert.match(missing.out, /ok {4}mod-enabled: /);
     assert.match(missing.out, /FAIL {2}mod-current: no staged mod at /);
-    assert.match(missing.err, /2 of 14 checks failed/, "mod-current and mod-calls both fail");
+    assert.match(missing.err, /2 of 15 checks failed/, "mod-current and mod-calls both fail");
   } finally {
     await r.cleanup();
   }

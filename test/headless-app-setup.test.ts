@@ -19,7 +19,7 @@ import { bundledModSource, headlessFlagOnAt, stageBundledModAtStart, stageModAtS
 import {
   installMctlShim, MCTL_SHIM_MISSING_APP_MESSAGE, mctlCommandState, mctlShimPath, ownedMctlShim, renderMctlShim,
 } from "../src/main/mctl-shim.ts";
-import { headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
+import { APP_KNOWN_CHECKS, headlessReadiness, registerHeadlessSetupRoutes, type HeadlessSetupDeps } from "../src/server/headless-setup.ts";
 import { HeadlessReadinessSchema } from "../src/shared/headless-setup.ts";
 import { createFakeClaude, createFakeDaemon } from "./helpers/home-dispatch-fakes.ts";
 import { tempDir } from "./temp-root.mjs";
@@ -283,8 +283,9 @@ test("the readiness rows are the doctor's own results for the same machine, in m
         "mctl", "claude", ...MODS_CHECK_NAMES,
         "mod-enabled", "mod-current", "mod-calls", "foreman-launch-agent",
       ]);
-      // Every doctor check but the daemon and the flag is a row: none is left out.
-      assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => n !== "daemon" && n !== "flag"));
+      // Every doctor check but the ones the app answers by being the daemon is a row: none is left out.
+      assert.deepEqual(readiness.rows.slice(1).map((r) => r.id), doctor.map((c) => c.name).filter((n) => !APP_KNOWN_CHECKS.has(n)));
+      assert.deepEqual([...APP_KNOWN_CHECKS].filter((n) => !doctor.some((c) => c.name === n)), [], "every app-known check is one doctor runs");
       if (phase === "stale") {
         const current = readiness.rows.find((r) => r.id === "mod-current")!;
         assert.equal(current.state, "missing");

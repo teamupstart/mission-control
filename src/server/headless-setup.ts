@@ -103,6 +103,9 @@ const CHECK_LABELS: Record<string, string> = {
   "mod-current": "Mod is the current build",
 };
 
+/** Doctor checks the app answers by being the daemon, so readiness never shows them as rows. */
+export const APP_KNOWN_CHECKS: ReadonlySet<string> = new Set(["daemon", "flag", "token"]);
+
 function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   const state = check.status === "ok" ? "ok" : check.status === "warn" ? "unknown" : "missing";
   const label = CHECK_LABELS[check.name] ?? check.name;
@@ -123,9 +126,10 @@ export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<Headle
     mctlCommandState({ home: deps.home(), loginPath: deps.loginPath(), ...(deps.appSearch ? { app: deps.appSearch } : {}) }),
     runChecks(setupDeps),
   ]);
-  // Every doctor check except the two the app already knows (the daemon answered, the flag is on) is a
-  // row, in doctor's order, so a check added to doctor shows up here without another list to edit.
-  const rows = checks.filter((check) => check.name !== "daemon" && check.name !== "flag").map(checkRow);
+  // Every doctor check except the three the app already knows (the daemon answered, the flag is on, and
+  // the daemon owns its token) is a row, in doctor's order, so a check added to doctor shows up here
+  // without another list to edit.
+  const rows = checks.filter((check) => !APP_KNOWN_CHECKS.has(check.name)).map(checkRow);
   return { rows: [mctlRow(command), ...rows] };
 }
 

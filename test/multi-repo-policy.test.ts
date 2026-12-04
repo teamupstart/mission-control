@@ -277,9 +277,9 @@ test("repository edits preserve checkouts retained by a drained backlog task", a
   for (const patch of [{ extraRepoRoots: [] }, { extraRepoRoots: [retained.repoRoot] }, { repoRoot: "/repo/core" }]) {
     const outcome = await manager.update(task.id, patch);
     assert.equal(outcome.ok, false);
-    assert.match(outcome.error ?? "", /reclaim the retained worktrees/);
+    assert.match(outcome.error ?? "", /reclaim the retained terminal or worktrees/);
   }
-  assert.deepEqual(saved, [], "repository edits cannot detach the retained checkout or lease");
+  assert.equal(saved.length, 0, "repository edits cannot detach the retained checkout or lease");
 
   const annotated = await manager.update(task.id, { priority: "high" });
   assert.equal(annotated.ok, true);

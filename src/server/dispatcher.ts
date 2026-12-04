@@ -167,7 +167,7 @@ import {
   getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
   recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
 } from "./db.ts";
-import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
+import { taskHoldsLaunchResources, taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
@@ -492,7 +492,7 @@ export class Dispatcher {
     using _admission = liveRun.track();
     const task = this.registry.getTask(taskId);
     if (!task) return;
-    if (task.status === "backlog" && task.homeName) return;
+    if (task.status === "backlog" && taskHoldsLaunchResources(task)) return;
     if (!liveRun.allowsStart()) {
       if (task.status === "dispatching") this.patch(taskId, { status: "backlog" });
       return;

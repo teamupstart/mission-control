@@ -3,6 +3,7 @@ import type { TaskDependencyInput } from "./protocol.ts";
 import { dependencyInputOf, dependencyKey } from "./task-dependency.ts";
 import { backlogTasks } from "./session.ts";
 import { taskAllowsBacklog } from "./task.ts";
+import { taskHoldsLaunchResources } from "./task-repos.ts";
 import { stackStartEdge } from "./stacking.ts";
 
 // The backlog autopilot's predicates, defined once - the same reason
@@ -343,7 +344,7 @@ function declaredReachable(
 export function readyBacklog(tasks: Task[], plan: BacklogPlan | null): Task[] {
   const index = backlogIndex(tasks, plan);
   return backlogTasks(tasks)
-    .filter((task) => task.enabled && task.error === null && !task.homeName && taskAllowsBacklog(task))
+    .filter((task) => task.enabled && task.error === null && !taskHoldsLaunchResources(task) && taskAllowsBacklog(task))
     .filter((task) => blockersIn(task, index).length === 0);
 }
 

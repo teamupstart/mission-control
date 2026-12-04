@@ -901,7 +901,10 @@ test("walk history is bounded, newest first and available with tracking off", as
   const failed = store.latestReconcile()!;
   assert.equal(failed.outcome, "failed");
   assert.equal(failed.driftBytes, null);
-  for (let i = 1; i <= 201; i++) store.appendReconcile({...failed, startedAt: i});
+  for (let i = 1; i <= 201; i++) {
+    const id = store.appendReconcile({startedAt: i, trigger: failed.trigger, nextIntervalMs: failed.detail.nextIntervalMs});
+    store.finishReconcile(id, {...failed, finishedAt: i});
+  }
   const response = await app({storageUsage: usage}).request("/api/storage/reconciles", {headers: HEADERS});
   assert.equal(response.status, 200);
   const { StorageReconcilesSchema } = await import("../src/shared/storage-health.ts");
@@ -1104,7 +1107,8 @@ test("history pruning preserves the seeded six-hour schedule and adopted measure
     detail: {...adopted.detail, adopted: false}};
   for (let i = 0; i < 200; i++) {
     t.mock.timers.tick(1000);
-    store.appendReconcile({...later, startedAt: Date.now(), finishedAt: Date.now()});
+    const id = store.appendReconcile({startedAt: Date.now(), trigger: later.trigger, nextIntervalMs: later.detail.nextIntervalMs});
+    store.finishReconcile(id, {...later, finishedAt: Date.now()});
   }
   assert.equal(store.listReconciles(201).length, 200);
   assert.ok(store.listReconciles(200).every(row => !row.detail.adopted));
@@ -1159,61 +1163,73 @@ test("a full walk charges root hard links once, including a link shared with a n
   }
 });
 
-test("a root hard link appearing during plain du preserves the saved ledger on reopen", async t => {
-  const root = tempDir("ledger-new-alias-");
-  const file = join(root, "root-file");
-  mkdirSync(join(root, "archives"));
-  writeFileSync(file, Buffer.alloc(64 * 1024, 1));
-  const db = openDb();
-  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
-  const store = new StorageLedgerStore(db);
-  let now = 1000;
-  const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
-  const monitor = new StorageUsageMonitor({...deps, store});
-  await monitor.measure();
-  const before = monitor.usage();
-  const units = store.readUnits();
-  assert.ok(before.totalBytes && lstatSync(file).blocks > 0);
-  const bin = tempDir("ledger-new-alias-bin-");
-  const {executableLocator} = await import("../src/server/executables/locator.ts");
-  const resolve = executableLocator.resolveCommand.bind(executableLocator);
-  t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
-    resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
-  // Opening inventory has completed when the walker launches this command.
-  // Measure Archives separately to force the legal alias-first attribution.
-  writeFileSync(join(bin, "du"), [
-    "#!/bin/sh", "set -e", "for root do :; done",
-    'ln "$root/root-file" "$root/archives/alias"',
-    'dd if=/dev/zero of="$root/archives/growth" bs=1024 count=8 2>/dev/null',
-    '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
-  ].join("\n"), {mode: 0o755});
-  now = 2000;
-  await monitor.measure();
-  assert.equal(lstatSync(file).nlink, 2);
-  assert.equal(monitor.usage().error, null);
-  const row = store.latestReconcile()!;
-  assert.equal(row.outcome, "complete");
-  assert.equal(row.finishedAt, now);
-  assert.equal(row.ledgerBytes, before.totalBytes);
-  assert.ok(row.walkedBytes! > before.totalBytes);
-  assert.equal(row.driftBytes, row.walkedBytes! - before.totalBytes);
-  assert.equal(row.absDriftBytes, row.driftBytes);
-  assert.deepEqual(row.detail.topUnits, []);
-  assert.deepEqual(row.detail.byCategory, {});
-  assert.equal(row.detail.adopted, false);
-  const reopened = new DatabaseSync(join(stateHome, "harness.db"));
-  try {
-    const saved = new StorageLedgerStore(reopened);
-    assert.deepEqual(saved.readUnits(), units);
-    assert.equal(saved.lastAdoption()?.finishedAt, 1000);
-    assert.equal(saved.readRetainedWalk(), null);
-    for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
-      assert.equal(usage.totalBytes, before.totalBytes);
-      assert.equal(usage.updatedAt, before.updatedAt);
-      assert.deepEqual(usage.categories, before.categories);
-    }
-  } finally { reopened.close(); }
-});
+for (const traversal of ["plain du", "root-files-first du"]) {
+  test(`a root hard link appearing during ${traversal} preserves the saved ledger on reopen`, async t => {
+    const root = tempDir("ledger-new-alias-");
+    const file = join(root, "root-file");
+    mkdirSync(join(root, "archives"));
+    writeFileSync(file, Buffer.alloc(64 * 1024, 1));
+    if (traversal === "root-files-first du") linkSync(file, join(root, "archives", "existing"));
+    const db = openDb();
+    db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    let now = 1000;
+    const deps = {root, ledgerEnabled: true, now: () => now, onChange() {}};
+    const monitor = new StorageUsageMonitor({...deps, store});
+    await monitor.measure();
+    const before = monitor.usage();
+    const units = store.readUnits();
+    assert.equal(store.latestReconcile()?.detail.adopted, true);
+    assert.ok(before.totalBytes && lstatSync(file).blocks > 0);
+    const bin = tempDir("ledger-new-alias-bin-");
+    const {executableLocator} = await import("../src/server/executables/locator.ts");
+    const resolve = executableLocator.resolveCommand.bind(executableLocator);
+    t.mock.method(executableLocator, "resolveCommand", (cmd: string) =>
+      resolve(cmd, {env: {...process.env, PATH: bin + ":" + process.env.PATH}}));
+    // Opening inventory has completed when the walker launches this command.
+    // Measure Archives separately to force the legal alias-first attribution.
+    writeFileSync(join(bin, "du"), [
+      "#!/bin/sh", "set -e", "for root do :; done",
+      ...(traversal === "plain du" ? [
+        'ln "$root/root-file" "$root/archives/alias"',
+        'dd if=/dev/zero of="$root/archives/growth" bs=1024 count=8 2>/dev/null',
+        '/usr/bin/du -sk "$root/archives"', '/usr/bin/du -sk "$root"',
+      ] : [
+        // The last operand is Archives. Its new inode has no root operand in "$@".
+        'test "${root##*/}" = archives',
+        'dd if=/dev/zero of="$root/growth" bs=1024 count=8 2>/dev/null',
+        'ln "$root/growth" "${root%/*}/new-root-file"',
+        'exec /usr/bin/du "$@"',
+      ]),
+    ].join("\n"), {mode: 0o755});
+    now = 2000;
+    await monitor.measure();
+    assert.equal(lstatSync(traversal === "plain du" ? file : join(root, "new-root-file")).nlink, 2);
+    assert.equal(monitor.usage().error, null);
+    const row = store.latestReconcile()!;
+    assert.equal(row.outcome, "complete");
+    assert.equal(row.finishedAt, now);
+    assert.equal(row.ledgerBytes, before.totalBytes);
+    assert.ok(row.walkedBytes! > before.totalBytes);
+    assert.equal(row.driftBytes, row.walkedBytes! - before.totalBytes);
+    assert.equal(row.absDriftBytes, row.driftBytes);
+    assert.deepEqual(row.detail.topUnits, []);
+    assert.deepEqual(row.detail.byCategory, {});
+    assert.equal(row.detail.adopted, false);
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    try {
+      const saved = new StorageLedgerStore(reopened);
+      assert.deepEqual(saved.readUnits(), units);
+      assert.equal(saved.lastAdoption()?.finishedAt, 1000);
+      assert.equal(saved.readRetainedWalk(), null);
+      for (const usage of [monitor.usage(), new StorageUsageMonitor({...deps, store: saved}).usage()]) {
+        assert.equal(usage.totalBytes, before.totalBytes);
+        assert.equal(usage.updatedAt, before.updatedAt);
+        assert.deepEqual(usage.categories, before.categories);
+      }
+    } finally { reopened.close(); }
+  });
+}
 
 test("walk-only history excludes drift from moving a shared inode's charge to its nested alias", async () => {
   const root = tempDir("ledger-alias-drift-");
@@ -1561,9 +1577,16 @@ test("the history adoption marker follows the unit write committed with the atte
   const seed = store.latestReconcile()!;
   const archives = store.readUnits().find(unit => unit.key === "archives")!;
   const row = {...seed, startedAt: 2000, finishedAt: 2010, walkedBytes: 20};
-  const start = {...row, finishedAt: null};
-  const id = store.appendReconcile(start);
-  store.finishReconcile(id, {...row, detail: {...row.detail, adopted: false}}, {
+  // Even a caller holding a completed record can only insert an unfinished start.
+  const start = {...row, nextIntervalMs: row.detail.nextIntervalMs};
+  const id = store.appendReconcile(start, true);
+  const unfinished = store.latestReconcile()!;
+  assert.equal(unfinished.finishedAt, null);
+  assert.equal(unfinished.walkedBytes, null);
+  assert.equal(unfinished.detail.adopted, false);
+  assert.equal(store.scheduleBaseline(), 2000);
+  const completion = {...row, startedAt: 1990, detail: {...row.detail, adopted: false}};
+  store.finishReconcile(id, completion, {
     changed: [{...archives, bytes: 20, measuredAt: 2010}], removedKeys: [],
     partial: null,
   });
@@ -1573,7 +1596,7 @@ test("the history adoption marker follows the unit write committed with the atte
   assert.deepEqual(adopted, {startedAt: 2000, finishedAt: 2010});
 
   const next = store.appendReconcile({...start, startedAt: 3000});
-  store.finishReconcile(next, {...row, startedAt: 3000, finishedAt: 3010, detail: {...row.detail, adopted: true}});
+  store.finishReconcile(next, {...row, finishedAt: 3010, detail: {...row.detail, adopted: true}});
   assert.equal(store.latestReconcile()?.detail.adopted, false);
   assert.equal(store.latestReconcile()?.detail.adoptedUnits, 0);
   assert.deepEqual(store.lastAdoption(), adopted);
@@ -2557,7 +2580,7 @@ test("a root-files-first walk finishing after deactivation preserves the last wa
     "#!/bin/sh",
     'for last do :; done',
     'case "$last" in',
-    '  */archives) printf "0\\t%s\\n64\\ttotal\\n" "$last" ;;',
+    '  */archives) printf "64\\t%s\\n" "${last%/*}/harness.db"; printf "0\\t%s\\n64\\ttotal\\n" "$last" ;;',
     '  *) printf "64\\t%s/archives\\n64\\t%s\\n" "$last" "$last" ;;',
     'esac',
   ].join("\n"), {mode: 0o755});

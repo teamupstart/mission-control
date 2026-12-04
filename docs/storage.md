@@ -164,6 +164,8 @@ change. The walk checks for shared root files before running `du` and again
 at completion, so unlinking a nested alias after it was counted contributes
 zero drift. If a root file gains a nested alias during a plain ledger walk,
 the daemon records aggregate drift and keeps the previous ledger sizes and age.
+A walk that visits root files first applies the same rule when a shared inode
+cannot be traced to a root operand that `du` reported for that walk.
 A failed root-file inventory also uses this total-level comparison. With the
 preview on, Settings reports the inventory error and keeps the previous size and
 age. With the preview off, Settings publishes the walk-only measurement.

@@ -245,6 +245,7 @@
   "POST /api/product-issues": "503 {\"message\":\"Product issue service unavailable\",\"outcome\":\"configuration\",\"retrySafe\":true}",
   "POST /api/product-issues/confirm": "503 {\"message\":\"Product issue service unavailable\",\"outcome\":\"configuration\",\"retrySafe\":true}",
   "POST /api/product-issues/preview": "503 {\"message\":\"Product issue service unavailable\",\"outcome\":\"configuration\",\"retrySafe\":true}",
+  "POST /api/recovery-items/:id/restore": "403 {\"error\":\"forbidden\",\"ok\":false}",
   "POST /api/repo-index/rescan": "200 fields{defaultsMissing,directories,environmentValue,environmentVariable,managedBy,repoCount,revision,savedDirectories,scanUnavailable,scannedAt}",
   "POST /api/reports/:id/follow-up": "503 {\"error\":\"Reports are unavailable in this build\"}",
   "POST /api/reports/:id/opened": "503 {\"error\":\"Reports are unavailable in this build\"}",

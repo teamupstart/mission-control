@@ -50,6 +50,7 @@ import { processFreezer } from "./pause/freezer.ts";
 import { StoredPauseStateSchema } from "@shared/protocol.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { confirmPreviousDaemonRuntimeClosures } from "./managed-episodes.ts";
+import { RecoveryDiffWorker } from "./recovery/worker.ts";
 import { acquireStateOwnership } from "./state-ownership.ts";
 import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
@@ -911,7 +912,14 @@ onArchivesPruned = (keys) => {
 // at that field's own declaration in `routes.ts` rather than listed here - an inventory kept in
 // this comment goes stale the next time a dependency is added, which is exactly how
 // `focusTerminals` came to be missing from it.
+// Recovery diffs for explicitly ended managed episodes: capture, expiry and Restore. The
+// first pass reconciles attempts a previous daemon left before it sweeps expired items.
+// `RECOVERY_POLL_MS` exists for browser tests, like `WORKFLOW_SWEEP_MS`.
+const recovery = new RecoveryDiffWorker();
+recovery.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
+
 const app = buildApp({
+  recovery,
   sessionTransfers,
   registry,
   reviews,
@@ -1303,6 +1311,7 @@ async function shutdown(): Promise<void> {
   // would report "unreadable" about trees that were healthy when it started.
   stopNativeLeaseNudges();
   await retentionObserver.stop();
+  await recovery.stop();
   // Owed closures are durable, so stopping the sweep loses nothing: the next daemon picks up
   // any recurring mission run whose agent it has not yet observed leave.
   await tasks.stop();

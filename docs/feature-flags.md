@@ -302,6 +302,11 @@ Continue in terminal carries the same episode, its delivery status and its Compl
 session later gains a task, its attached checkouts still pass through the provider admission check.
 Production checkout providers currently lack guarded recovery admission, so tasks with
 owned checkouts retain their existing completion and retention behavior.
+When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
+diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
+changes, or expired. **Restore** recreates the saved commits, staged changes and working files
+in a separate checkout. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions).
 
 When discovery reports a recorded runtime PID as a zombie, the process has exited.
 History can verify its departure while its parent still has to reap it. A verified host reboot also

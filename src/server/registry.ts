@@ -1,6 +1,6 @@
 import { managedTransferSource, managedEpisode, activeManagedEpisodes, episodeForTask, managedDeparture, witnessEpisodeResume, observeManagedEpisode, witnessManagedLaunch, awaitingReceiptAdoption, managedRestoreState, adoptManagedReceipt } from "./managed-episodes.ts";
 import { noteWorktreeUse } from "./worktrees/use-reservation.ts";
-import { pendingDeploymentProofs } from "./workflows/deferred-criterion.ts";
+import { pendingDeploymentProofs, pendingDeploymentProofsForTask } from "./workflows/deferred-criterion.ts";
 import { explicitHandoffRestriction, isStandaloneHandoffRelease, withoutHandoffRestrictions } from "./goal/handoff-restrictions.ts";
 import { promptDigest, withRecentPrompt } from "./goal/prompt.ts";
 import type { GoalRecentPrompt, MissionReport } from "@shared/types.ts";
@@ -9114,7 +9114,10 @@ export class Registry extends EventEmitter {
   }
 
   private publishTask(input: Task, displaced: readonly string[], deferDependencyCleanup: boolean): void {
-    const pending = this.tasks.get(input.id)?.pendingDeploymentProofs;
+    // The store is authoritative for a task the cache is not holding: an evicted terminal task
+    // that is re-admitted must come back with the proof gate it still owes.
+    const cached = this.tasks.get(input.id);
+    const pending = cached ? cached.pendingDeploymentProofs : pendingDeploymentProofsForTask(input.id);
     const { pendingDeploymentProofs: _untrusted, ...base } = input;
     const written = pending === input.pendingDeploymentProofs ? input
       : pending ? { ...base, pendingDeploymentProofs: pending } : base;

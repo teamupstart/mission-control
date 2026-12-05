@@ -63,3 +63,50 @@ test("only a matching, retained delivery receipt clears the selected task's proo
   assert.ok(tasks.dependencyBlockers(downstream).every((blocker) => !blocker.title.includes(alert.text)));
   assert.ok(tasks.dependencyBlockers(downstream).some((blocker) => blocker.title === "Unresolved plan input"));
 });
+
+test("approving one run's proof leaves another follow-up's gate on the same task in place", () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const monitor = mkTask({ id: "deploy-monitor", title: "Deploy monitor", status: "backlog" });
+  const pager = mkTask({ id: "deploy-pager", title: "Deploy pager route", status: "backlog" });
+  const downstream = mkTask({ id: "shared-sign-off", title: "Shared sign-off", status: "backlog" });
+  registry.upsertTasks([monitor, pager, downstream]);
+  const requirement = { monitor: "m-7", alert: "disk full", environment: "production", deployment: "deploy-7", destination: "operations", source: "monitoring" };
+  const pagerAlert = { ...alert, id: "pager-alert", text: "Show the pager receipt after deployment" };
+  const actor = "Release operator";
+  const moveFor = (followUp: typeof monitor, criterion: typeof alert) => ({ criterionId: criterion.id, followUpTaskId: followUp.id,
+    downstreamTaskId: downstream.id, owner: "Monitoring owner", requirement, actor });
+  createDeferredCriterion({ runId: "run-monitor", move: moveFor(monitor, alert), criterion: alert, followUp: monitor, downstream });
+  createDeferredCriterion({ runId: "run-pager", move: moveFor(pager, pagerAlert), criterion: pagerAlert, followUp: pager, downstream });
+  registry.refreshDeploymentProofs();
+  const gates = () => tasks.dependencyBlockers(downstream).map((blocker) => blocker.title);
+  assert.equal(gates().length, 2);
+
+  const now = Date.now();
+  const receipt = { ...requirement, kind: "monitoring_run", receiptId: "run-77", outcome: "delivered",
+    deployedAt: now - 2000, deliveredAt: now - 1000 };
+  approveDeferredProof("run-monitor", { actor, artifact: JSON.stringify(receipt), verifiedSource: true });
+  registry.refreshDeploymentProofs();
+  assert.deepEqual(gates(), [`Deployment proof: ${pagerAlert.text} (Monitoring owner, ${pager.title})`]);
+  assert.throws(() => approveDeferredProof("run-monitor", { actor, artifact: JSON.stringify(receipt), verifiedSource: true }), /immutable/);
+  assert.deepEqual(gates(), [`Deployment proof: ${pagerAlert.text} (Monitoring owner, ${pager.title})`]);
+});
+
+test("a gated task the registry is not holding is re-admitted with its pending proof", () => {
+  const followUp = mkTask({ id: "evicted-producer", title: "Deploy probe", status: "backlog" });
+  const downstream = mkTask({ id: "evicted-consumer", title: "Evicted sign-off", status: "backlog" });
+  const requirement = { monitor: "m-9", alert: "latency", environment: "production", deployment: "deploy-9", destination: "operations", source: "monitoring" };
+  createDeferredCriterion({ runId: "run-evicted", criterion: alert, followUp, downstream, move: {
+    criterionId: alert.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+    owner: "Monitoring owner", requirement, actor: "Release operator",
+  } });
+  // A fresh registry stands in for one that evicted the task: neither holds it in memory.
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  registry.upsertTask({ ...downstream, pendingDeploymentProofs: undefined });
+  assert.deepEqual(registry.getTask(downstream.id)?.pendingDeploymentProofs,
+    [`Deployment proof: ${alert.text} (Monitoring owner, ${followUp.title})`]);
+  assert.ok(tasks.dependencyBlockers(downstream).some((blocker) => blocker.title.includes(alert.text)));
+  registry.upsertTask(followUp);
+  assert.equal(registry.getTask(followUp.id)?.pendingDeploymentProofs, undefined);
+});

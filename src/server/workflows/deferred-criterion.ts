@@ -71,16 +71,27 @@ export function pendingDeploymentProofPrerequisites(): Map<string, string[]> {
   return prerequisites;
 }
 
+function proofTitle({ criterion, owner, followUp }: DeferredCriterion): string {
+  return `Deployment proof: ${criterion.text} (${owner}, ${followUp.title})`;
+}
+
 export function pendingDeploymentProofs(): Map<string, string[]> {
   const rows = openDb().prepare(`SELECT decision_json, proof_json FROM workflow_deferred_criteria
     WHERE proof_json IS NULL ORDER BY run_id`).all() as Row[];
   const pending = new Map<string, string[]>();
-  for (const { criterion, downstream, owner, followUp } of rows.map(decode)) {
-    const proofs = pending.get(downstream.id) ?? [];
-    proofs.push(`Deployment proof: ${criterion.text} (${owner}, ${followUp.title})`);
-    pending.set(downstream.id, proofs);
+  for (const record of rows.map(decode)) {
+    const proofs = pending.get(record.downstream.id) ?? [];
+    proofs.push(proofTitle(record));
+    pending.set(record.downstream.id, proofs);
   }
   return pending;
+}
+
+/** One task's pending gates from the store, for a task the registry is not holding. */
+export function pendingDeploymentProofsForTask(taskId: string): string[] | undefined {
+  const rows = openDb().prepare(`SELECT decision_json, proof_json FROM workflow_deferred_criteria
+    WHERE downstream_task_id = ? AND proof_json IS NULL ORDER BY run_id`).all(taskId) as Row[];
+  return rows.length ? rows.map(decode).map(proofTitle) : undefined;
 }
 
 export function createDeferredCriterion(input: {

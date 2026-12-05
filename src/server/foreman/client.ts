@@ -49,6 +49,7 @@ import type {
   SetWorkItemState,
   SpendReportBody,
   SubmitOptions,
+  Wrapup,
   WrapupAsked,
 } from "@shared/protocol.ts";
 import type { PipelineActionResult, PipelineForemanView, PipelineRun } from "@shared/pipeline.ts";
@@ -144,6 +145,12 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
 }
 
 const enc = encodeURIComponent;
+
+export class WrapupAnswerError extends Error {
+  constructor(sessionId: string, readonly status: number) {
+    super(`setWrapupAnswer ${sessionId} -> ${status}`);
+  }
+}
 
 // ---- headless spend delivery ----
 //
@@ -1429,9 +1436,9 @@ export class ForemanClient implements ForemanActions {
    * must land in the same durable field. Anything else and the card would re-offer an
    * instruction the agent already has.
    */
-  async setWrapupAnswer(sessionId: string, answer: string): Promise<void> {
-    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer });
-    if (!res.ok) throw new Error(`setWrapupAnswer ${sessionId} -> ${res.status}`);
+  async setWrapupAnswer(sessionId: string, answer: string, expectedDirectHandoff?: Wrapup["expectedDirectHandoff"]): Promise<void> {
+    const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer, expectedDirectHandoff });
+    if (!res.ok) throw new WrapupAnswerError(sessionId, res.status);
   }
 
   /**

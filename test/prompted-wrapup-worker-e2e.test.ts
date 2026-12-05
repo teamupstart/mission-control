@@ -956,12 +956,14 @@ for (const mode of ["personal", "repository plan", "unbound local plan"] as cons
   assert.equal(stub.to("POST", "/api/sessions/s1/inject").length, 0, out);
 });
 
-test("direct wrap-up consumes the expected generation before injecting", async () => {
+for (const [receiptStatus, attempts] of [[200, 1], [503, 2], [409, 1]] as const) test(
+  `direct wrap-up consumes before injecting with initial receipt status ${receiptStatus}`, async (t) => {
   const repo = tmp("pw-repo-");
   const fake = mkFakeClaude({ fail: false });
   const session = mkSession(repo);
   let queue = mkQueue(repo);
   let injectedAt = 0;
+  let receiptAttempts = 0;
 
   const stub = await startStub((req, url, raw) => {
     const p = url.pathname;
@@ -1002,9 +1004,13 @@ test("direct wrap-up consumes the expected generation before injecting", async (
       injectedAt = Date.now();
       return { status: 200, json: { ok: true } };
     }
-    if (p === "/api/sessions/s1/queue/wrapup") return { status: 200, json: queue };
+    if (p === "/api/sessions/s1/queue/wrapup") {
+      receiptAttempts += 1;
+      return { status: receiptAttempts === 1 ? receiptStatus : 200, json: queue };
+    }
     return { status: 200, json: null };
   });
+  t.after(stub.close);
 
   const out = await runWorker({
     port: stub.port,
@@ -1013,13 +1019,20 @@ test("direct wrap-up consumes the expected generation before injecting", async (
     ms: 20_000,
     until: () => injectedAt !== 0 && Date.now() - injectedAt >= IDLE_SETTLE_MS,
   });
-  await stub.close();
-
   const consume = stub.to("POST", "/api/sessions/s1/queue/wrapup/prompted");
   const inject = stub.to("POST", "/api/sessions/s1/inject");
+  const receipts = stub.to("PUT", "/api/sessions/s1/queue/wrapup");
   assert.equal(consume.length, 1, out);
   assert.equal(inject.length, 1, out);
+  assert.equal(receipts.length, attempts, out);
   assert.ok(stub.calls.indexOf(consume[0]!) < stub.calls.indexOf(inject[0]!), "injected before consume");
+  assert.ok(stub.calls.indexOf(inject[0]!) < stub.calls.indexOf(receipts[0]!), "recorded receipt before inject");
+  assert.deepEqual((receipts[0]!.body as { expectedDirectHandoff: unknown }).expectedDirectHandoff, {
+    logicalKey: session.workCycle?.logicalKey,
+    generation: 1,
+  });
+  for (const receipt of receipts) assert.deepEqual(receipt.body, receipts[0]!.body);
+  if (receiptStatus !== 200) assert.match(out, /could not record the prompted wrap-up receipt/);
   assert.equal(queue.promptedConsumedGeneration, 1);
   assert.equal(claudeCalls(fake.log).length, 1, out);
 });

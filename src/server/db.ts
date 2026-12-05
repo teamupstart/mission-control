@@ -404,7 +404,8 @@ let db: DatabaseSync | undefined;
 // 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
 // 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
 // 114: bind individually measured storage units to the physical state directory they measured.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 114;
+// 115: keep the committed direct handoff receipt time for after-work recovery.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 115;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2671,6 +2672,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       branch          TEXT,
       wrapup_asked_at INTEGER,            -- the drain ask fires exactly once
       wrapup_answer   TEXT,
+      direct_handoff_delivered_at INTEGER,
       prompted_goal   TEXT,               -- historical intent guard for upgrade bootstrap
       prompted_evidence TEXT,             -- historical evidence guard, compatibility only
       prompted_activity_at INTEGER,       -- historical activity watermark, compatibility only
@@ -5470,6 +5472,9 @@ function migrate(d: DatabaseSync): void {
   //
   // Nullable with no default: NULL means no legacy guard needs compatibility handling.
   addColumn(d, "foreman_queues", "prompted_goal", "TEXT");
+
+  // Old answer text has no trustworthy timestamp: updated_at also tracks queue edits.
+  addColumn(d, "foreman_queues", "direct_handoff_delivered_at", "INTEGER");
 
   // `prompted_evidence`: the historical proof axis paired with `prompted_goal`.
   // Current completion claims carry their own evidence fingerprint, while lifecycle
@@ -17953,6 +17958,7 @@ interface QueueRow {
   branch: string | null;
   wrapup_asked_at: number | null;
   wrapup_answer: string | null;
+  direct_handoff_delivered_at: number | null;
   prompted_goal: string | null;
   prompted_evidence: string | null;
   prompted_activity_at: number | null;
@@ -17966,6 +17972,8 @@ interface QueueRow {
   updated_at: number;
 }
 
+type StoredQueue = Omit<SessionQueue, "items"> & { directHandoffDeliveredAt: number | null };
+
 /**
  * One row -> object mapping, shared by every queue reader.
  *
@@ -17973,13 +17981,14 @@ interface QueueRow {
  * reached whichever copies its author happened to grep. Missing the current consumed
  * generation in one reader would make the same completed cycle appear eligible again.
  */
-function toQueueRow(r: QueueRow): Omit<SessionQueue, "items"> {
+function toQueueRow(r: QueueRow): StoredQueue {
   return {
     noteKey: r.note_key,
     cwd: r.cwd,
     branch: r.branch,
     wrapupAskedAt: r.wrapup_asked_at,
     wrapupAnswer: r.wrapup_answer,
+    directHandoffDeliveredAt: r.direct_handoff_delivered_at,
     promptedGoal: r.prompted_goal,
     promptedEvidence: r.prompted_evidence,
     promptedActivityAt: r.prompted_activity_at,
@@ -18251,19 +18260,20 @@ function parseGaps(raw: string | null): TrackedGap[] {
   }
 }
 
-export function upsertQueue(q: Omit<SessionQueue, "items">): void {
+export function upsertQueue(q: Omit<SessionQueue, "items"> & Partial<Pick<StoredQueue, "directHandoffDeliveredAt">>): void {
   openDb()
     .prepare(
       `INSERT INTO foreman_queues
-         (note_key, cwd, branch, wrapup_asked_at, wrapup_answer, prompted_goal,
+         (note_key, cwd, branch, wrapup_asked_at, wrapup_answer, direct_handoff_delivered_at, prompted_goal,
           prompted_evidence, prompted_activity_at, prompted_legacy_cutover_generation,
           prompted_consumed_generation, prompted_direct_handoff_kind,
           prompted_direct_handoff_episode, prompted_direct_handoff_generation,
           prompted_decision, prompted_recovery, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          cwd=excluded.cwd, branch=excluded.branch, wrapup_asked_at=excluded.wrapup_asked_at,
-         wrapup_answer=excluded.wrapup_answer, prompted_goal=excluded.prompted_goal,
+         wrapup_answer=excluded.wrapup_answer, direct_handoff_delivered_at=excluded.direct_handoff_delivered_at,
+         prompted_goal=excluded.prompted_goal,
          prompted_evidence=excluded.prompted_evidence,
          prompted_activity_at=excluded.prompted_activity_at,
          prompted_legacy_cutover_generation=excluded.prompted_legacy_cutover_generation,
@@ -18287,6 +18297,7 @@ export function upsertQueue(q: Omit<SessionQueue, "items">): void {
       q.branch,
       q.wrapupAskedAt,
       q.wrapupAnswer,
+      q.directHandoffDeliveredAt ?? null,
       q.promptedGoal,
       q.promptedEvidence,
       q.promptedActivityAt,
@@ -18306,7 +18317,7 @@ export function upsertQueue(q: Omit<SessionQueue, "items">): void {
     );
 }
 
-export function getQueueRow(noteKey: string): Omit<SessionQueue, "items"> | undefined {
+export function getQueueRow(noteKey: string): StoredQueue | undefined {
   const r = openDb().prepare(`SELECT * FROM foreman_queues WHERE note_key = ?`).get(noteKey) as
     | unknown as QueueRow | undefined;
   return r ? toQueueRow(r) : undefined;
@@ -18527,6 +18538,7 @@ export function consumePromptedGeneration(
          WHEN ? = 1 THEN excluded.wrapup_asked_at ELSE foreman_queues.wrapup_asked_at END,
        wrapup_answer = CASE
          WHEN ? = 1 THEN NULL ELSE foreman_queues.wrapup_answer END,
+       direct_handoff_delivered_at = NULL,
        updated_at = excluded.updated_at
      WHERE (
          foreman_queues.prompted_consumed_generation IS NULL

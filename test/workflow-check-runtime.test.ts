@@ -14,7 +14,7 @@
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitIn, originAndCloneAt, seedGitRepo } from "./helpers/git-fixture.ts";
 import type { PublishedWorkflowGraph, WorkflowCheckSlot, WorkflowContextSnapshot } from "../src/shared/workflow.ts";
@@ -1298,6 +1298,110 @@ test("a second CodeRabbit hand-back probe timeout keeps the lease pinned and the
     owner: { kind: "check", key: returned.attemptId },
   }).state, "released");
   assert.equal(gitIn(returned.leasePath, "rev-parse", "HEAD"), gitIn(repoRoot, "rev-parse", "origin/main"));
+});
+
+test("reclaims a partially removed Git check worktree and resumes the same submission", { skip: !SUPPORTED }, async (t) => {
+  const { repoRoot, headSha } = gitRepo();
+  const id = "interrupted-git-hand-back";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const activeId = `${id}-unrelated-active`;
+  const store = seedCheckRun(id, repoRoot, headSha);
+  const original = store.getSubmission(submissionId)!;
+
+  // Git must not prune every broken registration in the shared repository.
+  const otherBroken = join(home, `${id}-unrelated-prunable`);
+  gitIn(repoRoot, "worktree", "add", "--detach", otherBroken, headSha);
+  unlinkSync(join(otherBroken, ".git"));
+  const registrations = () => gitIn(repoRoot, "worktree", "list", "--porcelain").split("\n\n");
+  const registrationAt = (records: string[], path: string) =>
+    records.find((record) => record.split("\n", 1)[0] === `worktree ${path}`);
+  assert.match(registrationAt(registrations(), otherBroken) ?? "", /\nprunable /);
+
+  let now = Date.now();
+  const leases = new CheckLeaseManager(db, {
+    acquisitionProvider: new GitCheckTreeProvider(),
+    now: () => now,
+  });
+  const runtime = new CheckRuntime(leases, { leaseStore: leaseRows });
+  const engine = new WorkflowEngine(store, () => {}, {
+    retryBaseMs: 1,
+    workflowPolicy: () => ({
+      liveEnabled: false, repoAllowlist: [repoRoot], kindWorkflowDefaults: {},
+      retention: { rawEvidenceDays: 30, completedRunDays: 180, maxCompletedRuns: 1_000 },
+      checksEnabled: true, skipPassedJudges: true,
+    }),
+    workflowCommand: (slot) => ({ ...emptyWorkflowCommandView(slot),
+      overrides: slot === "test" ? [{ repoRoot, command: PASSES }] : [] }),
+    checkDeps: (attempt) => ({ execute: runtime.executorFor(attempt) }),
+    unresolvedCheckLease: (submission, node) => leases.unresolvedLeaseForNode(submission, node),
+  });
+  let interruptedAttemptId: string | undefined;
+  try {
+    const activePath = await leases.acquireForAttempt({
+      attemptId: activeId, submissionId: `${submissionId}-other`, nodeId: "gate",
+      repoRoot, headSha, runClaim: false,
+    });
+    const activeLease = leaseRows.get(activeId)!;
+    assert.equal(activeLease.cleanupState, "held");
+    const activeEdit = join(activePath, "root.txt");
+    writeFileSync(activeEdit, "unrelated in-flight edit\n");
+    const before = registrations();
+
+    // Model the exact on-disk interruption and timeout at the first hand-back only.
+    // Acquisition, all subsequent removals, and the reclamation/engine paths are real.
+    t.mock.method(GitCheckTreeProvider.prototype, "handBack", async (ref: import("../src/server/workflows/check-lease.ts").CheckTreeRef) => {
+      interruptedAttemptId = ref.attemptId;
+      unlinkSync(join(ref.leasePath, ".git"));
+      return { ...stubRun({ code: null, stdout: "", stderr: "" }),
+        outcomeUnknown: true, timedOut: true, timeoutMs: 30_000 };
+    }, { times: 1 });
+
+    engine.start();
+    engine.activateSubmission(submissionId);
+    await waitFor(() => store.getRun(runId)?.status === "blocked", "the run never blocked on Git hand-back", 60_000);
+    assert.equal(store.getRun(runId)?.currentPhase, "check_cleanup_unresolved");
+    const first = store.latestAttemptForNode(submissionId, "gate")!;
+    assert.equal(first.id, interruptedAttemptId);
+    assert.match(first.error ?? "", /exited 0.*timed out after 30 s/);
+    assert.equal(first.verdict, null);
+    const stranded = leaseRows.get(first.id)!;
+    assert.equal(stranded.provider, "git");
+    assert.equal(stranded.cleanupState, "returning");
+    assert.ok(existsSync(join(stranded.leasePath, "packages/web/marker.txt")));
+    assert.match(registrationAt(registrations(), stranded.leasePath) ?? "", /\nprunable /);
+
+    now += 60_000;
+    await leases.reclaimLeaked(runtime.groupRecovery);
+    assert.equal(leaseRows.get(first.id)?.cleanupState, "returned", "the sweep did not settle the interrupted Git lease");
+    assert.equal(leases.unresolvedLeaseForNode(submissionId, "gate"), false);
+    assert.ok(!leases.pinnedPaths().includes(stranded.leasePath));
+    assert.equal(existsSync(stranded.leasePath), false, "the residual checkout was left behind");
+    assert.deepEqual(registrations(), before, "only the interrupted checkout's registration should disappear");
+    assert.deepEqual(leaseRows.get(activeId), activeLease);
+    assert.equal(readFileSync(activeEdit, "utf8"), "unrelated in-flight edit\n");
+    assert.ok(existsSync(join(otherBroken, "root.txt")));
+
+    engine.resumeClearedCheckCleanup();
+    await waitFor(() => store.getRun(runId)?.status === "completed", "the original run did not complete after reclamation", 60_000);
+    assert.deepEqual(store.listSubmissions(runId).map((submission) => submission.id), [submissionId]);
+    const completed = store.getSubmission(submissionId)!;
+    assert.equal(completed.round, original.round);
+    assert.equal(completed.evidenceFingerprint, original.evidenceFingerprint);
+    assert.deepEqual(completed.evidence, original.evidence);
+    const retry = store.latestAttemptForNode(submissionId, "gate")!;
+    assert.equal(retry.attempt, 2);
+    assert.equal(retry.inputFingerprint, first.inputFingerprint);
+    assert.equal((retry.output as { status: string }).status, "passed");
+    assert.equal(gitIn(repoRoot, "rev-parse", "HEAD"), headSha);
+  } finally {
+    await engine.stop();
+    store.cancelRun(runId, "test_cleanup");
+    // A red run must not strand test rows for this file's shared leak assertion. All
+    // checkouts and their Git metadata are under the suite's disposable home.
+    leaseRows.delete(activeId);
+    if (interruptedAttemptId) leaseRows.delete(interruptedAttemptId);
+  }
 });
 
 /**

@@ -833,7 +833,13 @@ turn the daemon writes, led by the first skill's invocation, with the rest liste
 waits in the session's outbox until the session settles idle, is never steered into a running
 turn, and survives a restart. On a task with no workflow it is held until Foreman's wrap-up has
 been answered, sent automatically, chosen on the Ship it? card or skipped, so the wrap-up always
-reaches the session first; an unanswered card keeps it held. Recording the wrap-up answer marks the prompts it releases in the same transaction, so an answer persisted just before the daemon stopped still releases them at the next start, whatever it says. It is sent at most once per launch:
+reaches the session first; an unanswered card keeps it held. Recording the wrap-up answer marks
+the prompts it releases in the same transaction, so an answer persisted just before the daemon
+stopped still releases them at the next start, whatever it says. If the first prompt write failed
+before a restart, recovery can also recreate it once the session is restored, using durable
+wrap-up state for the current launch. For a prompted direct handoff, Foreman's delivery receipt
+must name the conversation and work-cycle generation that initiated it. If task shaping was
+disabled at startup, recovery runs when it is enabled. The prompt is sent at most once per launch:
 a repair round, a resubmit, a restart or the other caller never repeat it, and a later launch of
 the task gets its own. Each launch's prompt is recorded in `task_skill_prompts`, keyed by task
 and session, as `held`, `queued`, `waiting`, `delivered`, `skipped` or `not_delivered` with a

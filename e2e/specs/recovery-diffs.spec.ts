@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test, expect } from "../fixtures/test.ts";
 import { api, dispatch } from "../fixtures/session-control.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectCheckoutStatus } from "../fixtures/session-history.ts";
 import type { ManagedEpisodeView } from "../../src/shared/types.ts";
 
 // The mixed-episode bundle admits the primary checkout and installs the isolated test reader.
@@ -65,7 +66,8 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Recovery diff source" });
   const checkout = entry.getByRole("group", { name: `Recovery for ${recovery.path}` });
   const exact = await page.evaluate(ms => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "long" }), recovery.expiresAt!);
-  await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff saved · Expires ${exact}`);
+  await expectCheckoutStatus(checkout, { path: recovery.path, flag: "Held for guarded recovery", diff: `Recovery diff saved · Expires ${exact}` });
+  await expect(checkout.locator(".mh-diff b")).toHaveText(`Expires ${exact}`);
   if (evidence) await entry.screenshot({ path: join(evidence, "history-saved.png") });
 
   // An occupied destination is refused and left byte-for-byte.
@@ -111,7 +113,7 @@ test("an ended session's recovery diff shows its exact expiry and restores to a 
   await expect.poll(async () => (await view())?.recovery?.[0]?.state, { timeout: 30000 }).toBe("expired");
   await page.clock.fastForward(61_000);
   expect(await page.evaluate(() => Date.now())).toBeLessThan(recovery.expiresAt! - DAY);
-  await expect(checkout).toContainText(`Held for guarded recovery · Recovery diff expired ${exact}`);
+  await expectCheckoutStatus(checkout, { flag: "Held for guarded recovery", diff: `Recovery diff expired ${exact}` });
   await expect(checkout).toContainText(`Restored to ${join(realpathSync(daemon.home), "restored-checkout")}`);
   await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
   await expect(checkout.getByRole("textbox", { name: "Restore destination" })).toHaveCount(0);
@@ -137,7 +139,7 @@ test("open Session history moves an ended session's diff from pending to saved w
   await page.goto(daemon.baseURL);
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Pending then saved" });
   const checkout = entry.getByRole("group", { name: `Recovery for ${cwd}` });
-  await expect(checkout).toContainText("Held for guarded recovery · Recovery diff pending");
+  await expectCheckoutStatus(checkout, { flag: "Held for guarded recovery", diff: "Recovery diff pending" });
   await expect(checkout.getByRole("button", { name: "Restore" })).toHaveCount(0);
   // A marker on this document: a reload or navigation would drop it.
   await page.evaluate(() => { (window as unknown as { recoveryNoReload?: boolean }).recoveryNoReload = true; });
@@ -145,7 +147,7 @@ test("open Session history moves an ended session's diff from pending to saved w
   page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
 
   rmSync(gate);
-  await expect(checkout).toContainText("Held for guarded recovery · Recovery diff saved · Expires", { timeout: 60000 });
+  await expectCheckoutStatus(checkout, { flag: "Held for guarded recovery", diff: "Recovery diff saved · Expires" }, { timeout: 60000 });
   await expect(checkout.getByRole("button", { name: "Restore" })).toBeVisible();
   expect(await page.evaluate(() => (window as unknown as { recoveryNoReload?: boolean }).recoveryNoReload)).toBe(true);
   expect(navigations).toBe(0);
@@ -182,7 +184,8 @@ test("a recoverable session keeps its held checkout visible before any end reque
   await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
   await page.goto(daemon.baseURL);
   const entry = page.getByRole("region", { name: "Managed session history" }).getByRole("article").filter({ hasText: "Held before end" });
-  await expect(entry).toContainText(`${session.cwd} · Held for guarded recovery`);
+  // Before an end request the checkout names when its recovery diff will start.
+  await expectCheckoutStatus(entry, { path: session.cwd!, flag: "Held for guarded recovery", diff: "Recovery diff starts once the session is ended" });
   // No recovery state or Restore exists until an end request starts capture.
   await expect(entry.getByRole("group", { name: `Recovery for ${session.cwd}` })).toHaveCount(0);
   await expect(entry.getByRole("button", { name: "Restore" })).toHaveCount(0);

@@ -6144,7 +6144,12 @@ export const ReattachQueueSchema = z.object({
 });
 export type ReattachQueue = z.infer<typeof ReattachQueueSchema>;
 
-/** Record the human's answer to the drain-time wrap-up ask. */
+const PromptedHandoffIdentitySchema = z.object({
+  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
+  generation: z.number().int().min(1),
+});
+
+/** Record a wrap-up answer or Foreman's receipt for a prompted direct handoff. */
 export const WrapupSchema = z.object({
   // INTENT_MAX like every sibling that carries human text, and for the same reason:
   // the answer is delivered into a pane. The panel injects it (already capped) before
@@ -6152,6 +6157,7 @@ export const WrapupSchema = z.object({
   // enforced at the boundary - and the boundary is where it belongs, since this value
   // is persisted and re-served on every queue read the worker polls.
   answer: z.string().max(INTENT_MAX).nullable(),
+  expectedDirectHandoff: PromptedHandoffIdentitySchema.optional(),
 });
 export type Wrapup = z.infer<typeof WrapupSchema>;
 
@@ -6257,10 +6263,7 @@ export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDis
  * used to write a decision, to spend a generation, or to relabel one that stopped for some
  * other reason.
  */
-export const PromptedHandoffUndeliveredSchema = z.object({
-  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
-  generation: z.number().int().min(1),
-});
+export const PromptedHandoffUndeliveredSchema = PromptedHandoffIdentitySchema;
 export type PromptedHandoffUndelivered = z.infer<typeof PromptedHandoffUndeliveredSchema>;
 
 /** Bounds for the recovery projection and its loopback mutation requests. */

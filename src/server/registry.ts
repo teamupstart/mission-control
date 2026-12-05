@@ -130,6 +130,7 @@ import type {
   ReportBlockerBody,
   SetNote,
   StatusLineIngest,
+  Wrapup,
 } from "@shared/protocol.ts";
 import { inFlightItem as inFlightItemOf, isTerminalState } from "@shared/queue.ts";
 import { noteAwaitsYou } from "@shared/foreman.ts";
@@ -12781,6 +12782,7 @@ export class Registry extends EventEmitter {
       branch: s.gitBranch,
       wrapupAskedAt: prev?.wrapupAskedAt ?? null,
       wrapupAnswer: prev?.wrapupAnswer ?? null,
+      directHandoffDeliveredAt: prev?.directHandoffDeliveredAt ?? null,
       promptedGoal: prev?.promptedGoal ?? null,
       promptedEvidence: prev?.promptedEvidence ?? null,
       promptedActivityAt: prev?.promptedActivityAt ?? null,
@@ -12807,6 +12809,7 @@ export class Registry extends EventEmitter {
     patch: {
       wrapupAskedAt?: number | null;
       wrapupAnswer?: string | null;
+      expectedDirectHandoff?: Wrapup["expectedDirectHandoff"];
       promptedGoal?: string | null;
       promptedEvidence?: string | null;
       promptedActivityAt?: number | null;
@@ -12820,13 +12823,25 @@ export class Registry extends EventEmitter {
      * and the session is published after the commit.
      */
     alongside?: () => void,
-  ): void {
+  ): boolean {
     const prev = getQueueRow(key);
-    if (!prev) return;
+    if (!prev) return false;
+    const handoff = patch.expectedDirectHandoff;
+    const decision = prev.promptedDecision;
+    if (handoff && (
+      typeof patch.wrapupAnswer !== "string"
+      || handoff.logicalKey !== key
+      || decision?.outcome !== "direct_handoff"
+      || decision.generation !== handoff.generation
+      || (prev.wrapupAskedAt !== null && prev.wrapupAskedAt >= decision.decidedAt)
+    )) return false;
     const next: typeof prev = {
       ...prev,
       wrapupAskedAt: patch.wrapupAskedAt !== undefined ? patch.wrapupAskedAt : prev.wrapupAskedAt,
       wrapupAnswer: patch.wrapupAnswer !== undefined ? patch.wrapupAnswer : prev.wrapupAnswer,
+      // Only a receipt naming this direct handoff proves its delivery for restart recovery.
+      directHandoffDeliveredAt: handoff ? (prev.directHandoffDeliveredAt ?? now)
+        : patch.wrapupAnswer === null || patch.wrapupAskedAt !== undefined ? null : prev.directHandoffDeliveredAt,
       promptedGoal: patch.promptedGoal !== undefined ? patch.promptedGoal : prev.promptedGoal,
       promptedEvidence:
         patch.promptedEvidence !== undefined
@@ -12863,6 +12878,7 @@ export class Registry extends EventEmitter {
       throw error;
     }
     this.syncSessionsForQueue(key);
+    return true;
   }
 
   /** Re-read a queue after another daemon-owned transaction updated its guard columns. */

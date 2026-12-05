@@ -160,6 +160,10 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
         if (patch.spokenReplies?.privateAnnouncements === false) {
           throw new ProtectedSettingValue(controlMetadata("voice-spoken-replies").destination);
         }
+        // The heard log keeps ambient speech as text: only the operator may turn it on.
+        if (patch.heardLog === true) {
+          throw new ProtectedSettingValue(controlMetadata("voice-heard-log").destination);
+        }
         return setVoiceConfig(patch);
       },
     }, [
@@ -195,6 +199,7 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "spokenReplies.intent", "voice-spoken-replies", { label: "Direct answer intent",
         choices: choices(DIRECT_ANSWER_INTENTS), available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) }),
       field("voice", "planFormsByVoice", "voice-plan-forms"),
+      field("voice", "heardLog", "voice-heard-log", { label: "Keep a log of what voice heard" }),
       field("voice", "backend", "setup-checks", {
         label: "Voice recognition backend", choices: choices(VOICE_BACKEND_CHOICES),
         available: () => featureEnabled(VOICE_FLAG) && !VOICE_BACKEND_CHOICES.some(value => value === process.env.MISSION_VOICE_BACKEND),

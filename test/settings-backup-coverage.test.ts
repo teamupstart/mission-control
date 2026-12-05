@@ -256,6 +256,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     speech: "setting",
     spokenReplies: "setting",
     planFormsByVoice: "setting",
+    heardLog: "setting",
     inputDevice: "setting",
     decisionProvider: "setting",
     backend: "setting",

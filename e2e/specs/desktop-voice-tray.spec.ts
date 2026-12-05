@@ -327,7 +327,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(popover.getByRole("button", { name: "Cancel" })).toBeHidden();
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
-    await expect(history.locator("footer")).toContainText("In memory only. Cleared on quit. Audio is never stored.");
+    await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     for (const property of ["width", "border-radius"]) {
       await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
     }
@@ -358,11 +358,35 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => restored.isClosed()).toBe(true);
     const opened = app.waitForEvent("window");
     await selectRecentlyHeard(app);
-    const reopened = (await opened).getByRole("region", { name: "Recently heard" });
+    const reopenedWindow = await opened;
+    const reopened = reopenedWindow.getByRole("region", { name: "Recently heard" });
     await expect(reopened.getByRole("listitem")).toContainText(words);
     await expect(reopened.getByRole("listitem")).toContainText("Cancelled");
-    await reopened.getByRole("button", { name: "Clear" }).click();
+    const clear = reopened.getByRole("button", { name: "Clear" });
+    await clear.click();
     await expect(reopened).toContainText("Nothing heard yet.");
-    await expect(reopened.getByRole("button", { name: "Clear" })).toBeDisabled();
+    await expect(clear).toBeDisabled();
+
+    // After a daemon restart the live list is empty while the heard log still holds what was said.
+    // The history reads the daemon's answer as a restarted one gives it: no live entries, the saved
+    // rows counted. Clear stays available for the saved text, and deletes it. The dashboard renders
+    // the popover's content, so its reads leave from the dashboard window.
+    await dashboard.route(url => url.pathname === "/api/voice/heard" && !url.search, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      const read = await route.fetch();
+      await route.fulfill({ response: read, json: { ...await read.json() as object, entries: [] } });
+    });
+    expect((await say(daemon, "Kept in the heard log")).ok).toBe(true);
+    await expect(reopened.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
+    await expect(clear).toBeEnabled();
+    await expect(reopened).toContainText("Nothing heard yet.");
+    await capturePopover(await app.browserWindow(reopenedWindow), "tray-history-clear-with-saved-text");
+    const deletion = dashboard.waitForResponse(response => new URL(response.url()).pathname === "/api/voice/heard"
+      && response.request().method() === "DELETE");
+    await clear.click();
+    expect((await deletion).status()).toBe(204);
+    await expect(clear).toBeDisabled();
+    const heard = await (await reopenedWindow.request.get(daemon.baseURL + "/api/voice/heard")).json() as { log: { stored: number } };
+    expect(heard.log.stored).toBe(0);
   } finally { await app.close(); }
 });

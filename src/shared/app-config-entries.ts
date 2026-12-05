@@ -350,6 +350,7 @@ const voiceFields = {
   spokenReplies: "setting",
   whenUnsure: "setting",
   planFormsByVoice: "setting",
+  heardLog: "setting",
   inputDevice: "setting",
   decisionProvider: "setting",
   backend: "setting",

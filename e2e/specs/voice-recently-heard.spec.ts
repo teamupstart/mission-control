@@ -67,7 +67,8 @@ test("Recently heard explains routed, unaddressed and cancelled speech and clear
   await expect(table).toContainText("Nothing heard yet.");
   await expect(table.getByRole("alert")).toHaveCount(0);
   await expect(clear).toBeEnabled();
-  await expect(table).toContainText("Kept in memory, cleared when Mission Control quits. Audio is not stored.");
+  // The heard log is on by default, so the footer says where the text is kept.
+  await expect(table).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
   if (capture) await table.screenshot({ path: join(capture, "empty.png") });
 });
 

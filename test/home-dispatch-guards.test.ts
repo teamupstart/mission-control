@@ -121,10 +121,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // JSON request with 403.
   // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
+  // The heard log adds DELETE /api/voice/heard/log, which answers 404 with Voice off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 525);
+  assert.equal(others.length, 526);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a18d1164fd5122ab3094ccc23d547b5ce8ee3920e4d95f344ab48dd37763ef16");
+    "b134b942f7fa9fbf2bb625712a1dd1437dc686bd946a10d072be91cae999787c");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -21,9 +21,11 @@ import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
-import { awaitingVoiceHold, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
 import type { VoiceDecider } from "./decide.ts";
+import type { HeardLogSink } from "./heard-log.ts";
+import type { HeardCaptureMode } from "@shared/voice-heard-log.ts";
 
 type DeliveryResult = Exclude<VoiceDeliveryOutcome, "failed">
   | { outcome: "failed"; detail: string }
@@ -107,11 +109,23 @@ function recordMatchedName(entry: HeardEntry, target: SpokenName | null | undefi
 
 export class RecentlyHeard {
   private entries: HeardEntry[] = [];
+  /**
+   * The heard log on disk, when the daemon keeps one. Each capture is inserted when recorded and
+   * its row rewritten by id: once its routing step has run, on every card change, and as it
+   * leaves this list.
+   */
+  log?: HeardLogSink;
   private readonly epoch = randomUUID();
   private revision = 0;
   private receipts = new Map<string, { revision: number; card: VoiceCard }>();
   get receiptCursor(): string { return this.epoch + ":" + this.revision; }
   recordCard(card: VoiceCard): void {
+    if (this.log) {
+      // Once this list lets the entry go the router may hold none either: the card carries its outcome.
+      const entry = this.entries.find(heard => heard.id === card.id);
+      if (entry) this.log.update(entry);
+      else this.log.updateOutcome(card.id, card.state, card.detail);
+    }
     this.receipts.delete(card.id);
     if (!voiceCardCanExpire(card)) return;
     this.receipts.set(card.id, { revision: ++this.revision, card });
@@ -124,10 +138,26 @@ export class RecentlyHeard {
     return [...this.receipts.values()].filter(entry => entry.revision > revision).map(entry => entry.card);
   }
   list(): readonly HeardEntry[] { return this.entries; }
-  record(entry: HeardEntry): void {
+  /**
+   * Save an entry the router settled without a card under its own id: a footer answer sends none,
+   * and a corrected answer's card carries the correction's id.
+   */
+  save(entry: HeardEntry): void {
+    this.log?.update(entry);
+  }
+  record(entry: HeardEntry, mode?: HeardCaptureMode): void {
+    const log = this.log;
+    if (log) {
+      log.insert(entry, mode);
+      // The routing step that recorded the entry goes on to set its rule and matched name. Save
+      // them once this turn of the event loop is done, outside the timer queue card timers share.
+      setImmediate(() => log.update(entry)).unref();
+    }
     const index = this.entries.findIndex((existing) => existing.time <= entry.time);
     this.entries.splice(index < 0 ? this.entries.length : index, 0, entry);
-    if (this.entries.length > HISTORY_LIMIT) this.entries.pop();
+    // Leaving the list: save it as it last read, such as an answer settled without a card change.
+    const left = this.entries.length > HISTORY_LIMIT ? this.entries.pop() : undefined;
+    if (left) log?.update(left);
   }
   clear(): void {
     this.entries = [];
@@ -729,7 +759,7 @@ export class VoiceRouter {
       this.separatedCaptures.set(id, split);
       return this.routeSeparated(utterance, split);
     }
-    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity });
+    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity, mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined });
   }
 
   /**
@@ -756,7 +786,7 @@ export class VoiceRouter {
     const { id, capturedAt, text } = utterance;
     if (split.retired) return true;
     if (!split.parts.length) {
-      this.heard.record({ id, time: capturedAt, text, outcome: "ignored", rule: "separator-only", matchedName: null, pauseMs: null, detail: "" });
+      this.heard.record({ id, time: capturedAt, text, outcome: "ignored", rule: "separator-only", matchedName: null, pauseMs: null, detail: "" }, "always-on");
       return this.retireSeparated(id, split);
     }
     // Retiring releases the parts, so name them before routing for the release that follows.
@@ -833,7 +863,7 @@ export class VoiceRouter {
       if (index >= split.routed) {
         const routed = await this.route({ ...utterance, id: partId, text: part.text, words: part.words,
           capturedAt: index === 0 ? capturedAt : Math.round(at.openedAt) }, at,
-        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends });
+        index === 0 ? split.captureKey : undefined, { roster: split.roster, cancelTarget: index > 0 ? preceding ?? null : undefined, heldSends, mode: "always-on" });
         // A clear while this part routed ends the capture, even when the part was refused:
         // keeping it for a retry would let the cleared capture open cards in the new lifetime.
         if (lifetime.aborted || split.retired) return this.retireSeparated(id, split);
@@ -857,7 +887,7 @@ export class VoiceRouter {
    * is not separated (`undefined`) lets Cancel take the newest pending action.
    */
   private async route(utterance: VoiceUtterance, time: ActionTime, captureKey?: string,
-    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void } = {}): Promise<boolean> {
+    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void; mode?: HeardCaptureMode } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
@@ -889,7 +919,7 @@ export class VoiceRouter {
     const entry: HeardEntry = { id, time: capturedAt, text: utterance.text, outcome: "ignored",
       rule: decision.kind, matchedName: null, pauseMs: null, detail: "",
       ...("prefix" in decision && decision.prefix !== undefined && { prefix: decision.prefix }) };
-    this.heard.record(entry);
+    this.heard.record(entry, options.mode);
     if (this.questions) {
       const inbox = this.routeInbox(utterance, decision, entry, time, options.heldSends, roster);
       if (inbox !== false) return inbox;
@@ -1205,6 +1235,7 @@ export class VoiceRouter {
   private questionNotice(item: OpenCard, detail: string): void {
     item.entry.detail = detail;
     item.entry.outcome = "cancelled";
+    this.heard.save(item.entry);
     this.publish({ ...item.card, state: "cancelled", reason: "question-notice", detail, deadline: null });
   }
 
@@ -1331,6 +1362,7 @@ export class VoiceRouter {
       parts: [{ target: target ?? this.state().roster.find(row => row.sessionId === review.sessionId) ?? null, text: result.text }] };
     item.entry.rule = "voice-answer";
     item.entry.outcome = "pending";
+    this.heard.save(item.entry);
     if (windowMs) this.armCountdown(item, Math.max(0, Math.ceil(expiresAt - performance.now())));
     this.questions!.publish(review.id, item.answer);
     if (!item.answer.footerWindowId) this.publish(item.card);
@@ -1545,6 +1577,7 @@ export class VoiceRouter {
     item.modelStep?.abort();
     item.entry.outcome = outcome;
     if (detail) item.entry.detail = detail;
+    this.heard.save(item.entry);
     if (item.splitStops) {
       const { delivery, done } = item.splitStops;
       for (const index of item.card.parts.keys()) {
@@ -1771,6 +1804,7 @@ export class VoiceRouter {
       const ok = this.questions!.pending().some(q => q.id === item.answer!.reviewId)
         && await this.questions!.resolve(item.answer).catch(() => false);
       item.entry.outcome = ok ? "sent" : "failed";
+      this.heard.save(item.entry);
       if (!ok || !item.answer.footerWindowId) this.publish({ ...item.card, state: item.entry.outcome, deadline: null,
         detail: ok ? "Answer submitted." : "The question could not be answered." });
       return ok;

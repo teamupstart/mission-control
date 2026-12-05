@@ -62,7 +62,12 @@ function card(id: string, state: VoiceCard["state"], detail?: string): VoiceCard
 /** Every row on disk, whatever its age: what a read may not show yet but the file still holds. */
 const onDisk = () => openDb().prepare("SELECT id, heard_at, text, outcome, detail FROM voice_heard_log ORDER BY heard_at DESC, id DESC")
   .all() as { id: string; heard_at: number; text: string; outcome: string; detail: string }[];
-const tick = () => new Promise(resolve => setTimeout(resolve, 5));
+/**
+ * Let the end-of-step updates already deferred run. Recently heard queues each with setImmediate,
+ * and immediates run first in, first out, so this one runs after them on any machine; a timer
+ * can fire first when the event loop is slow.
+ */
+const tick = () => new Promise(resolve => setImmediate(resolve));
 
 beforeEach(() => {
   openDb().exec("DELETE FROM voice_heard_log");

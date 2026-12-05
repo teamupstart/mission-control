@@ -21,7 +21,7 @@ import { VOICE_TURN_PREFIX } from "@shared/voice-delivery.ts";
 import type { Session } from "@shared/types.ts";
 import { voiceHostTimeUs } from "./host-clock.ts";
 import { normalizeSeparatorWord, splitAtSeparator, type SeparatedPart } from "@shared/voice-separator.ts";
-import { awaitingVoiceHold, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
+import { awaitingVoiceHold, heardCaptureMode, voiceCaptures, VOICE_LEGACY_HOLD_MS, type VoiceBackend, type VoiceConfig, type VoiceState } from "@shared/voice.ts";
 import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type VoiceDecisionResult, type VoiceQuestion } from "@shared/voice-decide.ts";
 import type { VoiceDecider } from "./decide.ts";
 import type { HeardLogSink } from "./heard-log.ts";
@@ -142,8 +142,9 @@ export class RecentlyHeard {
     const log = this.log;
     if (log) {
       log.insert(entry, mode);
-      // The routing step that recorded the entry goes on to set its rule and matched name.
-      setTimeout(() => log.update(entry), 0).unref();
+      // The routing step that recorded the entry goes on to set its rule and matched name. Save
+      // them once this turn of the event loop is done, outside the timer queue card timers share.
+      setImmediate(() => log.update(entry)).unref();
     }
     const index = this.entries.findIndex((existing) => existing.time <= entry.time);
     this.entries.splice(index < 0 ? this.entries.length : index, 0, entry);
@@ -751,7 +752,7 @@ export class VoiceRouter {
       this.separatedCaptures.set(id, split);
       return this.routeSeparated(utterance, split);
     }
-    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity, mode: automatic ? "always-on" : "push-to-talk" });
+    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity, mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined });
   }
 
   /**

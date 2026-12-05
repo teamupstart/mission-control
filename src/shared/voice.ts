@@ -10,6 +10,7 @@
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
+import type { HeardCaptureMode } from "./voice-heard-log.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
@@ -294,6 +295,25 @@ export const VoiceUiConfigPatchSchema = z.object({
 
 export const VOICE_MODES = ["off", "unavailable", "listening", "muted", "auto-muted", "push-to-talk", "waiting-for-key"] as const;
 export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/**
+ * How speech heard in each voice mode was captured, as the heard log records it: null where voice
+ * does not capture. Keyed by every mode, so a new mode is a type error here until it is mapped.
+ */
+const HEARD_CAPTURE_MODE_BY_VOICE_MODE: Record<VoiceMode, HeardCaptureMode | null> = {
+  off: null,
+  unavailable: null,
+  listening: "always-on",
+  muted: null,
+  "auto-muted": "push-to-talk",
+  "push-to-talk": "push-to-talk",
+  "waiting-for-key": "push-to-talk",
+};
+
+/** The capture mode of speech heard in `mode`. A capture held on the key is Push-to-talk in any mode. */
+export function heardCaptureMode(mode: VoiceMode, held = false): HeardCaptureMode | null {
+  return held ? "push-to-talk" : HEARD_CAPTURE_MODE_BY_VOICE_MODE[mode];
+}
 
 export function awaitingVoiceHold(mode: VoiceMode): boolean {
   return mode === "auto-muted" || mode === "waiting-for-key";

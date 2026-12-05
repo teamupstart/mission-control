@@ -5,6 +5,7 @@ import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { HeardEntry, VoiceCard } from "../src/shared/voice-routing.ts";
 import type { HeardCaptureMode } from "../src/shared/voice-heard-log.ts";
+import { heardCaptureMode, VOICE_MODES } from "../src/shared/voice.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // The heard log's store (`src/server/voice/heard-log.ts`) and how Recently heard drives it: a row
@@ -391,6 +392,15 @@ test("the report script reads the stored log read-only, as the route returns it"
   assert.equal(onDisk().length, 3);
   assert.deepEqual(readLogDatabase(db, 0, clock), log.list().entries.map(({ matchedReferenceName: _, ...row }) => row));
   assert.deepEqual(readLogDatabase(db, 0, clock).map(row => row.text), ["Um, Bob", "Steve, check the build"]);
+});
+
+test("each voice mode records one capture mode, and a capture held on the key is push-to-talk in any mode", () => {
+  // The router (a capture and whether it was held) and the routes (the voice state alone) share this rule.
+  assert.deepEqual(Object.fromEntries(VOICE_MODES.map(mode => [mode, heardCaptureMode(mode)])), {
+    off: null, unavailable: null, listening: "always-on", muted: null,
+    "auto-muted": "push-to-talk", "push-to-talk": "push-to-talk", "waiting-for-key": "push-to-talk",
+  });
+  for (const mode of VOICE_MODES) assert.equal(heardCaptureMode(mode, true), "push-to-talk", mode);
 });
 
 test("the nearest roster name is found within the first five words, exactly or by sound", () => {

@@ -24,6 +24,7 @@ import { endedOnShutdown } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
+  heardCaptureMode,
   VOICE_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
@@ -529,10 +530,7 @@ export function registerVoiceUtteranceRoutes(
   const heardLog = new VoiceHeardLog({
     enabled: () => getVoiceConfig().heardLog,
     roster: () => voiceStateStore.routingState().roster,
-    mode: () => {
-      const { mode } = voiceStateStore.routingState();
-      return mode === "listening" ? "always-on" : mode === "push-to-talk" || mode === "auto-muted" || mode === "waiting-for-key" ? "push-to-talk" : null;
-    },
+    mode: () => heardCaptureMode(voiceStateStore.routingState().mode),
   });
   router.heard.log = heardLog;
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {

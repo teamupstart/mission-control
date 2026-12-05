@@ -15,7 +15,8 @@ cleanup preview offers, and nothing is removed until that preview is executed.
 The **Problems** list comes first: a failed backup, low free space, and the storage limit, each
 with a button to the tab where it is fixed.
 
-Below it, two bars:
+Under **Disk use**, **Measure now** shows when the request is starting and when the scan
+is running. The button and status stay above the results as they update. Two bars follow.
 
 - **Volume**: the volume holding the state directory, split into Mission Control, everything
   else on the volume, and free space, with the free-space floor marked.

@@ -199,6 +199,7 @@ test("a Pi trust answer after expiry leaves the unstarted task in Backlog at the
   await trust.click();
   expect((await answer).ok()).toBe(true);
   await expect.poll(() => daemon.readLog().slice(beforeDrainLog)).toContain("shutdown finished");
+  await daemon.waitForShutdown();
   await daemon.restart({ MISSION_LIVE_DURATION: undefined });
   await dashboard.goto(daemon.baseURL);
   await dashboard.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Backlog,/ }).click();

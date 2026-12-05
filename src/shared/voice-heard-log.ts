@@ -14,6 +14,8 @@ export const HEARD_LOG_MAX_ENTRIES = 5000;
 export const HEARD_LOG_NAME_WORDS = 5;
 /** The most log entries one read returns. */
 export const HEARD_LOG_PAGE_MAX = 500;
+/** The most entries one read can name by ID. */
+export const HEARD_LOG_IDS_MAX = 100;
 export const HEARD_LOG_PAGE_DEFAULT = 100;
 
 /** How a capture was opened: a held key, or Always-on listening. */
@@ -63,21 +65,23 @@ const MS = z.coerce.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 /**
  * The query that asks `GET /api/voice/heard` for a page of the log: entries heard at or after
  * `since`, strictly below the `before`/`beforeId` cursor in `(time, id)` order (`before` alone:
- * heard before it), at most `limit` of them, newest first. The log alone is paged: the in-memory
- * list never shifts a page. Without any of these the route answers with the in-memory list and
- * the log's status only.
+ * heard before it), only those named in `ids` (comma-separated), at most `limit` of them, newest
+ * first. The log alone is paged: the in-memory list never shifts a page. Without any of these the
+ * route answers with the in-memory list and the log's status only.
  */
 export const HeardLogQuerySchema = z.object({
   since: MS.optional(),
   before: MS.optional(),
   beforeId: z.string().min(1).max(256).optional(),
+  ids: z.string().max(HEARD_LOG_IDS_MAX * 257).transform((list) => list.split(","))
+    .pipe(z.array(z.string().min(1).max(256)).min(1).max(HEARD_LOG_IDS_MAX)).optional(),
   limit: z.coerce.number().int().min(1).max(HEARD_LOG_PAGE_MAX).optional(),
 }).refine((query) => query.beforeId === undefined || query.before !== undefined,
   { message: "beforeId needs before." });
 export type HeardLogQuery = z.infer<typeof HeardLogQuerySchema>;
 
 export function heardLogQueryRequested(query: Record<string, string | undefined>): boolean {
-  return ["since", "before", "beforeId", "limit"].some((key) => query[key] !== undefined);
+  return ["since", "before", "beforeId", "ids", "limit"].some((key) => query[key] !== undefined);
 }
 
 const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;

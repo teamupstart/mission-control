@@ -577,12 +577,13 @@ export const fetchRecentlyHeard = (signal: AbortSignal) =>
   fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
 /**
  * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
- * after `since`, or from the newest when `from` is null. Null on a failed read.
+ * after `since`, the rows named in `ids`, or from the newest when `from` is null. Null on a failed read.
  */
-export async function fetchHeardLogPage(from: { before: number; beforeId: string } | { since: number } | null, limit: number,
-  signal: AbortSignal) {
+export async function fetchHeardLogPage(from: { before: number; beforeId: string } | { since: number } | { ids: readonly string[] } | null,
+  limit: number, signal: AbortSignal) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (from && "since" in from) query.set("since", String(from.since));
+  else if (from && "ids" in from) query.set("ids", from.ids.join(","));
   else if (from) {
     query.set("before", String(from.before));
     query.set("beforeId", from.beforeId);

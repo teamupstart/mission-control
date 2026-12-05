@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
 import { enableVoice, say } from "../fixtures/voice.ts";
+import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import type { HeardLogPage } from "../../src/shared/voice-heard-log.ts";
@@ -191,4 +192,40 @@ test("until the daemon says whether it keeps a log, the footer only says that au
   await shoot(history, "recently-heard-before-first-read.png");
   release();
   await expect(footer).toHaveText("Text is saved on this Mac for 7 days. Audio is never stored.");
+});
+
+test("a message queued behind a busy agent reads Routed among the older rows once delivered, after newer speech pushed it below them", async ({ dashboard: page, daemon }) => {
+  const shoot = evidence(page);
+  await enableVoice(daemon);
+  // Hold Will's turn open so the message waits in the queue until the spec releases it.
+  const will = await runningAgent(page, daemon, "Will");
+  const held = await page.request.post(daemon.baseURL + "/api/sessions/" + encodeURIComponent(will.id) + "/send",
+    { data: { text: "E2E_HOLD_TURN_UNTIL_RELEASED", submit: true, origin: "human" } });
+  expect(held.ok(), await held.text()).toBe(true);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { cancelWindow: { enabled: false, seconds: 30 } } })).ok()).toBe(true);
+  await openVoiceTab(page, "Names & routing", daemon.baseURL);
+  await expect(page.getByRole("table", { name: "Agents that answer to a spoken name" }).getByRole("row").filter({ hasText: "Will" }))
+    .toContainText("Running");
+  await openVoiceTab(page, "Recently heard");
+  const history = page.getByRole("region", { name: "Recently heard" });
+  const phrase = "Will, check the queued build";
+  expect(await (await say(daemon, phrase)).json()).toEqual({ accepted: true });
+  const queued = history.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
+  await expect(queued.getByRole("cell", { name: "Queued", exact: true })).toBeVisible();
+  await history.getByRole("button", { name: "Show older" }).click();
+  await expect(history.getByRole("button", { name: "Show older" })).toHaveCount(0);
+
+  // 51 more phrases push the queued one out of the live list, and they join the older rows above it,
+  // so the read from the live list upward no longer reaches it.
+  const base = Date.now();
+  const burst = Array.from({ length: 51 }, (_, i) => `Pushing phrase ${String(i + 1).padStart(2, "0")}`);
+  for (const [i, text] of burst.entries()) expect((await say(daemon, text, { capturedAt: base + i })).ok).toBe(true);
+  const older = history.getByRole("rowgroup", { name: "Older, from the heard log" });
+  await expect.poll(() => heardIn(older)).toEqual([burst[0]!, phrase]);
+  const settling = older.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });
+  await expect(settling.getByRole("cell", { name: "Queued", exact: true })).toBeVisible();
+
+  writeFileSync(join(daemon.recordDir, "e2e-release-held-turn"), "");
+  await expect(settling.getByRole("cell", { name: "Routed to Will", exact: true })).toBeVisible();
+  await shoot(older, "recently-heard-older-settled.png");
 });

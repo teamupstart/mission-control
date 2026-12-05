@@ -55,7 +55,12 @@ test("every heard utterance is logged with its mode and nearest name, and the lo
   assert.equal(older.more, true);
   assert.equal((await page(`?since=${Date.now() + 60_000}`)).entries.length, 0);
   assert.equal((await page(`?since=${started - 60_000}&limit=2`)).entries.length, 2);
-  for (const bad of ["?limit=0", "?limit=501", "?since=yesterday", "?beforeId=x"]) {
+  // Rows named by id, newest first, whatever lies between them.
+  const named = await page(`?ids=${log.entries[2]!.id},${newest!.id},not-a-row`);
+  assert.deepEqual(named.entries.map(row => row.id), [newest!.id, log.entries[2]!.id]);
+  assert.equal(named.more, false);
+  for (const bad of ["?limit=0", "?limit=501", "?since=yesterday", "?beforeId=x", "?ids=", "?ids=a,,b",
+    "?ids=" + Array.from({ length: 101 }, (_, i) => "id" + i).join(",")]) {
     assert.equal((await request("/api/voice/heard" + bad)).status, 400, bad);
   }
 });

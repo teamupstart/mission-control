@@ -164,6 +164,10 @@ export class VoiceHeardLog implements HeardLogSink {
       where.push("heard_at < ?");
       params.push(query.before);
     }
+    if (query.ids) {
+      where.push(`id IN (${query.ids.map(() => "?").join(", ")})`);
+      params.push(...query.ids);
+    }
     const rows = openDb().prepare(`SELECT ${COLUMNS} FROM voice_heard_log WHERE ${where.join(" AND ")}
       ORDER BY heard_at DESC, id DESC LIMIT ?`).all(...params, limit + 1) as unknown as Row[];
     return { ...this.status(), entries: rows.slice(0, limit).map(fromRow), more: rows.length > limit };

@@ -1158,19 +1158,24 @@ through the settings tool. Only you can turn it on.
 
 **Reading it.** `GET /api/voice/heard` returns `{ entries, log }`, where `log` is the status
 `{ enabled, retentionDays, maxEntries, stored, epoch }`. Add `since` (milliseconds, inclusive), `limit`
-(1 to 500, default 100), or a `before` cursor (milliseconds, with `beforeId` for ties) and `log`
-also carries `entries`, newest first by heard time and then ID, each a Recently heard entry with
+(1 to 500, default 100), a `before` cursor (milliseconds, with `beforeId` for ties), or `ids` (up to
+100 entry IDs, comma-separated, which keeps only those rows) and `log` also carries `entries`, newest first by heard time and then ID, each a Recently heard entry with
 `mode` and `closest`, and `more` when older rows remain. The next page passes the last row's time
 and ID as `before` and `beforeId`. Pages cover the log alone; the in-memory list never shifts them.
 `epoch` changes whenever rows already read may be gone or have a row saved among them: when the
 daemon starts, on Clear or Clear log, and when a capture is saved below the newest row. Rows read
-under another epoch are read again from the newest.
+under another epoch are read again from the newest, and a page read under an epoch older than the
+latest one seen is never shown.
 **Show older** reads these pages and hides, by ID, any row the recent list shows. While it holds
 rows, each poll also reads the log from the oldest recent row, or the newest row it holds if that is
 older, upward (`since`, up to 500 rows): rows saved since join the older rows above the newest one,
 and rows read again replace their copies, so a row the recent list lets go of, however much speech
-pushed it out, is already among the older rows. A read that finds more than 500, or a new epoch,
-drops the rows held, and Show older reads from the newest again. Captures heard in the same
+pushed it out, is already among the older rows. Held rows whose outcome can still change (pending,
+resolving, unsure, held or queued) are read again by `ids` on each poll, so a message queued behind
+a busy agent shows its outcome once it is delivered. A read that finds more than 500, or a new
+epoch, drops the rows held, and Show older reads from the newest again. The rows held never exceed
+the log's own limits: a row past seven days or past the newest 5,000 leaves them as it leaves the
+log. Captures heard in the same
 millisecond, late captures dated before the recent list, and new speech while the panel is open
 neither repeat nor skip a row, and a clear from any window takes the older rows away at the next
 poll. `DELETE /api/voice/heard/log` deletes the stored log only.

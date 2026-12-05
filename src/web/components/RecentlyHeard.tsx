@@ -5,7 +5,7 @@ import { HEARD_LOG_PAGE_MAX, type HeardLogStatus } from "@shared/voice-heard-log
 import { quotedReferenceName, type SpokenName } from "@shared/voice-names.ts";
 import { fetchHeardLogPage, fetchRecentlyHeard } from "../lib/api.ts";
 import { addNewerRows, addOlderPage, canShowOlder, newerRowsSince, nextOlderCursor, NO_OLDER_ROWS, olderForStatus, olderRowsToShow,
-  type OlderRows } from "../lib/heard-log-older.ts";
+  settlingRowIds, type OlderRows } from "../lib/heard-log-older.ts";
 import { clearVoiceHistory, useVoiceSettingsActions, voiceSettingsActionsSnapshot } from "../lib/voice-settings-actions.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -108,14 +108,17 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
         setLog(read.log);
         setOlder(held => olderForStatus(held, read.log));
         // While older rows are held, read the rows above them again, so speech that leaves the
-        // live list joins them before it goes.
-        const since = read.log ? newerRowsSince(olderForStatus(olderRef.current, read.log), read.entries) : null;
-        if (since !== null) {
+        // live list joins them before it goes, then the held rows whose outcome can still change.
+        const held = olderForStatus(olderRef.current, read.log);
+        const since = newerRowsSince(held, read.entries);
+        const ids = settlingRowIds(held, read.entries);
+        for (const from of [since === null ? null : { since }, ids.length ? { ids } : null]) {
+          if (!from) continue;
           const clearedBefore = voiceSettingsActionsSnapshot().cleared;
-          const page = await fetchHeardLogPage({ since }, HEARD_LOG_PAGE_MAX,
+          const page = await fetchHeardLogPage(from, HEARD_LOG_PAGE_MAX,
             AbortSignal.any([lifecycle.signal, AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS)]));
           if (lifecycle.signal.aborted || current !== generation.current) return;
-          if (page && clearedBefore === voiceSettingsActionsSnapshot().cleared) setOlder(held => addNewerRows(held, page));
+          if (page && clearedBefore === voiceSettingsActionsSnapshot().cleared) setOlder(rows => addNewerRows(rows, page, Date.now()));
         }
       }
       setReadError(read ? "" : "Could not read recent utterances.");

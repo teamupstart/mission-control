@@ -714,16 +714,16 @@ export function registerVoiceUtteranceRoutes(
       if (captureKey) router.speechFinished(captureKey);
     }
   });
-  // Recently heard, and the heard log behind it. `since`, `before`/`beforeId` and `limit` ask for a
-  // page of the log as well, paged over the log alone. Ambient speech: the same gate as every
+  // Recently heard, and the heard log behind it. `since`, `before`/`beforeId`, `ids` and `limit` ask
+  // for a page of the log as well, paged over the log alone. Ambient speech: the same gate as every
   // voice route, never cached.
   app.get("/api/voice/heard", gate, (c) => {
     c.header("Cache-Control", "no-store");
     const raw = c.req.query();
     const entries = router.heard.list();
     if (!heardLogQueryRequested(raw)) return c.json({ entries, log: heardLog.status() });
-    const { since, before, beforeId, limit } = raw;
-    const query = HeardLogQuerySchema.safeParse({ since, before, beforeId, limit });
+    const { since, before, beforeId, ids, limit } = raw;
+    const query = HeardLogQuerySchema.safeParse({ since, before, beforeId, ids, limit });
     if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "Invalid heard log query." }, 400);
     return c.json({ entries, log: heardLog.list(query.data) });
   });

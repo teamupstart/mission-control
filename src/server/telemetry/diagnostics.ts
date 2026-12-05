@@ -13,7 +13,8 @@ import {
   type TelemetryProbeResult,
   type TelemetryProfileId,
 } from "@shared/telemetry.ts";
-import { DAEMON_LOOP_STALL_EVENT, DAEMON_STARTED_EVENT, TELEMETRY_PROBE_EVENT } from "@shared/telemetry-catalog.ts";
+import type { ScheduledReconcile } from "../storage-ledger-store.ts";
+import { STORAGE_RECONCILED_EVENT, DAEMON_LOOP_STALL_EVENT, DAEMON_STARTED_EVENT, TELEMETRY_PROBE_EVENT } from "@shared/telemetry-catalog.ts";
 import { exportShape } from "@shared/telemetry-export-shapes.ts";
 import { TELEMETRY_SCOPE } from "./projection.ts";
 import { captureTelemetry, resourceAttributes } from "./capture.ts";
@@ -112,6 +113,24 @@ export function observeLoopStall(input: {
     // otherwise end - and, with its duration, start - that much too late.
     occurredAt: whole(input.startedAt + input.blockedMs),
     now: input.now,
+  });
+}
+
+export function observeStorageReconcile(id: number, row: ScheduledReconcile): TelemetryCaptureResult {
+  if (!getTelemetryConfig().enabled) return {kind: "disabled"};
+  const {detail} = row;
+  const drift = row.absDriftBytes;
+  return captureTelemetry({
+    event: STORAGE_RECONCILED_EVENT, actor: SYSTEM_ACTOR,
+    source: {kind: "mission.daemon", id: `storage-reconcile:${id}:${row.startedAt}`, revision: 1},
+    facts: {
+      duration_ms: row.durationMs ?? 0,
+      drift_bp: drift === null ? null : Math.min(10000, Math.round(drift * 10000 / Math.max(1, row.walkedBytes ?? 0))),
+      units: detail.adoptedUnits + detail.keptUnits, units_kept: detail.keptUnits,
+      unit_walks: detail.unitWalks, unit_walk_ms: detail.unitWalkMs, watcher: detail.watcher,
+      outcome: row.outcome, trigger: row.trigger, interval_h: detail.nextIntervalHours,
+    },
+    occurredAt: row.finishedAt ?? row.startedAt,
   });
 }
 

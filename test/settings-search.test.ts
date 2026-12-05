@@ -37,8 +37,8 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * each control's panel renders its anchor, and a panel withheld by its flag would pass for the
  * wrong reason. Availability under each flag is pinned below and in the sidebar render test.
  */
-// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one
-// (Settings > Inbox, under `inbox-title-bar`) is swept like any other.
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
 const FLAGS_ON = {
   enableAll: true,
   overrides: Object.fromEntries(

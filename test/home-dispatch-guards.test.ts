@@ -120,11 +120,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
   // JSON request with 403.
   // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
+  // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
   // Sitrep history adds GET /api/tasks/sessionless-failures, which answers 404 with its preview off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 526);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "329f75683140637319e3ed8d0caeee9270f6ad464e8f3874706857da4f945c8e");
+    "4d0a9b9e7acb3119bfc1e9d6705b712d9b99137e8e2734c44c4b43b09c27ac25");
 });
 
 function sourceFiles(dir: string): string[] {

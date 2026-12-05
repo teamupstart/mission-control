@@ -155,10 +155,13 @@ import { SettingsBackupService } from "./settings-backups/service.ts";
 import { startSettingsBackupLoop } from "./settings-backups/loop.ts";
 import { DatabaseBackupService } from "./database-backups/service.ts";
 import { startDatabaseBackupLoop } from "./database-backups/loop.ts";
+import { storagePacing } from "./storage-pacing.ts";
 import { StorageHealthService } from "./storage-health.ts";
 import { getStorageAlertState, getStorageLimitsConfig, setStorageAlertState } from "./storage-limits.ts";
 import { StorageLedgerStore } from "./storage-ledger-store.ts";
+import { storageWarnAtBytes } from "@shared/storage-limits.ts";
 import { StorageUsageMonitor } from "./storage-usage.ts";
+import { STORAGE_BASE_RECONCILE_MS } from "@shared/storage-health.ts";
 import { idleCacheSelection } from "./storage-pools.ts";
 import { initializeExecutableEnvironment } from "./executables/locator.ts";
 import {
@@ -167,6 +170,7 @@ import {
   noteDaemonShuttingDown,
   observeDaemonStart,
   observeLoopStall,
+  observeStorageReconcile,
   observeSessionOperation,
   recheckOrganization,
   registerBuiltinTelemetry,
@@ -303,9 +307,53 @@ const stopUiSkin = onUiSkinChanged(() => registry.emitUiSkinChanged());
 const stopVoiceIndicators = onVoiceIndicatorsChanged((indicators) => registry.emitVoiceIndicators(indicators));
 // The shapers folder is read at start, and again at every shaping run: never watched.
 if (featureEnabled("task-shaping")) void announceShaperFolder();
+// Full recovery points are separate from logical Settings snapshots. They capture the whole
+// SQLite database through SQLite itself and are never restored by the running daemon.
+const databaseBackups = new DatabaseBackupService(database);
+// The storage aggregate behind Settings > Storage. It recomputes after every capture and prune,
+// and the backup loop's startup prune seeds it.
+// The state directory's measured size and its volume's free space. `storageHealth` is assigned
+// on the next line, before any measurement or volume check can finish and call back.
+const pacing = storagePacing(process.env.MISSION_STORAGE_PACE_DIVISOR);
+const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
+  reconciled: observeStorageReconcile,
+  pacing,
+  store: new StorageLedgerStore(database, stateOwnership.generations),
+  newStateDatabase: databaseCreatedOnOpen(),
+  ledgerEnabled: featureEnabled("storage-ledger"),
+  leasedUnitPaths: () => {
+    const inventory = registry.worktreeSessionInventory();
+    return [...worktrees.store.slots().filter(slot => slot.state === "leased" || slot.state === "provisioning").map(slot => slot.path),
+      ...checkLeases.pinnedPaths(), ...inventory.hiddenCwds,
+      ...inventory.sessions.flatMap(session => session.state !== "exited" && session.cwd ? [session.cwd] : [])];
+  },
+  storageThresholds: () => {
+    const limits = getStorageLimitsConfig();
+    const warning = storageWarnAtBytes(limits);
+    return warning !== null && limits.limitBytes !== null ? {warning, limit: limits.limitBytes} : null;
+  },
+  root: STATE_DIR,
+  onChange: () => storageHealth.recompute(),
+  // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
+  volumeThresholds: () => {
+    const floor = getStorageLimitsConfig().freeFloorBytes;
+    return floor === null ? [] : [floor];
+  },
+});
+const storageHealth: StorageHealthService = new StorageHealthService({
+  pacing,
+  backups: databaseBackups,
+  usage: storageUsage,
+  limits: getStorageLimitsConfig,
+  alerts: { read: getStorageAlertState, write: setStorageAlertState },
+  publish: (health) => registry.setStorageHealth(health),
+});
+// Startup recovery can return a check lease or finish removing a pool slot.
+const checkoutStorage = { storageUnitSink: storageUsage };
 // The one daemon-owned native allocator. It is reconciled before Workflow check recovery,
 // then shared by task dispatch, checks, manual leases, routes, and recurring maintenance.
 const worktrees = new WorktreeManager(undefined, {
+  ...checkoutStorage,
   ownerReferenced: async (reference) => nativeWorktreeOwnerReferenced(reference, database),
   publishChanged: () => registry.emitWorktreesChanged(),
 });
@@ -404,7 +452,7 @@ const tasks = new TaskManager(
   sdkSessions,
   pendingTurns,
   archives,
-  {},
+  undefined,
   worktrees,
   legacyWorktrees,
   pauses,
@@ -473,6 +521,7 @@ const checkScheduler = createCheckScheduler();
 // daemon that refused to start over one unreconcilable lease would be worse than one
 // running without it.
 const checkLeases = new CheckLeaseManager(undefined, {
+  ...checkoutStorage,
   manager: worktrees,
   legacy: legacyWorktrees,
 });
@@ -605,45 +654,22 @@ workflows.start();
 // It starts only after the port is won, so the daemon remains the sole durable writer.
 const settingsBackups = new SettingsBackupService(personas.store, { registry });
 let stopSettingsBackups = () => {};
-// Full recovery points are separate from logical Settings snapshots. They capture the whole
-// SQLite database through SQLite itself and are never restored by the running daemon.
-const databaseBackups = new DatabaseBackupService(database);
 let stopDatabaseBackups = async () => {};
 // Shaper sign-in: held tokens and their background refresh. It starts once this process wins
 // the port, because a refresh spends a single-use refresh token.
 let stopShaperSignIns = async () => {};
-// The storage aggregate behind Settings > Storage. It recomputes after every capture and prune,
-// and the backup loop's startup prune seeds it.
-// The state directory's measured size and its volume's free space. `storageHealth` is assigned
-// on the next line, before any measurement or volume check can finish and call back.
-const storageUsage: StorageUsageMonitor = new StorageUsageMonitor({
-  store: new StorageLedgerStore(database, stateOwnership.generations),
-  newStateDatabase: databaseCreatedOnOpen(),
-  ledgerEnabled: featureEnabled("storage-ledger"),
-  root: STATE_DIR,
-  onChange: () => storageHealth.recompute(),
-  // The floor is judged on every free-space check, not only once the reading moves 64 MiB.
-  volumeThresholds: () => {
-    const floor = getStorageLimitsConfig().freeFloorBytes;
-    return floor === null ? [] : [floor];
-  },
-});
-const storageHealth: StorageHealthService = new StorageHealthService({
-  backups: databaseBackups,
-  usage: storageUsage,
-  limits: getStorageLimitsConfig,
-  alerts: { read: getStorageAlertState, write: setStorageAlertState },
-  publish: (health) => registry.setStorageHealth(health),
-});
 const stopLedgerFlag = onFeatureFlagsChanged(() => storageUsage.setLedgerEnabled(featureEnabled("storage-ledger")));
-databaseBackups.onChange(() => storageHealth.recompute());
-onWorktreesChanged = () => storageUsage.forgetRemovedSlots();
+databaseBackups.onChange(() => {
+  storageUsage.backupsChanged();
+  storageHealth.recompute();
+});
+onWorktreesChanged = () => { if (!featureEnabled("storage-ledger")) storageUsage.forgetRemovedSlots(); };
 currentIdleSelection = (status) => {
   const limits = getStorageLimitsConfig();
   return idleCacheSelection({
     status,
     slotBytes: (path) => storageUsage.slotBytes(path),
-    sizesMeasuredAt: storageUsage.measurement()?.measuredAt ?? null,
+    sizesMeasuredAt: storageUsage.oldestIdleMeasurement(status),
     budgetBytes: limits.poolIdleBudgetBytes,
     keepWarm: limits.poolKeepWarm,
   });
@@ -938,6 +964,7 @@ recovery.start(Number(envVar("RECOVERY_POLL_MS")) || 30_000);
 // task cleanup queue's per-repository serialization and holds wherever the provider cannot
 // prove write exclusion, which on ordinary storage is every checkout.
 const managedReturns = new ManagedReturnCoordinator({
+  ...checkoutStorage,
   worktrees,
   evidence: recovery,
   enqueue: (key, repoRoots, run) => tasks.enqueueManagedReturn(key, repoRoots, run),
@@ -1105,7 +1132,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   // read every minute, which is cheap and is what a low-space warning needs to be timely.
   stopStorageUsage = storageUsage.start({
     firstMeasureMs: 2 * 60 * 1_000,
-    measureEveryMs: 6 * 60 * 60 * 1_000,
+    measureEveryMs: STORAGE_BASE_RECONCILE_MS,
     volumeEveryMs: 60 * 1_000,
   });
   // Adopt every review the store still believes is running, so a daemon restart RESUMES a

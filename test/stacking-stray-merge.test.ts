@@ -29,7 +29,7 @@ const home = tempDir("mission-stacking-stray-merge-");
 process.env.HARNESS_HOME = home;
 const db = await import("../src/server/db.ts");
 const { observeClosedStackChildren, observeStackLifecycle } = await import("../src/server/stacking/state.ts");
-const { stackPromptCandidate, stackStandingFor } = await import("../src/server/stacking/delivery.ts");
+const { stackPromptCandidate, readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { adoptStackLineage, refreshStackRelease } = await import("../src/server/stacking/lineage.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 
@@ -305,13 +305,73 @@ test("a card that no longer carries the pull request leaves only the operator's 
   assert.equal(standing.prompt?.blocker, "the session's card no longer shows this pull request");
 });
 
-test("a child merged into its parent's branch while the parent was still open is Broken with no recovery", async () => {
+test("a child merged into its parent's branch while the parent was still open waits for ancestry confirmation", async () => {
   const key = await strayChild(CHILD_MERGED_AT + 60_000);
   const standing = stackStandingFor(db.getInspectorPr(key)!, [owner()], FOREMAN_ON)!;
-  assert.equal(standing.state, "broken");
+  assert.equal(standing.state, "merge-unconfirmed");
   assert.equal(standing.prompt, null);
-  assert.equal(standing.label, "Stack broken: merged into #1416's branch, not main");
+  assert.equal(standing.label, "Checking whether #1416 carried this merge into main");
 });
+
+function mergedStackGitHub(parentMergedAt: number): StackGitHub {
+  return seam({ refs: new Map([
+    [PARENT, { state: "MERGED", isDraft: false, headSha: PARENT_HEAD, headRefName: "feat/phase-1",
+      baseRefName: "main", defaultBranch: "main", mergeCommitSha: PARENT_MERGE, mergedAt: parentMergedAt }],
+    [CHILD, { state: "MERGED", isDraft: false, headSha: CHILD_HEAD, headRefName: "feat/phase-2",
+      baseRefName: "feat/phase-1", defaultBranch: "main", mergeCommitSha: STRAY, mergedAt: CHILD_MERGED_AT }],
+  ]) });
+}
+
+test("tied merge times retry unavailable ancestry and release on the next successful sweep", async () => {
+  const key = await strayChild(CHILD_MERGED_AT);
+  const github = mergedStackGitHub(CHILD_MERGED_AT);
+  let attempts = 0;
+  github.isAncestor = async () => {
+    attempts++;
+    return attempts === 1 ? { ok: false, error: "comparison unavailable" } : { ok: true, value: true };
+  };
+  await observeClosedStackChildren(github, ctx, () => "/repo", 100_000);
+  assert.equal(attempts, 1);
+  const row = db.getInspectorPr(key)!;
+  assert.equal(row.stack!.observation!.childMergeInLandedParent, undefined);
+  const standing = stackStandingFor(row, [owner()], FOREMAN_ON)!;
+  assert.equal(standing.state, "merge-unconfirmed");
+  assert.equal(standing.label, "Checking whether #1416 carried this merge into main");
+  assert.equal(standing.prompt, null);
+  assert.deepEqual(db.loadClosedStackChildren().map(child => child.key), [key]);
+
+  await observeClosedStackChildren(github, ctx, () => "/repo", 110_000);
+  assert.equal(attempts, 2);
+  assert.equal(stackStandingFor(db.getInspectorPr(key)!, [owner()], FOREMAN_ON)!.state, "released");
+  assert.deepEqual(db.loadClosedStackChildren(), []);
+});
+
+test("a child merged one millisecond after its parent is offered recovery", async () => {
+  const key = await strayChild(CHILD_MERGED_AT - 1);
+  const standing = stackStandingFor(db.getInspectorPr(key)!, [owner()], FOREMAN_ON)!;
+  assert.equal(standing.state, "broken");
+  assert.deepEqual(standing.prompt, { kind: "recover-merge", tip: STRAY, status: "pending" });
+  const github = mergedStackGitHub(CHILD_MERGED_AT - 1);
+  github.prRefs = async () => assert.fail("a settled recovery should not query GitHub");
+  await observeClosedStackChildren(github, ctx, () => "/repo", 100_000);
+});
+
+for (const carried of [true, false]) {
+  test(`closed-child sweep resolves parent landing with GitHub ancestry = ${carried}`, async () => {
+    const parentMergedAt = CHILD_MERGED_AT + 60_000;
+    const key = await strayChild(parentMergedAt);
+    const github = mergedStackGitHub(parentMergedAt);
+    github.isAncestor = async (_dir, owner, repo, ancestor, head) => {
+      assert.deepEqual([owner, repo, ancestor, head], ["acme", "repo", STRAY, PARENT_HEAD]);
+      return { ok: true, value: carried };
+    };
+    await observeClosedStackChildren(github, ctx, () => "/repo", 100_000);
+    const standing = stackStandingFor(db.getInspectorPr(key)!, [], FOREMAN_ON)!;
+    assert.equal(standing.state, carried ? "released" : "broken");
+    assert.equal(standing.label, carried ? null : "Waiting for a follow-up pull request: #1416 merged without this child merge commit");
+    assert.deepEqual(db.loadClosedStackChildren(), []);
+  });
+}
 
 test("the recovery prompt is claimed once, keyed to the pull request and its merge commit", async () => {
   const key = await strayChild();

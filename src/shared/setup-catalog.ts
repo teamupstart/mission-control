@@ -7,6 +7,7 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID } from "./feature-flag-registry.ts";
 import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
@@ -46,6 +47,8 @@ export const SETUP_DEPENDENCY_IDS = [
   "voice-model",
   "voice-microphone",
   MACOS_TERMINAL_ID,
+  "factory-droid-cli",
+  "factory-droid-key",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -82,6 +85,7 @@ export const SETUP_FAMILY_IDS = [
   "pipelines",
   "runtime",
   "voice",
+  "factory-droid",
 ] as const;
 
 export type SetupFamilyId = (typeof SETUP_FAMILY_IDS)[number];
@@ -143,6 +147,12 @@ export const SETUP_FAMILY_INFO: Record<SetupFamilyId, SetupFamilyInfo> = {
     label: "Voice",
     description: "What voice addressing needs before it can listen on this machine.",
     flag: VOICE_FLAG,
+  },
+  "factory-droid": {
+    id: "factory-droid",
+    label: "Factory Droid",
+    description: "Readiness preview only. Mission Control cannot dispatch Factory Droid sessions yet.",
+    flag: FACTORY_DROID_PREVIEW_FLAG_ID,
   },
 };
 
@@ -680,6 +690,22 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       url: "https://support.apple.com/guide/terminal/trml1003/mac",
       label: "Terminal automation guide",
     },
+  },
+  "factory-droid-cli": {
+    id: "factory-droid-cli",
+    label: "Factory Droid CLI",
+    family: "factory-droid",
+    requirement: "optional",
+    enables: "Checks whether the daemon can resolve an executable named droid, without launching it.",
+    remedy: { kind: "link", url: "https://docs.factory.com/droid-cli/quickstart", label: "Install Droid on the daemon host" },
+  },
+  "factory-droid-key": {
+    id: "factory-droid-key",
+    label: "Factory Droid API key",
+    family: "factory-droid",
+    requirement: "optional",
+    enables: "Checks key presence only. Create a private FACTORY_API_KEY file in the daemon's Mission Control state directory (mode 0600), then press Re-check.",
+    remedy: { kind: "link", url: "https://docs.factory.com/sdk/typescript", label: "Factory API key guide" },
   },
 };
 

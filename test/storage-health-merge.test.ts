@@ -43,10 +43,19 @@ test("a newer walk, starting or finished, still replaces what is shown", () => {
   assert.equal(mergeStorageHealth(null, walk(null, true, null)).usage.measuring, true);
 });
 
-test("everything but the measurement is taken from the newer delivery", () => {
-  const finished = walk(10, false, 20);
-  const midWalk = { ...walk(10, true, 5), problems: [] };
-  assert.equal(mergeStorageHealth(finished, midWalk).problems, midWalk.problems);
+test("a delayed read keeps the selected total and limit occurrence together, while delivering other changes", () => {
+  const current = walk(10, false, 20);
+  current.usage.updatedAt = 40;
+  const [space, limit] = current.problems;
+  for (const over of [true, false]) {
+    const shown = {...current, problems: over ? [limit!] : []};
+    const read = {...current, usage: {...current.usage, updatedAt: 30, totalBytes: 10},
+      problems: over ? [space!] : [space!, limit!], limits: {...current.limits, poolKeepWarm: 7}};
+    const merged = mergeStorageHealth(shown, read);
+    assert.equal(merged.usage, shown.usage);
+    assert.deepEqual(merged.problems, over ? [space, limit] : [space]);
+    assert.equal(merged.limits, read.limits);
+  }
 });
 
 test("a later walk replaces the displayed total after clock rollback and rejects late responses", () => {

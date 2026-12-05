@@ -1,8 +1,9 @@
 import { STORAGE_CATEGORIES, type StorageCategoryId } from "@shared/storage-health.ts";
-import type { AccountedListing, StorageMeasurement } from "./storage-usage.ts";
-import { storageUnitKey } from "./storage-unit-key.ts";
+import type { AccountedListing, DiskUsageListing, StorageMeasurement } from "./storage-usage.ts";
+import { POOLS_ROOT, isPoolSlotKey, storageUnitKey } from "./storage-unit-key.ts";
 
 export interface StorageUnit {
+  resolvedRoot?: string;
   key: string;
   bytes: number;
   measuredAt: number;
@@ -18,8 +19,22 @@ export function canForgetLedgerSlot(bytes: number | undefined) {
   return bytes === undefined || bytes === 0;
 }
 
-function categoryOf(key: string): StorageCategoryId {
+export function categoryOf(key: string): StorageCategoryId {
   return STORAGE_CATEGORIES.find(category => category.roots.some(root => key === root || key.startsWith(root + "/")))?.id ?? "other";
+}
+
+export function walkedUnitBytes(listing: DiskUsageListing) {
+  const walked = new Map<string, number>();
+  for (const [key, bytes] of listing.directories) {
+    if (storageUnitKey(["/"], "/" + key) === key) walked.set(key, bytes);
+  }
+  // Subtract inclusive child totals from each container, independently of listing order.
+  for (const [key, bytes] of listing.directories) {
+    if (!key || !walked.has(key)) continue;
+    const parent = key.split("/").slice(0, -1).join("/");
+    walked.set(parent, (walked.get(parent) ?? 0) - bytes);
+  }
+  return walked;
 }
 
 export class StorageLedger {
@@ -41,6 +56,8 @@ export class StorageLedger {
     copy.touchedDuringWalk = this.touchedDuringWalk && new Set(this.touchedDuringWalk);
     return copy;
   }
+
+  get(key: string) { return this.units.get(key); }
 
   entries() { return this.units.values(); }
 
@@ -95,10 +112,10 @@ export class StorageLedger {
       totalBytes += bytes;
       const category = categoryOf(key);
       sums.set(category, (sums.get(category) ?? 0) + bytes);
-      const [prefix, pool, slot] = key.split("/");
-      if (prefix !== "worktree-pools" || !pool) continue;
+      const [prefix, pool] = key.split("/");
+      if (prefix !== POOLS_ROOT || !pool) continue;
       pools.set(pool, (pools.get(pool) ?? 0) + bytes);
-      if (slot) slotBytes.set(key, bytes);
+      if (isPoolSlotKey(key)) slotBytes.set(key, bytes);
     }
     return { measuredAt, durationMs, partial, totalBytes, slotBytes, ...(this.resolvedRoot && {resolvedRoot: this.resolvedRoot}),
       categories: STORAGE_CATEGORIES.map(({ id }) => ({ id, bytes: sums.get(id) ?? 0 })),
@@ -114,16 +131,7 @@ export class StorageLedger {
     this.resolvedRoot = listing.resolvedRoot;
     const touched = this.touchedDuringWalk;
     this.touchedDuringWalk = null;
-    const walked = new Map<string, number>();
-    for (const [key, bytes] of listing.directories) {
-      if (storageUnitKey(["/"], "/" + key) === key) walked.set(key, bytes);
-    }
-    // Subtract inclusive child totals from each container, independently of listing order.
-    for (const [key, bytes] of listing.directories) {
-      if (!key.includes("/") || !walked.has(key)) continue;
-      const parent = key.split("/").slice(0, -1).join("/");
-      walked.set(parent, (walked.get(parent) ?? 0) - bytes);
-    }
+    const walked = walkedUnitBytes(listing);
     const {rootFiles, walkedRootBytes} = listing;
     walked.set("", walkedRootBytes);
     const compareRootTogether = listing.comparison === "root-group";

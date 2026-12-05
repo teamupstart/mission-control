@@ -1,3 +1,4 @@
+import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import { after, test, type TestContext } from "node:test";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -1203,9 +1204,13 @@ test("a nested repository inside a regenerable ignored directory holds the orpha
 
 test("the removal guard computes local-only files from the set-aside bytes and can refuse", async (t) => {
   const { w, ref, digest } = await boundary(t);
+  const events: string[][] = [];
+  const storageUnitSink: StorageUnitSink = { touched(path, reason) { events.push([path, reason]); } };
+  const { WorktreeManager } = await import("../src/server/worktrees/manager.ts");
+  const manager = new WorktreeManager(undefined, { storageUnitSink });
   let found: string[] = [];
   let guardSaw = "";
-  await assert.rejects(removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async (aside, commonDir) => {
+  await assert.rejects(manager.removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async (aside, commonDir) => {
     guardSaw = aside;
     const proof = await proveOrphanedContent({ ref, commonDir, contentPath: aside, fetchRemote: false, pullRequest: () => null });
     found = proof.kind === "orphaned" ? proof.localOnly.map((file) => file.path) : [];
@@ -1216,9 +1221,12 @@ test("the removal guard computes local-only files from the set-aside bytes and c
   assert.equal(readFileSync(join(w.path, "notes.md"), "utf8"), "archived work\n", "restored to its slot");
 
   // A guard that returns without letting the delete run is a refusal too.
-  await assert.rejects(removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async () => {}),
+  await assert.rejects(manager.removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, async () => {}),
     /removal was not attempted/);
   assert.ok(existsSync(join(w.path, "notes.md")));
+  assert.deepEqual(events, []);
+  assert.equal(await manager.removeOrphanedTaskCheckout(ref, w.path, digest, async () => null, (_aside, _dir, finish) => finish()), "removed");
+  assert.deepEqual(events, [[w.path, "removed"]]);
 });
 
 test("local-only files are not deleted by a daemon whose archive library cannot hold them", async (t) => {

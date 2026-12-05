@@ -462,7 +462,7 @@ test("inline Needs you: a count line, the focused item expanded even past the ro
 });
 
 test("Tasks respects the row budget across sections: a spent budget folds the next section into +N more", async () => {
-  const running = Array.from({ length: 4 }, (_, i) => item({ taskId: `mc-tr${i}`, title: `running ${i}`, state: "running", changedAt: NOW - i * 1000 }));
+  const running = Array.from({ length: 6 }, (_, i) => item({ taskId: `mc-tr${i}`, title: `running ${i}`, state: "running", changedAt: NOW - i * 1000 }));
   const ready = Array.from({ length: 2 }, (_, i) => item({ taskId: `mc-ty${i}`, title: `ready ${i}`, state: "ready", changedAt: NOW - i * 1000 }));
   const r = await rig([...running, ...ready]);
   r.ctl.selectTab("tasks");
@@ -471,7 +471,8 @@ test("Tasks respects the row budget across sections: a spent budget folds the ne
   assert.equal(inline.lines.filter((l) => l.startsWith("● running ")).length, 4, "the inline budget of four is spent on RUNNING");
   assert.match(t, /READY 2/, "READY still says how many there are");
   assert.equal(inline.lines.filter((l) => l.startsWith("✓ ready ")).length, 0, "and draws none of them");
-  assert.match(t, /\+2 more in the dashboard/);
+  assert.deepEqual(inline.lines.filter((line) => line.startsWith("+")), ["+4 more in the dashboard"]);
+  assert.match(t, /READY 2\n\+4 more in the dashboard/);
   // With room, the same inbox draws everything and no summary.
   const dock = r.draw("dock", 160);
   assert.equal(dock.lines.filter((l) => l.startsWith("✓ ready ")).length, 2);
@@ -495,4 +496,14 @@ test("the ring starts on the open row, not the first one, when the open item is 
   const withPlan = await rig([items[0]!, PLAN]);
   withPlan.ctl.select("mc-p");
   assert.deepEqual(withPlan.draw().buttons.filter((b) => b.autoFocus).map((b) => b.label), ["Approve rev rev01234"]);
+});
+
+test("an unsigned plan and a diff without pane actions offer only the movement hint", async () => {
+  for (const row of [PLAN, DIFF]) {
+    const pending = { ...row.pending!, dashboardOnly: false, revisionHash: undefined };
+    const r = await rig([item({ ...row, pending })]);
+    const view = r.draw();
+    assert.equal(view.lines.at(-1), "↑↓ move");
+    assert.ok(!view.buttons.some((button) => button.hotkey === "c"));
+  }
 });

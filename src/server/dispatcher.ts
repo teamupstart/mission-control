@@ -30,7 +30,7 @@ import { RESUME_START_MS } from "./terminal/resume-lease.ts";
 import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { basename, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import type {
@@ -172,7 +172,7 @@ import type {
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
+import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
@@ -483,8 +483,8 @@ export class Dispatcher {
       if (owner) registry.refreshTaskProvisioning(owner.taskId);
     });
     this.legacy = deps.legacy ?? new LegacyTreehouseService();
-    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn) =>
-      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn));
+    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn, extensions) =>
+      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn, extensions));
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
@@ -3372,10 +3372,11 @@ export async function provisionWorktree(
       const cause = err instanceof Error ? err.message : String(err);
       const cleanup = await teardownWorktree({
         repoRoot, worktreePath: real, branch, provider: "git", homeName: null,
-      }).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      }, undefined, undefined, manager).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
       throw new Error(cleanup ? `${cause} - and its worktree could not be removed: ${cleanup}` : cause);
     }
   }
+  manager?.reportCheckoutChange(real, "created");
   return { path: real, branch, provider: "git", leaseId: null, baseSha: exactBase };
 }
 
@@ -3751,10 +3752,14 @@ async function teardownOneWorktree(
     const repo = await run("git", ["-C", task.repoRoot, "rev-parse", "--is-inside-work-tree"], {
       timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS,
     });
-    if (repo.code !== 0 || existsSync(task.worktreePath)) {
+    if (repo.code !== 0) {
       throw new Error(`git worktree remove failed: ${removed.stderr.trim() || `exit ${removed.code}`}`);
     }
   }
+  if (!(await pathAbsent(worktreePath))) {
+    throw new Error(`git worktree remove failed: ${removed.stderr.trim() || "checkout absence could not be verified"}`);
+  }
+  manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
   if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {

@@ -466,15 +466,18 @@ test("a background or disconnected question keeps its countdown on the companion
 });
 
 test("delayed focus and blur reports cannot steal or clear the newer dashboard's reply target", async t => {
-  mockCaptureClock(t);
+  // Dashboards report epoch microseconds. With negative clock skew, near-zero stamps
+  // for both streams would be clamped to the same lower bound, losing their order.
+  const focusEpochUs = mockCaptureClock(t, -5) * 1000;
   const first = question();
   const second = question("Which cache?");
   const windows = registry.voiceRouter!.openCards;
   t.after(windows.connect("first"));
   t.after(windows.connect("second"));
-  const report = async (windowId: string, id: string, focused: boolean, stamp: number) => {
+  t.mock.timers.tick(1); // Both focus transitions precede their first HTTP report.
+  const report = async (windowId: string, id: string, focused: boolean, offsetUs: number) => {
     assert.equal((await put("/api/voice/open-cards", { windowId, focused, cards: [{ kind: "question", id, focused: true }] },
-      { "x-voice-focus-at-us": String(stamp) })).status, 200);
+      { "x-voice-focus-at-us": String(focusEpochUs + offsetUs) })).status, 200);
     // The reply is captured after this observation, regardless of host clock precision.
     t.mock.timers.tick(10);
   };

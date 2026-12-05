@@ -306,6 +306,62 @@ test("a resume replays the persona the run pinned, after the profile and the Per
   assert.equal(recomposed.text, launched);
 });
 
+test("the built-in Sidekick launches on its Persona's guidance, a run pinned to the instructions-only revision keeps it, and a duplicate's instructions follow the Persona", async () => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
+  const { reconcileBuiltinResidentProfiles } = await import("../src/server/residents/store.ts");
+  const { residentRestartRequestId } = await import("../src/shared/residents.ts");
+  const SIDEKICK = "builtin:sidekick";
+  const persona = BUILTIN_PERSONAS.find((candidate) => candidate.id === SIDEKICK)!;
+  const shipped = BUILTIN_RESIDENTS.find((builtin) => builtin.id === SIDEKICK)!;
+  const repo = seedRepo("resident-sidekick");
+  repos.push(repo);
+  const { supervisor, residents } = residentFixture({ current: persona });
+  /** The resident section of a launch: the role heading up to the durable-state section. */
+  const roleOf = (index: number) => {
+    const text = supervisor.starts[index]!.standingInstructions!.delivery.text;
+    return text.slice(text.indexOf(RESIDENT_STANDING_HEADING), text.indexOf("\n\n### Durable resident state"));
+  };
+  const launch = async (profileId: string, requestId: string) => {
+    const outcome = await residents.launch(profileId, { repoRoot: repo, requestId });
+    if (!("result" in outcome) || outcome.result.state !== "launched") assert.fail(JSON.stringify(outcome));
+    return outcome.result;
+  };
+
+  // What #2005 shipped: no Persona, the seed as the built-in's own instructions.
+  reconcileBuiltinResidentProfiles([{ ...shipped, settings: { ...shipped.settings, persona: { personaId: "" }, instructions: { markdown: persona.guidanceMarkdown } } }], 1);
+  const pinned = await launch(SIDEKICK, "req-sidekick-pinned");
+  assert.equal(pinned.run.profileRevision, 1);
+  assert.equal(pinned.run.persona, null);
+  const pinnedRole = `${RESIDENT_STANDING_HEADING}: Sidekick\n\n### Profile instructions\n\n${persona.guidanceMarkdown}`;
+  assert.equal(roleOf(0), pinnedRole);
+
+  // This build's daemon start writes the Persona association as the next revision.
+  reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 2);
+  const recomposed = residents.composeLaunch({ id: pinned.taskId, agent: "claude" } as never, { text: "", mechanism: "none", sources: [] }, "sdk");
+  assert.equal(recomposed.text.slice(0, recomposed.text.indexOf("\n\n### Durable resident state")), pinnedRole, "the pinned run keeps exactly what it launched with");
+
+  // Restart on new profile: end the old run and launch its replacement on the current revision.
+  residents.endRun(pinned.run.id);
+  const restarted = await launch(SIDEKICK, residentRestartRequestId(pinned.run.id));
+  assert.equal(restarted.run.profileRevision, 2);
+  assert.deepEqual(restarted.run.persona, { personaId: SIDEKICK, name: "Sidekick", guidanceMarkdown: persona.guidanceMarkdown });
+  assert.equal(roleOf(1), `${RESIDENT_STANDING_HEADING}: Sidekick\n\n${persona.guidanceMarkdown}`, "the Persona's guidance is the whole role, with no empty instructions section");
+
+  // An operator's duplicate keeps the Persona and adds its own instructions after the guidance.
+  const copy = residents.createProfile({
+    ...shipped.settings,
+    identity: { ...shipped.settings.identity, name: "Sidekick copy" },
+    instructions: { markdown: "Also watch the release branch." },
+  });
+  assert.ok(copy.ok, copy.ok ? "" : copy.error);
+  await launch(copy.profile.id, "req-sidekick-copy");
+  assert.equal(
+    roleOf(2),
+    `${RESIDENT_STANDING_HEADING}: Sidekick\n\n${persona.guidanceMarkdown}\n\n### Profile instructions\n\nAlso watch the release branch.`,
+  );
+});
+
 test("the composer adds nothing when every contributor is silent, and keeps a repository mechanism", () => {
   const repository = { text: "rules", mechanism: "claude-sdk-system-prompt-append" as const, sources: [] };
   const run = {

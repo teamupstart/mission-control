@@ -179,7 +179,9 @@ Inbox is this feature's requirement. Section 3 has the details.
 
 Add the preview flag `inbox-title-bar` ("Inbox in the title bar") to `FEATURE_FLAGS` in
 `src/shared/feature-flag-registry.ts`. Its stage is `preview` with `optIn: true`, so it stays
-off until the operator turns it on, even with Enable all. Web gates use `useFeatureFlag`;
+off until the operator turns it on, even with Enable all. (Since shipped as an ordinary preview
+without `optIn`, so Enable all and Alpha updates turn it on; see
+[Feature flags](../../feature-flags.md#shipped-flags).) Web gates use `useFeatureFlag`;
 daemon gates use `featureEnabled`.
 
 **Flag off:** nothing changes, and every existing spec keeps passing unmodified.

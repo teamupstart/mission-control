@@ -104,6 +104,7 @@ export function register(on: EngineOn, _options: unknown): void {
         () => (flowHost && flowSession ? { host: flowHost, session: flowSession, gate: flowGate } : null),
         (error, session) => reportLauncherFailure(() => started.launcherFailed(), (text) => $.ui.log(text, { to: "debug" }), error, session),
       ),
+      onGlanceCleared: () => view.pane?.leaveChat({ paneClosing: true }),
       onTick: () => view.pane?.tick(),
     });
     core = started;

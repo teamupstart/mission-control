@@ -142,6 +142,12 @@ test("a returned checkout shows Returned at its original path, offers no Retry r
   await page.mouse.move(0, 0);
   await expect(page.getByRole("tooltip")).toHaveCount(0);
   if (evidence) await entry.screenshot({ path: join(evidence, "returned-v4.png") });
+
+  await checkout.getByRole("button", { name: "Restore", exact: true }).click();
+  await checkout.getByRole("textbox", { name: "Restore destination" }).fill(join(daemon.home, "restored-work"));
+  await checkout.getByRole("button", { name: "Restore to separate checkout" }).click();
+  await expect(page.getByRole("region", { name: "Managed session history" })).toHaveCount(0);
+  expect((await view())?.recovery?.[0]?.restores).toContainEqual(expect.objectContaining({ state: "completed" }));
 });
 
 test("a failed Retry return request shows its error, keeps the checkout held, and lets Retry return run again", async ({ dashboard: page, daemon }) => {

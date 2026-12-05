@@ -53,6 +53,28 @@ test("a fresh database gains its whole schema without committing once per table"
   );
 });
 
+for (const prior of ["inbox", "storage"]) {
+  test(`schema 114 upgrades the ${prior} version of schema 113 without losing its rows`, () => {
+    const {d} = freshDatabase();
+    try {
+      upgradeDatabaseToCurrentSchema(d);
+      d.exec(`INSERT INTO storage_units(key, bytes, measured_at, source, resolved_root)
+                VALUES ('worktree-pools/p/1', 42, 1000, 'unit-walk', '/state');
+              INSERT INTO attention_snoozes VALUES ('stuck:session', 'waiting', 2000, 1000);
+              PRAGMA user_version = 113`);
+      if (prior === "inbox") d.exec("ALTER TABLE storage_units DROP COLUMN resolved_root");
+      else d.exec("DROP TABLE attention_snoozes");
+      upgradeDatabaseToCurrentSchema(d);
+      const unit = d.prepare("SELECT bytes, resolved_root FROM storage_units").get();
+      assert.equal(unit?.bytes, 42);
+      assert.equal(unit?.resolved_root, prior === "inbox" ? null : "/state");
+      const snoozes = d.prepare("SELECT item_id FROM attention_snoozes").all();
+      assert.deepEqual(snoozes.map(row => row.item_id), prior === "inbox" ? ["stuck:session"] : []);
+      assert.equal(d.prepare("PRAGMA user_version").get()?.user_version, CURRENT_DATABASE_SCHEMA_VERSION);
+    } finally { d.close(); }
+  });
+}
+
 test("schema 87 migrates expired review ownership independently of PR adoption", () => {
   const { d } = freshDatabase();
   try {
@@ -351,7 +373,7 @@ test("schema 109 gains empty storage tables and preserves units when reopened", 
   assert.deepEqual(d.prepare("SELECT * FROM storage_units").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_top_level_directories").all(), []);
   assert.deepEqual(d.prepare("SELECT * FROM storage_reconciles").all(), []);
-  d.exec("INSERT INTO storage_units VALUES ('archives', 12, 10, 'reconcile', NULL, NULL)");
+  d.exec("INSERT INTO storage_units(key, bytes, measured_at, source, walk_ms, interval_ms) VALUES ('archives', 12, 10, 'reconcile', NULL, NULL)");
   d.close();
   const reopened = new DatabaseSync(path);
   try {
@@ -366,7 +388,7 @@ test("older storage attempts and adoptions restore timing without a monotonic sa
   try {
     upgradeDatabaseToCurrentSchema(d);
     const store = new StorageLedgerStore(d, {current: "test", previous: null});
-    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000});
+    const id = store.appendReconcile({startedAt: 100, trigger: "manual", nextIntervalMs: 6 * 3600_000, nextIntervalHours: 6});
     d.exec(`ALTER TABLE storage_reconciles DROP COLUMN duration_ms;
       ALTER TABLE storage_ledger_adoption DROP COLUMN duration_ms;
       INSERT INTO storage_ledger_adoption (singleton, started_at, finished_at) VALUES (1, 100, 120)`);

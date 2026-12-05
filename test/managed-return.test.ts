@@ -183,8 +183,12 @@ test("a clean disposable checkout with only an empty proof is removed without fo
   assert.equal(recoveryViews(episode.episodeId)[0]!.state, "no-changes");
   const exclusion = testExclusion();
   const removal = observedRemoval();
-  const { c, steps } = coordinator(worker, { exclusion: exclusion.acquire, mode: () => "configured", removeWorktree: removal.removeWorktree });
+  const events: string[][] = [];
+  const { c, steps } = coordinator(worker, { exclusion: exclusion.acquire, mode: () => "configured", removeWorktree: removal.removeWorktree,
+    storageUnitSink: {touched: (path, reason) => events.push([path, reason])},
+  });
   await c.tick();
+  assert.deepEqual(events, [[repo.checkout, "removed"]]);
   assert.deepEqual(steps, ["exclusion", "intent", "remove", "settle"]);
   assert.deepEqual(removal.forces, [false], "an empty proof reaches Git without --force");
   assert.deepEqual(removal.calls(), [[...SAFE_GIT_CONFIG, "-C", repo.repo, "worktree", "remove", "--", repo.checkout]]);

@@ -6,12 +6,12 @@ import { join, resolve } from "node:path";
 import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import { desktopVoiceEndpointPath } from "../src/shared/harness-runtime.mjs";
+import { EVENT_STREAM_HEARTBEAT_MS, REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { ensureToken } from "../src/server/auth.ts";
 import { serveDesktopVoice } from "../src/server/voice/desktop-endpoint.ts";
 import { buildSync } from "esbuild";
 import { _electron } from "@playwright/test";
 import { voiceStateOff, type VoiceMode, type VoiceShellReport } from "../src/shared/voice.ts";
-import { REPORT_COUNTS_EVENT } from "../src/shared/daemon-protocol.ts";
 import { assertElectronGuiLaunchAllowed } from "./helpers/electron-gui.ts";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
@@ -354,16 +354,17 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
   let heldReport: ServerResponse | undefined;
   let interceptRelease: ((report: VoiceShellReport, res: ServerResponse) => boolean) | undefined;
   const publicRequests: { path?: string; credential: boolean }[] = [];
-  // The tray's counts (`startTrayCounts`): its counts-only stream is refused here, so it reads the
-  // fallback route, which answers with every count the tray's schema requires.
+  const trayStream = `/events?${REPORT_COUNTS_EVENT}=1`;
   const server = createServer((req, res) => {
     publicRequests.push({ path: req.url, credential: !!req.headers["x-harness-token"] });
-    if (req.url !== "/api/report/counts") {
+    if (req.url !== trayStream) {
       res.writeHead(404).end();
       return;
     }
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ needsYou: 2, working: 0, idle: 0, backlog: 0 }));
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.write(`event: ${REPORT_COUNTS_EVENT}\ndata: {"needsYou":2,"working":0,"idle":0,"backlog":0}\n\n`);
+    const ping = setInterval(() => res.write("event: ping\ndata: \n\n"), EVENT_STREAM_HEARTBEAT_MS);
+    res.once("close", () => clearInterval(ping));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -531,8 +532,7 @@ test("Electron keeps one template tray in sync while minimized, handles both cli
     assert.equal(connects, 0);
     assert.equal(reports.length, 0);
     assert.equal(existsSync(join(root, "started")), false);
-    assert.ok(publicRequests.some(r => r.path === "/api/report/counts"));
-    assert.ok(publicRequests.every(r => (r.path === "/api/report/counts" || r.path === `/events?${REPORT_COUNTS_EVENT}=1`) && !r.credential));
+    assert.deepEqual(publicRequests, [{ path: trayStream, credential: false }]);
   });
   writeFileSync(endpointFile, JSON.stringify(endpoint));
   await until(async () => !!events && (await read()).title === " 2");

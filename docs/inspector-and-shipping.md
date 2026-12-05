@@ -914,9 +914,13 @@ lifecycle as its detail, which never becomes a gate value:
 | *Stack broken: #A's task was cancelled* (or *failed*) | the parent task stopped while its pull request is open | **Reschedule #A's task** |
 | *Stack broken: #A's task was rescheduled* | the parent task is back in the backlog and has not started again | **Start #A's task** |
 | *Merged - checking on GitHub whether it reached main* | the child merged, and the branch it merged into or the default branch is not known yet (counted with **waiting**) | none; read again every sweep |
+| `Waiting for #A to carry this merge into <default>` | The child merged into #A's branch while #A is still open. | None. The Inspector watches #A. |
+| `Checking whether #A carried this merge into <default>` | #A merged into the default branch. The Inspector is checking whether its merged head contains the child's merge commit. | None. The Inspector retries an unavailable comparison. |
+| `Waiting for a follow-up pull request: #A merged without this child merge commit` | The ancestry check found that #A's merged head excluded the child's merge commit. | No button. Land the missing work through a follow-up pull request. |
+| `Landed through #A. Completion is waiting for <gap>` | The ancestry check confirmed the landing, and the verifier still holds the child task. | No button. Address the blocking gap named in the label. |
 | *Stack broken: merged into `<branch>`, not main* | the child merged into a branch that is neither the default branch nor its parent's (its base was changed by hand, say) | none: the parent-branch recovery does not describe it |
 | *Stack broken: #A merged into `<branch>`, not main* | the parent itself merged into a branch other than the default branch, so this child is not retargeted onto the default branch | none: #A's work has to reach the default branch first (its own recovery) |
-| *Stack broken: merged into #A's branch, not main* | the child merged into its parent's branch, not the default branch. Followed by the recovery prompt's status when one is needed: *- Recovery needed: Foreman is off*, *- Recovery needed: Foreman can't send it - <reason>*, *- Recovery needed: no session*, *- Recovery prompt delivery uncertain*, *- recovery prompt on its way*, or *- recovering* once it is delivered | **Send recovery prompt** when Foreman will not send it or its delivery is uncertain; nothing when #A was still open when the child merged |
+| *Stack broken: merged into #A's branch, not main* | the child merged into its parent's branch, not the default branch. Followed by the recovery prompt's status when one is needed: *- Recovery needed: Foreman is off*, *- Recovery needed: Foreman can't send it - <reason>*, *- Recovery needed: no session*, *- Recovery prompt delivery uncertain*, *- recovery prompt on its way*, or *- recovering* once it is delivered | **Send recovery prompt** when Foreman will not send it or its delivery is uncertain; see the waiting and checking rows above for a child merged while #A was still open |
 
 The child's board tile shows the same label and buttons. The manual sends use the same inject
 route and guards as Foreman, minus Foreman's own switches: the session must still be idle with
@@ -978,41 +982,43 @@ the child started changes nothing for it.
 
 #### A merge into the parent's branch
 
+The [stack lifecycle table](#the-stack-lifecycle) lists the Inspector labels and actions for
+each stage. A stacked child's merge can settle its task only once its work reaches the
+repository's default branch, directly or through a confirmed parent landing. Ordinary pull
+requests, secondary repositories, and the multi-repository completion quorum follow the
+existing rules in [When a task's pull request merges](#when-a-tasks-pull-request-merges).
+
 Mission Control's own merge never merges a child whose base is not the default branch
 (`stacked-base`, `stack-hold`). A person merging on GitHub bypasses that. If the parent has just
 merged and the child has not been retargeted yet, the child merges into a branch that is
 finished with, and none of its code reaches the default branch.
 
-The merge is not the task's outcome. The poller reads a stacked pull request's base and the
-repository's default branch whenever it sees one merged, and a merge whose base is not the default
-branch, or cannot be read yet, is treated like a merge GitHub reported with no merge time: not a
-merge. It does not mark the work episode merged, complete the task, upgrade a cancelled or
-failed one, or satisfy any dependency edge, so the task's dependents stay blocked. Once GitHub
-confirms the base, the session keeps the pull request as its own unfinished one: its chip reads it
-as open and its work episode records it unmerged, even when the poller never saw it open, which is
-what the Broken label, Foreman's recovery and the task's recovery branch read. While the base
-cannot be read, the session's chip is left as it was. Ordinary pull requests, secondary repositories and the
-multi-repo quorum are unchanged, and only a merge into the default branch settles anything, as
-in [When a task's pull request merges](#when-a-tasks-pull-request-merges).
+When the poller sees a stacked pull request merge, it checks the base against the repository's
+default branch. While GitHub cannot identify both branches, the Inspector shows
+*Merged - checking on GitHub whether it reached main* and retries. The session keeps its
+previous PR status. An unknown base leaves task completion and dependency satisfaction pending.
+Once GitHub confirms an off-default merge, the session carries the pull
+request as open and the work episode records it as unmerged. The child merge alone cannot
+complete the task, upgrade a cancelled or failed task, or release its dependents.
 
-The Inspector tick records the merge on the row, with its merge commit and when each pull request
-merged, and the stack reads *Stack broken: merged into #A's branch, not main*. A merge into some
-third branch reads *Stack broken: merged into `<branch>`, not main* instead and is offered no
-recovery. Until GitHub has reported both the branch a child merged into and the default branch,
-the stack reads *Merged - checking on GitHub whether it reached main*, never Released, and the
-closed child is read again every sweep until it can tell. The recovery prompt is offered only when
-the child merged after #A had already merged, judged by the two merge times GitHub reports: the
-child's must be strictly later, so two equal times offer nothing (with
-either time or the child's merge commit unknown, nothing is offered yet, and the merged child is
-read again every sweep until GitHub reports them). A child that merged while #A was still open, or
-at the same reported time, is offered no prompt, because #A's merge may have carried its changes
-to the default branch.
-Mission Control does not check that it did: the task stays open, and whether its work reached the
-default branch is for the operator to confirm before marking it done by hand. A child that merged
-after #A had already merged gets the
-**recovery** prompt above, delivered like a catch-up or restack: Foreman types it into the one
-idle owning session, the merge queue offers **Send recovery prompt** when Foreman cannot, and with
-no live session it waits for **Resume**. It is claimed once per pull request and merge commit. If
+The Inspector records the child's merge commit and both pull requests' merge times. If the
+child merged into a third branch, the dashboard shows *Stack broken: merged into
+`<branch>`, not main*. The parent-branch recovery prompt is specific to merges into the
+parent's branch.
+
+For a child that merged while #A was open, the dashboard names the parent it is waiting for.
+Once #A merges into the default branch, the Inspector checks whether the child's
+merge commit is an ancestor of #A's merged head. This check also resolves tied merge times.
+A confirmed ancestor releases the stack. The poller completes eligible tasks through the usual
+merge path. If the verifier still holds the child task, the dashboard shows its blocking gap.
+The Inspector retries an unavailable comparison. If the parent's merged head excluded the commit,
+the dashboard explains that a follow-up pull request is needed.
+
+If the child merged strictly after #A had already merged, the dashboard shows
+*Stack broken: merged into #A's branch, not main*. The Inspector retries missing merge times
+or a missing child merge commit before offering recovery. Foreman types the **recovery**
+prompt into the idle owning session. The merge queue offers **Send recovery prompt** when
+Foreman cannot send it and waits for **Resume** when there is no live session. It is claimed once per pull request and merge commit. If
 the session's card no longer shows the merged pull request (after a restart, say), Foreman's
 follow-up cannot see it, and the row says so and offers the manual send.
 

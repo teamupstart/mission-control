@@ -92,11 +92,9 @@ you` and means something narrower: `need you` counts SESSIONS in an attention st
 answer` counts the things you can actually settle - and it is the figure that has to match what
 the click opens.
 
-The leading connection segment is itself a button: it opens the
-[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown, and while that mode is on the
-segment reads **`live · awake`** (or **`live · awake failed`** when the assertion is not
-held) - the connection word stays, because it still qualifies every streamed figure beside
-it.
+Select the leading connection segment to open the
+[Keep awake](#keep-awake-prevent-idle-system-sleep) dropdown. The segment reports both the live
+connection and the Keep awake state.
 
 When the desktop window narrows, the bar progressively collapses secondary labels instead
 of adding ragged rows. The filter becomes its **⌕** glyph; click it or press <kbd>/</kbd> to
@@ -121,12 +119,16 @@ all still win - this is an idle-sleep inhibitor, not a wake scheduler, and it ne
 the display awake or simulates activity. It does use more battery than letting the machine
 sleep, and the dropdown says so.
 
-While it is on, the indicator reads **`live · awake`** with a purple dot - the word
-carries the mode, so color is never the only signal. A native load failure makes the control
-unavailable for that daemon run. If assertion creation or release fails, the indicator reads
-**`live · awake failed`** and the dropdown carries the bounded error. Mission Control does not
-retry automatically or fall back to a command provider; another explicit switch action retries,
-reconciling an exact retained handle before reacquiring when a release failed.
+While Keep awake is off, the indicator reads **`live · awake off`** with the green connection
+dot. While it is on, it reads **`live · awake`** with a purple dot. The off words are the first
+thing a narrowing title bar drops, so they never cost another control its label. When the title
+bar collapses the label, hover over the indicator to read the state. The segment reads **`live`** while the
+daemon reports a transition, the status is unknown, or the host has no Keep awake provider.
+
+A native load failure makes the control unavailable for that daemon run. If assertion creation
+or release fails, the indicator reads **`live · awake failed`** and the dropdown carries the
+bounded error. Another explicit switch action retries, reconciling an exact retained handle
+before reacquiring when a release failed.
 
 The switch **stays where you leave it**. Mission Control saves your choice (the operational
 `keepAwake` value in `app_config`) and applies it every time the daemon starts, so a restart
@@ -2713,6 +2715,27 @@ kind, reason, time since the blocker started (`sinceMs`) and whether it followed
 (`checked`). `session_blocker_reply_flagged` records `sinceMs`. `session_blocker_cleared` records
 how long the blocker stood (`durationMs`) and any one-line `resolution`.
 
+### Waiting for long-running local commands
+
+Mission Control's dispatch instructions for Claude Code, Codex, and Pi favor a completion
+notification or a wait that returns when the command exits. If a running command needs polling,
+the agent should do independent work first, check near the expected finish, and space out
+subsequent checks within the harness's limits. A command waiting for input or reporting an
+error can need attention sooner.
+
+Codex exposes separate controls for the code cell, the subprocess, and the turn.
+
+- Code-mode `functions.wait` observes an existing cell. It accepts a `yield_time_ms` of
+  `600000` (ten minutes). Codex 0.173.0 applies a host-supplied maximum when configured.
+  Mission Control sets no limit on that wait.
+  [Codex cell runtime](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/code-mode-runtime/src/service.rs)
+- An empty `write_stdin` polls the command itself and can return when the command exits. In
+  Codex 0.173.0, `background_terminal_max_timeout` caps each poll at five minutes by default.
+  [Codex configuration schema](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/config.schema.json)
+- When available, `clock.sleep` accepts up to 12 hours and can end early on new input.
+  Use the command's wait or completion notification when you need to react as soon as it exits.
+  [Codex sleep handler](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/tools/handlers/sleep.rs)
+
 ### Sessions awaiting a background process
 
 A session that has handed work to a background process and will resume on its own when it
@@ -2722,8 +2745,8 @@ it set for itself. The declaration carries `what` it waits for (one line), its `
 (`command`, `monitor`, `wakeup` or `other`), a required `expectedBy` (when the process should be
 done, as an ISO 8601 date-time with a time zone, which must be in the future and no more than 240
 minutes after the daemon receives it), an optional http(s) `referenceUrl` and optional Markdown
-`details`. It is not a blocker kind: nobody is asked to do
-anything.
+`details`. The declaration relies on the harness or another wake source to resume the session
+when the work finishes.
 
 `report_awaiting` is refused while the session has a `request_input` question pending, while it
 stands on a blocker, and once its task has finished. A question for you never hides behind a
@@ -3334,7 +3357,7 @@ receipt instead of waiting inside the call:
   inbox and the review modal, carries a line under the title: **Still working** with the agent's `meanwhile` line, or
   **Stopped, waiting on this answer**, and how long ago it was asked. While the agent works, the
   state badge reads **N questions open** in the working colour and opens them, as **e** does once
-  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag. The
+  every stopped session has been reached (or at once, when it is the selected session); a board tile carries the same count as a flag, which opens them as the badge does. The
   conversation shows an **Asked** entry where the question was filed. While it is open, the entry
   says **Still working** or **Stopped, waiting on this answer** and offers **Answer**; once it has
   ended, the entry says how instead: answered (your answer is the gold entry, where its agent

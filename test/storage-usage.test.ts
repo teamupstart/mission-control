@@ -5,7 +5,8 @@ import { chmodSync, readFileSync, realpathSync, linkSync, lstatSync, mkdirSync, 
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, beforeEach, test, type TestContext } from "node:test";
-import type { DiskUsageListing, WalkListing } from "../src/server/storage-usage.ts";
+import { RetainedStorageWalk } from "../src/server/retained-storage-walk.ts";
+import type { DiskUsageListing, StorageUsageDeps, WalkListing } from "../src/server/storage-usage.ts";
 import type { QueueManager } from "../src/server/queue.ts";
 import type { ReviewManager } from "../src/server/reviews.ts";
 import type { TaskManager } from "../src/server/tasks.ts";
@@ -524,7 +525,7 @@ test("a state directory reached through a symlink is measured through it, conten
   }
 });
 
-test("walk-only and ledger measurements follow a retargeted state directory symlink", async () => {
+test("walk-only and ledger measurements follow a retargeted state directory symlink", async t => {
   const db = openDb();
   db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
   const store = new StorageLedgerStore(db);
@@ -542,7 +543,10 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   writeFileSync(join(newTarget, "root-file"), Buffer.alloc(64 * 1024, 2));
   symlinkSync(oldTarget, home);
   let now = 1000;
-  const monitor = new StorageUsageMonitor({root: home, store, now: () => now, onChange() {}});
+  const deps: StorageUsageDeps = {root: home, store, now: () => now, onChange() {},
+    measureUnit: async (root, key) => ({kind: "ok", bytes: lstatSync(join(root, key, "cache")).blocks * 512, durationMs: 0}),
+  };
+  let monitor = new StorageUsageMonitor(deps);
   await monitor.measure();
   await monitor.setLedgerEnabled(true);
   monitor.setLedgerEnabled(false);
@@ -623,6 +627,34 @@ test("walk-only and ledger measurements follow a retargeted state directory syml
   } finally {
     afterWalk.close();
   }
+
+  rmSync(home);
+  symlinkSync(newTarget, home);
+  monitor = new StorageUsageMonitor({...deps, ledgerEnabled: true});
+  // The same ordinal still exists in the old home. A release must size the new one.
+  mkdirSync(join(oldTarget, slot), {recursive: true});
+  writeFileSync(join(oldTarget, slot, "cache"), Buffer.alloc(4096, 1));
+  const newCache = join(newTarget, slot, "cache");
+  writeFileSync(newCache, Buffer.alloc(3 * 1024 * 1024, 2));
+  t.mock.timers.enable({apis: ["setTimeout"]});
+  monitor.touched(join(home, slot), "released");
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const releasedBytes = lstatSync(newCache).blocks * 512;
+  assert.equal(monitor.slotBytes(join(newTarget, slot)), releasedBytes);
+  assert.equal(monitor.usage().totalBytes, checked.totalBytes! - slotBytes + releasedBytes);
+
+  // Retarget once more. The manager reports a physical slot path at release,
+  // before either the rotation or another full walk has seen that target.
+  symlinkSync(oldTarget, join(parent, "next"));
+  renameSync(join(parent, "next"), home);
+  monitor.touched(realpathSync(join(oldTarget, slot)), "released");
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const smaller = lstatSync(join(oldTarget, slot, "cache")).blocks * 512;
+  assert.equal(monitor.slotBytes(join(home, slot)), smaller);
+  assert.equal(monitor.usage().totalBytes, checked.totalBytes! - slotBytes + smaller);
+  assert.equal(store.latestReconcile()!.startedAt, attempt.startedAt);
 });
 
 test("a partial walk after retargeting adopts only the new directory's units and slot", async () => {
@@ -1094,7 +1126,7 @@ test("walk history is bounded, newest first and available with tracking off", as
   assert.equal(failed.outcome, "failed");
   assert.equal(failed.driftBytes, null);
   for (let i = 1; i <= 201; i++) {
-    const id = store.appendReconcile({startedAt: i, trigger: failed.trigger, nextIntervalMs: failed.detail.nextIntervalMs});
+    const id = store.appendReconcile({startedAt: i, trigger: failed.trigger, nextIntervalMs: failed.detail.nextIntervalMs, nextIntervalHours: 6});
     store.finishReconcile(id, {...failed, finishedAt: i});
   }
   const response = await app({storageUsage: usage}).request("/api/storage/reconciles", {headers: HEADERS});
@@ -1399,7 +1431,7 @@ test("history pruning preserves the seeded six-hour schedule and adopted measure
     detail: {...adopted.detail, adopted: false}};
   for (let i = 0; i < 200; i++) {
     t.mock.timers.tick(1000);
-    const id = store.appendReconcile({startedAt: Date.now(), trigger: later.trigger, nextIntervalMs: later.detail.nextIntervalMs});
+    const id = store.appendReconcile({startedAt: Date.now(), trigger: later.trigger, nextIntervalMs: later.detail.nextIntervalMs, nextIntervalHours: 6});
     store.finishReconcile(id, {...later, finishedAt: Date.now()});
   }
   assert.equal(store.listReconciles(201).length, 200);
@@ -1453,6 +1485,87 @@ test("a full walk charges root hard links once, including a link shared with a n
   } finally {
     rmSync(root, {recursive: true, force: true});
   }
+});
+
+test("a retarget during a full walk rejects the obsolete listing and preserves live and durable figures", async () => {
+  const parent = realpathSync(tempDir("obsolete-walk-"));
+  const home = join(parent, "home");
+  const old = join(parent, "old");
+  const current = join(parent, "current");
+  mkdirSync(join(old, "archives"), {recursive: true});
+  writeFileSync(join(old, "archives", "obsolete"), Buffer.alloc(1024 * 1024, 1));
+  mkdirSync(join(current, "backups/database"), {recursive: true});
+  writeFileSync(join(current, "backups/database", "new-copy"), Buffer.alloc(64 * 1024, 1));
+  symlinkSync(old, home);
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  const closing = deferred();
+  const resume = deferred();
+  store.writeUnits([{key: "backups/database", bytes: 128, source: "bookkeeping", measuredAt: 1, intervalMs: null, walkMs: null}], []);
+  const durable = store.readUnits();
+  const monitor = new StorageUsageMonitor({root: home, ledgerEnabled: true, store, onChange() {},
+    rootFiles: async root => {
+      closing.resolve();
+      await resume.promise;
+      return new Map([["", lstatSync(root).blocks * 512]]);
+    },
+  });
+  const walk = monitor.measure();
+  await closing.promise;
+  symlinkSync(current, join(parent, "next"));
+  renameSync(join(parent, "next"), home);
+  monitor.backupsChanged();
+  const live = monitor.usage();
+  assert.ok(live.totalBytes! >= 64 * 1024);
+  resume.resolve();
+  await walk;
+  assert.match(monitor.usage().error!, /state directory target changed/);
+  assert.equal(monitor.usage().totalBytes, live.totalBytes);
+  assert.deepEqual(monitor.usage().categories, live.categories);
+  assert.deepEqual(store.readUnits(), durable);
+  assert.equal(store.lastAdoption(), null);
+  assert.equal(store.latestReconcile()?.outcome, "failed");
+  assert.equal(store.latestReconcile()?.detail.adopted, false);
+  assert.equal(store.latestReconcile()?.driftBytes, null);
+  const stop = monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000});
+  stop();
+  const restarted = new StorageUsageMonitor({root: home, ledgerEnabled: true, store, onChange() {}});
+  assert.equal(restarted.usage().totalBytes, live.totalBytes);
+});
+
+test("backup capture and prune count internal hard links once and keep a root-file alias charged to the root", async () => {
+  const root = tempDir("linked-backups-");
+  const folder = join(root, "backups/database");
+  const nested = join(folder, "older");
+  mkdirSync(nested, {recursive: true});
+  const original = join(folder, "first");
+  const alias = join(nested, "second-name");
+  writeFileSync(original, Buffer.alloc(64 * 1024, 1));
+  linkSync(original, alias);
+  const rootFile = join(root, "harness.db");
+  writeFileSync(rootFile, Buffer.alloc(256 * 1024, 1));
+  const usage = new StorageUsageMonitor({root, ledgerEnabled: true, onChange() {}});
+  const allocated = (path: string) => lstatSync(path).blocks * 512;
+  const assertBackup = (paths: string[]) => {
+    const backups = [folder, nested, ...paths].reduce((sum, path) => sum + allocated(path), 0);
+    assert.equal(usage.usage().categories.find(c => c.id === "backups")?.bytes, backups);
+    assert.equal(usage.usage().totalBytes, backups + allocated(join(root, "backups")) + allocated(root) + allocated(rootFile));
+  };
+  await usage.measure();
+  assertBackup([original]);
+  linkSync(rootFile, join(folder, "database-alias"));
+  const capture = join(folder, "capture");
+  writeFileSync(capture, Buffer.alloc(128 * 1024, 1));
+  usage.backupsChanged();
+  assertBackup([original, capture]);
+  rmSync(original);
+  usage.backupsChanged();
+  assertBackup([alias, capture]);
+  rmSync(alias);
+  rmSync(capture);
+  usage.backupsChanged();
+  assertBackup([]);
 });
 
 for (const traversal of ["plain du", "plain du with a transient alias", "plain du with an offsetting shrink", "root-files-first du", "root-files-first du with a swapped operand", "first root-files-first du with a swapped operand"]) {
@@ -2243,7 +2356,7 @@ test("the history adoption marker follows the unit write committed with the atte
   const archives = store.readUnits().find(unit => unit.key === "archives")!;
   const row = {...seed, startedAt: 2000, finishedAt: 2010, durationMs: 10, walkedBytes: 20};
   // Even a caller holding a completed record can only insert an unfinished start.
-  const start = {...row, nextIntervalMs: row.detail.nextIntervalMs};
+  const start = {...row, nextIntervalMs: row.detail.nextIntervalMs, nextIntervalHours: row.detail.nextIntervalHours!};
   const id = store.appendReconcile(start, true);
   const unfinished = store.latestReconcile()!;
   assert.equal(unfinished.finishedAt, null);
@@ -3279,6 +3392,7 @@ for (const mode of ["retained root link", "retained Archives link", "adopted Arc
     }
     rmSync(slot, {recursive: true});
     assert.equal(lstatSync(shared).nlink, 1);
+    monitor.touched(slot, "removed");
     monitor.forgetRemovedSlots();
     stop();
     const reopened = new DatabaseSync(join(stateHome, "harness.db"));
@@ -3656,6 +3770,36 @@ for (const comparison of ["unavailable", "aggregate only"]) {
     } finally { reopened.close(); }
   });
 }
+
+test("startup and volume inventory wait for a completed walk to establish the slot charges", async t => {
+  const root = tempDir("slot-charge-import-");
+  const key = "worktree-pools/p/1";
+  mkdirSync(join(root, key, "repo"), {recursive: true});
+  const db = openDb();
+  db.exec("DELETE FROM storage_reconciles; DELETE FROM storage_units; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const listing = {partial: null, directories: new Map([["", 1024], ["worktree-pools", 1024], ["worktree-pools/p", 1024], [key, 1024]])};
+  const closing = deferred();
+  let importing = false;
+  const monitor = new StorageUsageMonitor({
+    root, store: new StorageLedgerStore(db), onChange() {},
+    listDirectories: async () => ({...listing, kind: "pending", resolve: () => totalOnly(listing, true)}),
+    rootFiles: async () => {
+      if (importing) await closing.promise;
+      return new Map();
+    },
+    measureUnit: async () => assert.fail("the imported slot already has a full-walk charge"),
+  });
+  t.after(monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000}));
+  await monitor.measure();
+  importing = true;
+  const activation = monitor.setLedgerEnabled(true);
+  await monitor.checkVolume();
+  assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+  closing.resolve();
+  await activation;
+  assert.equal(monitor.slotBytes(join(root, key)), 1024);
+  assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+});
 
 test("disabling the preview during activation inventory leaves the completed walk in walk-only mode", async t => {
   const db = openDb();
@@ -4190,5 +4334,606 @@ test("walk-only history compares a saved total even when it is zero and there ar
     assert.equal(row.detail.adopted, false);
     assert.equal(monitor.usage().reconcile?.driftBytes, null);
     assert.equal(store.readRetainedWalk()?.measurement.totalBytes, totalBytes);
+  }
+});
+
+test("retained unit deltas survive restart, backup pruning and checkout reset without replacing unrelated bytes", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  const root = tempDir("retained-unit-deltas-");
+  const store = new StorageLedgerStore(openDb());
+  const slot = "worktree-pools/repo/1";
+  const worktree = "worktrees/task";
+  let backup = 200;
+  let measured = 350;
+  store.saveRetainedWalk({
+    totalBytes: 1200, measuredAt: 10, durationMs: 1, partial: null,
+    pools: [{name: "repo", bytes: 300}], slotBytes: new Map([[slot, 300]]),
+    categories: [{id: "pools", bytes: 300}, {id: "backups", bytes: 200}, {id: "worktrees", bytes: 100}, {id: "other", bytes: 600}],
+    retainedUnitBytes: new Map([[worktree, 100], ["backups/database", 200]]),
+  }, 10);
+  const deps = {root, store, ledgerEnabled: true, onChange() {}, directoryBytes: () => backup,
+    measureUnit: async () => ({kind: "ok" as const, bytes: measured, durationMs: 0})};
+  let monitor = new StorageUsageMonitor(deps);
+  const touch = async (key: string, reason: "created" | "reset" | "released") => {
+    monitor.touched(join(root, key), reason);
+    t.mock.timers.tick(10_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  await touch(slot, "reset");
+  assert.equal(monitor.slotBytes(join(root, slot)), 350);
+  measured = 150;
+  await touch(worktree, "released");
+  measured = 75;
+  await touch("worktrees/new", "created");
+  backup = 400;
+  monitor.backupsChanged();
+  assert.equal(monitor.usage().totalBytes, 1575);
+  const stop = monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 60_000});
+  stop();
+  monitor = new StorageUsageMonitor(deps);
+  assert.equal(monitor.usage().totalBytes, 1575);
+  backup = 100;
+  monitor.backupsChanged();
+  monitor.touched(join(root, worktree), "removed");
+  monitor.touched(join(root, worktree), "removed");
+  assert.equal(monitor.usage().totalBytes, 1125);
+  assert.equal(monitor.usage().categories.find(c => c.id === "other")?.bytes, 600);
+  assert.equal(monitor.usage().measuredAt, 10);
+});
+
+test("retained backup capture and pruning change only the database directory contribution", () => {
+  const store = new StorageLedgerStore(openDb());
+  const sibling = 3 * GIB;
+  const container = 4096;
+  const initial = GIB;
+  const retained = sibling + container + initial;
+  store.saveRetainedWalk({
+    totalBytes: retained, measuredAt: 1, durationMs: 0, partial: null, pools: [], slotBytes: new Map(),
+    categories: [{id: "backups", bytes: retained}],
+    retainedUnitBytes: new Map([["backups", container], ["backups/archives", sibling], ["backups/database", initial]]),
+  }, 1);
+  let measured = initial;
+  const monitor = new StorageUsageMonitor({root: ROOT, store, ledgerEnabled: true, onChange() {}, directoryBytes: () => measured});
+  const health = new StorageHealthService({
+    backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => []},
+    usage: monitor, limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 3 * GIB, warnAtPercent: 100}),
+    publish() {},
+  });
+  for (measured of [2 * GIB, 0, 0]) {
+    monitor.backupsChanged();
+    const {usage, problems} = health.recompute();
+    assert.equal(usage.totalBytes, sibling + container + measured);
+    assert.equal(usage.categories.find(category => category.id === "backups")?.bytes, usage.totalBytes);
+    assert.ok(problems.some(problem => problem.kind === "storage-limit"));
+  }
+});
+
+test("a retained walk applies the settled database backup size alongside the sibling and container measurements", async () => {
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption; DELETE FROM storage_retained_walk");
+  const store = new StorageLedgerStore(db);
+  let databaseBytes = 200;
+  const monitor = new StorageUsageMonitor({
+    root: ROOT, store, onChange() {}, fileBytes: () => 0, directoryBytes: () => databaseBytes,
+    listDirectories: async () => fixtureListing({partial: null, directories: new Map([
+      ["", 1000], ["backups", 550], ["backups/database", 100], ["backups/archives", 400],
+    ])}),
+    // The later root inventory prevents adoption of this walk-only measurement.
+    rootFiles: async () => new Map([["harness.db", 9999]]),
+  });
+  await monitor.measure();
+  await monitor.setLedgerEnabled(true);
+  const units = store.readRetainedWalk()?.measurement.retainedUnitBytes;
+  assert.equal(units?.get("backups/database"), 100);
+  monitor.backupsChanged();
+  assert.equal(units?.get("backups/archives"), 400);
+  assert.equal(units?.get("backups"), 50);
+  assert.equal(monitor.usage().totalBytes, 1100);
+  databaseBytes = 300;
+  monitor.backupsChanged();
+  assert.equal(monitor.usage().totalBytes, 1200);
+  assert.equal(monitor.usage().categories.find(c => c.id === "backups")?.bytes, 300);
+});
+
+for (const [event, before, after] of [["capture", 1, 3], ["prune", 3, 1]] as const) {
+  test(`Phase 1 retained snapshot applies the first backup ${event} and subsequent changes exactly once`, () => {
+    const db = openDb();
+    const snapshot = {
+      measuredAt: 100, durationMs: 10, totalBytes: (before + 1) * GIB, pools: [], slotBytes: [], partial: null,
+      categories: [{id: "backups", bytes: before * GIB}, {id: "other", bytes: GIB}],
+    };
+    db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(100, JSON.stringify(snapshot));
+    let measured = after * GIB;
+    const usage = new StorageUsageMonitor({root: ROOT, store: new StorageLedgerStore(db),
+      ledgerEnabled: true, onChange() {}, directoryBytes: () => measured});
+    const health = new StorageHealthService({
+      backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => []},
+      usage, limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 3 * GIB, warnAtPercent: 100}), publish() {},
+    });
+    for (const bytes of [after * GIB, after * GIB, 2 * GIB]) {
+      measured = bytes;
+      usage.backupsChanged();
+      const current = health.recompute();
+      assert.equal(current.usage.totalBytes, bytes + GIB);
+      assert.equal(current.usage.categories.find(c => c.id === "backups")?.bytes, bytes);
+      assert.equal(current.problems.some(p => p.kind === "storage-limit"), bytes + GIB >= 3 * GIB);
+    }
+  });
+}
+
+test("a complete total-only walk charges a first backup and preserves an unknown existing backup baseline", () => {
+  const key = "backups/database";
+  for (const present of [true, false]) {
+    const directories = new Map([["", 500]]);
+    if (present) directories.set(key, 200);
+    const {fallback} = totalOnly({directories, partial: null, traversal: "root-files-first"});
+    const view = new RetainedStorageWalk({...fallback, measuredAt: 10, durationMs: 1});
+    assert.equal(view.bytes(key), present ? undefined : 0);
+    view.update(key, 200);
+    assert.equal(view.measurement.totalBytes, present ? 500 : 700);
+    view.update(key, 250);
+    assert.equal(view.measurement.totalBytes, present ? 550 : 750);
+  }
+  const partial = totalOnly({directories: new Map([["", 500]]), partial: "unreadable", traversal: "root-files-first"});
+  assert.equal(partial.fallback.retainedUnitBytes.has(key), false);
+});
+
+test("adopting a removed slot cancels its old walk and preserves the queued replacement", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1000});
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+  const key = "worktree-pools/p/1";
+  let directories = new Map([["", 10], ["worktree-pools", 10], ["worktree-pools/p", 10], [key, 10]]);
+  let finish!: () => void;
+  let signal!: AbortSignal;
+  let calls = 0;
+  const monitor = new StorageUsageMonitor({root: ROOT, ledgerEnabled: true, store: new StorageLedgerStore(db), onChange() {},
+    rootFiles: async () => new Map([["", 0]]), listDirectories: async () => fixtureListing({directories, partial: null}),
+    measureUnit: async (_root, _key, current) => {
+      if (++calls === 1) { signal = current; await new Promise<void>(resolve => { finish = resolve; }); return {kind: "ok", bytes: 500, durationMs: 1}; }
+      return {kind: "ok", bytes: 80, durationMs: 1};
+    }});
+  await monitor.measure();
+  monitor.touched(join(ROOT, key), "reset");
+  t.mock.timers.tick(1);
+  monitor.touched(join(ROOT, key), "created");
+  directories = new Map([["", 0]]);
+  await monitor.measure();
+  assert.equal(signal.aborted, true);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(monitor.usage().totalBytes, 0);
+  t.mock.timers.tick(1000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(monitor.usage().totalBytes, 80);
+});
+
+test("a total-only retained walk attributes an existing slot once and charges a newly created slot", () => {
+  const initial = {measuredAt: 1, durationMs: 1, totalBytes: 300,
+    categories: [{id: "pools" as const, bytes: 0}, {id: "other" as const, bytes: 300}],
+    pools: [], slotBytes: new Map<string, number>(), retainedUnitBytes: new Map<string, number>(), partial: null};
+  const view = new RetainedStorageWalk(initial);
+  const slot = "worktree-pools/repo/1";
+  assert.equal(view.bytes(slot), undefined);
+  view.update(slot, 270);
+  assert.equal(view.measurement.totalBytes, 300);
+  assert.deepEqual(view.measurement.categories.map(c => c.bytes), [270, 30]);
+  assert.deepEqual(view.measurement.pools, [{name: "repo", bytes: 270}]);
+  assert.equal(initial.retainedUnitBytes.has(slot), false, "the pending listing still has its original baseline");
+  const saved = view.measurement;
+  view.update(slot, 280);
+  assert.equal(view.measurement.totalBytes, 310);
+  assert.equal(saved.retainedUnitBytes?.get(slot), 270, "a previous snapshot can still be reimported");
+  const created = "worktree-pools/repo/2";
+  view.update(created, 0);
+  view.update(created, 15);
+  assert.equal(view.measurement.totalBytes, 325);
+  view.update(slot, null);
+  assert.equal(view.measurement.totalBytes, 45);
+  assert.deepEqual(view.measurement.categories.map(c => c.bytes), [15, 30]);
+});
+
+test("retargeting the home during a Phase 1 inventory rebuild only publishes the new target", async t => {
+  t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});
+  const fixture = tempDir("storage-inventory-retarget-");
+  const root = join(fixture, "home");
+  const oldRoot = join(fixture, "old");
+  const newRoot = join(fixture, "new");
+  mkdirSync(join(oldRoot, "worktrees"), {recursive: true});
+  const key = "worktrees/new-task";
+  mkdirSync(join(newRoot, key), {recursive: true});
+  symlinkSync(oldRoot, root, "dir");
+  const db = openDb();
+  db.exec("DELETE FROM storage_units");
+  const store = new StorageLedgerStore(db);
+  const original = {totalBytes: 500, measuredAt: 20, durationMs: 1, partial: null,
+    categories: [{id: "worktrees", bytes: 300}, {id: "other", bytes: 200}], pools: [], slotBytes: []};
+  db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(20, JSON.stringify(original));
+  const walks: string[][] = [];
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+    listDirectories: async () => assert.fail("unexpected full walk"),
+    measureUnit: async (path, key) => { walks.push([path, key]); return {kind: "ok", bytes: 77, durationMs: 0}; }});
+  const stop = monitor.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000});
+  t.after(stop);
+  const inventory = monitor.checkVolume();
+  symlinkSync(newRoot, root + "-new", "dir");
+  renameSync(root + "-new", root);
+  await inventory;
+  assert.equal(monitor.usage().totalBytes, original.totalBytes, "discard the old empty inventory");
+  t.mock.timers.tick(10_000);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(walks, [[realpathSync(newRoot), key]]);
+  const expected = 77 + lstatSync(join(newRoot, "worktrees")).blocks * 512;
+  assert.equal(monitor.usage().categories.find(c => c.id === "worktrees")?.bytes, expected);
+  assert.equal(monitor.usage().totalBytes, 200 + expected);
+});
+
+test("Phase 1 worktree upgrade replaces the old aggregate after early removal and first reset, preserving other categories", async t => {
+  t.mock.timers.enable({apis: ["setTimeout", "Date"], now: 1000});
+  const root = tempDir("phase-one-worktrees-");
+  const db = openDb();
+  const store = new StorageLedgerStore(db);
+  db.exec("DELETE FROM storage_units");
+  const key = "worktrees/task";
+  const sibling = "check-worktrees/check";
+  const removed = "worktrees/removed-before-measurement";
+  for (const name of [key, sibling, removed]) mkdirSync(join(root, name), {recursive: true});
+  writeFileSync(join(root, "worktrees", "loose"), Buffer.alloc(8192, 1));
+  const containers = ["worktrees", "worktrees/loose", "check-worktrees"].reduce((sum, name) =>
+    sum + lstatSync(join(root, name)).blocks * 512, 0);
+  const other = GIB;
+  const old = {measuredAt: 100, durationMs: 1, totalBytes: other + containers + 600,
+    categories: [{id: "worktrees", bytes: containers + 600}, {id: "other", bytes: other}],
+    pools: [], slotBytes: [], partial: null};
+  db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(100, JSON.stringify(old));
+  // These older ledger rows were never adopted by the retained walk.
+  store.writeUnits([key, sibling, removed].map(key => ({key, bytes: 900, source: "reconcile", measuredAt: 99, intervalMs: null, walkMs: null})), []);
+  let bytes = 2 * GIB;
+  const walks: string[] = [];
+  const deps = {root, store, ledgerEnabled: true, onChange() {},
+    listDirectories: async () => assert.fail("unexpected full walk"),
+    measureUnit: async (_root: string, name: string) => {
+      walks.push(name);
+      return {kind: "ok" as const, bytes: name === key ? bytes : 300, durationMs: 0};
+    }};
+  const schedule = {firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000};
+  let monitor = new StorageUsageMonitor(deps);
+  rmSync(join(root, removed), {recursive: true});
+  monitor.touched(join(root, removed), "removed");
+  monitor.touched(join(root, key), "reset");
+  const stopFirstDaemon = monitor.start(schedule);
+  await monitor.checkVolume();
+  const tick = async () => {
+    t.mock.timers.tick(10_000);
+    await new Promise<void>(resolve => setImmediate(resolve));
+  };
+  await tick();
+  assert.equal(monitor.usage().totalBytes, old.totalBytes, "hold the aggregate until its siblings are sized");
+  assert.deepEqual(walks, [key]);
+  stopFirstDaemon();
+  const saved = store.readRetainedWalk()!.measurement;
+  assert.equal(saved.rebuildingWorktrees, true);
+  assert.equal(saved.retainedUnitBytes?.get(key), bytes);
+  assert.equal(saved.totalBytes, old.totalBytes);
+
+  bytes += GIB;
+  monitor = new StorageUsageMonitor(deps);
+  const stopSecondDaemon = monitor.start(schedule);
+  assert.equal(monitor.usage().totalBytes, old.totalBytes);
+  await monitor.checkVolume();
+  await tick();
+  assert.equal(monitor.usage().totalBytes, old.totalBytes, "a persisted observation cannot complete the new inventory");
+  await tick();
+  assert.deepEqual(walks.slice(1).sort(), [key, sibling].sort(), "both live checkouts were freshly measured");
+  const health = new StorageHealthService({backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => []},
+    usage: monitor, limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 3 * GIB, warnAtPercent: 100}), publish() {}});
+
+  const assertCurrent = (current: typeof monitor, children: number) => {
+    const usage = current.usage();
+    assert.equal(usage.categories.find(category => category.id === "worktrees")?.bytes, containers + children);
+    assert.equal(usage.categories.find(category => category.id === "other")?.bytes, other);
+    assert.equal(usage.totalBytes, other + containers + children);
+    assert.equal(usage.measuredAt, old.measuredAt);
+  };
+  assertCurrent(monitor, bytes + 300);
+  assert.ok(health.recompute().problems.some(problem => problem.kind === "storage-limit"));
+  bytes = 100;
+  monitor.touched(join(root, key), "released");
+  await tick();
+  assertCurrent(monitor, bytes + 300);
+  monitor.touched(join(root, sibling), "removed");
+  monitor.touched(join(root, sibling), "removed");
+  assertCurrent(monitor, bytes);
+  stopSecondDaemon();
+  assertCurrent(new StorageUsageMonitor(deps), bytes);
+});
+
+test("removing the last Phase 1 Git worktree clears its allocation before any unit walk", async () => {
+  const root = tempDir("phase-one-removed-worktree-");
+  const db = openDb();
+  db.exec("DELETE FROM storage_units");
+  const old = {measuredAt: 100, durationMs: 1, totalBytes: 3 * GIB,
+    categories: [{id: "worktrees", bytes: 2 * GIB}, {id: "other", bytes: GIB}],
+    pools: [], slotBytes: [], partial: null};
+  db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(100, JSON.stringify(old));
+  const walks: string[] = [];
+  const monitor = new StorageUsageMonitor({root, store: new StorageLedgerStore(db), ledgerEnabled: true, onChange() {},
+    measureUnit: async (_, key) => { walks.push(key); return {kind: "gone", durationMs: 0}; }});
+  monitor.touched(join(root, "check-worktrees", "completed"), "removed");
+  await monitor.checkVolume();
+  assert.equal(monitor.usage().categories.find(category => category.id === "worktrees")?.bytes, 0);
+  assert.equal(monitor.usage().totalBytes, GIB);
+  assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+  assert.deepEqual(walks, []);
+});
+
+for (const first of ["partial", "failed"] as const) {
+  test(`an incomplete first Git walk (${first}) keeps the Phase 1 aggregate until its backed-off retry`, async t => {
+    t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 1_000_000});
+    const root = tempDir("incomplete-git-rebuild-");
+    const [a, b] = ["worktrees/a", "worktrees/b"] as const;
+    for (const key of [a, b]) mkdirSync(join(root, key), {recursive: true});
+    const remainder = lstatSync(join(root, "worktrees")).blocks * 512;
+    const db = openDb();
+    const store = new StorageLedgerStore(db);
+    db.exec("DELETE FROM storage_units");
+    const old = {measuredAt: 1, durationMs: 1, totalBytes: 5000,
+      categories: [{id: "worktrees", bytes: 3000}, {id: "other", bytes: 2000}], pools: [], slotBytes: [], partial: null};
+    db.prepare("INSERT OR REPLACE INTO storage_retained_walk (singleton, updated_at, measurement_json) VALUES (1, ?, ?)").run(1, JSON.stringify(old));
+    store.writeUnits([{key: b, bytes: 700, measuredAt: 1, source: "reconcile", intervalMs: null, walkMs: null}], []);
+    const walks: string[] = [];
+    const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+      listDirectories: async () => assert.fail("unexpected full walk"),
+      measureUnit: async (_, key) => {
+        walks.push(key);
+        if (walks.length === 2) return first === "partial" ? {kind: first, bytes: 750, durationMs: 0} : {kind: first, durationMs: 0};
+        return {kind: "ok", bytes: key === a ? 100 : 800, durationMs: 0};
+      }});
+    const tick = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    await monitor.checkVolume();
+    await tick(1);
+    await tick(1000);
+    assert.deepEqual(walks, [a, b]);
+    assert.equal(monitor.usage().totalBytes, old.totalBytes);
+    await tick(4 * 60_000 - 1);
+    await monitor.checkVolume();
+    assert.equal(monitor.usage().tracking?.pendingUnits, 0);
+    await tick(1);
+    await monitor.checkVolume();
+    await tick(1);
+    assert.deepEqual(walks, [a, b, b]);
+    assert.equal(monitor.usage().categories.find(row => row.id === "worktrees")?.bytes, remainder + 900);
+    assert.equal(monitor.usage().totalBytes, 2000 + remainder + 900);
+  });
+}
+
+test("a queued release is durable before its walk starts and refreshes an already sized idle slot on restart", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1_000_000});
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const key = "worktree-pools/p/1";
+  const root = tempDir("queued-release-");
+  const slot = join(root, key, "repo");
+  mkdirSync(slot, {recursive: true});
+  store.writeUnits([{key, bytes: 100, source: "unit-walk", measuredAt: Date.now(), intervalMs: 900_000, walkMs: 1}], [], Date.now(), []);
+  const schedule = {firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000};
+  const held = deferred();
+  const walked: string[] = [];
+  const original = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+    measureUnit: async (_, unit) => {
+      walked.push(unit);
+      await held.promise;
+      return {kind: "ok", bytes: 100, durationMs: 1};
+    }});
+  const stopOriginal = original.start(schedule);
+  await original.checkVolume();
+  original.touched(join(root, "worktrees/busy"), "reset");
+  t.mock.timers.tick(1);
+  original.touched(slot, "released");
+  assert.deepEqual(walked, ["worktrees/busy"]);
+  const connection = new DatabaseSync(join(stateHome, "harness.db"));
+  t.after(() => connection.close());
+  const reopened = new StorageLedgerStore(connection);
+  assert.deepEqual(reopened.readPoolSlotRetries(), [key], "committed even before shutdown flush");
+  stopOriginal();
+  held.resolve();
+
+  const resumed: string[] = [];
+  const checks = store.listReconciles(200).length;
+  const restarted = new StorageUsageMonitor({root, store: reopened, ledgerEnabled: true, onChange() {}, leasedUnitPaths: () => [],
+    measureUnit: async (_, unit) => { resumed.push(unit); return {kind: "ok", bytes: 350, durationMs: 1}; }});
+  assert.equal(restarted.slotBytes(slot), 100);
+  const stop = restarted.start(schedule);
+  await restarted.checkVolume();
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(resumed, [key]);
+  assert.equal(restarted.slotBytes(slot), 350);
+  stop();
+  assert.equal(store.readUnits().find(unit => unit.key === key)?.bytes, 350);
+  assert.deepEqual(store.readPoolSlotRetries(), []);
+  assert.equal(store.listReconciles(200).length, checks);
+});
+
+for (const retained of [false, true]) {
+  test(`an unfinished idle slot retry survives an abrupt restart with ${retained ? "a retained walk" : "ledger rows"}`, async t => {
+    t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1_000_000});
+    const root = tempDir("released-pool-retry-");
+    const db = openDb();
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk");
+    const store = new StorageLedgerStore(db);
+    const key = "worktree-pools/pool/1";
+    const path = join(root, key, "repo");
+    mkdirSync(path, {recursive: true});
+    if (retained) {
+      store.saveRetainedWalk({measuredAt: 1, durationMs: 0, totalBytes: 100,
+        categories: [{id: "pools", bytes: 100}], pools: [{name: "pool", bytes: 100}],
+        slotBytes: new Map([[key, 100]]), partial: null}, 1);
+    } else {
+      store.writeUnits([{key, bytes: 100, measuredAt: 1, source: "reconcile", intervalMs: null, walkMs: null}], []);
+    }
+    const tick = async (ms: number) => {
+      t.mock.timers.tick(ms);
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    const failed = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+      measureUnit: async () => ({kind: "failed", durationMs: 2})});
+    failed.touched(path, "released");
+    await tick(1);
+    assert.equal(failed.slotBytes(path), 100);
+    const reopened = new DatabaseSync(join(stateHome, "harness.db"));
+    t.after(() => reopened.close());
+    const saved = new StorageLedgerStore(reopened);
+    assert.deepEqual(saved.readPoolSlotRetries(), [key], "durable before shutdown or the periodic flush");
+
+    const retryKeys: string[] = [];
+    const fullWalks = store.listReconciles(200).length;
+    const restarted = new StorageUsageMonitor({root, store: saved, ledgerEnabled: true, leasedUnitPaths: () => [], onChange() {},
+      measureUnit: async (_, key) => { retryKeys.push(key); return {kind: "ok", bytes: 250, durationMs: 1}; }});
+    assert.equal(restarted.slotBytes(path), 100);
+    const stop = restarted.start({firstMeasureMs: 3600_000, measureEveryMs: 3600_000, volumeEveryMs: 3600_000});
+    await restarted.checkVolume();
+    for (let minute = 0; minute < 6; minute++) await tick(60_000);
+    assert.deepEqual(retryKeys, [key]);
+    assert.equal(restarted.slotBytes(path), 250);
+    stop();
+    assert.deepEqual(store.readPoolSlotRetries(), []);
+    assert.equal(store.readUnits().find(unit => unit.key === key)?.bytes, 250);
+    assert.equal(store.listReconciles(200).length, fullWalks);
+  });
+}
+
+test("combined file growth caps dirty intervals in the threshold band and promotes every growing unit at the crossing", async t => {
+  const root = tempDir("watch-threshold-band-");
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_reconciles; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const minute = 60_000;
+  t.mock.timers.enable({apis: ["Date", "setTimeout", "setInterval"], now: 1_000_000});
+  const keys = Array.from({length: 21}, (_, i) => "worktrees/slot-" + i);
+  const bytes = 2 * GIB;
+  for (const key of keys) mkdirSync(join(root, key), {recursive: true});
+  store.writeUnits(keys.map(key => ({key, bytes, source: "unit-walk", measuredAt: Date.now(),
+    walkMs: 10, intervalMs: 60 * minute})), [], Date.now());
+  const warning = keys.length * bytes + GIB + 150 * 2 ** 20;
+  let publish!: (report: import("../src/server/storage-watch.ts").ChangeReport) => void;
+  const monitor = new StorageUsageMonitor({root, store, ledgerEnabled: true, onChange() {},
+    storageThresholds: () => ({warning, limit: warning + GIB}),
+    measureUnit: async () => new Promise(() => {}),
+    createWatch(transition, report) {
+      publish = report;
+      return {state: "live", start: () => transition("live"), stop() {}, removed() {}, walked() {}};
+    },
+  });
+  t.after(monitor.start({firstMeasureMs: 60 * minute, measureEveryMs: 360 * minute, volumeEveryMs: 60 * minute}));
+  await monitor.checkVolume();
+  const send = (group: string[], growthBytes: number) => publish({type: "events", postedAt: Date.now(), containers: [],
+    units: group.map(key => [key, {events: 1, growthBytes, unbasedBytes: 0, unbased: false, burst: false, unsized: false}])});
+  const intervals = () => new Map(store.readUnits().map(unit => [unit.key, unit.intervalMs]));
+  send([keys[0]!], 15 * 2 ** 20);
+  t.mock.timers.tick(30_000);
+  assert.equal(intervals().get(keys[0]!), 60 * minute);
+  send(keys.slice(1, 20), 15 * 2 ** 20);
+  t.mock.timers.tick(30_000);
+  for (const key of keys.slice(0, 20)) assert.equal(intervals().get(key), 4 * minute);
+  assert.equal(intervals().get(keys[20]!), 60 * minute);
+  send([keys[20]!], GIB);
+  t.mock.timers.tick(30_000);
+  for (const key of keys) assert.equal(intervals().get(key), 2 * minute);
+  assert.equal(monitor.usage().tracking!.pendingUnits, keys.length);
+});
+
+test("deactivation restores the plain walk's kept-backup baseline after a newer ledger walk", async () => {
+  let kept = GIB;
+  let ledgerWalk = false;
+  let now = 1000;
+  const usage = new StorageUsageMonitor({root: ROOT, now: () => now,
+    directoryBytes: () => kept, rootFiles: async () => new Map([["", 0]]),
+    listDirectories: async () => fixtureListing({partial: null, traversal: ledgerWalk ? "root-files-first" : "plain",
+      directories: new Map([["", kept], ["backups", kept], ["backups/database", kept]])}),
+    onChange: () => health.recompute(),
+  });
+  const health = new StorageHealthService({usage, publish() {},
+    backups: {status: () => databaseBackupStatusFrom(undefined), keptCopies: () => [], keptDiskBytes: () => kept},
+    limits: () => ({...DEFAULT_STORAGE_LIMITS_CONFIG, limitBytes: 2 * GIB, warnAtPercent: 100})});
+  await usage.measure();
+  await usage.setLedgerEnabled(true);
+  kept = 3 * GIB;
+  usage.backupsChanged();
+  ledgerWalk = true;
+  now++;
+  await usage.measure();
+  const before = health.recompute();
+  usage.setLedgerEnabled(false);
+  const after = health.recompute();
+  assert.equal(after.usage.measuredAt, 1000);
+  assert.equal(after.usage.totalBytes, 3 * GIB);
+  assert.equal(after.usage.categories.find(c => c.id === "backups")?.bytes, kept);
+  assert.ok(before.problems.some(p => p.kind === "storage-limit"));
+  assert.deepEqual(after.problems, before.problems);
+});
+
+test("reactivation replays a grown idle row and retries its rejected write with its timestamp", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 100_000});
+  const db = openDb();
+  db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_reconciles; DELETE FROM storage_ledger_adoption");
+  const store = new StorageLedgerStore(db);
+  const key = "worktree-pools/p/1";
+  const path = join(ROOT, key, "repo");
+  store.writeUnits([{key, bytes: 100, source: "reconcile", measuredAt: 1000, intervalMs: null, walkMs: null}], [], 1000);
+  const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {},
+    measureUnit: async () => ({kind: "ok" as const, bytes: 270, durationMs: 0})};
+  const monitor = new StorageUsageMonitor(deps);
+  monitor.touched(path, "released");
+  t.mock.timers.tick(10);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const updatedAt = monitor.usage().updatedAt;
+  assert.equal(monitor.slotBytes(path), 270);
+  db.exec("CREATE TEMP TRIGGER reject_grown_slot BEFORE INSERT ON storage_units BEGIN SELECT RAISE(ABORT, 'reject new size'); END");
+  try {
+    assert.throws(() => monitor.setLedgerEnabled(false), /reject new size/);
+    await monitor.setLedgerEnabled(true);
+    assert.equal(monitor.slotBytes(path), 270);
+    assert.equal(monitor.usage().totalBytes, 270);
+    assert.equal(monitor.usage().tracking?.restored, false);
+    assert.equal(monitor.usage().updatedAt, updatedAt);
+    assert.equal(store.readUnits()[0]?.bytes, 100);
+  } finally { db.exec("DROP TRIGGER reject_grown_slot"); }
+  monitor.setLedgerEnabled(false);
+  const restored = new StorageUsageMonitor(deps);
+  assert.equal(restored.slotBytes(path), 270);
+  assert.equal(restored.usage().updatedAt, updatedAt);
+  assert.deepEqual(store.readPoolSlotRetries(), []);
+});
+
+test("incomplete slot walks preserve a full-walk charge through restart and verified removal", async t => {
+  t.mock.timers.enable({apis: ["Date", "setTimeout"], now: 100_000});
+  const db = openDb();
+  const store = new StorageLedgerStore(db);
+  const key = "worktree-pools/shared/1";
+  const path = join(ROOT, key, "repo");
+  for (const outcome of [{kind: "failed"}, {kind: "partial", bytes: 190}, {kind: "partial", bytes: 310}] as const) {
+    db.exec("DELETE FROM storage_units; DELETE FROM storage_retained_walk; DELETE FROM storage_ledger_adoption");
+    store.writeUnits([{key, bytes: 270, measuredAt: 1000, source: "reconcile", walkMs: null, intervalMs: null}], [], 1000);
+    const calls: string[] = [];
+    const deps = {root: ROOT, ledgerEnabled: true, store, onChange() {},
+      measureUnit: async (_root: string, unit: string) => { calls.push(unit); return {...outcome, durationMs: 1}; }};
+
+    const monitor = new StorageUsageMonitor(deps);
+    monitor.touched(path, "released");
+    t.mock.timers.tick(1);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, [key]);
+    const expected = outcome.kind === "partial" ? Math.max(270, outcome.bytes) : 270;
+    const restart = new StorageUsageMonitor(deps);
+    for (const live of [monitor, restart]) {
+      live.touched(path, "removed");
+      assert.equal(live.usage().totalBytes, expected);
+      assert.equal(live.slotBytes(path), expected);
+    }
   }
 });

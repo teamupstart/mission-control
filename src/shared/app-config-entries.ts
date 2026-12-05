@@ -544,6 +544,8 @@ export const APP_CONFIG_ENTRIES = {
    * installation it would date a warning that never happened there.
    */
   storageAlerts: wholeEntry("storage.alerts", StorageAlertStateSchema, "operational", null),
+  /** Incomplete native slot observations on this machine, retried after restart. */
+  storagePoolSlotRetries: wholeEntry("storage.poolSlotRetries", z.array(z.string()), "operational", null),
   /**
    * General telemetry collection and export.
    *

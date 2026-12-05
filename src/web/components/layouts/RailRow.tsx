@@ -161,12 +161,9 @@ export function RailRow({
   if (session.note) marks.push("◆");
   if (session.queue && session.queue.openCount > 0) marks.push(`≡${session.queue.openCount}`);
   // Cost is the one signal the rail states as a GLYPH rather than a figure, and only once
-  // it is notable. The two-line budget below is why: a full "≈$1.24" in `.rail-meta` is
-  // honest but spends horizontal room on the tightest surface in the app, on every row,
-  // for a number that is usually unremarkable. The trade is real and worth naming - the
-  // rail is the one place a routine cost is invisible until it isn't. The other three
-  // surfaces carry the figure itself (`CostChip`); `costIsNotable` is shared so all four
-  // agree on where the line sits.
+  // it is notable. A full "≈$1.24" in `.rail-meta` spends room on every row for a number
+  // that is usually unremarkable. Other surfaces show the figure with `CostChip`, and
+  // `costIsNotable` gives each surface the same threshold.
   if (costIsNotable(session.cost)) marks.push("≈$");
   // The card's `residentMarker` item governs the rail's accent edge and chip too, the way
   // `cardShortcut` governs both keycaps: one resident marker, drawn on both surfaces.
@@ -213,43 +210,27 @@ export function RailRow({
             {callSignShown && <CallSignMark name={callSignShown} style="rail" />}
           </span>
         </Tooltip>
-        <span className="rail-sub">{firstFact ? `${firstFact.label}: ${firstFact.value}` : session.goal?.text ?? session.activity ?? ""}</span>
-        {/* Two lines, never four: the state, then everything else on one line. Given a
-            line each, the marks and the PR chip made a row as tall as three, and a rail
-            you can only fit six sessions in has stopped being a rail. */}
-        <span className="rail-right">
-          {/* Beside the state word ON ITS LINE - `.rail-right` is a column, and the row's
-              whole two-line budget is the point of it. "held" qualifies the "idle" it sits
-              next to, the same pairing the card's head draws. */}
-          <span className="rail-state-line">
-            {/* FIRST on the state line, so the state word stays flush against the rail's
-                right edge and the key reads as qualifying it - the same pairing the `held`
-                pill makes, and the placement the operator chose over a left gutter, the meta
-                line and an inline key after the name. `.rail-state` carries a min-width for
-                it: "working" and "idle" differ in width, and without one the twelve keys sat
-                ragged down a rail whose whole affordance is a column of numbers.
-
-                `Keycap` rather than a `<kbd>` here, as on the card: it renders NOTHING when
-                keycaps are switched off, and `.rail-state-line` lays out with `gap`, so the
-                row closes up instead of keeping a hole. */}
-            {shortcutChord && <Keycap chord={shortcutChord} />}
-            {held && (
-              <Tooltip
-                label={`Held by ${heldBy?.workflowName ?? "a workflow"} - the run owns this session's next turn`}
-              >
-                <span className="rail-held">held</span>
-              </Tooltip>
-            )}
-            {stall && (
-              <Tooltip label={`Stalled: ${stall.reason}`}>
-                <span className="rail-stalled">stalled</span>
-              </Tooltip>
-            )}
-            {/* A wait qualifies the "idle" beside it the way "held" does: idle on purpose,
-                with how long is left, or overdue. Draws nothing without a declared wait. */}
-            <AwaitingRailMark session={session} />
-            <span className="rail-state">{st.label}</span>
-          </span>
+        <span className="rail-state-line">
+          {/* The shortcut comes first so the state stays flush against the rail's right
+              edge. The state's minimum width keeps the shortcuts aligned down the rail. */}
+          {shortcutChord && <Keycap chord={shortcutChord} />}
+          {held && (
+            <Tooltip
+              label={`Held by ${heldBy?.workflowName ?? "a workflow"} - the run owns this session's next turn`}
+            >
+              <span className="rail-held">held</span>
+            </Tooltip>
+          )}
+          {stall && (
+            <Tooltip label={`Stalled: ${stall.reason}`}>
+              <span className="rail-stalled">stalled</span>
+            </Tooltip>
+          )}
+          <AwaitingRailMark session={session} />
+          <span className="rail-state">{st.label}</span>
+        </span>
+        <span className="rail-details">
+          <span className="rail-sub">{firstFact ? `${firstFact.label}: ${firstFact.value}` : session.goal?.text ?? session.activity ?? ""}</span>
           <span className="rail-meta">
             {/* Its own element rather than one more entry in the marks string, which is drawn
                 in the attention colour: a pause is the operator's choice, not something asking
@@ -261,10 +242,8 @@ export function RailRow({
             )}
             {marks.length > 0 && <span className="rail-marks">{marks.join(" ")}</span>}
             <PrRailMark session={session} />
-            {/* The rail is glyph-and-count only - it has one line of room and a name to fit
-                in it - so the Inspector shows as ⌕ plus its count, and nothing when there
-                is nothing outstanding. The DECISION and the tooltip are the shared ones;
-                only the rendering is this terse. */}
+            {/* The Inspector shares its display decision and tooltip with the tile, and
+                uses a compact glyph and count for outstanding items in the rail. */}
             <InspectorRailMark session={session} />
             <ShapingRailMark session={session} />
             <WorkflowRailMark

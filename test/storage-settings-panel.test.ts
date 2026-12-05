@@ -374,6 +374,7 @@ test("ledger line shows update, last comparison, and saved age with next check a
   usage.updatedAt = NOW - 120_000;
   usage.tracking = {mode: "ledger", watcher: "off", restored: false, pendingUnits: 0, unconfirmedUnits: 0};
   const line = () => text(render("overview", {health}));
+  assert.doesNotMatch(line(), /File-change tracking is unavailable/);
   assert.match(line(), /Updated 2m ago\./);
   usage.reconcile = {startedAt: NOW - 130_000, finishedAt: NOW - 120_000, durationMs: 10_000,
     nextDueAt: NOW + 3600_000, driftBytes: null, absDriftBytes: null, trigger: "manual", outcome: "complete"};

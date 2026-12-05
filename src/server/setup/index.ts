@@ -38,7 +38,8 @@ import {
 } from "@shared/setup-catalog.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
 
-import { acliBin, ghBin } from "../config.ts";
+import { readFactoryApiKey } from "../factory-droid/credentials.ts";
+import { STATE_DIR, acliBin, ghBin } from "../config.ts";
 import { JiraConfigSchema } from "@shared/task-source.ts";
 import { getTaskSourcesConfig } from "../task-sources/config.ts";
 import { firstLine, siteHost } from "../task-sources/jira.ts";
@@ -555,6 +556,10 @@ export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "acli-cli": (deps) => present(acliBin(), deps, "acli"),
   "acli-auth": acliAuthStatus,
   "coderabbit-auth": codeRabbitAuthStatus,
+  "factory-droid-cli": (deps) => present("droid", deps, "droid"),
+  "factory-droid-key": async (deps) => (await deps.factoryKeyPresent?.())
+    ? { state: "satisfied", evidence: "Key file present (not validated)" }
+    : { state: "missing" },
   "voice-model": async (deps) => voiceModelSetupStatus((deps.voiceModel ?? (() => voiceModelManager.state()))()),
   "voice-microphone": async (deps) => {
     const reading = (deps.voiceMicrophone ?? (() => voiceStateStore.microphoneReading()))();
@@ -677,6 +682,7 @@ export function defaultSetupDeps(): SetupDeps {
     backendUnsupported: (id) => binUnsupportedReason(terminalBackendBin(id)),
     herdrServer: () => herdrServerProbe(),
     cmuxControl: () => cmuxControlProbe(),
+    factoryKeyPresent: async () => Boolean(await readFactoryApiKey(STATE_DIR)),
     ghBin,
     processEnv: () => process.env,
     loginShellVariableNames: async (names) => Object.keys(await loginShellVariables(names)),

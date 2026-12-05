@@ -23,6 +23,7 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
+const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const store = await import("../src/server/residents/store.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { openDb, upsertTask } = await import("../src/server/db.ts");
@@ -134,7 +135,8 @@ function harness(
   const residents = new ResidentManager({
     registry,
     createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
-    persona: (id) => (id === PERSONA.id ? PERSONA : null),
+    // The built-in Personas resolve by id, as the daemon's catalog resolves them: Sidekick names one.
+    persona: (id) => (id === PERSONA.id ? PERSONA : BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null),
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
     launchResponseWaitMs: options.waitMs ?? 5_000,
     authorizeLaunch: async (input) => {

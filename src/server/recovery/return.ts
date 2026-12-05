@@ -12,6 +12,7 @@ import { locateExecutable } from "../executables/locator.ts";
 import { isolatedGitEnvironment } from "../git/worktree-tree.ts";
 import { managedCleanupMode, managedCleanupPermits, REPORT_ONLY_RETURN_HOLD, type ManagedCleanupMode } from "../managed-cleanup-mode.ts";
 import { endObligationShutdownVerified, reservedCheckoutCurrent, taskCheckoutGeneration } from "../managed-episodes.ts";
+import { storageUnitTouched, type StorageReason, type StorageUnitSink } from "../storage-unit-sink.ts";
 import { run } from "../util/exec.ts";
 import type { WorktreeManager } from "../worktrees/manager.ts";
 import { inspectWorktreeOccupancy, describeWorktreeOccupants } from "../worktrees/occupancy.ts";
@@ -46,6 +47,7 @@ import { recoveryRoot, type HeldRecoveryEvidence, type RecoveryDiffWorker, type 
 export type ReturnStep = "exclusion" | "intent" | "release" | "remove" | "settle";
 
 export interface ManagedReturnOptions {
+  storageUnitSink?: StorageUnitSink;
   worktrees?: Pick<WorktreeManager, "lookupLease" | "release" | "returningLease">;
   evidence: Pick<RecoveryDiffWorker, "evidenceForReturn" | "revalidateEvidence">;
   exclusion?: AcquireWriteExclusion;
@@ -454,7 +456,7 @@ export class ManagedReturnCoordinator {
       const intent = this.db().prepare("SELECT registration FROM managed_return_intents WHERE id=?").get(intentId);
       const unproven = this.vacatedUnproven(row, intent?.registration == null ? null : String(intent.registration), registered);
       if (unproven) { this.hold(row, unproven, key); return; }
-      this.settle(row, intentId);
+      this.settle(row, intentId, "removed");
       return;
     }
     this.hold(row, result.ok ? "Git reported removal but the checkout is still present. It is held for inspection."
@@ -499,7 +501,7 @@ export class ManagedReturnCoordinator {
     if (vacancy === "vacant") {
       const unproven = this.vacatedUnproven(row, intent.registration, registered);
       if (unproven) { this.hold(row, unproven, key); return; }
-      this.settle(row, intent.id);
+      this.settle(row, intent.id, "removed");
       return;
     }
     const current = this.registration(row.path);
@@ -521,7 +523,7 @@ export class ManagedReturnCoordinator {
       // A different registration is at the path. Settle only when the original administrative
       // registration is provably gone (absent, or replaced by a different inode); the
       // replacement is never touched.
-      if (originalRegistrationGone(intent.registration)) { this.settle(row, intent.id); return; }
+      if (originalRegistrationGone(intent.registration)) { this.settle(row, intent.id, "created"); return; }
       this.hold(row, "A different checkout now occupies this path and cannot be told apart from the original. It is kept.", key);
       return;
     }
@@ -570,10 +572,10 @@ export class ManagedReturnCoordinator {
    * Settle the obligation exactly once: mark it returned, retire its intent and receipt, give up
    * the reserved path, and clear the task's record of that checkout, in one transaction.
    */
-  private settle(row: Pick<ObligationRow, "episode_id" | "repo_root" | "generation">, intentId: string): void {
+  private settle(row: Pick<ObligationRow, "episode_id" | "repo_root" | "generation">, intentId: string, checkoutChange?: StorageReason): void {
     if (!managedCleanupPermits(this.mode())) { this.hold(row, REPORT_ONLY_RETURN_HOLD); return; }
     const changes: { updated: Task; displaced: string[] }[] = [];
-    inTransaction(() => {
+    const settledPath = inTransaction(() => {
       const now = this.now();
       const obligation = this.db().prepare(`SELECT path FROM managed_episode_checkouts WHERE episode_id=? AND repo_root=? AND generation=?
         AND return_state IS NULL`).get(row.episode_id, row.repo_root, row.generation);
@@ -593,7 +595,9 @@ export class ManagedReturnCoordinator {
         const updated: Task = { ...task, ...releasedTaskResources(task, [path]), updatedAt: now };
         changes.push({ updated, displaced: upsertTask(updated) });
       }
+      return path;
     });
+    if (settledPath && checkoutChange) storageUnitTouched(settledPath, checkoutChange, this.options.storageUnitSink);
     this.step("settle", intentId);
     for (const change of changes) this.options.publishTask?.(change.updated, change.displaced);
   }

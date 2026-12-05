@@ -1,5 +1,5 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
-import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
@@ -408,7 +408,8 @@ let db: DatabaseSync | undefined;
 // 111: record the pull requests a ship session created beside its primary (work_episode_sibling_prs).
 // 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
 // 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 113;
+// 114: bind individually measured storage units to the physical state directory they measured.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 114;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4416,6 +4417,7 @@ function createStorageLedgerTables(d: DatabaseSync): void {
 
 function migrate(d: DatabaseSync): void {
   if (databaseSchemaVersion(d) < 110) createStorageLedgerTables(d);
+  if (databaseSchemaVersion(d) < 114) addColumn(d, "storage_units", "resolved_root", "TEXT");
   // Preview databases already have these tables. Enforce the key invariant there
   // without rebuilding tables that own outstanding removal charges.
   if (databaseSchemaVersion(d) < 85) {
@@ -9541,7 +9543,10 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
            AND task_work_episode_bindings.branch IS excluded.branch
            THEN task_work_episode_bindings.work_head_sha ELSE NULL END,
          merged_at        = excluded.merged_at,
-         bound_at         = excluded.bound_at,
+         -- Keep the earliest binding for this episode, including a recovered earlier start.
+         bound_at         = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
+           AND task_work_episode_bindings.agent_session_id = excluded.agent_session_id
+           THEN MIN(task_work_episode_bindings.bound_at, excluded.bound_at) ELSE excluded.bound_at END,
          updated_at       = excluded.updated_at`,
     ).run(
       binding.taskId,
@@ -19143,8 +19148,9 @@ export function hasAppConfig(entry: AppConfigEntry): boolean {
 /** Read a registered JSON-encoded config blob, or undefined when unset/corrupt JSON. */
 export function getAppConfig<Entry extends AppConfigEntry>(
   entry: Entry,
+  db = openDb(),
 ): AppConfigValue<Entry> | undefined {
-  const r = openDb().prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
+  const r = db.prepare(`SELECT value FROM app_config WHERE key = ?`).get(entry.key) as
     | { value: string }
     | undefined;
   if (!r) return undefined;
@@ -19685,6 +19691,21 @@ function stackAtomically<T>(fn: () => T): T {
   return openDb().isTransaction ? fn() : inTransaction(fn);
 }
 
+/** A parent landing proves publication. A verifier hold on this task still owns completion. */
+export function readCarriedMergeLanding(row: InspectorPr): { completionHold: string | null } | null {
+  const stack = row.stack;
+  if (!stack?.observation?.childMergeInLandedParent || stack.observation.parentUrl !== stack.parentPrUrl) return null;
+  const binding = taskWorkEpisodeForTask(stack.taskId);
+  if (binding?.episodeId === stack.episode) {
+    const decision = getQueueRow(binding.agentSessionId)?.promptedDecision;
+    if (decision?.outcome === "held" && decision.decidedAt >= binding.boundAt
+        && (!decision.episodeKey || decision.episodeKey === resolvedSessionIntent(getSessionGoal(binding.agentSessionId) ?? null)?.episodeKey)) {
+      return { completionHold: decision.gaps[0]?.detail || decision.summary };
+    }
+  }
+  return { completionHold: null };
+}
+
 /**
  * One page of the stacked children the ledger retired as closed (not merged): the rows whose
  * recovery action still depends on a parent that can move. Ordered by key and resumed after
@@ -19708,6 +19729,10 @@ export function loadClosedStackChildren(afterKey = "", limit = 50): InspectorPr[
                   json_extract(stack_state, '$.parentUnreadSince') IS NOT NULL
                   OR json_extract(stack_state, '$.baseRefName') IS NULL
                   OR json_extract(stack_state, '$.defaultBranch') IS NULL
+                  -- Candidate only: awaitingParentLanding decides whether this row needs GitHub reads.
+                  OR (json_extract(stack_state, '$.baseRefName') = json_extract(stack_state, '$.parentHeadRefName')
+                    AND json_extract(stack_state, '$.baseRefName') <> json_extract(stack_state, '$.defaultBranch')
+                    AND json_extract(stack_state, '$.childMergeInLandedParent') IS NULL)
                   -- Merged into its finished parent's branch, with a fact the recovery prompt
                   -- needs still unreported (\`strayMergeUndecided\`).
                   OR (json_extract(stack_state, '$.parentState') = 'MERGED'

@@ -13,7 +13,7 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | typeof framingFailures[number]) {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | "lost-turn" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -90,6 +90,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result = { session, settings, cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd")
         ? process.env.HOME : process.cwd() };
       break;
+    case "droid.add_user_message": {
+      assert.equal(params.queuePlacement, "end_of_turn");
+      assert.ok(params.messageId);
+      const notify = (notification, session = sessionId) => console.log(JSON.stringify({
+        jsonrpc: "2.0", method: "droid.session_notification", params: { sessionId: session, notification },
+      }));
+      const complete = (reason, turnId = params.messageId) => ({
+        type: "agent_turn_completed", reason, turnId,
+      });
+      const delta = (textDelta) => ({
+        type: "assistant_text_delta", messageId: "assistant-" + params.messageId, blockIndex: 0, textDelta,
+      });
+      notify(delta("foreign"), "another-session");
+      notify(complete("error", "older-turn"));
+      notify(delta("reply to " + params.text));
+      if (mode === "lost-turn") {
+        process.stdout.write(JSON.stringify({ ...envelope, result: {} }) + "\\n", () => process.exit(0));
+        return;
+      }
+      notify(complete(params.text === "cancel" ? "cancelled" : params.text === "error" ? "error" : "completed"));
+      notify(delta("late"));
+      result = {};
+      break;
+    }
     case "droid.close_session":
       result = {};
       break;
@@ -192,6 +216,60 @@ test("keeps the verified session alive inside the callback and closes it on fail
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
     "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+});
+
+test("streams serial Factory turns and correlates each completion with its request", async () => {
+  const { options, calls } = await fixture("success");
+  const deltas: Array<{ messageId: string; blockIndex: number; text: string }> = [];
+  await withFactorySession(options, async ({ sendText }) => {
+    const onText = (delta: typeof deltas[number]) => { deltas.push(delta); };
+    const first = sendText("first", { onText });
+    await assert.rejects(sendText("concurrent"), /already running/);
+    assert.equal(await first, "completed");
+    assert.equal(await sendText("cancel", { onText }), "interrupted");
+    assert.equal(await sendText("error"), "failed");
+  });
+  assert.deepEqual(deltas.map(({ blockIndex, text }) => [blockIndex, text]), [
+    [0, "reply to first"],
+    [0, "reply to cancel"],
+  ]);
+  assert.notEqual(deltas[0]?.messageId, deltas[1]?.messageId);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message", "droid.add_user_message",
+    "droid.add_user_message", "droid.close_session",
+  ]);
+  assert.equal(new Set(requests.map(({ pid }) => pid)).size, 1);
+});
+
+test("fails an accepted Factory turn when the process exits without its completion", async () => {
+  const { options, calls } = await fixture("lost-turn");
+  let partial: string | undefined;
+  await assert.rejects(
+    withFactorySession(options, ({ sendText }) => sendText("first", { onText: ({ text }) => { partial = text; } })),
+    /Factory session creation or operation failed/,
+  );
+  assert.equal(partial, "reply to first");
+  const turn = (await calls()).find(({ method }) => method === "droid.add_user_message");
+  assert.ok(turn);
+  assert.throws(() => process.kill(turn.pid, 0), { code: "ESRCH" });
+});
+
+test("aborting a Factory turn closes its process without admitting another turn", async () => {
+  const { options, calls } = await fixture("success");
+  const abort = new AbortController();
+  await assert.rejects(withFactorySession(options, async ({ sendText }) => {
+    await assert.rejects(
+      sendText("first", { signal: abort.signal, onText: () => abort.abort() }),
+      /without a confirmed result|Factory session creation or operation failed/,
+    );
+    await assert.rejects(sendText("after abort"), /cannot start/);
+  }), /Factory session creation or operation failed/);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.add_user_message",
   ]);
   for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });

@@ -1179,6 +1179,37 @@ test("an authentication failure the CLI never closes still ends the turn and rec
   assert.equal(starts[1]!.turns[0]?.message.content, "continue after claude login");
 });
 
+test("expiry while stopping a stale Claude query prevents its authentication relaunch", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: true });
+  const startQuery = deps.query;
+  deps.query = async (params) => {
+    params.assertCanStart?.();
+    return startQuery(params);
+  };
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({
+    prompt: "",
+    assertCanStart: () => run.assertCanStart(),
+  }));
+  t.after(() => handle.stop());
+
+  const stale = starts[0]!.query;
+  const stopStale = stale.return.bind(stale);
+  stale.return = () => {
+    now = 1000;
+    return stopStale();
+  };
+  stale.emit(INIT("agent-auth-expiring"));
+  await collect(handle.events, event => event.kind === "bound");
+  stale.emit(NOT_LOGGED_IN("agent-auth-expiring"));
+  await collect(handle.events, event => event.kind === "turn_done");
+
+  await assert.rejects(handle.sendIfIdle({ text: "continue after claude login" }), LiveRunDraining);
+  assert.deepEqual(stale.control, ["return"]);
+  assert.equal(starts.length, 1);
+});
+
 test("authentication recovery resumes even when the stale process never drains after return()", async (t) => {
   const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: true });
   const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "" }));

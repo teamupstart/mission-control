@@ -1892,13 +1892,19 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
         if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
         // A resident's launcher credentials are single-use and were spent by the process being
         // replaced, so the replacement mints its own.
-        const fresh = await deps.query({ childOwner: opts.childOwner, onFailedStartClosure, prompt, options: {
-          ...base,
-          ...claudeFlagOptions(opts),
-          // The original options predate any accepted live model change.
-          ...(modelOverride ? { model: modelOverride } : {}),
-          resume,
-        } });
+        const fresh = await deps.query({
+          childOwner: opts.childOwner,
+          assertCanStart: opts.assertCanStart,
+          onFailedStartClosure,
+          prompt,
+          options: {
+            ...base,
+            ...claudeFlagOptions(opts),
+            // The original options predate any accepted live model change.
+            ...(modelOverride ? { model: modelOverride } : {}),
+            resume,
+          },
+        });
         // The replacement starts its servers again, so the session holds it to the same start
         // check as the first, once it is attached; a refusal there ends the session with its reason.
         return fresh;

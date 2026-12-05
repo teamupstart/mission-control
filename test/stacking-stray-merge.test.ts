@@ -29,7 +29,7 @@ const home = tempDir("mission-stacking-stray-merge-");
 process.env.HARNESS_HOME = home;
 const db = await import("../src/server/db.ts");
 const { observeClosedStackChildren, observeStackLifecycle } = await import("../src/server/stacking/state.ts");
-const { stackPromptCandidate, stackStandingFor } = await import("../src/server/stacking/delivery.ts");
+const { stackPromptCandidate, readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { adoptStackLineage, refreshStackRelease } = await import("../src/server/stacking/lineage.ts");
 after(() => rmSync(home, { recursive: true, force: true }));
 

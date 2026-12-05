@@ -17,7 +17,7 @@ import {
   type StackPromptStatus,
   type StackStanding,
 } from "@shared/stacking.ts";
-import { latestStackedPr, latestStackedPrForTask, readStackPromptClaim } from "../db.ts";
+import { latestStackedPr, latestStackedPrForTask, readCarriedMergeLanding, readStackPromptClaim } from "../db.ts";
 import type { StackGitHub } from "./github.ts";
 import type { PrRefs } from "../inspector/github.ts";
 import { activeWorkflowOwnsSession, followupPrs, followupSessionBlocker, followupStableBlocker, foremanSettleMs } from "../foreman/review-followup.ts";
@@ -71,14 +71,22 @@ function foremanBlocker(cfg: ForemanConfig, s: Session): string | null {
 
 /**
  * Where one stacked child stands, for the merge queue, the session card and Foreman. Null for
- * a row without lineage. Computed on read, from the row's lineage, its last observation and
- * the prompt claims - never from the task or the Shipping setting.
+ * a row without lineage. The standing includes the latest observation, prompt claims and
+ * any verifier hold on the task episode whose merge the parent carried.
  */
-export function stackStandingFor(
+export function readStackStanding(
   row: InspectorPr,
   sessions: readonly Session[],
   foreman: ForemanConfig,
-  completionHold: string | null = null,
+): StackStanding | null {
+  return stackStandingFor(row, sessions, foreman, readCarriedMergeLanding(row)?.completionHold ?? null);
+}
+
+function stackStandingFor(
+  row: InspectorPr,
+  sessions: readonly Session[],
+  foreman: ForemanConfig,
+  completionHold: string | null,
 ): StackStanding | null {
   const lineage = row.stack;
   if (!lineage) return null;
@@ -276,7 +284,7 @@ export function stackPromptCandidate(
   const session = registry.getSession(sessionId);
   if (!session || !row?.stack) return { error: "The stacked pull request or its session is unavailable" };
   const sessions = registry.liveSessions();
-  const standing = stackStandingFor(row, sessions, foreman);
+  const standing = readStackStanding(row, sessions, foreman);
   if (!standing) return { error: "That pull request is not stacked" };
   if (standing.sessionId !== sessionId) return { error: "The stacked pull request's owning session is unknown or changed" };
   let claim: { kind: StackPromptRequest["kind"]; tip: string };

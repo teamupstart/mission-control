@@ -29,7 +29,7 @@ const { StackMergeWatch } = await import("../src/server/stacking/merges.ts");
 const { replaceStackGitHub } = await import("../src/server/stacking/github.ts");
 const { setShippingConfig } = await import("../src/server/shipping/config.ts");
 const { observeStackLifecycle } = await import("../src/server/stacking/state.ts");
-const { stackStandingFor } = await import("../src/server/stacking/delivery.ts");
+const { readStackStanding: stackStandingFor } = await import("../src/server/stacking/delivery.ts");
 const { activeStackGitHub } = await import("../src/server/stacking/github.ts");
 
 const FOREMAN_OFF = { enabled: false, mode: "live", repoAllowlist: ["/repo"] } as unknown as Parameters<typeof stackStandingFor>[2];
@@ -332,8 +332,7 @@ test("a confirmed landing through the parent supersedes a cached stray verdict",
   const row = db.getInspectorPr(key)!;
   const hold = f.registry.carriedStackLanding(child)?.completionHold;
   assert.equal(hold, "Wire the Board route");
-  assert.equal(stackStandingFor(row, [], FOREMAN_OFF)!.label, null);
-  assert.match(stackStandingFor(row, [], FOREMAN_OFF, hold)!.label ?? "", /Wire the Board route/);
+  assert.match(stackStandingFor(row, [], FOREMAN_OFF)!.label ?? "", /Wire the Board route/);
   db.upsertQueue({ ...db.getQueueRow(noteKey)!, promptedDecision: null });
   await poll(f, onBranch(f, child, "merged"), watch);
   assert.equal(f.registry.getTask(f.taskId)?.status, "done");

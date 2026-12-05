@@ -404,7 +404,7 @@ import { refreshScoutPromptTitle } from "./scouts/prompt-journal.ts";
 import { unref } from "./util/timers.ts";
 import { getInspectorConfig } from "./inspector/config.ts";
 import { getForemanConfig } from "./foreman/config.ts";
-import { stackStandingFor } from "./stacking/delivery.ts";
+import { readStackStanding } from "./stacking/delivery.ts";
 import { stackBrokenReason, type StackStanding } from "@shared/stacking.ts";
 import type { InspectorPr as StackRow } from "@shared/types.ts";
 import { parsePrUrl } from "./inspector/github.ts";
@@ -12455,7 +12455,7 @@ export class Registry extends EventEmitter {
   /** One stacked row's lifecycle standing; null when it cannot be computed. */
   private stackStanding(row: StackRow): StackStanding | null {
     try {
-      return stackStandingFor(row, this.liveSessions(), getForemanConfig(), readCarriedMergeLanding(row)?.completionHold);
+      return readStackStanding(row, this.liveSessions(), getForemanConfig());
     } catch (error) {
       console.error("[registry] could not compute a stack standing:", row.key, error);
       return null;

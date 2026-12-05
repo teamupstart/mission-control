@@ -71,9 +71,8 @@ function showOlder(older: OlderRows, log: FakeLog, limit = 100): OlderRows {
 function poll(older: OlderRows, live: readonly HeardLogEntry[], log: FakeLog, now = NOW): OlderRows {
   const held = olderForStatus(older, log.status());
   const since = newerRowsSince(held, live);
-  const ids = settlingRowIds(held, live);
   const refreshed = since === null ? held : addNewerRows(held, log.since(since, 500), now);
-  return ids.length ? addNewerRows(refreshed, log.ids(ids), now) : refreshed;
+  return settlingRowIds(held, live).reduce((rows, ids) => addNewerRows(rows, log.ids(ids), now), refreshed);
 }
 
 /** No rows held, and the latest epoch seen still kept. */
@@ -263,7 +262,7 @@ test("a held row whose card settles after a newer row joined the held rows shows
   log.add(row("c", T + 3));
   older = poll(older, [row("c", T + 3)], log);
   assert.equal(older.rows[0]?.id, "c");
-  assert.deepEqual(settlingRowIds(older, [row("c", T + 3)]), ["queued"]);
+  assert.deepEqual(settlingRowIds(older, [row("c", T + 3)]), [["queued"]]);
   log.update("queued", "sent");
   older = poll(older, [row("c", T + 3)], log);
   assert.deepEqual(olderRowsToShow(older, [row("c", T + 3)], log.status(), NOW).map(r => [r.id, r.outcome]),
@@ -271,6 +270,20 @@ test("a held row whose card settles after a newer row joined the held rows shows
   assert.deepEqual(settlingRowIds(older, [row("c", T + 3)]), []);
   // A row the live list still shows is read from memory, never by id.
   assert.deepEqual(settlingRowIds(older, [row("queued", T, "pending")]), []);
+});
+
+test("every settling held row is read again, in batches one read can name, however many there are", () => {
+  // 250 messages queued behind a busy agent, all below the live list, then the oldest settles.
+  const log = fakeLog(Array.from({ length: 250 }, (_, i) => row(`q${String(i).padStart(3, "0")}`, T + i, "queued")));
+  const live = [row("live", T + 1000)];
+  let older = poll(showOlder(NO_OLDER_ROWS, log, 500), live, log);
+  const batches = settlingRowIds(older, live);
+  assert.deepEqual(batches.map(batch => batch.length), [100, 100, 50]);
+  assert.equal(new Set(batches.flat()).size, 250);
+  log.update("q000", "sent");
+  older = poll(older, live, log);
+  assert.equal(older.rows.find(r => r.id === "q000")?.outcome, "sent");
+  assert.equal(settlingRowIds(older, live).flat().length, 249);
 });
 
 test("held rows stay within the log's count and age limits while speech goes on, and nothing past them is offered", () => {

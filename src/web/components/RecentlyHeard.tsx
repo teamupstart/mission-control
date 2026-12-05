@@ -111,9 +111,8 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
         // live list joins them before it goes, then the held rows whose outcome can still change.
         const held = olderForStatus(olderRef.current, read.log);
         const since = newerRowsSince(held, read.entries);
-        const ids = settlingRowIds(held, read.entries);
-        for (const from of [since === null ? null : { since }, ids.length ? { ids } : null]) {
-          if (!from) continue;
+        const batches = settlingRowIds(held, read.entries).map(ids => ({ ids }));
+        for (const from of since === null ? batches : [{ since }, ...batches]) {
           const clearedBefore = voiceSettingsActionsSnapshot().cleared;
           const page = await fetchHeardLogPage(from, HEARD_LOG_PAGE_MAX,
             AbortSignal.any([lifecycle.signal, AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS)]));

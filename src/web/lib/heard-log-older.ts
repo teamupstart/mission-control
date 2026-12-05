@@ -94,12 +94,15 @@ const SETTLED: Record<HeardLogEntry["outcome"], boolean> = {
 };
 
 /**
- * The IDs of held rows below the live list whose outcome can still change, newest first, for the
- * poll to read again. A card that settles after its entry left the live list rewrites only the log.
+ * The IDs of every held row below the live list whose outcome can still change, newest first, in
+ * batches one read can name, for the poll to read again. A card that settles after its entry left
+ * the live list rewrites only the log.
  */
-export function settlingRowIds(older: OlderRows, live: readonly { id: string }[] | null): string[] {
+export function settlingRowIds(older: OlderRows, live: readonly { id: string }[] | null): string[][] {
   const shown = new Set(live?.map(entry => entry.id));
-  return older.rows.filter(row => !SETTLED[row.outcome] && !shown.has(row.id)).slice(0, HEARD_LOG_IDS_MAX).map(row => row.id);
+  const ids = older.rows.filter(row => !SETTLED[row.outcome] && !shown.has(row.id)).map(row => row.id);
+  return Array.from({ length: Math.ceil(ids.length / HEARD_LOG_IDS_MAX) },
+    (_, batch) => ids.slice(batch * HEARD_LOG_IDS_MAX, (batch + 1) * HEARD_LOG_IDS_MAX));
 }
 
 /**

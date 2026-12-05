@@ -1171,8 +1171,8 @@ rows, each poll also reads the log from the oldest recent row, or the newest row
 older, upward (`since`, up to 500 rows): rows saved since join the older rows above the newest one,
 and rows read again replace their copies, so a row the recent list lets go of, however much speech
 pushed it out, is already among the older rows. Held rows whose outcome can still change (pending,
-resolving, unsure, held or queued) are read again by `ids` on each poll, so a message queued behind
-a busy agent shows its outcome once it is delivered. A read that finds more than 500, or a new
+resolving, unsure, held or queued) are all read again by `ids` on each poll, 100 to a read, so a
+message queued behind a busy agent shows its outcome once it is delivered. A read that finds more than 500, or a new
 epoch, drops the rows held, and Show older reads from the newest again. The rows held never exceed
 the log's own limits: a row past seven days or past the newest 5,000 leaves them as it leaves the
 log. Captures heard in the same

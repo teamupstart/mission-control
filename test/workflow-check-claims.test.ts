@@ -349,6 +349,7 @@ for (const pooled of [true, false]) {
     const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
     const { clone, sha } = repository(`mission-check-claim-drain-${pooled}-`);
     let admitting = true;
+    let expireDuringPreparation = true;
     let slotReleases = 0;
     let spawns = 0;
     let disposablePath: string | undefined;
@@ -356,7 +357,7 @@ for (const pooled of [true, false]) {
     const fake = steps(() => ok);
     const manager = worktrees(LOCK_CLAIM, fake.runClaimStep, pooled, {
       treeBlobs: async () => {
-        admitting = false;
+        if (expireDuringPreparation) admitting = false;
         return { ok: true, value: [] };
       },
     });
@@ -364,7 +365,7 @@ for (const pooled of [true, false]) {
     t.mock.method(manager, "claimDisposableTree", async (input: Parameters<typeof claimDisposableTree>[0]) => {
       assert.equal(leaseRows.get(input.owner.key)?.provider, "git", "the fallback has pinned its checkout");
       disposablePath = input.path;
-      admitting = false;
+      if (expireDuringPreparation) admitting = false;
       return claimDisposableTree(input);
     });
     const leases = checkLeases(manager);
@@ -380,14 +381,17 @@ for (const pooled of [true, false]) {
     assert.equal(spawns, 0);
     assert.deepEqual(fake.ran, [], "the dependency setup never starts after expiry");
     assert.equal(slotReleases, 0, "a deferred claim never borrows the check slot");
-    if (pooled) {
-      assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
-    } else {
-      assert.equal(leaseRows.get(ref.attemptId), null);
-      assert.ok(disposablePath && !existsSync(disposablePath));
-    }
+    assert.equal(leaseRows.get(ref.attemptId), null, "a confirmed return frees the attempt id for retry");
+    if (!pooled) assert.ok(disposablePath && !existsSync(disposablePath));
     assert.deepEqual(leases.pinnedPaths(), []);
     assert.ok(manager.store.slots().every(slot => slot.state === "available"));
+
+    expireDuringPreparation = false;
+    admitting = true;
+    const retryPath = await leases.acquireForAttempt({ ...ref, repoRoot: clone, headSha: sha });
+    assert.equal(fake.ran.length, 1, "the same attempt can run its claim in the next window");
+    assert.equal(fake.ran[0]!.cwd, retryPath);
+    assert.deepEqual(await leases.releaseForAttempt(ref.attemptId), { outcome: "returned" });
   });
 
   test(`an attempt that asks for no claim runs none (${pooled ? "pool slot" : "cold fallback"})`, async () => {

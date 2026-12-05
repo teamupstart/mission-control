@@ -115,7 +115,8 @@ one shared file both read, `src/shared/inbox/`, is frozen by Phase 2's handoff.
   compares the daemon's `inbox.asks` with the Inbox's **To answer** tab count, which both
   Phases 3 and 4 keep, never with a title-bar control. So it needs no migration. Phase 3
   asserts the mark's total equals the same tab count, and re-runs this spec when it exists.
-- **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`.
+- **The `inbox-title-bar` flag** (Phase 2): `INBOX_TITLE_BAR_FLAG_ID`, a preview with `optIn: true`
+  (since shipped as an ordinary preview without `optIn`, so Enable all turns it on).
 - **`MissionReport.counts.inbox`** and the `inbox-figures` daemon capability (Phase 4). Only
   Electron main consumes them. The dashboard never reads them. `inbox.held` is true only when
   the daemon's own dismissals read fails. Two separate conditions:

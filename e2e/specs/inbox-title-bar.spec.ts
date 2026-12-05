@@ -198,6 +198,69 @@ async function openResident(page: Page, profile: ResidentProfile): Promise<Locat
   return page.locator(".console-detail");
 }
 
+/** A desktop update bridge whose Alpha updates switch starts off and publishes each change. */
+function fakeAlphaBridge(): void {
+  let snapshot = { phase: "up-to-date", alpha: false, currentVersion: "1.2.3" };
+  const listeners = new Set<(value: typeof snapshot) => void>();
+  Object.defineProperty(window, "missionDesktop", { value: {
+    isDesktop: true, version: async () => "1.2.3", onOpenSettings: () => () => {},
+    updates: {
+      getState: async () => snapshot,
+      setAlpha: async (alpha: boolean) => {
+        snapshot = { ...snapshot, alpha };
+        for (const listener of listeners) listener(snapshot);
+        return snapshot;
+      },
+      onState: (listener: (value: typeof snapshot) => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    },
+  } });
+}
+
+test("Alpha updates turns the Inbox on through Enable all with no choice of its own, and a stored off still wins", async ({ dashboard: page, daemon }) => {
+  type Flags = { config: { enableAll: boolean; overrides: Record<string, boolean> } };
+  await page.addInitScript(fakeAlphaBridge);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  // A fresh install, not on alpha: the preview starts off, so the title bar has no mark.
+  await expect(inboxMark(page)).toHaveCount(0);
+
+  // The operator switches on Alpha updates, which switches on Enable all and nothing else.
+  await page.goto(`${daemon.baseURL}/#/settings/setup`);
+  const alpha = page.getByRole("checkbox", { name: "Alpha updates" });
+  await alpha.check();
+  await expect(alpha).toBeChecked();
+  await expect.poll(async () => (await api<Flags>(daemon, "/api/feature-flags")).config.enableAll).toBe(true);
+  expect(Object.hasOwn((await api<Flags>(daemon, "/api/feature-flags")).config.overrides, "inbox-title-bar"),
+    "no per-flag choice was stored for the Inbox").toBe(false);
+
+  // Settings > Feature flags shows it on, and no longer calls it opt-in.
+  await page.getByRole("link", { name: "Feature flags" }).click();
+  const flags = page.getByRole("region", { name: "Feature flags", exact: true });
+  const row = flags.getByRole("button", { name: /^Inbox in the title bar:/ });
+  await expect(row).toHaveAccessibleName("Inbox in the title bar: on");
+  const inboxRow = flags.locator(".feature-flag-row").filter({ hasText: "Inbox in the title bar" });
+  await expect(inboxRow).toHaveCount(1);
+  await expect(inboxRow.getByText("Opt-in: Enable all leaves this off. Turn it on here.")).toHaveCount(0);
+  await capture(inboxRow, "alpha-enable-all-flag-row", page);
+
+  // The title bar now ends in the Inbox mark, with no choice made for the flag itself.
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(inboxMark(page)).toBeVisible();
+  await capture(page.locator(".topbar-actions"), "alpha-enable-all-mark", page);
+
+  // An explicit off wins over Enable all: the mark goes away while Enable all stays on.
+  await page.goto(`${daemon.baseURL}/#/settings/feature-flags`);
+  await row.click();
+  await expect(row).toHaveAccessibleName("Inbox in the title bar: off");
+  const stored = (await api<Flags>(daemon, "/api/feature-flags")).config;
+  expect(stored.enableAll).toBe(true);
+  expect(stored.overrides["inbox-title-bar"]).toBe(false);
+  await page.evaluate(() => { window.location.hash = "#/fleet"; });
+  await expect(page.getByRole("button", { name: "Dispatch", exact: true })).toBeVisible();
+  await expect(inboxMark(page)).toHaveCount(0);
+});
+
 test("the mark replaces the three segments, counts what To answer counts, and opens with a click or i", async ({ dashboard: page, daemon }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1400, height: 900 });
@@ -614,4 +677,63 @@ test("questions and plan forms from a session and a resident each open in Inbox 
   await expect.poll(() => markTotal(page)).toBe(before);
   await expect(toAnswerCount(inbox)).toHaveText(String(before));
   await expect.poll(() => asksOf(daemon, task.id)).toBe(0);
+});
+
+test("a Board card's ask flag opens the review queue with the flag off, and the Inbox on that session's first pending item with it on", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const linter = await startSession(daemon, "Pick the Linter");
+  const cache = await startSession(daemon, "Tune the Cache");
+  // Filed first, so the Linter question is the Inbox's top row: a targeted open must skip it.
+  await ask(daemon, linter.cwd!, "Which linter should this repo use?");
+  await ask(daemon, cache.cwd!, "How long should cache entries live?");
+  await askForm(daemon, cache.cwd!, "Cache layer plan", ["store", "invalidation"]);
+  await expect.poll(() => asksOf(daemon, cache.id)).toBe(2);
+
+  const tile = (name: string) => page.locator("section.board-col .tile").filter({ hasText: name });
+  // `review` stands for the reviews a session waits on (its filed plan); `N questions open` for
+  // the questions it works past. Both are the card's ask flags.
+  const reviewFlag = tile("Tune the Cache").getByRole("button", { name: "review", exact: true });
+  const questionFlag = tile("Pick the Linter").getByRole("button", { name: "1 question open", exact: true });
+
+  // Flag off: the card's flag opens that session's review queue, and no Inbox.
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await useLayout(page, daemon, { layout: "board" });
+  await expect(inboxMark(page)).toHaveCount(0);
+  await reviewFlag.click();
+  const queue = page.getByRole("dialog", { name: "Review request" });
+  await expect(queue).toBeVisible();
+  await expect(queue).toContainText("Cache layer plan");
+  await expect(inboxDialog(page)).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(queue).toBeHidden();
+  // The click stayed on the flag: the card behind it did not also open the session.
+  await expect(page.locator(".console-detail")).toHaveCount(0);
+
+  // Flag on: the same flag opens the Inbox on that session's first pending item, not the top row.
+  await enablePreview(page, daemon);
+  await useLayout(page, daemon, { layout: "board" });
+  await capture(tile("Tune the Cache"), "13-card-ask-flags", page);
+  await reviewFlag.click();
+  const inbox = inboxDialog(page);
+  await expect(inbox).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Review request" })).toHaveCount(0);
+  await expect(rows(inbox).first()).toContainText("Which linter should this repo use?");
+  const cacheQuestion = row(inbox, "How long should cache entries live?");
+  await expect(cacheQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(cacheQuestion).toBeFocused();
+  await expect(rows(inbox).first()).toHaveAttribute("aria-selected", "false");
+  await capture(inbox, "14-card-flag-opens-its-session", page);
+  await closeInbox(page);
+  await expect(reviewFlag).toBeFocused();
+  await expect(page.locator(".console-detail")).toHaveCount(0);
+
+  // The other ask flag does the same for its own session.
+  await questionFlag.click();
+  await expect(inbox).toBeVisible();
+  const linterQuestion = row(inbox, "Which linter should this repo use?");
+  await expect(linterQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(linterQuestion).toBeFocused();
+  await closeInbox(page);
+  await expect(questionFlag).toBeFocused();
 });

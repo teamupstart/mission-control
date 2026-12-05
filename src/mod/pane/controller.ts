@@ -6,6 +6,7 @@ import type {
   HomeDispatchTranscript,
 } from "@shared/home-dispatch.ts";
 import { needsYouItems } from "../attention.ts";
+import { groupedOrder } from "./groups.ts";
 import { fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../client.ts";
 import type { CoreHost, ModPaneTab } from "../host.ts";
 import { plain } from "./text.ts";
@@ -108,6 +109,8 @@ export interface PaneController {
   readonly host: PaneControllerDeps["host"];
   view: () => Readonly<PaneUiState>;
   inbox: () => HomeDispatchInbox | null;
+  /** The short name of the repository this session registered under (its last path segment), or null. */
+  sessionRepoName: () => string | null;
   /** What needs the person, minus what they have just answered and the daemon has yet to drop. */
   needsYou: () => HomeDispatchInboxItem[];
   /** The Needs you item that is open: the focused one, else the first. */
@@ -128,7 +131,7 @@ export interface PaneController {
   requestChanges: (shown: ShownApproval, text: string) => Promise<void>;
   /** Chat (extras): opens the worker's conversation; `leaveChat` returns to the list and keeps the draft. */
   openChat: (taskId: string) => void;
-  leaveChat: () => void;
+  leaveChat: (options?: { paneClosing?: boolean }) => void;
   /** Whether an Esc-close should be refused and turned into a return to the list. */
   chatOpen: () => boolean;
   sendChat: (text: string) => Promise<void>;
@@ -176,7 +179,9 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
   const needsYou = (): HomeDispatchInboxItem[] => {
     const inbox = deps.getInbox();
     if (!inbox) return [];
-    return needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash))));
+    // This repository's items first, then the rest, each keeping the daemon's order: the order the pane draws,
+    // so the default focus, the arrow keys and "the next item after an answer" all walk one list.
+    return groupedOrder(needsYouItems(inbox).filter((item) => !(item.pending && answered.has(askKey(item.pending.reviewId, item.pending.revisionHash)))));
   };
 
   const clearEntry = (): void => {
@@ -317,7 +322,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     }
   };
 
-  const leaveChat = (): void => {
+  const leaveChat = (options?: { paneClosing?: boolean }): void => {
     const chat = ui.chat;
     if (!chat) return;
     // The draft is kept per worker, so an Esc that fails, or a Back pressed by mistake, loses nothing.
@@ -325,6 +330,7 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     stopChat();
     ui.chat = null;
     ui.draft = "";
+    if (options?.paneClosing) return;
     deps.escapeCloses?.(false);
     deps.redraw();
     deps.moveFocus?.(rowKey(chat.taskId));
@@ -338,6 +344,12 @@ export function createPaneController(deps: PaneControllerDeps): PaneController {
     host: deps.host,
     view: () => ui,
     inbox: deps.getInbox,
+    sessionRepoName: () => {
+      const root = deps.repoRoot?.();
+      if (!root) return null;
+      const name = root.replace(/[\\/]+$/, "").split(/[\\/]/).pop();
+      return name || root;
+    },
     needsYou,
     focused,
     sync: () => {

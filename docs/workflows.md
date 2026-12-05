@@ -16,6 +16,9 @@ An orphaned or historical binding that cannot establish current ownership requir
 (1 through 200), and `cursor` filters. Follow its `nextCursor` until it is null.
 `get_workflow_run({runId})` returns the dashboard's run detail, including the binding,
 submissions, deliveries, and current recovery options. Inspect that state before taking an action.
+If the serialized result would fill the MCP stdio buffer, the tool returns
+`workflow_run_detail_too_large` and the connection stays open. Open the run in the Mission Control
+dashboard for its full detail and recovery actions.
 Command attempts in that detail carry bounded artifact descriptors, never full output bodies.
 Read one stream with
 `read_workflow_command_output({runId, attemptId, artifactId, cursor?, limit?})`, using the
@@ -246,6 +249,10 @@ one immediately.
 | Code Quality Judge | Final local judgment of correctness, security, resource lifetime, error handling, compatibility, and regression evidence before pull request creation |
 | Code Design Reviewer | The design of the change: appropriate abstractions, SOLID without Liskov, DRY, composition over inheritance, encapsulation, unrepresentable illegal states, and explicit dependencies. Scoped to the submitted change, and never style or types |
 
+A fifteenth built-in, **Sidekick**, is not a review role: it is the project manager on call and
+the default role of the built-in [Sidekick resident](residents.md#built-in-residents). It is
+listed and read-only like the others.
+
 They are **app data, not your data**, and the Persona rail groups them under `Built-in`, apart
 from the ones you wrote. Each
 carries exactly the guidance the build was made from. An upgrade that improves a role updates
@@ -268,7 +275,9 @@ Archive or rename your copy to see the built-in.
 The authored Markdown is in this repository under [`personas/`](../personas/), one document per role,
 and it is compiled into the build - run `npm run personas` after editing one, and commit the
 generated module. Each document's first level-one heading is the Persona's name and the
-paragraph under it is the description. **Import .md** shares only the heading-to-name rule;
+paragraph under it is the description. Sidekick's document is exact operator text with no
+heading, so its name and description are stated in `src/server/workflows/builtin-personas.ts`.
+**Import .md** shares only the heading-to-name rule;
 an imported Persona's description stays empty.
 
 The eight are written to compose, and they ship already composed: **No-Mistakes Review** is the

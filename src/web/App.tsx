@@ -4044,7 +4044,7 @@ export function App(): React.JSX.Element {
   // Whether the CURRENT layout has anything to draw. Both layouts render provisioning tasks;
   // the board additionally renders backlog, hibernated and restoring-session rows.
   const episodeHistory = useManagedEpisodeHistory(layout === "board" && route.page === "fleet", JSON.stringify(sessions.map(s => s.id)));
-  const hasHistory = layout === "board" && (episodeHistory.episodes.length > 0 || !!episodeHistory.readError);
+  const hasHistory = layout === "board" && (episodeHistory.episodesNeedingAttention.length > 0 || !!episodeHistory.readError);
   const layoutHasContent =
     hasHistory ||
     visible.length > 0 ||

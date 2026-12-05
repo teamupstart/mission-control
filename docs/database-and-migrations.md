@@ -402,6 +402,9 @@ its primary. The table is created empty on upgrade; nothing is backfilled. See
 
 ### Storage usage ledger
 
+Schema version 114 records the resolved directory for individual storage unit measurements in
+`storage_units.resolved_root`. Older rows use the directory recorded by their full walk.
+
 Schema version 110 adds `storage_units`, keyed by relative accounting path with
 allocated bytes, measurement time, source and unit-walk timing, and
 `storage_reconciles`, the newest 200 full walk results and their drift detail.
@@ -441,4 +444,3 @@ adds `return_state`, `return_hold`, `returned_at` and `released_path` to
 has not been returned. Only a checkout row that also records an end request
 (`end_requested_at`) is a pending return obligation; a legacy row without one is never selected
 for return. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.
-

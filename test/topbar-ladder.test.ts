@@ -461,3 +461,17 @@ test("the fit runs after every render, not only on mount", () => {
     "the per-render fit grew a dependency array - it must run after EVERY render",
   );
 });
+
+test("the live segment's `awake off` suffix sheds at the first rung, visually hidden", () => {
+  // Issue #1732 put ` · awake off` on the bar for every operator who never switches Keep
+  // awake on, so it is on the bar all the time. It must give way before any older control
+  // loses its word (Library's, on a slimmed bar), and the trigger keeps naming the state
+  // through its `aria-label` and tooltip.
+  const rule = (LADDER.get(1) ?? []).find(([selector]) => selector.endsWith(".pulse-link-off"));
+  assert.ok(rule, "rung 1 does not shed `.pulse-link-off`");
+  assert.match(
+    rule[1],
+    /position:\s*absolute[\s\S]*clip-path:\s*inset\(50%\)/,
+    "the off suffix must use the visually-hidden pattern so it stops costing width",
+  );
+});

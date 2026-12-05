@@ -424,6 +424,9 @@ dismissal already hides the row there, there is nothing left to show and no mess
 With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, you choose what reaches the
 inbox, and a Stuck row or a report can be set aside without waiting for it to report something new.
 With the flag off, everything in this section is inert and the inbox behaves as described above.
+It is an ordinary preview: **Enable all feature flags**, which **Alpha updates** switches on,
+turns it on unless you switched it off yourself. With Enable all off it stays off until you turn it
+on in **Settings > Feature flags**.
 
 **Settings > Inbox** has one checkbox per kind of row: session control requests, parked on a menu,
 ensemble decisions, pipelines, stuck sessions, waiting on you, and reports. Every one is on until
@@ -511,10 +514,12 @@ way into an ask opens the Inbox on that ask:
   nothing pending, it opens at the top row.
 - A question's **Answer**, or a filed plan's **Open**, in the conversation selects exactly that
   item.
-- The conversation header's question badge and the Residents drawer's ask row open on that
-  session's first pending item.
+- The conversation header's question badge, a Board card's ask flags (**review** and
+  **N questions open**) and the Residents drawer's ask row open on that session's first pending
+  item.
 
-Without the preview, these routes open the session's review queue, as before.
+Without the preview, these routes open the session's review queue. A Board card's ask flags open
+it too; before, they were labels only.
 
 **Focus.** At full width, the selected row takes focus and scrolls into view. When the Inbox is
 narrow enough that the selected item fills it, the item pane takes focus instead. With nothing to

@@ -453,7 +453,7 @@ test("a Mac that left Upstart stays locked until its withdrawal is written, then
   // The successor daemon's event stream is up, so the capture shows a live dashboard.
   // Scoped to the stream pulse: Foreman's topbar chip also reads "live" since it ships Live.
   await expect(
-    dashboard.getByRole("button", { name: /^Keep awake/ }).getByText("live", { exact: true }),
+    dashboard.getByRole("button", { name: /^Keep awake/ }).getByText(/^live( · |$)/),
   ).toBeVisible();
   await shoot(dashboard, "05-withdrawal-pending");
 

@@ -22,8 +22,8 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * Every preview on, so a category behind a flag is proved reachable like any other. The flag-off
  * rail is pinned by its own tests below.
  */
-// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one
-// (Settings > Inbox, under `inbox-title-bar`) is swept like any other.
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
 const FLAGS_ON: FeatureFlagsConfig = {
   enableAll: true,
   overrides: Object.fromEntries(

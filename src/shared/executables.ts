@@ -34,6 +34,7 @@ export const EXECUTABLE_IDS = [
   "coderabbit",
   "acli",
   MACOS_TERMINAL_ID,
+  "droid",
 ] as const;
 
 export type ExecutableId = (typeof EXECUTABLE_IDS)[number];

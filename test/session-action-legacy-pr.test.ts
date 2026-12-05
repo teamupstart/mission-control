@@ -1,5 +1,5 @@
 /**
- * What is at stake: twenty-three built-in versions now open a pull request two different ways, and
+ * What is at stake: twenty-five built-in versions now open a pull request two different ways, and
  * every one may be pinned by bindings on operators' machines.
  *
  * Versions 5 through 7 reach End and then have the completion policy TYPE a handoff, recorded
@@ -28,7 +28,7 @@ const { WORKFLOW_DELIVERY_KINDS } = await import("../src/shared/workflow.ts");
 const noMistakes = () => BUILTIN_WORKFLOWS.find((item) => item.definition.id === "builtin-workflow:no-mistakes-review")!;
 
 before(() => {
-  assert.equal(noMistakes().versions.length, 24, "this file is written against twenty-four versions");
+  assert.equal(noMistakes().versions.length, 25, "this file is written against twenty-five versions");
 });
 
 test("both delivery kinds remain in the durable vocabulary, and neither replaced the other", () => {
@@ -71,6 +71,8 @@ test("legacy versions keep their post-End handoff policies while versions 9 thro
     // Version 23 adds the Local Inspector stage and keeps version 22's Inspector gate.
     "wait",
     // Version 24 drops only the reviewer routing pin.
+    "wait",
+    // Version 25 adds the issue closing line.
     "wait",
   ]);
 });

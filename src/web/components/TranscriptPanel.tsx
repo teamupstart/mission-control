@@ -109,6 +109,7 @@ import {
 import { Tooltip } from "./Tooltip.tsx";
 import { ConversationArtifacts } from "./ConversationArtifacts.tsx";
 import { AdvisorNote } from "./AdvisorNote.tsx";
+import { shapedTurnFor, ShapingTurnCard, useDeliveredShaping, type ShapedTurn } from "./ShapingTurnCard.tsx";
 import { InProgressRow } from "./InProgressRow.tsx";
 import { useDisplayChoice, useDisplayItems } from "../lib/board-card.ts";
 import { hasSubagents } from "@shared/subagents.ts";
@@ -401,10 +402,10 @@ export function TranscriptPanel({
   /** Opening an entry and marking it read. Without them report entries are not drawn. */
   reportControls?: ReportEntryControls;
   /**
-   * Open the card that answers this session's open questions, from an Asked entry
-   *. Without it an open Asked entry has no Answer button.
+   * Open the card that answers one of this session's open questions, from its Asked entry, given
+   * that question's review id. Without it an open Asked entry has no Answer button.
    */
-  onAnswerQuestion?: () => void;
+  onAnswerQuestion?: (reviewId: string) => void;
   /**
    * Bumped whenever this session is reset. The reply box is uncontrolled - its text
    * lives in the draft map, re-read only on mount - so a reset that clears the draft
@@ -661,6 +662,13 @@ export function TranscriptPanel({
     }
     return message;
   }), [messages, voiceEnabled]);
+  /**
+   * The turn that carried this session's task context section, drawn with a collapsed card
+   * (`ShapingTurnCard`). Chosen over the projection, never the native messages, so the turn it
+   * names and the text a handover is cut from are the ones the log draws and find searches.
+   */
+  const deliveredShaping = useDeliveredShaping(session);
+  const shapedTurn = useMemo(() => shapedTurnFor(visible, deliveredShaping), [visible, deliveredShaping]);
   /**
    * The conversation as rows, computed once and shared by the renderer and the
    * search. Both MUST walk the same list: hits are addressed by row id and offset,
@@ -1576,6 +1584,7 @@ export function TranscriptPanel({
                   filePaths={filePaths}
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
+                  shaped={shapedTurn?.id === row.message.id ? shapedTurn : null}
                 />
               ) : (
                 <Turn
@@ -1590,6 +1599,7 @@ export function TranscriptPanel({
                   find={findFor(hits, row.id, find?.query ?? "", currentKey)}
                   flashed={row.id === flashedTurnId}
                   receivedBy={received.has(row.message.id) ? agentLabel : undefined}
+                  shaped={shapedTurn?.id === row.message.id ? shapedTurn : null}
                 />
               ),
         )}
@@ -2208,6 +2218,7 @@ function Turn({
   find,
   flashed,
   receivedBy,
+  shaped,
 }: {
   m: TranscriptMessage;
   sessionId: string;
@@ -2221,6 +2232,8 @@ function Turn({
   flashed?: boolean;
   /** This turn just replaced a steered row: who read it, said briefly. */
   receivedBy?: string;
+  /** This turn carried the session's task context section (`shapedTurnFor`). */
+  shaped?: ShapedTurn | null;
 }): React.JSX.Element {
   const [richText] = useRichText();
   const textHits = find ? find.hits.filter((h) => h.toolIndex === null) : [];
@@ -2242,6 +2255,7 @@ function Turn({
    * formatting.
    */
   const highlight = textHits.length > 0;
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, highlight);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,
@@ -2275,19 +2289,25 @@ function Turn({
         {receivedBy && <span className="turn-received" role="status">✓ received by {receivedBy}</span>}
         <ConversationTimestamp at={m.ts} className="turn-time" />
       </div>
-      {m.text && (
+      {prose && (
         // Formatted turns still wear `turn-text` - the bubble's colour, padding, and per-role
         // tint are the same either way. Only what's inside it changes, and `markdown` swaps
         // the `pre-wrap` raw text for parsed blocks.
         <div className={`turn-text${richText && !highlight ? " markdown" : ""}`}>
           <TurnProse
-            text={m.text}
+            text={prose}
             hits={textHits}
             currentKey={find?.currentKey ?? null}
             richText={richText}
             onOpenFile={onOpenFile}
             filePaths={filePaths}
           />
+        </div>
+      )}
+      {card}
+      {rest && (
+        <div className={`turn-text${richText ? " markdown" : ""}`}>
+          <TurnProse text={rest} hits={[]} currentKey={null} richText={richText} onOpenFile={onOpenFile} filePaths={filePaths} />
         </div>
       )}
       {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
@@ -2319,6 +2339,25 @@ function DelegatedByline({ source }: { source: TurnOriginSession }): React.JSX.E
       </Tooltip>
     </>
   );
+}
+
+/**
+ * A turn's text around the task context card. A handover's section is cut out of the prose and
+ * drawn as the card, with Mission Control's own text after it, if any, below the card. While find
+ * has matches in the turn it is drawn whole and literal with no card, because the offsets are over
+ * the whole text and every counted match has to stay visible. A launch turn's drawn text never
+ * held the section, so its card simply follows the prose.
+ */
+function shapedTurnParts(
+  text: string,
+  shaped: ShapedTurn | null | undefined,
+  highlight: boolean,
+): { prose: string; card: React.ReactNode; rest: string } {
+  if (!shaped) return { prose: text, card: null, rest: "" };
+  if (!shaped.split) return { prose: text, card: <ShapingTurnCard shaped={shaped} />, rest: "" };
+  if (highlight) return { prose: text, card: null, rest: "" };
+  // `after` is empty or opens with the blank line that separated it from the section.
+  return { prose: shaped.split.before, card: <ShapingTurnCard shaped={shaped} />, rest: shaped.split.after.slice(2) };
 }
 
 /**
@@ -2424,6 +2463,7 @@ function TerminalTurn({
   filePaths,
   find,
   flashed,
+  shaped,
 }: {
   m: TranscriptMessage;
   sessionId: string;
@@ -2439,11 +2479,14 @@ function TerminalTurn({
   find?: RowFind | null;
   /** The "Yours" rail just jumped here, so say so briefly. */
   flashed?: boolean;
+  /** This turn carried the session's task context section (`shapedTurnFor`). */
+  shaped?: ShapedTurn | null;
 }): React.JSX.Element {
   const [richText] = useRichText();
   const textHits = find ? find.hits.filter((h) => h.toolIndex === null) : [];
   const who = turnWho(m, agentLabel);
   const currentKey = find?.currentKey ?? null;
+  const { prose, card, rest } = shapedTurnParts(m.text, shaped, textHits.length > 0);
   const artifacts = useMemo(
     () => retainDiscoveredArtifacts(
       sessionId,
@@ -2498,7 +2541,7 @@ function TerminalTurn({
               {textHits.length > 0 ? (
                 <Highlighted text={m.text} hits={textHits} currentKey={currentKey} />
               ) : (
-                m.text
+                prose
               )}
             </span>
           )}
@@ -2508,11 +2551,17 @@ function TerminalTurn({
         {m.presentation?.kind === "spoken" && <ReceivedMessage text={m.presentation.received} />}
         {foreman && (
           <ForemanTerminalMessage
-            text={m.text}
+            text={prose}
             ts={m.ts}
             hits={textHits}
             currentKey={currentKey}
           />
+        )}
+        {card}
+        {rest && (
+          <p className="pty-commandline">
+            <span className="pty-command">{rest}</span>
+          </p>
         )}
         {m.tools.length > 0 && <ToolChips tools={m.tools} find={find} lines />}
         <ConversationArtifacts

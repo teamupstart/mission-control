@@ -1,6 +1,7 @@
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
+import { openCheckoutWatch } from "./checkout-watch.ts";
+import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readUnchangedRepository } from "./unchanged-repository.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -187,6 +188,16 @@ import type { CheckRunDeps, CheckScheduler } from "./checks.ts";
 import type { CheckAttemptRef } from "./check-runtime.ts";
 import {
   captureBoundaryChanged,
+  CaptureInputChanged,
+  type CaptureCheckoutGuard,
+  type WorkflowTranscriptPrefix,
+  captureSessionBoundaryChanged,
+  captureRepositoryBoundaryChanged,
+  changedRepositoryInput,
+  type RepositoryInputs,
+  verifyCaptureTranscript,
+  captureTranscriptFileChanged,
+  terminalCaptureObservation,
   captureStableWorkflowContext,
   discardWorkflowCandidate,
   compactWorkflowContext,
@@ -434,6 +445,7 @@ export interface WorkflowManagerOptions {
    */
   readEvidenceProbe?: typeof readWorkflowEvidenceProbe;
   publicationCheckoutRevision?: typeof publicationCheckoutRevision;
+  captureCheckoutRevision?: typeof captureCheckoutRevision;
   /**
    * The three reads a completion adapter's proof is built from, injectable for the reason
    * every seam above is: two of them shell out to git in the session's checkout and the third
@@ -8842,7 +8854,23 @@ export class WorkflowManager {
         sealing = true;
         throw new Error("Persona repository access preview is off");
       }
-      const read = () => (this.options.readContextRaw ?? readWorkflowContextRaw)(
+      const sourceSession = binding.sessionId && this.registry.getSession(binding.sessionId);
+      const checkout = sourceSession ? workflowCheckoutPath(binding, sourceSession) : null;
+      let frozenRepository: RepositoryInputs | undefined;
+      const pinRepository = (inputs: RepositoryInputs) => {
+        const changed = frozenRepository && changedRepositoryInput(frozenRepository, inputs);
+        if (changed) throw new CaptureInputChanged(changed);
+        frozenRepository ??= inputs;
+      };
+      let frozenTranscript: WorkflowTranscriptPrefix | undefined = priorCapture.data?.evidence;
+      const read = async () => {
+        // A retry belongs to the original checkout even if the session or binding moved.
+        const currentBinding = this.store.getBinding(binding.id);
+        const currentSession = binding.sessionId && this.registry.getSession(binding.sessionId);
+        if (currentBinding && currentSession && workflowCheckoutPath(currentBinding, currentSession) !== checkout) {
+          throw new CaptureInputChanged("checkout path");
+        }
+        const captured = await (this.options.readContextRaw ?? readWorkflowContextRaw)(
           this.registry,
           binding,
           this.priorFeedback(run.id),
@@ -8853,30 +8881,110 @@ export class WorkflowManager {
           frozenIntent,
           version?.graph,
           this.store.listReservedWorkflowEvidence(submission.id).filter((item) => item.evidenceKind === "text"),
+          frozenTranscript,
+          cut => { frozenTranscript = cut; },
+          needsRepository ? undefined : pinRepository,
         );
-      const changed = (candidate: WorkflowRawCaptureRead) => (this.options.boundaryChanged ?? captureBoundaryChanged)(
-          this.registry,
-          binding,
-          candidate.boundary,
-        );
+        // A legacy checkpoint can attest to the turns it actually retained. Compare those
+        // before adding a byte proof to its existing offset.
+        const historical = priorCapture.data?.evidence;
+        if (historical && historical.transcriptSeal === undefined
+          && JSON.stringify(historical.transcript) !== JSON.stringify(captured.context.evidence.transcript)) {
+          throw new CaptureInputChanged("checkpoint transcript contents");
+        }
+        pinRepository(captured.boundary);
+        const { transcriptAnchor, transcriptSeal } = captured.context.evidence;
+        frozenTranscript = { ...frozenTranscript, transcriptAnchor, transcriptSeal };
+        return captured;
+      };
+      let verifiedTranscriptVersion: string | null = null;
+      const transcriptChanged = async ({ boundary }: WorkflowRawCaptureRead) => {
+        const proof = await verifyCaptureTranscript(this.registry, boundary);
+        if ("changed" in proof) return proof.changed;
+        verifiedTranscriptVersion = proof.version;
+        return false as const;
+      };
+      const checkBoundary = this.options.boundaryChanged ?? captureRepositoryBoundaryChanged;
+      const changed = async (candidate: WorkflowRawCaptureRead) => {
+        const currentBinding = this.store.getBinding(binding.id);
+        if (!currentBinding) return "session binding";
+        if (!needsRepository && candidate.boundary.transcriptSeal !== undefined) {
+          const change = await transcriptChanged(candidate);
+          if (change) return change;
+        }
+        return checkBoundary(this.registry, currentBinding, candidate.boundary);
+      };
+      const changes: string[] = [];
+      const rejected = (input: string) => {
+        changes.push(input);
+        workflowLog("warn", { event: "capture_candidate_rejected", run: run.id, submission: submission.id,
+          attempt: changes.length, message: input });
+      };
+      const signal = AbortSignal.timeout(600_000);
+      const finalChange = ({ boundary }: WorkflowRawCaptureRead) => {
+        const session = this.registry.getSession(boundary.sessionId);
+        return captureSessionBoundaryChanged(this.store.getBinding(binding.id), session, boundary)
+          || (session && boundary.transcriptSeal !== undefined ? captureTranscriptFileChanged(session, boundary, verifiedTranscriptVersion) : false);
+      };
+      const readRevision = this.options.captureCheckoutRevision ?? captureCheckoutRevision;
+      const checks = {
+        rejected, finalChange,
+        guardCheckout: async ({ boundary, raw }: WorkflowRawCaptureRead): Promise<CaptureCheckoutGuard | undefined> => {
+          if (!boundary.checkout) return undefined;
+          let watch = openCheckoutWatch();
+          try {
+            let first = await readRevision(boundary.checkout, raw.evidence, signal, null, undefined, undefined, watch?.id);
+            if (watch && first.partialWatch && !first.revision) {
+              watch.close();
+              watch = undefined;
+              first = await readRevision(boundary.checkout, raw.evidence, signal, null);
+            }
+            if (!first.revision) throw new CaptureInputChanged(first.changed ?? "unverifiable checkout revision");
+            const changed = () => watch?.changed() ?? false;
+            const needsComparison = () => watch?.needsComparison() ?? false;
+            const compare = async () => {
+              watch?.beginComparison();
+              const last = await readRevision(boundary.checkout, raw.evidence, signal, null);
+              if (!last.revision) return last.changed ?? "unverifiable checkout revision";
+              if (first.head !== last.head) return "repository HEAD";
+              if (first.inventory !== last.inventory) return "checkout file inventory";
+              return last.revision !== first.revision || changed() ? "checkout revision during transcript verification" : false;
+            };
+            return { revision: first.revision, changed, needsComparison, close: () => watch?.close(),
+              check: () => !watch || first.partialWatch || needsComparison() ? compare() : false };
+          } catch (error) { watch?.close(); throw error; }
+        },
+        transcriptChanged,
+        confirmCut: async (captured: WorkflowRawCaptureRead, guard?: CaptureCheckoutGuard) => {
+          const { boundary, raw } = captured;
+          const observe = (previous?: { version: string; observedSize: number }) => terminalCaptureObservation(
+            this.store.getBinding(binding.id), this.registry.getSession(boundary.sessionId), boundary, previous,
+          );
+          return confirmCaptureHandoff(boundary, raw.evidence, signal, guard, observe, readRevision);
+        },
+      };
+      const staleReason = () => changes.map((input, i) => `Attempt ${i + 1} changed input: ${input}.`).join(" ");
       const capture = async () => {
-        if (!needsRepository) return captureStableWorkflowContext(read, changed);
+        if (!needsRepository) return captureStableWorkflowContext(read, changed, undefined, checks);
         sealing = true;
         const service = this.repositoryArtifacts;
-        const session = binding.sessionId && this.registry.getSession(binding.sessionId);
-        const checkout = session && workflowCheckoutPath(binding, session);
         if (!checkout) throw new Error("The submission has no local repository checkout");
-        const signal = AbortSignal.timeout(600_000);
+        let originalCheckout: string | undefined;
         const prepared = await captureStableWorkflowContext(read, changed, {
-          sampleBoundary: () => service.sampleBoundary(checkout, signal),
+          sampleBoundary: async () => {
+            const current = await service.sampleBoundary(checkout, signal);
+            originalCheckout ??= current;
+            if (current !== originalCheckout) throw new CaptureInputChanged("sealed checkout boundary");
+            return current;
+          },
           prepare: (value) => {
-            if (value.repositoryCapture?.checkout !== checkout) throw new Error("The submitted checkout changed");
+            if (value.repositoryCapture?.checkout !== checkout) throw new CaptureInputChanged("checkout path");
             return service.prepare(value.repositoryCapture, signal);
           },
           stillCurrent: (item) => service.stillCurrent(item, signal),
           discard: (item) => service.discard(item),
-        });
-        if (!prepared) throw new Error("The repository changed during both capture attempts");
+        }, checks);
+        if (!prepared) throw new Error(staleReason());
         candidate = prepared.candidate;
         sealing = false;
         return prepared.captured;
@@ -8901,7 +9009,7 @@ export class WorkflowManager {
       if (!captured || publicationChanged) {
         const message = publicationChanged
           ? "The publication changed after evidence was frozen. Start a fresh submission to review the updated checkout."
-          : "Session identity, HEAD, or transcript changed during both capture attempts";
+          : staleReason();
         this.store.setSubmissionState(submission.id, "failed", Date.now());
         this.store.setRunState(run.id, "blocked", "stale_capture", {
           error: message,

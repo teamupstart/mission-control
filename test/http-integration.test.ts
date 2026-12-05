@@ -133,6 +133,7 @@ test("/api/health surfaces the shared runtime identity + package version", async
     "explicit-scout-files-v1",
     "workflow-coverage-mutations-v1",
     "tray-report-counts-v1",
+    "inbox-figures",
   ]);
 });
 

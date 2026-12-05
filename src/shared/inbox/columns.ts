@@ -62,12 +62,14 @@ export const NO_STALLED_DRAWN: ReadonlySet<string> = new Set();
 export function stalledSessions(
   stalls: readonly Stall[] | undefined,
   dismissed: ReadonlyMap<string, string> | null,
+  /** Under the `inbox-title-bar` preview, a stall dismissed for its rule stays dismissed here too. */
+  rules = false,
 ): ReadonlyMap<string, Stall> {
   if (!stalls || stalls.length === 0) return NO_STALLED_SESSIONS;
   const out = new Map<string, Stall>();
   for (const stall of stalls) {
     if (!isIdleStall(stall)) continue;
-    if (isStallDismissed(stall, dismissed)) continue;
+    if (isStallDismissed(stall, dismissed, rules)) continue;
     out.set(stall.sessionId, stall);
   }
   return out.size > 0 ? out : NO_STALLED_SESSIONS;

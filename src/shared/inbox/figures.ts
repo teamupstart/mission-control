@@ -43,7 +43,11 @@ export interface InboxFigures {
   stillWorking: number;
   /** Agent reports waiting to be read: the fold's `toRead`. Never part of `asks`. */
   unreadReports: number;
-  /** Snoozed asks, which `asks` never counts. 0 unless the caller passes the count. */
+  /**
+   * Snoozed asks, which `asks` never counts: the snoozed questions the caller passes, plus the
+   * Stuck rows a snooze is holding back (`AttentionFold.snoozedStuck`), which the fold lists only
+   * while the Stuck category is on.
+   */
   snoozed: number;
   /**
    * The asks each session holds, by session id. Only sessions holding at least one ask are
@@ -108,7 +112,7 @@ export function inboxFigures(fold: AttentionFold, options: InboxFiguresOptions =
     blocking: fold.total - stillWorking,
     stillWorking,
     unreadReports: fold.toRead,
-    snoozed: options.snoozedQuestions ?? 0,
+    snoozed: (options.snoozedQuestions ?? 0) + (fold.snoozedStuck?.length ?? 0),
     bySession,
   };
 }

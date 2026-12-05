@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { ManagedEpisodeView, RecoveryCheckoutView, Task } from "@shared/types.ts";
 import type { TerminalTargetView } from "@shared/terminal.ts";
+import { episodeAwaitingSettlement, episodeNeedsAttention } from "../lib/episode-needs-attention.ts";
 import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { api, fetchTerminalTargets } from "../lib/api.ts";
@@ -21,10 +22,9 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [episodes, setEpisodes] = useState<ManagedEpisodeView[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
-  // A saved link the daemon already counts as due keeps polling until it reports it expired.
-  const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending" ||
-    e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving")) ||
-    savedTimeLeft(episodes).some(left => left <= 0);
+  // A saved diff has its own expiry timer. Other outstanding work can settle on the
+  // daemon without a Board action, including a checkout with no recovery view yet.
+  const waiting = episodes.some(episodeAwaitingSettlement);
   useEffect(() => {
     if (!enabled) return;
     let current = true;
@@ -33,7 +33,7 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
       const rows = await api.managedHistory();
       if (!current) return;
       setReadError(rows ? null : "Could not load session history. Retrying…");
-      if (rows) setEpisodes(rows);
+      if (rows) setEpisodes(rows.filter(episodeNeedsAttention));
       else if (!waiting) retry = window.setTimeout(read, 5000);
     };
     void read();
@@ -49,13 +49,13 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     const expiry = window.setTimeout(() => refresh(n => n + 1), Math.min(next + 250, SAVED_POLL_MS));
     return () => window.clearTimeout(expiry);
   }, [enabled, episodes]);
-  return { episodes, readError, refresh: () => refresh(n => n + 1) };
+  return { episodesNeedingAttention: episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 
-export function ManagedEpisodeHistory({ tasks, episodes, readError, refresh }: {
+export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episodes, readError, refresh }: {
   tasks: Task[];
   readError: string | null;
-  episodes: ManagedEpisodeView[];
+  episodesNeedingAttention: ManagedEpisodeView[];
   refresh: () => void;
 }) {
   const [targets, setTargets] = useState<TerminalTargetView[]>([]);
@@ -86,7 +86,7 @@ export function ManagedEpisodeHistory({ tasks, episodes, readError, refresh }: {
         {/* Every owned checkout stays visibly held; recovery state appears once an end request exists. */}
         {[...new Set([...e.checkouts, ...(e.recovery ?? []).map(view => view.path)])].map(path => {
           const view = e.recovery?.find(candidate => candidate.path === path);
-          return view ? <RecoveryCheckout key={path} view={view} refresh={refresh} /> : <p key={path}>{path} · Held for guarded recovery</p>;
+          return view ? <RecoveryCheckout key={path} episodeId={e.id} view={view} refresh={refresh} /> : <p key={path}>{path} · Held for guarded recovery</p>;
         })}
         {e.state === "recoverable" && <>
           <Tooltip label="Resume this conversation in a terminal"><button disabled={e.receiptPending} onClick={async () => {
@@ -126,11 +126,22 @@ function recoveryStatus(view: RecoveryCheckoutView): string {
   }
 }
 
-/** One owned checkout: still held, with its recovery diff state, link expiry and Restore. */
-function RecoveryCheckout({ view, refresh }: { view: RecoveryCheckoutView; refresh: () => void }) {
+/**
+ * One owned checkout: held or returned, with its recovery diff state, link expiry, Restore, and
+ * while its return is held, the precise reason and a Retry.
+ */
+function RecoveryCheckout({ episodeId, view, refresh }: { episodeId: string; view: RecoveryCheckoutView; refresh: () => void }) {
   const [destination, setDestination] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  async function retryReturn() {
+    setRetrying(true);
+    const result = await api.retryEpisodeReturn(episodeId);
+    setRetrying(false);
+    setError(result.ok ? null : result.error ?? "Retry failed");
+    refresh();
+  }
   async function restore(event: FormEvent) {
     event.preventDefault();
     if (!view.itemId || !destination) return;
@@ -142,8 +153,12 @@ function RecoveryCheckout({ view, refresh }: { view: RecoveryCheckoutView; refre
     refresh();
   }
   return <div className="recovery-checkout" role="group" aria-label={`Recovery for ${view.path}`}>
-    <p>{view.path} · Held for guarded recovery · {recoveryStatus(view)}</p>
+    <p>{view.path} · {view.returnState === "returned" ? "Returned" : "Held for guarded recovery"} · {recoveryStatus(view)}</p>
     {view.reason && <p>{view.reason}</p>}
+    {view.returnState === "held" && view.returnReason && <p>Return held: {view.returnReason}</p>}
+    {view.returnState === "held" && <Tooltip label="Recheck every return guard now; the checkout stays in place unless all of them hold">
+      <button disabled={retrying} onClick={() => void retryReturn()}>{retrying ? "Retrying…" : "Retry return"}</button>
+    </Tooltip>}
     {view.restores.map(r => <p key={r.id}>{r.state === "completed" ? <>Restored to <code>{r.destination}</code></>
       : r.state === "restoring" || r.state === "promoting" ? <>Restoring to <code>{r.destination}</code>…{r.error && <> {r.error}</>}</>
       : <>Restore to <code>{r.destination}</code> {r.state}: {r.error}</>}</p>)}

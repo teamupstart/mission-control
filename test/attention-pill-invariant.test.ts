@@ -31,7 +31,24 @@ import { fileURLToPath } from "node:url";
 import type { ReviewItem, Session, SessionState } from "../src/shared/types.ts";
 import { foldAttention } from "../src/web/lib/attention.ts";
 import { stateDisplay } from "../src/web/lib/format.ts";
-import { mkEnsembleSummary, mkMemberSession, mkSession } from "./helpers/session-fixture.ts";
+import { mkEnsembleSummary, mkMemberSession, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import {
+  attentionDismissalKeys,
+  foldWhileDismissalsUnknown,
+  inboxFigures,
+  stallRuleDismissalKey,
+  type AttentionInput,
+} from "../src/shared/inbox/index.ts";
+import type { PipelineCommission } from "../src/shared/pipeline.ts";
+import type { Stall } from "../src/shared/stall.ts";
+import { mkReport } from "./helpers/report-fixture.ts";
+import {
+  NEED_YOU_HELD_SENTENCE,
+  NO_NEED_YOU_GAPS,
+  needYouGaps,
+  needYouTooltip,
+  titleBarBubbles,
+} from "../src/web/lib/inbox-title-bar.ts";
 
 /** App's `summarize`, re-derived. Pinned to the original by the source scan below. */
 function needYou(sessions: Session[]): number {
@@ -199,3 +216,195 @@ test("App's `summarize` is still the derivation this file re-implements", () => 
   // And the fold is what feeds the segment beside it.
   assert.match(app, /inbox=\{attention\.total\}/);
 });
+
+// ---- Under the `inbox-title-bar` preview ----
+//
+// One rule, stated in counted amber actions: `asks >=` the number of Needs you sessions (the
+// Board's own column count) holding at least one counted action. A counted action is a row the
+// amber badge counts, so never a report, a snoozed item, a dismissed item or a row in a category
+// that is off. Both rules hold over a fold that read the dismissals; a held fold promises neither.
+
+const NOW = 1_800_000_000_000;
+
+function stuck(sessionId: string): Stall {
+  return {
+    sessionId,
+    kind: "silent-working",
+    forMs: 12 * 60_000,
+    reason: "working 12m with no activity",
+    facts: { kind: "silent-working", activity: null, quietSince: 0 },
+    fingerprint: '{"kind":"silent-working"}',
+  };
+}
+
+function blockedCommission(): PipelineCommission {
+  return {
+    id: "commission-1", taskId: "pipeline-task", provider: "ai-conductor", repoRoot: "/repo",
+    correlationId: "commission-1", lifecycle: "authoring", attempts: [], activeAttempt: 1, steps: [],
+    currentStep: null, tier: null, track: null, project: null, authoringWorktree: null,
+    authoringBranch: null, planSlug: null, handoff: null, linkedRun: null, blocker: null, error: null,
+    createdAt: 1, updatedAt: 1, readinessRequired: true,
+    readiness: {
+      status: "blocked", code: "authentication_required", summary: "GitHub authentication is required",
+      checkedCapabilities: ["gh"], retryable: true, remedy: "Authenticate GitHub", diagnostic: null,
+      fingerprint: "blocked", permitted: false, checkedAt: "2026-09-04T12:00:00.000Z",
+    },
+  } as PipelineCommission;
+}
+
+/** The preview's figures and bubbles for one fleet, read the way App reads them. */
+function preview(input: Omit<AttentionInput, "inboxRules" | "now">, snoozedSessionIds: ReadonlySet<string> = new Set()) {
+  const full: AttentionInput = { ...input, inboxRules: true, now: NOW };
+  const fold = foldAttention(full);
+  const figures = inboxFigures(fold);
+  const commissions = new Map((input.pipelineCommissions ?? []).map((c) => [c.id, c]));
+  const bubbles = titleBarBubbles(input.sessions, { pipelineCommissionById: commissions });
+  const counted = bubbles.needYouIds.filter((id) => figures.bySession.has(id)).length;
+  const gaps = needYouGaps(bubbles.needYouIds, figures.bySession, () => foldAttention({ ...full, categories: undefined }), snoozedSessionIds);
+  return { fold, figures, bubbles, counted, gaps, tip: needYouTooltip({ needYou: bubbles.needYou, filtered: false, held: false, gaps }) };
+}
+
+const asking = () => mkSession({ id: "s-ask", name: "ask", state: "awaiting_input", pendingReviews: 1 });
+const parked = () => mkSession({ id: "s-menu", name: "menu", state: "awaiting_input", paneDialog: DIALOG });
+const amberStuck = () => mkSession({ id: "s-stuck", name: "stuck", state: "awaiting_input", activity: "Needs approval: Bash" });
+const reporter = () => mkSession({ id: "s-report", name: "report", state: "awaiting_input", activity: "Waiting on you" });
+const pipelineSession = () => mkSession({
+  id: "s-pipe", name: "pipe", state: "working",
+  task: mkTaskSummary({ id: "pipeline-task", kind: "pipeline", status: "running", pipelineCommissionId: "commission-1" }),
+});
+
+const question = review({ id: "q-1", sessionId: "s-ask" });
+
+test("preview: asks is at least the Needs you sessions holding a counted action, in every configuration", () => {
+  const snoozes = new Map([["stuck:s-stuck", { rule: "silent-working", until: NOW + 60_000 }]]) as AttentionInput["snoozes"];
+  const questionDismissed = new Map(
+    attentionDismissalKeys({ kind: "session_reviews", id: "reviews:s-ask", session: asking(), reviews: [question], context: null, residentPaused: false })
+      .map((key) => [key.itemId, key.occurrence]),
+  );
+  const ruleDismissed = stallRuleDismissalKey("s-stuck", "silent-working");
+  const configurations: Record<string, { input: Omit<AttentionInput, "inboxRules" | "now">; snoozed?: Set<string> }> = {
+    "every category on": {
+      input: { sessions: [asking(), parked(), reporter()], reviews: [question], ensembles: [], reports: [mkReport({ id: "r-1", sessionId: "s-report" })] },
+    },
+    "a category off": {
+      input: { sessions: [asking(), parked()], reviews: [question], ensembles: [], categories: { parkedMenus: false } },
+    },
+    "a snoozed Stuck row": {
+      input: { sessions: [asking(), amberStuck()], reviews: [question], ensembles: [], stalls: [stuck("s-stuck")], snoozes, dismissed: new Map() },
+    },
+    "a dismissed question and a rule-dismissed Stuck row": {
+      input: {
+        sessions: [asking(), amberStuck()], reviews: [question], ensembles: [], stalls: [stuck("s-stuck")],
+        dismissed: new Map([...questionDismissed, [ruleDismissed.itemId, ruleDismissed.occurrence]]),
+      },
+    },
+    "an unread report on a Needs you session": {
+      input: { sessions: [reporter()], reviews: [], ensembles: [], reports: [mkReport({ id: "r-1", sessionId: "s-report" })] },
+    },
+    "Reports off": {
+      input: { sessions: [reporter()], reviews: [], ensembles: [], reports: [mkReport({ id: "r-1", sessionId: "s-report" })], categories: { reports: false } },
+    },
+  };
+  for (const [name, { input, snoozed }] of Object.entries(configurations)) {
+    const { figures, counted, bubbles } = preview(input, snoozed);
+    assert.ok(figures.asks >= counted, `${name}: asks ${figures.asks} < counted Needs you sessions ${counted}`);
+    assert.ok(bubbles.needYou >= counted, name);
+    assert.equal(figures.blocking + figures.stillWorking, figures.asks, name);
+  }
+});
+
+test("preview: with every category on and nothing snoozed or dismissed, asks >= need you, a pipeline session included", () => {
+  const fleets: Record<string, Omit<AttentionInput, "inboxRules" | "now">> = {
+    "a question, a menu and a backstop session": {
+      sessions: [asking(), parked(), reporter()], reviews: [question], ensembles: [],
+      reports: [mkReport({ id: "r-1", sessionId: "s-report" })],
+    },
+    "a pipeline commission waiting on you": {
+      sessions: [pipelineSession()], reviews: [], ensembles: [],
+      pipelineCommissions: [blockedCommission()],
+    },
+  };
+  for (const [name, input] of Object.entries(fleets)) {
+    const { figures, bubbles } = preview(input);
+    assert.ok(bubbles.needYou > 0, `${name}: nothing in Needs you, so the case proves nothing`);
+    assert.ok(figures.asks >= bubbles.needYou, `${name}: asks ${figures.asks} < need you ${bubbles.needYou}`);
+  }
+  // The pipeline session's own action is its lifecycle row, which the badge now counts.
+  const pipeline = preview(fleets["a pipeline commission waiting on you"]!);
+  assert.deepEqual(pipeline.fold.items.map((item) => item.kind), ["pipeline_commission"]);
+  assert.equal(pipeline.figures.asks, 1);
+});
+
+test("preview: the need you tooltip names each cause of a gap, and never a report", () => {
+  // A category off: the session's only row is its menu.
+  const off = preview({ sessions: [parked()], reviews: [], ensembles: [], categories: { parkedMenus: false } });
+  assert.equal(off.figures.asks, 0);
+  assert.equal(off.bubbles.needYou, 1);
+  assert.deepEqual([...off.gaps.categories], [["parkedMenus", 1]]);
+  assert.equal(off.tip, "1 session in Needs you across the whole fleet. 1 is parked on a menu, which your Inbox categories leave out");
+
+  // Pipelines off, worded as the plan names it.
+  const pipelines = preview({
+    sessions: [pipelineSession()], reviews: [], ensembles: [],
+    pipelineCommissions: [blockedCommission()], categories: { pipelines: false },
+  });
+  assert.match(pipelines.tip, /1 is waiting on a pipeline, which your Inbox categories leave out/);
+
+  // Only a snoozed item.
+  const snoozes = new Map([["stuck:s-stuck", { rule: "silent-working", until: NOW + 60_000 }]]) as AttentionInput["snoozes"];
+  const snoozed = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes });
+  assert.equal(snoozed.figures.asks, 0);
+  assert.equal(snoozed.tip, "1 session in Needs you across the whole fleet. 1 has only a snoozed item");
+
+  // A snoozed question names the same cause.
+  const snoozedQuestion = preview({ sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")], snoozes }, new Set(["s-stuck"]));
+  assert.match(snoozedQuestion.tip, /1 has only a snoozed item/);
+
+  // Only a dismissed item.
+  const rule = stallRuleDismissalKey("s-stuck", "silent-working");
+  const dismissed = preview({
+    sessions: [amberStuck()], reviews: [], ensembles: [], stalls: [stuck("s-stuck")],
+    dismissed: new Map([[rule.itemId, rule.occurrence]]),
+  });
+  assert.equal(dismissed.figures.asks, 0);
+  assert.equal(dismissed.tip, "1 session in Needs you across the whole fleet. 1 has only a dismissed item");
+
+  // A report is never a cause: Reports off leaves the session's Waiting on you row and action.
+  const reports = preview({
+    sessions: [reporter()], reviews: [], ensembles: [],
+    reports: [mkReport({ id: "r-1", sessionId: "s-report" })], categories: { reports: false },
+  });
+  assert.equal(reports.figures.asks, 1);
+  assert.equal(reports.figures.unreadReports, 0);
+  assert.equal(reports.gaps, NO_NEED_YOU_GAPS);
+  assert.equal(reports.tip, "1 session in Needs you across the whole fleet");
+  assert.doesNotMatch(reports.tip, /report/);
+
+  // A Board search adds that the Board is filtered, and nothing else changes.
+  assert.equal(
+    needYouTooltip({ needYou: 2, filtered: true, held: false, gaps: NO_NEED_YOU_GAPS }),
+    "2 sessions in Needs you across the whole fleet (the Board is filtered)",
+  );
+});
+
+test("preview: while held, asks is the held fold's control requests and the tooltip names only the hold", () => {
+  // A Needs you session holding a pending question, and a control request on another session.
+  const controller = mkSession({
+    id: "s-ctl", name: "controller", state: "working",
+    sessionControlRequest: { id: "ctl-1", reason: "Help another session", requestedAt: 1 },
+  });
+  const sessions = [asking(), controller];
+  const held = foldWhileDismissalsUnknown([], sessions, undefined, { inboxRules: true });
+  const figures = inboxFigures(held);
+  assert.equal(figures.asks, 1, "the control request alone");
+  const bubbles = titleBarBubbles(sessions);
+  assert.ok(bubbles.needYouIds.includes("s-ask"), "the question's session still counts in need you");
+  const tip = needYouTooltip({ needYou: bubbles.needYou, filtered: false, held: true, gaps: NO_NEED_YOU_GAPS });
+  assert.ok(tip.endsWith(NEED_YOU_HELD_SENTENCE), tip);
+  assert.doesNotMatch(tip, /snoozed|dismissed|categories/);
+
+  // The question alone: a held asks of 0, against 1 over known dismissals.
+  assert.equal(inboxFigures(foldWhileDismissalsUnknown([], [asking()], undefined, { inboxRules: true })).asks, 0);
+  assert.equal(inboxFigures(foldAttention({ sessions: [asking()], reviews: [question], ensembles: [], inboxRules: true })).asks, 1);
+});
+

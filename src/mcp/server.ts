@@ -21,6 +21,7 @@ import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from 
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daemon-protocol.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -352,13 +353,24 @@ server.registerTool("list_workflow_runs", {
   }
 });
 
+// Reserve room in the client's stdio buffer for the JSON-RPC envelope and newline.
+const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
+
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
     const res = await http("/mcp/workflows/read", "POST", { runId }, true);
-    return textResult(await res.text(), !res.ok);
+    const text = await res.text();
+    const result = textResult(text, !res.ok);
+    // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
+    if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
+      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
+    return textResult(JSON.stringify({
+      code: "workflow_run_detail_too_large",
+      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    }), true);
   } catch (error) {
     return textResult(String(error), true);
   }
@@ -902,6 +914,11 @@ function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
     outcomeUrl: task.outcomeUrl,
     prUrl: task.prUrl,
     repoPrs: task.repoPrs,
+    // Further same-repository pull requests the task's own session opened beside prUrl (a
+    // stack it split its change into). Absent when it opened one per repository.
+    ...(task.stackedPrs ? { stackedPrs: task.stackedPrs } : {}),
+    ...(task.stackOwnershipConflicts ? { stackOwnershipConflicts: task.stackOwnershipConflicts } : {}),
+    ...(task.stackDecisionPrs ? { stackDecisionPrs: task.stackDecisionPrs } : {}),
     outcome: task.outcome,
     error: task.error,
     createdAt: task.createdAt,
@@ -957,6 +974,13 @@ server.registerTool(
     description: "Read-only: get a task's full saved configuration, including intent and plan inputs, by taskId in any status. " +
       "Includes linked sessionId, prUrl, per-repository repoPrs, and shaping {state, sessionId, summary, skills?, afterWork?} " +
       "when task shaping added context to the launch that session received. " +
+      "stackedPrs, when present, lists further same-repository pull requests the task's own session created beside prUrl, " +
+      "each with state, holdsCompletion and awaitingDecision: a merge does not complete the task, close its session or release dependents while any holds. " +
+      "awaitingDecision marks one opened from a branch not built on the task's own branch: whether it belongs to the task is the operator's call, and Mark done resolves it. " +
+      "stackOwnershipConflicts, when present, names a stack base another task also tracks as its own (otherTaskIds): the task waits " +
+      "for an operator's decision, and Mark done resolves it. " +
+      "stackDecisionPrs, when present, lists every still-open pull request of the task's stacks opened from a branch not built on the task's own, prUrl included: " +
+      "whether it belongs to the task is the operator's call until it merges or closes, and Mark done resolves it. " +
       "Uses the same daemon-token access as update_task, without a Control other sessions opt-in. " +
       "Never launches, modifies or reorders work and does not read session-private state. " +
       TASK_REFERENCE_RULE,

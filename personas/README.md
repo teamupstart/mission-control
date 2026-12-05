@@ -10,14 +10,19 @@ they reach the running app by different routes.
 `conciseness-reference-judge.md`, `intent-conformance-judge.md`, `slop-filter.md`, and
 `test-coverage-judge.md`, `test-evidence-auditor.md`, `root-cause-regression-judge.md`,
 `plan-consistency-judge.md`, `phase-dependencies-judge.md`, and `plan-feasibility-judge.md`
-are the built-in review roles. They are
+are the built-in review roles. `sidekick.md` is the built-in **Sidekick** Persona, the default role
+of the built-in Sidekick resident (see [residents/README.md](../residents/README.md)). They are
 **compiled into the build**:
 `npm run personas` embeds their exact bytes in `src/server/workflows/builtin-personas.generated.ts`,
 which is the only copy that survives bundling and packaging. Edit the Markdown here and run the
 generator; never hand-edit the generated module.
 
 Each document's first level-one heading becomes the Persona's name and the paragraph under
-it becomes the description.
+it becomes the description. When the guidance must be exactly text the operator supplied, as
+Sidekick's is, the document is that text alone, with no heading, and its entry in
+`BUILTIN_PERSONA_IDENTITIES` in `src/server/workflows/builtin-personas.ts` states the name and
+description. Name the person a Persona works for "the operator": a document is public, so never put
+a personal name, handle or email address in one.
 
 ## The two operator briefs
 

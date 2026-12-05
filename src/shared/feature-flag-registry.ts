@@ -32,7 +32,24 @@ export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as c
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
+/**
+ * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
+ * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
+ * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ */
+export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
+
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: INBOX_TITLE_BAR_FLAG_ID,
+    label: "Inbox in the title bar",
+    description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "badge", "title bar", "questions"],
+  },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,
     label: "Workflow decision recording",
@@ -72,6 +89,15 @@ export const FEATURE_FLAGS = [
     stage: "preview", optIn: true,
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: FACTORY_DROID_PREVIEW_FLAG_ID,
+    label: "Factory Droid preview",
+    description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable Factory Droid readiness checks.",
+    keywords: ["factory", "droid", "setup", "api key"],
   },
   {
     id: WORKFLOW_HISTORY_RETENTION_FLAG,

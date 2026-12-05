@@ -672,6 +672,59 @@ test("stalls are detected even at the desk - being told an agent is wedged alway
   w.stop();
 });
 
+test("stallsChanged fires once for a new stall, never for one that only ages, once when it clears, and a throw spares the pass", (t) => {
+  // The tray's Inbox figure folds the stalls, and no registry event carries one: this signal is
+  // how a new or cleared stall invalidates the daemon's counts (`src/server/index.ts`).
+  let now = 5 * MIN;
+  const working = mkSession({ id: "a", state: "working", lastActivity: 0 });
+  const reg = fakeRegistry([working]);
+  let announced = 0;
+  let broken = false;
+  const errors = t.mock.method(console, "error", () => {});
+  const w = startAwayWatcher(reg.src, () => now, {
+    stallsChanged: () => {
+      announced += 1;
+      if (broken) throw new Error("listener broke");
+    },
+  });
+  t.after(() => w.stop());
+  assert.deepEqual(w.stalls(), []);
+  assert.equal(announced, 0, "a first pass with no stalls announces nothing");
+
+  now = 30 * MIN;
+  w.tick();
+  assert.equal(w.stalls()[0]?.kind, "silent-working");
+  assert.equal(announced, 1, "a new stall announces once");
+  w.tick();
+  assert.equal(announced, 1, "an unchanged pass stays quiet");
+
+  const firstForMs = w.stalls()[0]!.forMs;
+  const firstReason = w.stalls()[0]!.reason;
+  now = 45 * MIN;
+  w.tick();
+  assert.notEqual(w.stalls()[0]!.forMs, firstForMs);
+  assert.notEqual(w.stalls()[0]!.reason, firstReason, "the sentence carries the minutes");
+  assert.equal(announced, 1, "a stall that only ages, a different forMs and reason, stays quiet");
+
+  reg.set([{ ...working, state: "idle" }]);
+  w.tick();
+  assert.deepEqual(w.stalls(), []);
+  assert.equal(announced, 2, "a cleared stall announces once");
+
+  // Going away in the same pass the listener throws: the rest of the pass still runs and opens
+  // the away window.
+  broken = true;
+  reg.set([working]);
+  setAwayConfig({ away: true }, now);
+  w.tick();
+  assert.equal(announced, 3);
+  assert.equal(errors.mock.callCount(), 1, "the throw is logged");
+  assert.equal(w.stalls()[0]?.kind, "silent-working", "the pass still records its stalls");
+  assert.equal(w.buffer()?.since, now, "and goes on past the listener to open the away buffer");
+  w.tick();
+  assert.equal(announced, 3, "and the next pass compares against them, as if the listener had not thrown");
+});
+
 test("a session parked on a workflow run stalls, and the digest names the run", () => {
   // The stranded-session bug, at the seam where it was actually invisible. The watcher holds
   // both halves of one snapshot - the sessions and the run summaries - and until it handed

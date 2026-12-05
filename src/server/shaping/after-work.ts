@@ -47,6 +47,7 @@ export interface AfterWorkSkillsDeps {
   registry: {
     getSession(id: string): Session | undefined;
     getTask(id: string): Task | undefined;
+    listTasks(): readonly Task[];
     subscribe(fn: (event: ServerEvent) => void): () => void;
     onTurnDelivered(fn: (event: TurnDelivered) => void): () => void;
   };
@@ -61,8 +62,8 @@ export interface AfterWorkSkillsDeps {
   onFlagsChanged?: (listener: () => void) => () => void;
   now?: () => number;
   /**
-   * Run `fn` after `ms`, returning a cancel. A held prompt whose release failed is tried again
-   * this way, so a daemon that keeps running never leaves it held. Defaults to an unref'd timer.
+   * Run `fn` after `ms`, returning a cancel. Failed prompt writes, releases and wrap-up lookups
+   * can try again even if the session stays quiet. Defaults to an unref'd timer.
    */
   schedule?: (fn: () => void, ms: number) => () => void;
   /**
@@ -74,6 +75,8 @@ export interface AfterWorkSkillsDeps {
    * once-per-launch guard makes one already prompted a no-op.
    */
   owedSessions?: () => ReadonlyArray<{ sessionId: string; submittedAt: number }>;
+  /** Durable Foreman wrap-up evidence for a restored conversation without an active workflow. */
+  unboundWrapup?: (session: Session) => { hold: boolean; notAfter: number } | null;
   /** A catalog skill's checked invocation for a live session. */
   catalogCommand?: (session: Session, id: string) => RequiredSkillCommand;
   /** The catalog id behind a routed name, or null for a name Mission Control does not ship. */
@@ -181,6 +184,8 @@ export class AfterWorkSkills {
   private readonly owedPrompts = new Map<string, { hold: boolean; notAfter: number }>();
   /** Sessions `owedSessions` named that were not registered yet, with their submission time. */
   private readonly owedAtStart = new Map<string, number>();
+  /** Current shaped launches still awaiting their restored session and conversation key. */
+  private readonly wrapupAtStart = new Map<string, Task["id"]>();
   private retrying = false;
 
   constructor(deps: AfterWorkSkillsDeps) {
@@ -189,6 +194,7 @@ export class AfterWorkSkills {
       onFlagsChanged: (listener) => onFeatureFlagsChanged(() => listener()),
       now: Date.now,
       owedSessions: () => [],
+      unboundWrapup: () => null,
       schedule: (fn, ms) => {
         const timer = setTimeout(fn, ms);
         timer.unref?.();
@@ -213,13 +219,13 @@ export class AfterWorkSkills {
             this.owedAtStart.delete(event.session.id);
             this.promptOwed(event.session.id, submittedAt);
           }
+          this.recoverWrapup(event.session.id);
           this.pendingChanged(event.session.id);
         }
         else if (event.type === "task_upsert") this.follow(event.task);
         else if (event.type === "task_remove") this.shapingSessions.delete(event.id);
       }),
-      // Prompts owed while task shaping was off - answered held ones, waiting ones - are
-      // recovered when it is turned on again, without waiting for a restart.
+      // Recover prompts owed while task shaping was off as soon as it is enabled again.
       this.deps.onFlagsChanged(() => { if (this.deps.enabled()) this.recover(); }),
     ];
     this.recover();
@@ -267,7 +273,8 @@ export class AfterWorkSkills {
   /**
    * Find and send what is owed: held prompts whose wrap-up was answered (the answer marked them
    * in its own transaction, so a daemon that stopped, or a flag that was off, before the release
-   * still releases them, whatever the answer said), and prompts waiting on the outbox.
+   * still releases them, whatever the answer said), prompts waiting on the outbox, and missing
+   * prompts owed for durable wrap-ups.
    */
   private recover(): void {
     // A first prompt a durable signal says is owed, which a restart may have lost before it
@@ -280,6 +287,7 @@ export class AfterWorkSkills {
     } catch (error) {
       console.warn("[shaping] could not read the sessions owed an after-work prompt:", error);
     }
+
     try {
       for (const sessionId of listAnsweredHeldTaskSkillPromptSessions()) this.heldCheck.add(sessionId);
     } catch (error) {
@@ -293,6 +301,7 @@ export class AfterWorkSkills {
       console.warn("[shaping] could not read the after-work prompts that are waiting:", error);
     }
     for (const sessionId of Array.from(this.waiting)) this.retry(sessionId);
+    this.recoverWrapups();
   }
 
   /** Prompt a session a durable signal says is owed, when its current launch predates the signal. */
@@ -312,12 +321,51 @@ export class AfterWorkSkills {
     this.prompt(sessionId, { notAfter: submittedAt });
   }
 
+  private recoverWrapups(): void {
+    if (!this.deps.enabled()) return;
+    for (const task of this.deps.registry.listTasks()) {
+      const record = currentShaping(task);
+      if (record?.sessionId && announcedSkills(record).some((skill) => skill.lifecyclePoint === "after-work")) {
+        this.wrapupAtStart.set(record.sessionId, task.id);
+        this.recoverWrapup(record.sessionId);
+      }
+    }
+  }
+
+  private recoverWrapup(sessionId: string): void {
+    const taskId = this.wrapupAtStart.get(sessionId);
+    if (!taskId) return;
+    const retryKey = `wrapup:${sessionId}`;
+    if (!this.deps.enabled()) {
+      this.clearRetry(retryKey);
+      return;
+    }
+    try {
+      const session = this.deps.registry.getSession(sessionId);
+      if (!session || session.state === "exited" || session.task?.id !== taskId) {
+        this.clearRetry(retryKey);
+        return;
+      }
+      const wrapup = this.deps.unboundWrapup(session);
+      this.clearRetry(retryKey);
+      // The native conversation key may not be known on the first discovery update.
+      if (!wrapup && !session.agentSessionId) return;
+      // Clear before prompting: queuing a turn can synchronously publish a session update.
+      this.wrapupAtStart.delete(sessionId);
+      if (wrapup) this.prompt(sessionId, wrapup);
+    } catch (error) {
+      console.warn(`[shaping] could not check session ${sessionId}'s durable wrap-up:`, error);
+      this.retryLater(retryKey, () => this.recoverWrapup(sessionId));
+    }
+  }
+
   stop(): void {
     for (const off of this.unsubscribe.splice(0)) off();
     for (const retry of this.retries.values()) retry.cancel();
     this.retries.clear();
     this.owedPrompts.clear();
     this.owedAtStart.clear();
+    this.wrapupAtStart.clear();
   }
 
   /**
@@ -578,8 +626,10 @@ export class AfterWorkSkills {
   private sessionEnded(sessionId: string): void {
     this.clearRetry(`held:${sessionId}`);
     this.clearRetry(`prompt:${sessionId}`);
+    this.clearRetry(`wrapup:${sessionId}`);
     this.owedPrompts.delete(sessionId);
     this.owedAtStart.delete(sessionId);
+    this.wrapupAtStart.delete(sessionId);
     this.heldCheck.delete(sessionId);
     try {
       for (const row of listOpenTaskSkillPrompts(sessionId)) {

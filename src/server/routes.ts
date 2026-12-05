@@ -7907,15 +7907,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ error: r.error }, r.error === "no such item" ? 404 : 409);
   });
 
-  // The human's answer to the drain-time ask.
+  // The human's answer to an ask, or Foreman's receipt for a direct handoff.
   app.put("/api/sessions/:id/queue/wrapup", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    const queue = queues.get(session.id);
-    if (!queue) return c.json({ error: "no queue for this session" }, 404);
     const parsed = await parseBody(c, WrapupSchema);
     if (!parsed.ok) return parsed.res;
-    queues.setWrapupAnswer(queue.noteKey, parsed.data.answer);
+    const queue = queues.get(session.id);
+    if (!queue) return c.json({ error: "no queue for this session" }, 404);
+    const { answer, expectedDirectHandoff } = parsed.data;
+    if (!queues.setWrapupAnswer(queue.noteKey, answer, undefined, { expectedDirectHandoff })) {
+      return c.json({ error: "Wrap-up handoff changed" }, 409);
+    }
     return c.json(queues.get(session.id));
   });
 
@@ -7959,7 +7962,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const key = registry.ensureQueue(session.id);
     if (!key) return c.json({ error: "no queue for this session" }, 404);
     if (parsed.data.retire) {
-      queues.setWrapupAnswer(key, "foreman:automatic-wrapup-skipped", Date.now(), true);
+      queues.setWrapupAnswer(key, "foreman:automatic-wrapup-skipped", undefined, { retire: true });
     } else {
       queues.markWrapupAsked(key, undefined, { clearAnswer: parsed.data.clearAnswer });
     }

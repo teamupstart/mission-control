@@ -481,6 +481,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   workflowSkills: (sessionId): ReadonlySet<string> => workflows.sessionActionSkills(sessionId),
   // Read at start and when task shaping is turned on again, after `workflows` exists.
   owedSessions: () => workflows.afterWorkOwedSessions(),
+  unboundWrapup: (session) => workflows.afterWorkUnboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);

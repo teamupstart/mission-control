@@ -376,6 +376,7 @@ import { ComposerActivityTracker } from "./composer-activity.ts";
 import type { QueueManager } from "./queue.ts";
 import type {
   InspectorInspection,
+  InspectorPr,
   InspectorStatus,
   KeepAwakeStatus,
   LlmStatus,
@@ -688,6 +689,7 @@ import {
   loadInspectorInspection,
   loadInspectorComments,
   getInspectorPr,
+  readCarriedMergeLanding,
   resolveInspectorFindings,
   updateInspectorPr,
   episodeById,
@@ -1078,11 +1080,11 @@ interface ForemanWriteRefusal {
  * bad row must not turn a whole merge-queue listing into a 500 - the same fallback the
  * Registry's own copy uses.
  */
-function safeStackStanding(...args: Parameters<typeof stackStandingFor>): ReturnType<typeof stackStandingFor> {
+function safeStackStanding(row: InspectorPr, sessions: Session[], foreman: ReturnType<typeof getForemanConfig>): ReturnType<typeof stackStandingFor> {
   try {
-    return stackStandingFor(...args);
+    return stackStandingFor(row, sessions, foreman, readCarriedMergeLanding(row)?.completionHold);
   } catch (error) {
-    console.error("[routes] could not compute a stack standing:", args[0].key, error);
+    console.error("[routes] could not compute a stack standing:", row.key, error);
     return null;
   }
 }

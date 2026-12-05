@@ -384,6 +384,7 @@ import {
   recordWorkEpisodePrompt,
   workEpisodePromptIdentities,
   getInspectorPr as getInspectorPrRow,
+  readCarriedMergeLanding,
 } from "./db.ts";
 // The ONE telemetry call in this file, and deliberately so: everything else Phase 3 needs
 // from the Registry arrives through the event stream it already publishes. This is the
@@ -9759,6 +9760,12 @@ export class Registry extends EventEmitter {
     return this.activeTaskFor(sessionId, cwd);
   }
 
+  carriedStackLanding(url: string): { completionHold: string | null } | null {
+    const parsed = parsePrUrl(url);
+    const row = parsed ? getInspectorPrRow(parsed.key) : null;
+    return row ? readCarriedMergeLanding(row) : null;
+  }
+
   /**
    * Whether a pull request is a stacked child, for the merge gate: only a stacked child's merge
    * has to have reached the default branch to complete anything (see `StackMergeWatch`).
@@ -12448,7 +12455,7 @@ export class Registry extends EventEmitter {
   /** One stacked row's lifecycle standing; null when it cannot be computed. */
   private stackStanding(row: StackRow): StackStanding | null {
     try {
-      return stackStandingFor(row, this.liveSessions(), getForemanConfig());
+      return stackStandingFor(row, this.liveSessions(), getForemanConfig(), readCarriedMergeLanding(row)?.completionHold);
     } catch (error) {
       console.error("[registry] could not compute a stack standing:", row.key, error);
       return null;

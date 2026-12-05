@@ -78,6 +78,7 @@ export function stackStandingFor(
   row: InspectorPr,
   sessions: readonly Session[],
   foreman: ForemanConfig,
+  completionHold: string | null = null,
 ): StackStanding | null {
   const lineage = row.stack;
   if (!lineage) return null;
@@ -148,7 +149,7 @@ export function stackStandingFor(
   // stale - no prompt and no action is offered (`stackPromptNeed`, `stackActions`).
   const unread = Boolean(o?.parentUnreadSince) && lifecycle.label !== null && !replacedBy;
   const inProgress = unread ? false : lifecycle.inProgress;
-  const label = replacedBy && lifecycle.label
+  const label = completionHold ? `Landed through #${parentNumber}. Completion is waiting for ${completionHold}` : replacedBy && lifecycle.label
     ? `Replaced by #${replacedBy.number}`
     : unread
     ? `Checking ${parentNumber === null ? "its parent" : `#${parentNumber}`} on GitHub - prompts wait until it can be read`

@@ -220,7 +220,7 @@ test("by URL, a departed agent's stacked pull request merged into its parent's b
 
 // ---- retarget on the poller's merge observation ----
 
-function adoptStackedChild(url: string, parentUrl: string, taskId: string): string {
+function adoptStackedChild(url: string, parentUrl: string, taskId: string, episode = "ep"): string {
   const number = Number(url.split("/").at(-1));
   const key = `example/repo#${number}`;
   db.adoptInspectorPr({
@@ -230,7 +230,7 @@ function adoptStackedChild(url: string, parentUrl: string, taskId: string): stri
     observedHeadSha: null, observedState: null, observedAt: null, headRefName: "feat/phase-2", title: null,
     adoptedAt: 1, updatedAt: 1,
   });
-  assert.equal(db.recordInspectorPrLineage(key, { taskId, episode: "ep", adoptedAt: 1, parentPrUrl: parentUrl, baseSha: null, history: [] }), true);
+  assert.equal(db.recordInspectorPrLineage(key, { taskId, episode, adoptedAt: 1, parentPrUrl: parentUrl, baseSha: null, history: [] }), true);
   return key;
 }
 
@@ -310,6 +310,36 @@ function strayObservation() {
     childMergeCommitSha: "7".repeat(40), childMergedAt: 2, parentMergedAt: 1,
   };
 }
+
+test("a confirmed landing through the parent supersedes a cached stray verdict", async () => {
+  const f = fleet("parent-carried-child", STACKED);
+  const child = "https://github.com/example/repo/pull/1512";
+  github({ [child]: { baseRefName: "feat/phase-1" } });
+  const watch = new StackMergeWatch();
+  await poll(f, onBranch(f, child, "open"), watch);
+  const key = adoptStackedChild(child, PARENT, f.taskId, f.episode().episodeId);
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "running");
+  db.recordStackObservation(key, { ...strayObservation(), parentMergedAt: 3, childMergeInLandedParent: true }, 4);
+  const noteKey = f.episode().agentSessionId!;
+  db.upsertQueue({ noteKey, cwd: f.cwd, branch: null, wrapupAskedAt: null, wrapupAnswer: null, promptedGoal: null,
+    promptedEvidence: null, promptedActivityAt: null, promptedLegacyCutoverGeneration: null, promptedConsumedGeneration: 1,
+    promptedDirectHandoff: null, promptedRecovery: null, updatedAt: Date.now(),
+    promptedDecision: { logicalKey: noteKey, generation: 1, outcome: "held", summary: "Missing route",
+      gaps: [{ id: "route", path: "", detail: "Wire the Board route" }], decidedAt: Date.now() } });
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "running");
+  const row = db.getInspectorPr(key)!;
+  const hold = f.registry.carriedStackLanding(child)?.completionHold;
+  assert.equal(hold, "Wire the Board route");
+  assert.equal(stackStandingFor(row, [], FOREMAN_OFF)!.label, null);
+  assert.match(stackStandingFor(row, [], FOREMAN_OFF, hold)!.label ?? "", /Wire the Board route/);
+  db.upsertQueue({ ...db.getQueueRow(noteKey)!, promptedDecision: null });
+  await poll(f, onBranch(f, child, "merged"), watch);
+  assert.equal(f.registry.getTask(f.taskId)?.status, "done");
+  assert.equal(f.registry.getTask(f.taskId)?.outcomeUrl, child);
+  assert.equal(edgeSatisfied(f), true);
+});
 
 test("a session that leaves a stray-merged branch for its recovery keeps its task, and the recovery's merge completes it", async () => {
   const f = fleet("recover", STACKED);

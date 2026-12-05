@@ -1,5 +1,5 @@
 import { amendmentDetails, loadAmendmentProposal } from "./goal/amendment-proposal.ts";
-import { isGoalAmendmentReview } from "@shared/goal.ts";
+import { isGoalAmendmentReview, resolvedSessionIntent } from "@shared/goal.ts";
 import { repositoryProbeEvidence } from "./workflows/repository-probe-evidence.ts";
 import { isWorkDependency, type WorkDependency } from "@shared/task-dependency.ts";
 import { workflowGraphFingerprint } from "./workflows/graph-fingerprint.ts";
@@ -19662,6 +19662,21 @@ function stackAtomically<T>(fn: () => T): T {
   return openDb().isTransaction ? fn() : inTransaction(fn);
 }
 
+/** A parent landing proves publication. A verifier hold on this task still owns completion. */
+export function readCarriedMergeLanding(row: InspectorPr): { completionHold: string | null } | null {
+  const stack = row.stack;
+  if (!stack?.observation?.childMergeInLandedParent || stack.observation.parentUrl !== stack.parentPrUrl) return null;
+  const binding = taskWorkEpisodeForTask(stack.taskId);
+  if (binding?.episodeId === stack.episode) {
+    const decision = getQueueRow(binding.agentSessionId)?.promptedDecision;
+    if (decision?.outcome === "held" && decision.decidedAt >= binding.boundAt
+        && (!decision.episodeKey || decision.episodeKey === resolvedSessionIntent(getSessionGoal(binding.agentSessionId) ?? null)?.episodeKey)) {
+      return { completionHold: decision.gaps[0]?.detail || decision.summary };
+    }
+  }
+  return { completionHold: null };
+}
+
 /**
  * One page of the stacked children the ledger retired as closed (not merged): the rows whose
  * recovery action still depends on a parent that can move. Ordered by key and resumed after
@@ -19685,6 +19700,10 @@ export function loadClosedStackChildren(afterKey = "", limit = 50): InspectorPr[
                   json_extract(stack_state, '$.parentUnreadSince') IS NOT NULL
                   OR json_extract(stack_state, '$.baseRefName') IS NULL
                   OR json_extract(stack_state, '$.defaultBranch') IS NULL
+                  -- Candidate only: awaitingParentLanding decides whether this row needs GitHub reads.
+                  OR (json_extract(stack_state, '$.baseRefName') = json_extract(stack_state, '$.parentHeadRefName')
+                    AND json_extract(stack_state, '$.baseRefName') <> json_extract(stack_state, '$.defaultBranch')
+                    AND json_extract(stack_state, '$.childMergeInLandedParent') IS NULL)
                   -- Merged into its finished parent's branch, with a fact the recovery prompt
                   -- needs still unreported (\`strayMergeUndecided\`).
                   OR (json_extract(stack_state, '$.parentState') = 'MERGED'

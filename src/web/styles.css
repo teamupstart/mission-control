@@ -4886,10 +4886,16 @@ body {
    The Residents button sheds here too, on Missions' terms: its ⌂ and its live count carry it,
    and its `aria-label` names it. It is the newest control on the bar, so it gives up its word
    before any control that predates it loses one - at rung 4 it took Library's word from a
-   slimmed bar that had fit before it arrived. */
+   slimmed bar that had fit before it arrived.
+
+   The live segment's ` · awake off` sheds here for the same reason (issue #1732). It is the
+   one Keep awake word that is on the bar ALL the time, so it must not push an older control
+   off its word. The trigger's `aria-label` and tooltip still name the off state; `awake` and
+   `awake failed`, the states that change what the Mac does, keep their words to rung 5. */
 .topbar[data-rung~="1"] .vi-topbar .tb-label,
 .topbar[data-rung~="1"] .missions-btn .tb-label,
-.topbar[data-rung~="1"] .residents-btn .tb-label {
+.topbar[data-rung~="1"] .residents-btn .tb-label,
+.topbar[data-rung~="1"] .pulse-link-off {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -7924,6 +7930,38 @@ a.btn {
   font-size: 14px;
   line-height: 1.5;
   white-space: pre-wrap;
+}
+.goal-amendment {
+  padding: 12px 16px;
+  font-size: 13px;
+}
+.goal-amendment dl {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+.goal-amendment dt {
+  margin-bottom: 3px;
+  font-weight: 600;
+}
+.goal-amendment dd {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.goal-amendment details {
+  margin-top: 10px;
+}
+.goal-amendment summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.goal-amendment details[open] summary {
+  margin-bottom: 8px;
 }
 .review-actions {
   display: flex;
@@ -15943,6 +15981,109 @@ select:not([multiple]) option:focus-visible {
 .tb-tools .ghost-btn:hover {
   border-color: var(--border);
   background: var(--panel-2);
+}
+
+/* The title bar's Inbox mark (the `inbox-title-bar` preview): the bar's last control, a 30px
+   round button whose ring splits the asks into blocking (amber) and still working (blue), with
+   the action total badged at its top right and the unread reports at its bottom right. Never
+   compacted by the ladder: it has no words to shed, and the badges are what it is for. */
+.inbox-mark {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.inbox-mark:hover {
+  background: var(--panel-2);
+}
+.inbox-mark:focus-visible {
+  outline: 2px solid var(--working);
+  outline-offset: 2px;
+}
+.inbox-mark-ring {
+  display: block;
+}
+.inbox-mark-track {
+  stroke: var(--border);
+}
+.inbox-mark-arc.is-blocking,
+.inbox-mark-held {
+  stroke: var(--attention);
+}
+.inbox-mark-arc.is-working {
+  stroke: var(--working);
+}
+.inbox-mark-glyph {
+  stroke: currentColor;
+}
+.inbox-mark-badge,
+.inbox-mark-reports {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+.inbox-mark-badge {
+  top: -6px;
+  right: -8px;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  background: var(--attention);
+  color: var(--bg);
+  font-size: 10.5px;
+}
+.inbox-mark-reports {
+  bottom: -5px;
+  right: -7px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border: 1px solid var(--bg);
+  background: var(--muted);
+  color: var(--bg);
+  font-size: 9px;
+}
+
+/* The Needs you header's ask dots: one per ask its sessions hold, amber for blocking and blue
+   for still working, the same split as the Inbox mark's ring. Beside the session pill, which
+   keeps the column's auto margin's job of holding the right edge. */
+.board-ask-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+.board-ask-dots + .board-col-n {
+  margin-left: 6px;
+}
+.board-ask-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--attention);
+}
+.board-ask-dot.is-working {
+  background: var(--working);
+}
+.board-ask-more {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---- ensembles (list, detail, Best-of-N result, dispatch) ---- */
@@ -30767,8 +30908,32 @@ span.line-run-prov {
   align-items: center;
   gap: 6px;
 }
-/* The state word and, on a held row, the pill that qualifies it - one line of the
-   `.rail-right` column, so the held mark never spends the row's second line. */
+/* Give the title and state their own row. Long PR status labels and crowded marks
+   share the width below it and wrap there when the rail is narrow. */
+.rail-row > .rail-state-line {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+.rail-details {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  column-gap: 9px;
+  min-width: 0;
+}
+.rail-details > .rail-sub {
+  flex: 1;
+}
+.rail-details > .rail-sub:empty {
+  display: none;
+}
+.rail-details > .rail-meta {
+  min-width: 0;
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .rail-state-line {
   display: flex;
   align-items: center;
@@ -34395,6 +34560,12 @@ span.line-run-prov {
 .tile-flag-link:hover {
   border-color: currentcolor;
   background: color-mix(in oklab, currentcolor 12%, transparent);
+}
+/* An ask flag drawn as a button: the pill keeps the label's own type, not the UA button font. */
+.tile-flag-button {
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
 }
 .tile:hover {
   transform: translateY(-2px);
@@ -43676,6 +43847,79 @@ body.foreman-sidecar-open .modal-backdrop {
   color: var(--muted);
   font-size: 12px;
 }
+/* The section in the conversation (`ShapingTurnCard`): one quiet mono line under the turn that
+   carried it, like the advisor note, with the text as delivered under a left rule when open. */
+.task-context-turn {
+  margin: 2px 0 0;
+  font: 500 11px/1.5 var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.pty-entry .task-context-turn {
+  margin-top: 6px;
+}
+.task-context-turn > summary {
+  display: flex;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  list-style: none;
+}
+.task-context-turn > summary::-webkit-details-marker {
+  display: none;
+}
+.task-context-turn > summary::before {
+  content: "▸";
+  color: var(--dim);
+}
+.task-context-turn[open] > summary::before {
+  content: "▾";
+}
+.task-context-turn > summary:hover {
+  color: var(--fg);
+}
+.task-context-turn.is-degraded > summary,
+p.task-context-turn.is-degraded {
+  color: color-mix(in oklab, var(--attention) 84%, var(--fg));
+}
+.task-context-turn-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 2px 3px;
+  padding: 4px 0 4px 11px;
+  border-left: 2px solid color-mix(in oklab, var(--working) 22%, var(--border-soft));
+  font: 12px/1.5 var(--sans);
+}
+.task-context-turn-body p {
+  margin: 0;
+}
+.task-context-turn-skills {
+  color: var(--muted);
+}
+.task-context-turn .task-context-delivered-text {
+  align-self: stretch;
+  font: 12px/1.55 var(--mono);
+  color: var(--fg);
+}
+.task-context-turn-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--working);
+  font: inherit;
+  cursor: pointer;
+}
+.task-context-turn-open:hover {
+  text-decoration: underline;
+}
+.task-context-turn-open:focus-visible,
+.task-context-turn .task-context-delivered-text:focus-visible {
+  outline: 1px solid var(--select);
+  outline-offset: 2px;
+}
 .tile-flag.tf-shaping {
   border-color: color-mix(in oklab, var(--attention) 48%, var(--border));
   background: color-mix(in oklab, var(--attention) 13%, transparent);
@@ -44321,3 +44565,11 @@ button.vi { cursor: pointer; }
 .headless-setup-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--border-soft); }
 .headless-setup-foot p { flex: 1 1 220px; margin: 0; color: var(--muted); font-size: 11.5px; }
 .headless-setup > div > .setup-launch-notice { margin: 0 12px 10px; }
+
+/* The `inbox-title-bar` preview's pointer from the alert popover to Settings > Inbox, in the
+   place of the "Agent reports are listed in the inbox" switch it replaces. */
+.alert-inbox-link {
+  margin: 0;
+  padding: 4px 0;
+  font-size: 12px;
+}

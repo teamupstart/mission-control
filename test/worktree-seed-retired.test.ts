@@ -53,7 +53,7 @@ function repository(prefix: string): { clone: string; sha: string } {
 function manager(claim: WorktreeClaim = CLAIM): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim, preservePaths: ["deps"] }),
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: process.env, daemonToken: "retired-seed-token", loginShell: {} }),
   });

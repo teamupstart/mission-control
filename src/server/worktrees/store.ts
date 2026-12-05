@@ -114,6 +114,7 @@ export interface WorktreePoolRow {
   mainCheckoutRoot: string;
   poolPath: string;
   ordinalHighWater: number;
+  setupHistoryKnown: boolean;
   lastReconciledAt: number | null;
   reconciliationError: string | null;
   createdAt: number;
@@ -129,6 +130,8 @@ export interface WorktreeSlotRow {
   state: string;
   version: number;
   requestedHeadSha: string | null;
+  /** JSON inventory of outgoing ignored paths, written once the target reset succeeds. */
+  returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
   activeOwnerKind: string | null;
@@ -178,6 +181,7 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
     mainCheckoutRoot: String(row.main_checkout_root),
     poolPath: String(row.pool_path),
     ordinalHighWater: Number(row.ordinal_high_water),
+    setupHistoryKnown: Number(row.setup_history_known) === 1,
     lastReconciledAt: row.last_reconciled_at === null ? null : Number(row.last_reconciled_at),
     reconciliationError: row.reconciliation_error === null ? null : String(row.reconciliation_error),
     createdAt: Number(row.created_at),
@@ -200,6 +204,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     state: String(row.state),
     version: Number(row.version),
     requestedHeadSha: row.requested_head_sha === null ? null : String(row.requested_head_sha),
+    returnCleanupIgnored: nullableString(row.return_cleanup_ignored),
     currentHeadSha: row.current_head_sha === null ? null : String(row.current_head_sha),
     activeLeaseId: row.active_lease_id === null ? null : String(row.active_lease_id),
     activeOwnerKind: row.active_owner_kind === null ? null : String(row.active_owner_kind),
@@ -256,6 +261,11 @@ export class WorktreeStore {
     return row ? poolRow(row) : null;
   }
 
+  confirmSetupHistory(commonDirectory: string): void {
+    this.db.prepare("UPDATE worktree_pools SET setup_history_known = 1 WHERE git_common_dir = ? AND setup_history_known = 0")
+      .run(commonDirectory);
+  }
+
   poolByCommonDirectory(commonDirectory: string): WorktreePoolRow | null {
     const row = this.db.prepare(`SELECT * FROM worktree_pools WHERE git_common_dir = ?`).get(
       commonDirectory,
@@ -273,8 +283,8 @@ export class WorktreeStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO worktree_pools
-           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at, setup_history_known)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`,
       )
       .run(
         input.id,
@@ -481,14 +491,62 @@ export class WorktreeStore {
       .prepare(
         `UPDATE worktree_slots SET
            state = 'returning', version = version + 1, requested_head_sha = ?,
-           last_error = NULL, updated_at = ?
+           return_cleanup_ignored = NULL, last_error = NULL, updated_at = ?
          WHERE id = ? AND state IN ('leased', 'quarantined') AND version = ?`,
       )
       .run(targetSha, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null): WorktreeSlotRow | null {
+  recordReturnCleanup(slotId: string, version: number, outgoingIgnored: readonly string[]): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
+      .run(JSON.stringify(outgoingIgnored), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * The return's reset and cleanup finished and the slot passed exact verification, so a resumed
+   * return has no cleanup left to run: it may only finish the accounting.
+   */
+  completeReturnCleanup(slotId: string, version: number): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = NULL
+      WHERE id = ? AND state = 'returning' AND version = ?`).run(slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** The provider proved checkout never started, so the exact prior lease can retry as a normal return. */
+  cancelReturnBeforeCheckout(prior: WorktreeSlotRow, returningVersion: number, now: number): boolean {
+    if (prior.state !== "leased" && prior.state !== "quarantined") return false;
+    const changed = this.db.prepare(`UPDATE worktree_slots SET state = ?, version = version + 1,
+      requested_head_sha = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND active_lease_id = ?
+        AND return_cleanup_ignored IS NULL`)
+      .run(prior.state, prior.requestedHeadSha, prior.lastError, now, prior.id, returningVersion, prior.activeLeaseId);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * Publish a returned slot as available. `receipt`, when given, runs in the same transaction with
+   * the released row (its `lastReleased*` fields name the exact lease), so a durable record of this
+   * release commits together with availability or not at all.
+   */
+  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null,
+    receipt?: (released: WorktreeSlotRow, db: DatabaseSync) => void): WorktreeSlotRow | null {
+    if (!receipt) return this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const released = this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+      if (released) receipt(released, this.db);
+      this.db.exec("COMMIT");
+      return released;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* the BEGIN never took */ }
+      throw error;
+    }
+  }
+
+  private completeReleaseRow(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
@@ -498,7 +556,7 @@ export class WorktreeStore {
            last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
            active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
            leased_at = NULL, last_used_at = ?, quarantine_reason = NULL, quarantine_category = NULL,
-           quarantined_at = NULL, last_error = NULL,
+           quarantined_at = NULL, return_cleanup_ignored = NULL, last_error = NULL,
            updated_at = ?
          WHERE id = ? AND state = 'returning' AND version = ?`,
       )

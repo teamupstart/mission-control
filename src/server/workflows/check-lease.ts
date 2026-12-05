@@ -1,3 +1,4 @@
+import { storageUnitTouched, type StorageUnitSink } from "../storage-unit-sink.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { LiveRunDraining } from "../live-run.ts";
 import {
@@ -613,11 +614,16 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
    * subprocesses, for the anchored removal of one directory entry, and for the moment between
    * finding a registration and removing it; production always uses the defaults.
    */
-  constructor(
-    private readonly execute: typeof run = run,
-    private readonly removeEntry: EntryRemover = removeEntryAnchored,
-    private readonly beforeRegistrationRemoval: () => Promise<void> | void = () => {},
-  ) {}
+  constructor(private readonly deps: {
+    execute?: typeof run;
+    removeEntry?: EntryRemover;
+    beforeRegistrationRemoval?: () => Promise<void> | void;
+    storageUnitSink?: StorageUnitSink;
+  } = {}) {
+    this.execute = deps.execute ?? run;
+  }
+
+  private readonly execute: typeof run;
 
   async acquire(input: CheckTreeAcquireInput): Promise<CheckTreeTaken> {
     mkdirSync(CHECK_WORKTREES_DIR, { recursive: true });
@@ -640,6 +646,7 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
 
     try {
       const created = realpathSync(path);
+      storageUnitTouched(created, "created", this.deps.storageUnitSink);
       return {
         path: created,
         // Git has no holder label. The manager still records its normal per-attempt token so
@@ -783,8 +790,8 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
       ref.treeRegistrationIdentity ?? null,
       ref.attention ?? null,
       this.execute,
-      this.removeEntry,
-      this.beforeRegistrationRemoval,
+      this.deps.removeEntry ?? removeEntryAnchored,
+      this.deps.beforeRegistrationRemoval,
       ref.recordRegistration,
       ref.observedTreeIdentity,
       ref.guarded ?? false,
@@ -806,6 +813,7 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
           code: 1,
         });
       }
+      storageUnitTouched(ref.leasePath, "removed", this.deps.storageUnitSink);
       return stubRun({ stdout: "", stderr: "", code: 0 });
     }
     return this.remove(ref.repoRoot, ref.leasePath);
@@ -819,13 +827,15 @@ export class GitCheckTreeProvider implements CheckTreeProvider {
     return fn();
   }
 
-  private remove(repoRoot: string, path: string): Promise<RunResult> {
+  private async remove(repoRoot: string, path: string): Promise<RunResult> {
     // Keep this argv identical to dispatch teardown's git-provider arm.
-    return this.execute(
+    const result = await this.execute(
       "git",
       ["-C", repoRoot, "worktree", "remove", "--force", path],
       { timeoutMs: GIT_WORKTREE_REMOVE_TIMEOUT_MS },
     );
+    if (result.code === 0) storageUnitTouched(path, "removed", this.deps.storageUnitSink);
+    return result;
   }
 }
 
@@ -1839,6 +1849,7 @@ export class MissionCheckTreeProvider implements CheckTreeProvider {
 // ---- the manager -----------------------------------------------------------
 
 export interface CheckLeaseDeps {
+  storageUnitSink?: StorageUnitSink;
   /** `verifyPinnedBase` - the existing full-40-hex check, never a second regex. */
   verifyBase?: (repoRoot: string, baseSha: string) => Promise<string>;
   /**
@@ -1915,9 +1926,9 @@ export class CheckLeaseManager {
     this.treehouse = new LegacyTreehouseCheckTreeProvider(
       deps.legacy ?? new LegacyTreehouseService(db),
     );
-    this.missionManager = deps.manager ?? new WorktreeManager(db);
+    this.missionManager = deps.manager ?? new WorktreeManager(db, { storageUnitSink: deps.storageUnitSink });
     this.mission = deps.acquisitionProvider ?? new MissionCheckTreeProvider(this.missionManager);
-    this.git = new GitCheckTreeProvider();
+    this.git = new GitCheckTreeProvider({ storageUnitSink: deps.storageUnitSink });
     this.providers = new Map([
       [this.treehouse.kind, this.treehouse],
       [this.mission.kind, this.mission],

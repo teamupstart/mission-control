@@ -1,5 +1,5 @@
 import type { ReportItem } from "@shared/reports.ts";
-import type { AttentionFold, AttentionItem } from "./attention.ts";
+import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
 import { STUCK_RULE_LABELS } from "./stall-actions.ts";
 
@@ -40,7 +40,7 @@ export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
   "parked_finalization",
 ]);
 
-export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "pinned", string> = {
+export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" | "snoozedStuck" | "pinned", string> = {
   ensemble_decision: "Decision",
   session_reviews: "Question",
   session_control_request: "Permission",
@@ -52,6 +52,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   parked_finalization: "Stuck finalization",
   agent_reports: "Report",
   snoozed: "Snoozed",
+  snoozedStuck: "Snoozed",
   pinned: "Report",
 };
 
@@ -80,6 +81,9 @@ export type InboxSplitEntry =
       aliases: readonly string[];
     })
   | (EntryBase & { type: "snoozed"; group: "snoozed"; snoozed: SnoozedQuestion })
+  // A Stuck row set aside with Remind me later, under the `inbox-title-bar` preview. The fold lists
+  // it (`snoozedStuck`) only while its stall persists and the Stuck category is on.
+  | (EntryBase & { type: "snoozedStuck"; group: "snoozed"; stuck: SnoozedStuckRow })
   | (EntryBase & { type: "pinned"; group: "pinned"; report: ReportItem });
 
 function itemTitle(item: AttentionItem): string {
@@ -175,6 +179,16 @@ export function inboxSplitEntries(
     title: entry.review.title,
     at: entry.review.createdAt,
   }));
+  for (const stuck of fold.snoozedStuck ?? []) {
+    later.push({
+      type: "snoozedStuck",
+      key: `snoozed:${stuck.id}`,
+      group: "snoozed",
+      stuck,
+      title: STUCK_RULE_LABELS[stuck.stall.kind],
+      at: stuck.stall.since ?? null,
+    });
+  }
   // One row per report: a notification's report the Reports rows already hold (its chain is
   // listed) is that row, never a second one above it. The row answers to the notification's
   // report id too, so opening an earlier version selects the row holding the latest.
@@ -240,14 +254,68 @@ export function stepKey(order: readonly string[], current: string | null, delta:
 }
 
 /**
- * The entry to open first: a notification's report, then the focused session's first question,
- * then the report already open on screen, then the top of the list.
+ * How the Inbox was asked to open: App's inbox state.
+ *
+ * `sessionTargeted` marks an open that stands for one session (under the `inbox-title-bar`
+ * preview: `i` in a conversation, the conversation's question badge and Answer, the Residents
+ * drawer's ask row). `focusItemId` is the review id an Answer stands for. Every other open - a
+ * notification, the title-bar mark, `i` with no conversation, `e`, and every open with the
+ * preview off - leaves both unset.
+ */
+export interface InboxOpen {
+  focusSessionId: string | null;
+  focusItemId?: string;
+  sessionTargeted?: boolean;
+}
+
+/** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
+export interface InitialSplitOptions {
+  /** The review id a session-targeted open asked for: the row keyed `review:<id>`. */
+  focusReviewId?: string | null;
+  /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
+  sessionTargeted?: boolean;
+}
+
+/** The kinds of row that hold an action for one session (`item.session`). */
+const SESSION_ACTION_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
+  "session_reviews",
+  "session_control_request",
+  "session_dialog",
+  "session_blocked",
+  "session_stuck",
+]);
+
+/** Whether an entry is a listed row holding an action for `sessionId`. A report or a snoozed row never is. */
+function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
+  if (entry.type !== "item" || entry.group === "read" || !SESSION_ACTION_KINDS.has(entry.item.kind)) return false;
+  return "session" in entry.item && entry.item.session.id === sessionId;
+}
+
+/**
+ * The entry to open first. Every open uses exactly one of two orders.
+ *
+ * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
+ * is asked for and listed; then the focused session's first pending item, its first listed row
+ * holding an action of any kind; then the top row. An open report gets no rung of its own, so it
+ * is selected only when it is the top row.
+ *
+ * Report-driven or untargeted (today's order, unchanged): a notification's report, then the
+ * focused session's first question, then the report already open on screen, then the top of the
+ * list.
  */
 export function initialSplitKey(
   entries: readonly InboxSplitEntry[],
   focusSessionId: string | null,
   openReportId: string | null,
+  options: InitialSplitOptions = {},
 ): string | null {
+  if (options.sessionTargeted) {
+    const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
+    if (asked && entries.some((entry) => entry.key === asked)) return asked;
+    const pending = focusSessionId ? entries.find((entry) => holdsActionFor(entry, focusSessionId)) : undefined;
+    if (pending) return pending.key;
+    return entries[0]?.key ?? null;
+  }
   const pinned = entries.find((entry) => entry.type === "pinned");
   if (pinned) return pinned.key;
   if (focusSessionId) {
@@ -260,6 +328,23 @@ export function initialSplitKey(
     if (report) return report.key;
   }
   return entries[0]?.key ?? null;
+}
+
+/**
+ * The question whose heading takes focus when the Inbox opens: the focused session's first
+ * question, as the Inbox has always done, only with the `inbox-title-bar` preview off. Under the
+ * preview no heading takes focus; `InboxSplitView` focuses the selected row or the pane instead.
+ */
+export function initialQuestionFocusId(
+  fold: AttentionFold,
+  focusSessionId: string | null,
+  titleBar: boolean,
+): string | undefined {
+  if (titleBar || !focusSessionId) return undefined;
+  for (const item of fold.items) {
+    if (item.kind === "session_reviews" && item.session.id === focusSessionId) return item.reviews[0]?.id;
+  }
+  return undefined;
 }
 
 /** Whether an entry shows the report `id`: the one it holds, or an earlier version it stands for. */

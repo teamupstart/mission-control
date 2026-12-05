@@ -1,3 +1,4 @@
+import type { TranscriptSource } from "../util/file-tail.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import type { HookIngest } from "@shared/protocol.ts";
 import type { HookSubagentSignal } from "./hook-subagents.ts";
@@ -331,9 +332,9 @@ export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
    * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`).
+   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
    */
-  window(path: string, headTurns?: number, tailTurns?: number): TranscriptWindow;
+  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -361,7 +362,7 @@ export interface TranscriptMessages {
    *
    * Returns an empty page with `atStart` when `before` is already the top of the file.
    */
-  before(path: string, before: number, wantTurns?: number): TranscriptPage;
+  before(path: TranscriptSource, before: number, wantTurns?: number): TranscriptPage;
   /**
    * The turns immediately AFTER a byte offset - `before` run the other way, and the only
    * bounded read that can reach EVERY turn past an anchor.
@@ -380,7 +381,7 @@ export interface TranscriptMessages {
    * an I/O failure then throws, including on an empty file. The cooperative mode also
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
-  after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
   /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
    * oversized line from a verified partial EOF in the same file. */
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;

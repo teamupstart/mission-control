@@ -93,6 +93,7 @@ export interface SetupDeps {
    * `voice-microphone` row, or null when neither has reported. Defaults to the voice state store.
    */
   voiceMicrophone?(): VoiceMicrophoneReading | null;
+  factoryKeyPresent?(): Promise<boolean>;
   terminalTargets(): TerminalTargetView[];
   /** The repository index this daemon walks: how many checkouts it found, and where it looked. */
   repositoryIndex(): Promise<SetupRepositoryIndexRead>;

@@ -2903,61 +2903,82 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
   });
 }
 
-test("explicit rechecks supersede older passes when judge reuse is reenabled", async () => {
-  const id = "judge-pass-recheck";
-  const store = seedSubmission(id, disableGraph());
-  const calls = { claude: 0, codex: 0 };
-  let skipPassedJudges = true;
-  const options = {
-    concurrency: 3,
-    workflowPolicy: () => checkPolicy({ skipPassedJudges }),
-    resolveExecution: passingExecution,
-    runnerFor: (runner: LlmRunnerId): LlmRunner => ({
-      ...passingRunner(runner),
-      async run() {
-        const count = ++calls[runner as keyof typeof calls];
-        const pass = runner === "claude" ? count !== 2 : count === 4;
-        return JSON.stringify(pass
-          ? { verdict: "pass", summary: "Approved", approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
-          : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+for (const cause of ["policy change", "late operator answer"]) {
+  test(`a ${cause} rechecks prior passes and the new verdict supersedes them`, async () => {
+    const id = `judge-pass-recheck-${cause.replaceAll(" ", "-")}`;
+    const lateAnswer = cause === "late operator answer";
+    const lastRound = lateAnswer ? 5 : 4;
+    const decisions = [
+      {
+        reviewId: "hand-back", answeredAt: 22, question: "How should old remnants be handled?",
+        answer: "Manual recovery is sufficient for old remnants. Keep automatic recovery for new leases.",
       },
-    }),
-  };
-  let latestPassId = "";
-  for (const round of [1, 2, 3, 4]) {
-    skipPassedJudges = round !== 2;
-    const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
-    if (round > 1) {
-      store.createRepairSubmission({
-        id: submissionId, runId: `run-${id}`, round,
-        triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
-        context: {}, evidence: {}, now: 20 + round,
-      });
-      store.updateSubmissionCapture(submissionId, {
-        context: workflowJson(context), evidence: workflowJson(context.evidence),
-        fingerprint: `changed-evidence-${round}`, status: "running",
-      }, 30 + round);
-    }
-    // Reopening the engine must retain the superseding verdict as well as earned passes.
-    const engine = new WorkflowEngine(store, () => {}, options);
-    try {
-      engine.start();
-      engine.activateSubmission(submissionId);
-      await waitFor(() => store.getRun(`run-${id}`)?.status ===
-        (round === 4 ? "completed" : "waiting_for_session"));
-      const attempt = store.latestAttemptForNode(submissionId, "p1")!;
-      assert.equal(attempt.runner, round === 4 ? null : "claude", `round ${round}`);
-      if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
-      if (round === 3) latestPassId = attempt.id;
-      if (round === 4) {
-        assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+      {
+        reviewId: "hand-back-followup", answeredAt: 24, question: "What must automatic recovery prove?",
+        answer: "Require an identity match before reclaiming the lease.",
+      },
+    ];
+    const store = seedSubmission(id, disableGraph());
+    const calls = { claude: 0, codex: 0 };
+    let skipPassedJudges = true;
+    const options = {
+      concurrency: 3,
+      workflowPolicy: () => checkPolicy({ skipPassedJudges }),
+      resolveExecution: passingExecution,
+      runnerFor: (runner: LlmRunnerId): LlmRunner => ({
+        ...passingRunner(runner),
+        async run() {
+          const count = ++calls[runner as keyof typeof calls];
+          const pass = runner === "claude" ? count !== 2 : count === lastRound;
+          return JSON.stringify(pass
+            ? { verdict: "pass", summary: `Approved on call ${count}`, approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
+            : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+        },
+      }),
+    };
+    let latestPassId = "";
+    for (let round = 1; round <= lastRound; round++) {
+      skipPassedJudges = cause !== "policy change" || round !== 2;
+      const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
+      if (round > 1) {
+        store.createRepairSubmission({
+          id: submissionId, runId: `run-${id}`, round,
+          triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
+          context: {}, evidence: {}, now: 20 + round,
+        });
+        const operatorAnswers = lateAnswer ? decisions.slice(0, round >= 4 ? 2 : 1) : undefined;
+        store.updateSubmissionCapture(submissionId, {
+          context: workflowJson({ ...context, ...(operatorAnswers ? { operatorAnswers } : {}) }), evidence: workflowJson(context.evidence),
+          fingerprint: `changed-evidence-${round}`, status: "running",
+        }, 30 + round);
       }
-    } finally {
-      await engine.stop();
+      // Reopening the engine must retain the superseding verdict as well as earned passes.
+      const engine = new WorkflowEngine(store, () => {}, options);
+      try {
+        engine.start();
+        engine.activateSubmission(submissionId);
+        await waitFor(() => store.getRun(`run-${id}`)?.status ===
+          (round === lastRound ? "completed" : "waiting_for_session"));
+        const attempt = store.latestAttemptForNode(submissionId, "p1")!;
+        assert.equal(attempt.runner, round === lastRound ? null : "claude", `round ${round}`);
+        if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
+        if (round >= 3 && round < lastRound) {
+          latestPassId = attempt.id;
+          assert.partialDeepStrictEqual(attempt.verdict, { verdict: "pass", summary: `Approved on call ${round}` });
+          const pass = store.listReceipts(submissionId).find(receipt => receipt.edgeId === "p1-pass");
+          assert.equal(pass?.sourceAttemptId, attempt.id);
+          assert.partialDeepStrictEqual(pass?.payload, { verdict: { summary: `Approved on call ${round}` } });
+        }
+        if (round === lastRound) {
+          assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+        }
+      } finally {
+        await engine.stop();
+      }
     }
-  }
-  assert.deepEqual(calls, { claude: 3, codex: 4 });
-});
+    assert.deepEqual(calls, { claude: lastRound - 1, codex: lastRound });
+  });
+}
 
 for (const change of ["added", "edited", "removed", "recreated"] as const) {
   test(`directive changes invalidate a prior judge pass: ${change}`, async () => {

@@ -81,6 +81,7 @@ Mission Control installs these optional profiles. Choose **Launch** to start one
 |---|---|
 | Agent Shepherd | Watches the backlog and running tasks and unblocks stuck work. It removes dependencies on work that already shipped and grants repair rounds while a workflow still finds real bugs. It keeps reviewers within the task's original intent. Decisions only a human can make go to you through `request_input`. It runs Claude Code with Sonnet 5.5 at extra-high effort, and **Control other sessions** is on |
 | Bug Fix Inspector | Helps improve Mission Control over time by checking recent logs, sessions, and workflows for bugs affecting users. Its default voice reference name is **Bugfix**. It runs Claude Sonnet 5.5 at extra-high effort, waits 45 minutes between automatic passes, and has a $20 spend cap per rolling 24 hours. A desktop Launch click grants read-only access to other sessions and workflows. The grant cannot steer sessions or change their workflows. It resumes inspection from a separate checkpoint for each source after an outage. |
+| Sidekick | The project manager on call. Its role is the built-in **Sidekick** Persona, and its own profile instructions ship empty. It knows what work is in progress and what is in the backlog, answers questions about their status, and helps the operator plan and schedule new work. It may run scouts and sub-agents through Mission Control and schedule work when an outcome the operator set needs it. Before it communicates with anyone else on the operator's behalf it asks the operator through `request_input`, and it asks again for ongoing authorization unless that is saved in its notes. Its default voice reference name is **Sidekick**. It runs Claude Code with Sonnet 5.5 at extra-high effort on [all native sources](#all-native-sources), so it sees Claude Code's own MCP servers and claude.ai connectors, has a $40 spend cap per rolling 24 hours, and **Control other sessions** is on |
 
 Enable **Settings → Feature flags → Bug Fix Inspector** to list and launch the built-in. Switching the preview off hides it from the catalog and prevents new launches. Existing runs keep their pinned revision. The inspector records missed history that its tools can no longer retrieve, including sessions that ended between snapshots. For known live sessions it pages back through the retained transcript to recover older turns. A desktop Launch grant can return after restart with the same run and conversation. Choose **Off** in the session control menu to revoke it. It checks the configured issue destination for duplicates and repeats the search if the destination changes.
 
@@ -95,8 +96,27 @@ unsaved profile named `<name> copy` with the same settings. Your copy is an ordi
 editable, archivable, and never touched by an upgrade. Every saved profile also offers
 **Duplicate**.
 
-Agent Shepherd ships with a **$40 spend cap per rolling 24 hours**. New custom profiles default
-to $20.
+Agent Shepherd and Sidekick each ship with a **$40 spend cap per rolling 24 hours**. New custom
+profiles default to $20.
+
+Like Agent Shepherd, Sidekick needs no feature flag: it is listed and launchable on a fresh
+install. Like Agent Shepherd's, its **Control other sessions**
+grant is given only by the operator's desktop Launch or Restart click; see
+[session control](#session-control). An operator profile for the same role, such as one named
+"Project Manager", is untouched and stays listed under **Yours**.
+
+Sidekick's default prompt is the built-in **Sidekick** Persona, which is read-only like every
+built-in Persona and listed in **Library → Personas**. The built-in resident names that Persona and
+ships with empty profile instructions. **Duplicate to edit** copies the Persona association, so
+your copy starts with the Sidekick Persona and empty **Instructions**: whatever you write there is
+added after the Persona's guidance. To change the role itself, duplicate the Persona in the
+Library and choose your copy in the profile's **Persona** field. A Sidekick that launched before
+this change keeps the instructions-only revision it pinned until you choose **Restart on new
+profile**. A copy you duplicated from that earlier revision keeps the prompt in its own
+instructions, because an upgrade never touches your profiles.
+If a Persona of yours already held the name **Sidekick** before the built-in shipped, yours keeps
+the name and the built-in resident keeps the built-in Persona: its **Persona** field, and a
+duplicate's, reads `Sidekick (Built-in, shadowed by your Persona)`, as workflow pickers do.
 
 A built-in launches like any profile. **Upgrading Mission Control updates it**: when a new build
 ships different settings, the daemon writes them as the built-in's next revision at startup. A
@@ -112,7 +132,7 @@ reads `Launch <name> (built-in)`. Neither one hides the other. To run the built-
 your own, launch it, or archive yours once you no longer need it. Built-ins do not count toward the 200
 live-profile limit. Settings snapshots do not carry them, and a restore never archives one.
 
-The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md) and [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
+The build includes the [Agent Shepherd instructions](../residents/agent-shepherd.md), the [Bug Fix Inspector instructions](../residents/bug-fix-inspector.md) and the [Sidekick Persona](../personas/sidekick.md). See [`residents/README.md`](../residents/README.md) for how to change or add one.
 
 The **Meet your residents** guided tour walks this page on Agent Shepherd, then opens the
 [Residents drawer](#the-residents-drawer) and points at **Pin**. Start it from **Settings > Help &

@@ -24,7 +24,7 @@ import type { WorkflowPersonaReviewInput } from "@shared/workflow.ts";
 import type { PlanPublicationContext } from "@shared/plan-publication.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { projectWorkflowRecovery } from "./recovery.ts";
+import { repositoryCaptureNeedsSpace, projectWorkflowRecovery } from "./recovery.ts";
 import { noteDiscardedWorkflowReceipt, WORKFLOW_TRANSCRIPT_ANCHOR_LIMIT } from "../delivery-ledgers.ts";
 import type { DeliveredWorkflowTranscriptAnchor } from "./context.ts";
 import { PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
@@ -144,6 +144,7 @@ import {
 import { SESSION_ACTION_COMPLETION_CAPABILITIES } from "@shared/workflow.ts";
 import {
   WORKFLOW_PREFLIGHT_REFINEMENT_EXHAUSTED_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
   workflowPreparationRecovery,
   preparationRecoveryDue,
   WORKFLOW_CAPTURE_REPAIR_LIMIT,
@@ -155,6 +156,8 @@ import {
   workflowInspectorGateNeedsFreshReview,
   workflowInspectorOnlyRepair,
   workflowRoundLimitParkedPhase,
+  workflowCaptureFailure,
+  isRepositoryCaptureSpaceCode,
   decodeWorkflowRunLifecycle,
   workflowRunLifecycleViolation,
   WORKFLOW_RUN_PHASES,
@@ -221,7 +224,10 @@ import type { LlmRunnerId } from "@shared/llm.ts";
 import { THINKING_LEVELS } from "@shared/types.ts";
 import type { SessionIntentGuard, ThinkingLevel } from "@shared/types.ts";
 import { LLM_RUNNER_IDS } from "@shared/llm.ts";
-import { consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit } from "../db.ts";
+import {
+  consumePromptedGeneration, getInspectorPr, openDb, readCodeRabbit, retainWorkflowOperatorAnswers,
+  workflowDecisionRecordingOrder,
+} from "../db.ts";
 import { BUILTIN_PERSONAS } from "./builtin-personas.ts";
 import { BUILTIN_SESSION_ACTIONS } from "./builtin-session-actions.ts";
 import { BUILTIN_WORKFLOWS, type BuiltinWorkflow } from "./builtin-workflows.ts";
@@ -444,6 +450,7 @@ const WORKFLOW_RUN_SUMMARY_SELECT = `
          v.completion_policy_json AS recovery_completion_policy,
          ls.mode AS latest_submission_mode, ls.status AS latest_submission_status,
          ls.trigger_source AS latest_trigger_source, ls.trigger_key AS latest_trigger_key,
+         ls.continuation_node_attempt_id AS latest_continuation_node_attempt_id,
          EXISTS (SELECT 1 FROM workflow_runs other WHERE other.binding_id = r.binding_id
            AND other.id != r.id AND other.status NOT IN ('completed', 'cancelled', 'failed'))
            AS binding_has_other_run,
@@ -5465,6 +5472,7 @@ export class WorkflowStore {
     for (const binding of expected) {
       if (binding.sessionId !== sourceId) throw new Error("Conflicting workflow owner");
       this.mutate(() => {
+        this.moveReviewAnswerAttachment(binding.id, sourceId, now);
         this.db.prepare("UPDATE workflow_bindings SET session_id = ?, updated_at = ? WHERE id = ?")
           .run(successorId, now, binding.id);
         // Payload and historical attribution stay immutable. Only an unsent destination moves.
@@ -5552,6 +5560,11 @@ export class WorkflowStore {
     now = Date.now(),
   ): WorkflowBinding | null {
     return this.mutate(() => {
+      const prior = this.getBinding(id);
+      if (prior && prior.state !== "archived"
+          && (prior.state !== "active" || prior.sessionId !== input.sessionId || prior.noteKey !== input.noteKey)) {
+        this.moveReviewAnswerAttachment(id, prior.state === "active" ? prior.sessionId : null, now);
+      }
       this.db.prepare(
         `UPDATE workflow_bindings
             SET note_key = ?, session_id = ?, session_agent = ?, session_name = ?,
@@ -5569,6 +5582,22 @@ export class WorkflowStore {
       );
       return this.getBinding(id);
     }, (result) => result ? { kind: "binding", id, now } : null);
+  }
+
+  private moveReviewAnswerAttachment(bindingId: string, departingSessionId: string | null, now: number): void {
+    const run = this.activeRunForBinding(bindingId);
+    if (!run?.intent) return;
+    this.retainAttachedReviewAnswers(run, departingSessionId);
+    this.db.prepare(`
+      INSERT INTO workflow_run_review_attachment_boundaries (run_id, attached_at, recording_order)
+      VALUES (?, ?, ?)
+      ON CONFLICT (run_id) DO UPDATE SET attached_at = excluded.attached_at, recording_order = excluded.recording_order
+    `).run(run.id, now, workflowDecisionRecordingOrder(this.db));
+  }
+
+  private retainAttachedReviewAnswers(run: WorkflowRun | null, sessionId: string | null): void {
+    if (!run?.intent || !sessionId) return;
+    retainWorkflowOperatorAnswers(this.db, run.id, sessionId, run.intent.frozenAt, run.intent.decisionOrderAtFreeze);
   }
 
   claimBySourceKey(sourceKey: string): WorkflowBindingClaim | null {
@@ -5727,6 +5756,13 @@ export class WorkflowStore {
 
   bindingHasRun(bindingId: string): boolean {
     return this.db.prepare("SELECT has_run FROM workflow_bindings WHERE id = ?").get(bindingId)?.has_run === 1;
+  }
+
+  goalAmendmentBlockedByWorkflow(noteKey: string, capturedBindingIds: readonly string[] = []): boolean {
+    return !!this.db.prepare(`
+      SELECT 1 FROM workflow_bindings WHERE note_key = ? AND has_run = 1
+        AND (state = 'active' OR id IN (SELECT value FROM json_each(?))) LIMIT 1
+    `).get(noteKey, JSON.stringify(capturedBindingIds));
   }
 
   latestRunForBinding(bindingId: string): WorkflowRun | null {
@@ -5964,15 +6000,15 @@ export class WorkflowStore {
     };
   }
 
-  runSummary(id: string): WorkflowRunSummary | null {
+  runSummary(id: string, externalDecisionRefresh = false): WorkflowRunSummary | null {
     const row = this.db.prepare(
       `${WORKFLOW_RUN_SUMMARY_SELECT}
        WHERE r.id = ?`,
     ).get(id) as Record<string, unknown> | undefined;
-    return row ? this.runSummariesFromRows([row])[0] ?? null : null;
+    return row ? this.runSummariesFromRows([row], externalDecisionRefresh)[0] ?? null : null;
   }
 
-  private runSummariesFromRows(rows: Array<Record<string, unknown>>): WorkflowRunSummary[] {
+  private runSummariesFromRows(rows: Array<Record<string, unknown>>, externalDecisionRefresh = false): WorkflowRunSummary[] {
     const submissionIds = rows.flatMap((row) =>
       typeof row.latest_submission_id === "string" ? [row.latest_submission_id] : []);
     const { attemptsBySubmission, corruptSubmissionIds } =
@@ -5985,6 +6021,7 @@ export class WorkflowStore {
       const summary = this.runSummaryFromRow(
         row,
         submissionId ? attemptsBySubmission.get(submissionId) ?? [] : [],
+        externalDecisionRefresh,
       );
       return summary ? [summary] : [];
     });
@@ -6036,6 +6073,7 @@ export class WorkflowStore {
   private runSummaryFromRow(
     row: Record<string, unknown>,
     submissionAttempts: WorkflowNodeAttempt[],
+    externalDecisionRefresh: boolean,
   ): WorkflowRunSummary | null {
     try {
       const run = parseRunMetadata(row);
@@ -6102,19 +6140,23 @@ export class WorkflowStore {
         status: run.status,
         phase: run.currentPhase,
         recovery: projectWorkflowRecovery({
+          captureNeedsSpace: repositoryCaptureNeedsSpace(run),
           status: run.status,
           phase: run.currentPhase,
           bindingId: run.bindingId,
           bindingState: z.enum(WORKFLOW_BINDING_STATES).parse(row.binding_state),
           sessionId: typeof row.session_id === "string" ? row.session_id : null,
           external: (WORKFLOW_EXTERNAL_SOURCE_KINDS as readonly string[]).includes(run.triggerSource),
+          externalDecisionRefresh,
           round: Number(row.current_round),
           maxRepairRounds: run.maxRepairRounds,
           latest: typeof row.latest_submission_id === "string" ? {
+            id: row.latest_submission_id,
             mode: WorkflowSubmissionModeSchema.parse(row.latest_submission_mode),
             status: WorkflowSubmissionStatusSchema.parse(row.latest_submission_status),
             triggerSource: WorkflowTriggerSourceSchema.parse(row.latest_trigger_source),
             triggerKey: String(row.latest_trigger_key),
+            continuationNodeAttemptId: typeof row.latest_continuation_node_attempt_id === "string" ? row.latest_continuation_node_attempt_id : null,
           } : null,
           credentialRepairRequired: this.blockedOnProviderAuthentication(run, latestAttempts),
           attempts,
@@ -7969,7 +8011,7 @@ export class WorkflowStore {
   }
 
   createRepairSubmission(
-    input: WorkflowRootSubmissionInsert,
+    input: WorkflowRootSubmissionInsert & { allowUnchanged?: boolean },
   ): { run: WorkflowRun; submission: WorkflowSubmission; idempotent: boolean } {
     return transaction(this.db, () => {
       const existing = this.submissionByTrigger(input.triggerKey);
@@ -7993,6 +8035,7 @@ export class WorkflowStore {
         triggerKey: input.triggerKey,
         round: input.round,
         ...(freshPublishedReview ? { freshPublishedReview: true } : {}),
+        ...(input.allowUnchanged ? { allowUnchanged: true } : {}),
       }, input.now);
       return {
         run: this.mustRun(input.runId),
@@ -8002,9 +8045,14 @@ export class WorkflowStore {
     });
   }
 
-  /** Validate every probed publication under the same write lock that spends the shared cycle. */
-  claimForemanCompletions(inputs: ForemanCompletionStoreInput[], remainingMs = PUBLICATION_REVISION_BUDGET_MS): ForemanCompletionStoreResult[] {
+  /** Validate publication and operator answers under the same write lock that spends the shared cycle. */
+  claimForemanCompletions(
+    inputs: ForemanCompletionStoreInput[],
+    remainingMs = PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
+  ): ForemanCompletionStoreResult[] {
     return transaction(this.db, () => {
+      let verifyNewClaim = verifyOperatorAnswers;
       const reservations: ForemanCompletionStoreResult[] = [];
       const deadline = performance.now() + remainingMs;
       const matches = (input: ForemanCompletionStoreInput) => performance.now() < deadline
@@ -8032,7 +8080,10 @@ export class WorkflowStore {
       }
       for (const input of inputs) {
         const reuse = eligible ? () => eligible.has(input) && (input !== inputs[0] || stillEligible(input)) : undefined;
-        const stored = this.claimForemanCompletion(input, reuse, deadline);
+        const stored = this.claimForemanCompletion(input, reuse, deadline, () => {
+          verifyNewClaim?.();
+          verifyNewClaim = undefined;
+        });
         if (!stored.result.claimed) {
           if (reservations.length) throw new Error("A sibling repository refused the shared Foreman completion");
           return [stored];
@@ -8052,6 +8103,7 @@ export class WorkflowStore {
     input: ForemanCompletionStoreInput,
     reusePublication?: () => boolean,
     deadline = performance.now() + PUBLICATION_REVISION_BUDGET_MS,
+    verifyOperatorAnswers?: () => void,
   ): ForemanCompletionStoreResult {
     return transaction(this.db, () => {
       const binding = input.binding;
@@ -8109,6 +8161,7 @@ export class WorkflowStore {
         };
       }
 
+      verifyOperatorAnswers?.();
       if (input.continuationStillMatches && !input.continuationStillMatches(deadline)) {
         throw new Error("Continuation evidence changed before handoff");
       }
@@ -8574,13 +8627,16 @@ export class WorkflowStore {
    * leave.
    */
   blockForRoundLimit(run: WorkflowRunMetadata, now = Date.now()): WorkflowRun {
-    const parkedPhase = workflowRoundLimitParkedPhase(runLifecycleRecord(run))
+    const lifecycle = runLifecycleRecord(run);
+    const parkedPhase = workflowRoundLimitParkedPhase(lifecycle)
       ?? ((WORKFLOW_RUN_SPENT_PHASES as readonly string[]).includes(run.currentPhase)
         ? null
         : run.currentPhase);
+    const failure = parkedPhase === "capture_error" ? workflowCaptureFailure(lifecycle) : null;
     return this.setRunState(run.id, "blocked", "round_limit", withInspectorGate({
       maxRepairRounds: run.maxRepairRounds,
       ...(parkedPhase ? { parkedPhase } : {}),
+      ...(failure && isRepositoryCaptureSpaceCode(failure.code) ? { captureFailure: { code: failure.code, error: failure.error } } : {}),
     }, inspectorGateState(run)), now);
   }
 
@@ -9710,6 +9766,101 @@ export class WorkflowStore {
     return this.mustSubmission(id);
   }
 
+  /** Retire queued work on stale decisions, and park only after running work has settled. */
+  holdSubmissionForOperatorDecisions(runId: string, submissionId: string, error: string, now: number,
+    unsentAction?: { attemptId: string; refusedDeliveryId?: string }):
+    "draining" | "parked" | null {
+    return this.transact((db) => {
+      const run = this.getRunMetadata(runId);
+      const latest = this.latestSubmissionMetadata(runId);
+      if (!run || latest?.id !== submissionId || latest.status !== "running") return null;
+      const waitingToDeliver = run.status === "waiting_for_action" || (run.status === "blocked"
+        && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused"));
+      if (run.status !== "running" && !(unsentAction && waitingToDeliver)) return null;
+      const hold = this.operatorDecisionRefreshReason(runId, submissionId);
+      const detail = { submissionId, error: hold ?? error };
+      if (unsentAction) {
+        const action = this.getAttempt(unsentAction.attemptId);
+        if (action?.state !== "waiting" || action.submissionId !== submissionId || !action.sessionAction) return null;
+        const deliveries = this.listDeliveriesForAttempt(action.id);
+        // Once a write might have reached the session, keep the existing confirmation and
+        // recovery path. Only the writer can prove that its sending packet was never pasted.
+        if (deliveries.some(delivery => delivery.deliveredAt !== null || delivery.state === "delivered"
+            || delivery.state === "uncertain"
+            || (delivery.state === "sending" && delivery.id !== unsentAction.refusedDeliveryId))) return null;
+        for (const delivery of deliveries) {
+          if (delivery.state !== "cancelled") this.setDeliveryState(delivery.id, "cancelled", detail.error, now);
+        }
+        this.finishAttempt(action.id, { state: "cancelled", error: detail.error, output: action.output }, now);
+      }
+      if (hold === null) this.appendEvent(runId, "submission_operator_decisions_stale", detail, now);
+      const cancelled = db.prepare(`UPDATE workflow_node_attempts
+        SET state = 'cancelled', error = ?, retry_at = NULL, updated_at = ?, finished_at = ?
+        WHERE submission_id = ? AND state IN ('queued', 'retry_wait')`).run(detail.error, now, now, submissionId);
+      // A check may still own a pooled worktree. Its normal completion and cleanup paths
+      // must settle before the run can offer another submission.
+      if (db.prepare("SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'running' LIMIT 1")
+        .get(submissionId)) {
+        if (unsentAction && waitingToDeliver && !db.prepare(
+          "SELECT 1 FROM workflow_node_attempts WHERE submission_id = ? AND state = 'waiting' LIMIT 1",
+        ).get(submissionId)) {
+          // The action no longer owns the wait. The Check must settle through the running path.
+          this.setRunState(runId, "running", "persona_review", inspectorGateState(run) as unknown as WorkflowJson, now);
+        }
+        return unsentAction || hold === null || Number(cancelled.changes) > 0 ? "draining" : null;
+      }
+      this.setSubmissionState(submissionId, "waiting_for_session", now);
+      this.setRunState(runId, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return "parked";
+    });
+  }
+
+  submissionRequiresOperatorDecisionRefresh(runId: string, submissionId: string): boolean {
+    return this.operatorDecisionRefreshReason(runId, submissionId) !== null;
+  }
+
+  /** Retire a stale feedback packet only while the writer can prove it was never sent. */
+  retireUnsentDecisionFeedback(deliveryId: string, error: string, neverPasted: boolean, now = Date.now()): boolean {
+    return this.transact(() => {
+      const delivery = this.getDelivery(deliveryId);
+      if (delivery?.kind !== "persona_feedback" || delivery.deliveredAt !== null
+          || !(delivery.state === "prepared" || delivery.state === "refused"
+            || (neverPasted && delivery.state === "sending"))) return false;
+      this.setDeliveryState(deliveryId, "cancelled", error, now);
+      const run = this.getRunMetadata(delivery.runId);
+      const latest = this.latestSubmissionMetadata(delivery.runId);
+      if (!run || latest?.id !== delivery.submissionId || latest.status !== "waiting_for_session"
+          || (run.status !== "waiting_for_session" && !(run.status === "blocked"
+            && (run.currentPhase === "delivery_blocked" || run.currentPhase === "delivery_refused")))) return true;
+      const detail = { submissionId: latest.id, error };
+      if (!this.submissionRequiresOperatorDecisionRefresh(run.id, latest.id)) {
+        this.appendEvent(run.id, "submission_operator_decisions_stale", detail, now);
+      }
+      this.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+        withInspectorGate(detail, inspectorGateState(run)), now);
+      return true;
+    });
+  }
+
+  operatorDecisionRefreshReason(runId: string, submissionId: string): string | null {
+    const row = this.db.prepare(`SELECT json_extract(payload_json, '$.error') AS error FROM workflow_events
+      WHERE run_id = ? AND event_kind = 'submission_operator_decisions_stale'
+        AND json_extract(payload_json, '$.submissionId') = ? LIMIT 1`).get(runId, submissionId) as { error: string } | undefined;
+    return row?.error ?? null;
+  }
+
+  /** Compact decision identity for resumption without reopening the frozen context. */
+  submissionOperatorAnswerSummary(runId: string, submissionId: string): { count: number; digest: string | null } {
+    const row = this.db.prepare(`SELECT
+        COALESCE(json_extract(payload_json, '$.operatorAnswerCount'), 0) AS count,
+        json_extract(payload_json, '$.operatorAnswersDigest') AS digest
+      FROM workflow_events WHERE run_id = ? AND event_kind = 'submission_captured'
+        AND json_extract(payload_json, '$.submissionId') = ? ORDER BY id DESC LIMIT 1`)
+      .get(runId, submissionId) as { count: number; digest: string | null } | undefined;
+    return row ?? { count: 0, digest: null };
+  }
+
   /**
    * The exact artifact an externally sourced run is entitled to review, or null.
    *
@@ -10457,13 +10608,14 @@ export class WorkflowStore {
     return Number(row.n);
   }
 
-  /** Capture retries read the boundary frozen when the root left the reviewed-tree hold. */
-  submissionRequiresFreshPublishedReview(submissionId: string): boolean {
+  /** A capture replay uses the review decision recorded when this submission was reserved. */
+  submissionAllowsUnchangedReview(submissionId: string): boolean {
     return !!this.db.prepare(`SELECT 1 FROM workflow_events
       WHERE run_id = (SELECT run_id FROM workflow_submissions WHERE id = ?)
         AND event_kind = 'submission_created'
         AND json_extract(payload_json, '$.submissionId') = ?
-        AND json_extract(payload_json, '$.freshPublishedReview') = 1 LIMIT 1`)
+        AND (json_extract(payload_json, '$.freshPublishedReview') = 1
+          OR json_extract(payload_json, '$.allowUnchanged') = 1) LIMIT 1`)
       .get(submissionId, submissionId);
   }
 
@@ -10496,14 +10648,15 @@ export class WorkflowStore {
   }
 
   /** Newest first. For Local Inspector, exclude uncharged attempts interrupted before review. */
-  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot): WorkflowNodeAttempt[] {
+  listCheckAttemptsWithExecutionClaim(runId: string, nodeId: string, slot: WorkflowCheckSlot, minimumRound = 0): WorkflowNodeAttempt[] {
     return (this.db.prepare(
       `SELECT a.* FROM workflow_node_attempts a
          JOIN workflow_submissions s ON s.id = a.submission_id
         WHERE s.run_id = ? AND a.node_id = ? AND a.check_run_slot = ?
+          AND s.round >= ?
           AND (a.check_run_slot <> 'inspector' OR ${countedCheckRun})
         ORDER BY s.round DESC, s.segment DESC, a.created_at DESC, a.attempt DESC`,
-    ).all(runId, nodeId, slot) as unknown[]).map(parseWorkflowNodeAttemptRow);
+    ).all(runId, nodeId, slot, minimumRound) as unknown[]).map(parseWorkflowNodeAttemptRow);
   }
 
   /** Every attempt for a run in the same evidence and attempt order as per-submission reads. */
@@ -12121,6 +12274,21 @@ export class WorkflowStore {
     ).all(runId) as unknown[]).map(parseWorkflowEventRow);
   }
 
+  *runEventsOfKind(runId: string, kind: string): Iterable<WorkflowEvent> {
+    const rows = this.db.prepare(
+      "SELECT * FROM workflow_events WHERE run_id = ? AND event_kind = ? ORDER BY id ASC",
+    ).iterate(runId, kind);
+    for (const row of rows) yield parseWorkflowEventRow(row);
+  }
+
+  *recordedOperatorDecisionEvents(runId: string): Iterable<{ event: WorkflowEvent; recordingOrder: number | null }> {
+    const rows = this.db.prepare(`SELECT e.*, recorded.ordinal AS recordingOrder
+      FROM workflow_events AS e LEFT JOIN workflow_decision_recording_order AS recorded ON recorded.workflow_event_id = e.id
+      WHERE e.run_id = ? AND e.event_kind = 'operator_decision_recorded' ORDER BY e.id ASC`).iterate(runId) as
+      Iterable<{ recordingOrder: number | null }>;
+    for (const row of rows) yield { event: parseWorkflowEventRow(row), recordingOrder: row.recordingOrder };
+  }
+
   /**
    * The newest events of one kind across EVERY run, for a fleet-wide aggregate.
    *
@@ -13239,10 +13407,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'orphaned', session_id = NULL, updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,
@@ -13278,10 +13447,11 @@ export class WorkflowStore {
     return transaction(this.db, () => {
       const binding = this.getBinding(id);
       if (!binding || binding.state === "archived") return binding;
+      const active = this.activeRunForBinding(id);
+      if (binding.state === "active") this.retainAttachedReviewAnswers(active, binding.sessionId);
       this.db.prepare(
         `UPDATE workflow_bindings SET state = 'paused', updated_at = ? WHERE id = ?`,
       ).run(now, id);
-      const active = this.activeRunForBinding(id);
       if (active) {
         this.db.prepare(
           `UPDATE workflow_node_attempts SET state = 'cancelled', error = ?, updated_at = ?,

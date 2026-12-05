@@ -9,8 +9,9 @@ import { Tooltip } from "./Tooltip.tsx";
  *
  * The segment keeps its connection meaning - `live` / `reconnecting` still qualifies
  * every streamed figure beside it - and gains the one host-power mode the daemon offers.
- * The word is required: `live · awake` and `live · awake failed` are spelled out because
- * color alone must not carry the mode, and `awake` never REPLACES `live` because the
+ * The word is required: `live · awake`, `live · awake off` and `live · awake failed` are
+ * spelled out because color alone must not carry the mode (issue #1732: a bare `live` beside
+ * the green dot read as "Keep awake is on"), and `awake` never REPLACES `live` because the
  * connection fact is still the thing the segment leads the readout with.
  *
  * Truthfulness contract, the same one the daemon's manager keeps: nothing here renders
@@ -54,6 +55,15 @@ export function keepAwakeTriggerName(connected: boolean, status: KeepAwakeStatus
     case "off":
       return "Keep awake - off";
   }
+}
+
+/** The Keep awake sentence the trigger's tooltip carries, so a collapsed label still says it. */
+function keepAwakeTooltipState(status: KeepAwakeStatus | null, busy: boolean): string {
+  if (status == null || !status.supported) return "";
+  if (busy) return "Keep awake is switching. ";
+  if (status.state === "on") return "Keep awake is on. ";
+  if (status.state === "error") return "Keep awake failed. ";
+  return "Keep awake is off. ";
 }
 
 export function KeepAwakeControl({
@@ -111,6 +121,12 @@ export function KeepAwakeControl({
       : status?.state === "error"
         ? "live · awake failed"
         : "live";
+  /** Settled off on a host that has the mode: say so (issue #1732). A separate span so the
+   *  title bar ladder can shed it first - see `.pulse-link-off` in styles.css. */
+  const offSuffix = connected && status?.supported === true && status.state === "off" && !busy;
+  const tooltip = connected
+    ? `Live - these figures are streaming from the daemon. ${keepAwakeTooltipState(status, busy)}Open the Keep awake menu`
+    : "Reconnecting to the daemon - these figures may be stale";
 
   const toggle = async (): Promise<void> => {
     if (!connected || status == null || !status.supported || busy) return;
@@ -125,13 +141,7 @@ export function KeepAwakeControl({
 
   return (
     <div className="ka-wrap" ref={ref}>
-      <Tooltip
-        label={
-          connected
-            ? "Live - these figures are streaming from the daemon. Open the Keep awake menu"
-            : "Reconnecting to the daemon - these figures may be stale"
-        }
-      >
+      <Tooltip label={tooltip}>
         <button
           type="button"
           ref={triggerRef}
@@ -142,7 +152,10 @@ export function KeepAwakeControl({
           onClick={() => setOpen((o) => !o)}
         >
           <span className="pulse-dot" aria-hidden />
-          <span className="pulse-link-label">{label}</span>
+          <span className="pulse-link-label">
+            {label}
+            {offSuffix && <span className="pulse-link-off"> · awake off</span>}
+          </span>
         </button>
       </Tooltip>
       {open && (

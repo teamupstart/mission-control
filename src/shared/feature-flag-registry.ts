@@ -29,8 +29,19 @@ export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
 export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
 
+export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
+
+/**
+ * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
+ * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
+ * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ */
+export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
+
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -41,6 +52,38 @@ export const FEATURE_FLAGS = [
     optIn: true,
     sessionSetting: "Only the operator can configure automatic daemon shutdown.",
     keywords: ["duration", "deadline", "drain", "shutdown"],
+  },
+  {
+    id: INBOX_TITLE_BAR_FLAG_ID,
+    label: "Inbox in the title bar",
+    description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: WORKFLOW_DECISION_RECORDING_FLAG,
+    label: "Workflow decision recording",
+    description: "Record a decision directly on a live workflow run from the desktop app.",
+    stage: "preview",
+    sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
+    keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: "storage-ledger",
+    label: "Storage usage ledger",
+    description: "Restore the last known storage usage and full-check schedule after restarting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how storage measurements are persisted.",
+    keywords: ["storage", "ledger", "disk", "measurement"],
+  },
+  {
+    id: RELAYED_GOAL_FLAG,
+    label: "Relayed Goal amendments",
+    description: "Confirm a change to an implementation session's Goal from the attention inbox.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize a change to the human Goal.",
+    keywords: ["goal", "relay", "amendment", "session control"],
   },
   {
     id: ENTERPRISE_PACKAGES_FLAG,
@@ -59,6 +102,15 @@ export const FEATURE_FLAGS = [
     keywords: ["session", "complete", "resume", "checkout"],
   },
   {
+    id: FACTORY_DROID_PREVIEW_FLAG_ID,
+    label: "Factory Droid preview",
+    description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable Factory Droid readiness checks.",
+    keywords: ["factory", "droid", "setup", "api key"],
+  },
+  {
     id: WORKFLOW_HISTORY_RETENTION_FLAG,
     label: "Workflow history retention",
     description: "Expire finished history by age and automatically cancel stale blocked runs.",
@@ -72,7 +124,7 @@ export const FEATURE_FLAGS = [
     id: POOLED_SWEEP_FLAG_ID,
     label: "Sweep ignored worktree files",
     description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },

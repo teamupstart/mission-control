@@ -26,6 +26,7 @@ import { DatabaseBackupsConfigPatchSchema } from "@shared/database-backups.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "@shared/terminal.ts";
 import { TOPBAR_ITEMS } from "@shared/topbar-items-settings.ts";
+import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
@@ -157,6 +158,12 @@ const uiFields = [
     uiField(`alerts.${id}`, "alert-preferences", {
       label: `Alerts: ${id}`,
       patch: (config, value) => ({ alerts: { ...config.alerts, [id]: value } }),
+    })),
+  // The Inbox categories, one published key each. Offered while the `inbox-title-bar` preview is
+  // on, the only time Settings > Inbox is drawn (its controls' category follows the flag).
+  ...INBOX_CATEGORIES.map(id =>
+    uiField(`inbox.categories.${id}`, `inbox-${id}`, {
+      patch: (config, value) => ({ inbox: { ...config.inbox, categories: { ...config.inbox.categories, [id]: value } } }),
     })),
   ...(["blockingQuestions", "filedQuestions", "reports", "stuck"] as const).map(id =>
     uiField(`alerts.notify.${id}`, "alert-preferences", {
@@ -300,7 +307,7 @@ export function typedSettings(
         field("workflows", `retention.${id}`, "workflow-retention", { label: `Workflow retention ${id}` })),
 
     ]),
-    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "maxSlots"].map(id =>
+    ...worktrees ? bindTypedSettings(worktrees, ["enabled", "taskRetentionDays", "recoveryDiffRetentionDays", "maxSlots"].map(id =>
       field("worktrees", id, "worktree-policy", { label: `Worktrees ${id}` }))) : [],
     ...owners.storageLimits ? bindTypedSettings({
       schema: StorageLimitsConfigPatchSchema, read: getStorageLimitsConfig, apply: owners.storageLimits,

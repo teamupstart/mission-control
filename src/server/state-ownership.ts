@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { linuxSessionIdentity, type LinuxSessionIdentity } from "./util/process-birth.ts";
@@ -10,6 +11,7 @@ import {
 export const STATE_OWNERSHIP_FILE = "daemon.lock";
 
 type StateOwner = {
+  generation: string;
   version: 1;
   pid: number;
   port: number;
@@ -27,6 +29,7 @@ export type RetiredOwner = {
 };
 
 export type StateOwnership = {
+  generations: { current: string; previous: string | null };
   path: string;
   previousOwnerStartedAt: number | null;
   previousOwner?: RetiredOwner;
@@ -71,6 +74,7 @@ function parseOwner(bytes: string): Partial<StateOwner> | null {
     if (value.version !== 1) return null;
     const session = value.linuxSession as Partial<LinuxSessionIdentity> | null;
     return {
+      ...(typeof value.generation === "string" ? {generation: value.generation} : {}),
       ...(session && typeof session.sid === "number" && Number.isSafeInteger(session.sid) && session.sid > 0 &&
         typeof session.namespace === "string" && typeof session.boot === "string"
         ? {linuxSession: {sid: session.sid, namespace: session.namespace, boot: session.boot}} : {}),
@@ -126,6 +130,7 @@ export function acquireStateOwnership(
   const stateDir = input.stateDir ?? STATE_DIR;
   const lockPath = join(stateDir, STATE_OWNERSHIP_FILE);
   const owner: StateOwner = {
+    generation: randomUUID(),
     version: 1,
     pid: input.pid ?? process.pid,
     port: input.port ?? PORT,
@@ -155,6 +160,7 @@ export function acquireStateOwnership(
   const acquiredBy = "previousWrittenAt" in metadata ? Number(metadata.previousWrittenAt) : NaN;
   let active = true;
   return {
+    generations: {current: owner.generation, previous: previous?.generation ?? null},
     path: lockPath,
     previousOwner: previous?.pid && acquiredBy >= previousStart && acquiredBy <= Date.now()
       ? {pid: previous.pid, acquiredBy, ancestors: previous.ancestors, linuxSession: previous.linuxSession} : undefined,
@@ -162,7 +168,8 @@ export function acquireStateOwnership(
     lockCreatedAt,
     release() {
       if (!active) return;
-      binding.release(handle);
+      // Keep only the generation. A clean exit must carry no retired process metadata.
+      binding.release(handle, JSON.stringify({version: 1, generation: owner.generation}));
       active = false;
     },
   };

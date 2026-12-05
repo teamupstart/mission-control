@@ -111,10 +111,21 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // POST /voice/listener/onset-check returns 404 with Voice off.
   // Managed session history adds the list, end, and resume routes.
   // GET /api/health reports `liveRun: "unbounded"` when no live duration is configured.
+  // Storage adds GET /api/storage/reconciles for the local walk history.
+  // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
+  // a trusted loopback JSON request with 403 before reading its body.
+  // Workflow decisions add the session decision-history read and the operator recording route.
+  // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
+  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
+  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
+  // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
+  // JSON request with 403.
+  // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
+  // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 517);
+  assert.equal(others.length, 525);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "0612eacbdd0178757f77ac420efd2e6d989cfb739840197ad3882d1d115f04b3");
+    "87a15e5b30bb3f822c96ca091c59d7f35fd01fabef92c7a2184aa09dff9f5892");
 });
 
 function sourceFiles(dir: string): string[] {

@@ -540,8 +540,10 @@ directive poll. The listener waits for outstanding speech boundaries that began 
 `POST /voice/listener/onset-check` as `{ id, reported }`. The physical onset determines
 whether the speech began before the deadline, even when the daemon processes it late.
 Automatic delivery waits for this check. If a grant that could have heard speech during the
-countdown is withdrawn, the daemon cancels the pending message, even if another grant has
-already been issued. A failed check or 30 seconds without confirmation also cancels it.
+countdown is withdrawn, the check fails, or five seconds pass without acknowledgement,
+the card reports a failed delivery and directs you to your transcript in Recently heard.
+This keeps an unheard Cancel from becoming an automatic send. Ordinary Always-on
+listening has no direct-hold grant and skips this check.
 If speech began during the countdown, delivery of the selected message waits for
 that segment's result. A bare “cancel” cancels that message even if recognition
 finishes after the countdown. If that follow-up exceeds the FluidAudio capture limit,
@@ -1476,6 +1478,13 @@ region that stays mounted, so a screen reader hears the warnings change while th
 
 ### Who can be addressed
 
+A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
+is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
+is running, the same words address the built-in. A session call sign follows the same rule.
+Hibernated entries do not count as running. When there is no sole running namesake, an ambiguous
+exact match opens the usual chooser and an ambiguous phonetic match keeps the usual “Who” question.
+Different names that sound alike keep their usual routing even when only one agent is running.
+
 The daemon's `VoiceNameRegistry` (`src/server/voice/names.ts`) holds the roster, `VoiceState.roster`.
 It reads the Registry's own catalogs (resident profiles, open runs, tasks and live sessions) and
 recomputes when one of their frames can move it. Each entry is a `SpokenName { key, name, kind,
@@ -2297,7 +2306,7 @@ question, an explicit answer shows a notice and sends nothing. If an explicit an
 none of a closed question’s options, the dashboard shows “No matching option.” The question
 stays pending and the agent receives no message. With several pending questions
 and no target card, choose a question by clicking its row or saying its ordinal.
-If the spoken name matches several agents, pick the recipient first. The original answer then applies to that agent’s eligible questions. If a question
+If the spoken name still matches several agents after checking which one is running, pick the recipient first. The original answer then applies to that agent’s eligible questions. If a question
 closes while speech is being transcribed, the picker offers the remaining questions unless
 the dashboard can confirm the intended question was already in focus. When a snoozed
 question returns, speak again to start its countdown. “Steve, answer”

@@ -64,7 +64,7 @@ test("an existing installation with no saved Inspector settings stays off and in
   await expect(dashboard.getByText("Off - nothing is being reviewed")).toBeVisible();
 
   if (process.env.MC_E2E_EVIDENCE) {
-    await expect(dashboard.getByRole("button", { name: /^Keep awake/ }).getByText("live", { exact: true })).toBeVisible();
+    await expect(dashboard.getByRole("button", { name: /^Keep awake/ }).getByText(/^live( · |$)/)).toBeVisible();
     const dir = artifactsDir("inspector-defaults");
     mkdirSync(dir, { recursive: true });
     await dashboard.screenshot({ path: `${dir}existing-install.png`, animations: "disabled" });

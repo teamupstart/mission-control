@@ -138,6 +138,13 @@ export class RecentlyHeard {
     return [...this.receipts.values()].filter(entry => entry.revision > revision).map(entry => entry.card);
   }
   list(): readonly HeardEntry[] { return this.entries; }
+  /**
+   * Save an entry the router settled without a card under its own id: a footer answer sends none,
+   * and a corrected answer's card carries the correction's id.
+   */
+  save(entry: HeardEntry): void {
+    this.log?.update(entry);
+  }
   record(entry: HeardEntry, mode?: HeardCaptureMode): void {
     const log = this.log;
     if (log) {
@@ -1228,6 +1235,7 @@ export class VoiceRouter {
   private questionNotice(item: OpenCard, detail: string): void {
     item.entry.detail = detail;
     item.entry.outcome = "cancelled";
+    this.heard.save(item.entry);
     this.publish({ ...item.card, state: "cancelled", reason: "question-notice", detail, deadline: null });
   }
 
@@ -1354,6 +1362,7 @@ export class VoiceRouter {
       parts: [{ target: target ?? this.state().roster.find(row => row.sessionId === review.sessionId) ?? null, text: result.text }] };
     item.entry.rule = "voice-answer";
     item.entry.outcome = "pending";
+    this.heard.save(item.entry);
     if (windowMs) this.armCountdown(item, Math.max(0, Math.ceil(expiresAt - performance.now())));
     this.questions!.publish(review.id, item.answer);
     if (!item.answer.footerWindowId) this.publish(item.card);
@@ -1568,6 +1577,7 @@ export class VoiceRouter {
     item.modelStep?.abort();
     item.entry.outcome = outcome;
     if (detail) item.entry.detail = detail;
+    this.heard.save(item.entry);
     if (item.splitStops) {
       const { delivery, done } = item.splitStops;
       for (const index of item.card.parts.keys()) {
@@ -1794,6 +1804,7 @@ export class VoiceRouter {
       const ok = this.questions!.pending().some(q => q.id === item.answer!.reviewId)
         && await this.questions!.resolve(item.answer).catch(() => false);
       item.entry.outcome = ok ? "sent" : "failed";
+      this.heard.save(item.entry);
       if (!ok || !item.answer.footerWindowId) this.publish({ ...item.card, state: item.entry.outcome, deadline: null,
         detail: ok ? "Answer submitted." : "The question could not be answered." });
       return ok;

@@ -1,39 +1,67 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import type { HeardEntry } from "../src/shared/voice-routing.ts";
 import type { HeardLogEntry, HeardLogPage, HeardLogStatus } from "../src/shared/voice-heard-log.ts";
-import { addOlderPage, canShowOlder, nextOlderCursor, NO_OLDER_ROWS, olderRowsToShow, type OlderRows } from "../src/web/lib/heard-log-older.ts";
+import { addNewerRows, addOlderPage, canShowOlder, newerRowsSince, nextOlderCursor, NO_OLDER_ROWS, olderForStatus, olderRowsToShow,
+  type OlderRows } from "../src/web/lib/heard-log-older.ts";
 
 // Show older in Recently heard (`src/web/lib/heard-log-older.ts`): pages of the heard log read by a
-// cursor over the log alone, with every row the live list holds hidden by id. Each case reads a
-// fake log that orders and pages as `GET /api/voice/heard` does.
+// cursor over the log alone, with every row the live list holds hidden by id, kept current by each
+// poll's read from the live list upward. Each case reads a fake log that orders, pages and changes
+// its epoch as `GET /api/voice/heard` does.
 
 const T = Date.UTC(2026, 11, 4, 15);
 const DAY = 86_400_000;
 /** Reading the rows shortly after they were heard, well inside the seven days. */
 const NOW = T + DAY;
 
-function row(id: string, time: number): HeardLogEntry {
-  return { id, time, text: id, outcome: "ignored", rule: "no-name", matchedName: null, pauseMs: null, detail: "", mode: "always-on", closest: null };
+function row(id: string, time: number, outcome: HeardEntry["outcome"] = "ignored"): HeardLogEntry {
+  return { id, time, text: id, outcome, rule: "no-name", matchedName: null, pauseMs: null, detail: "", mode: "always-on", closest: null };
 }
 
-/** A log that pages as the daemon does: (heard_at, id) descending, strictly below the cursor. */
+const sortKey = (a: HeardLogEntry, b: HeardLogEntry) => b.time - a.time || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** A log that pages as the daemon does: (time, id) descending, and a new epoch on Clear or a row saved below the newest. */
 function fakeLog(initial: HeardLogEntry[], enabled = true) {
-  const rows = [...initial];
-  const sorted = () => [...rows].sort((a, b) => b.time - a.time || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-  const status = (): HeardLogStatus => ({ enabled, retentionDays: 7, maxEntries: 5000, stored: rows.length });
+  let rows = [...initial];
+  let epoch = 1;
+  const sorted = () => [...rows].sort(sortKey);
+  const status = (): HeardLogStatus => ({ enabled, retentionDays: 7, maxEntries: 5000, stored: rows.length, epoch: "e" + epoch });
+  const pageOf = (below: HeardLogEntry[], limit: number): HeardLogPage => ({ ...status(), entries: below.slice(0, limit), more: below.length > limit });
   return {
     status,
-    add: (entry: HeardLogEntry) => rows.push(entry),
+    add(entry: HeardLogEntry) {
+      const newest = sorted()[0];
+      rows.push(entry);
+      if (newest && sortKey(entry, newest) > 0) epoch++;
+    },
+    update(id: string, outcome: HeardEntry["outcome"]) {
+      rows = rows.map(r => r.id === id ? { ...r, outcome } : r);
+    },
+    clear() {
+      rows = [];
+      epoch++;
+    },
     page(cursor: { before: number; beforeId: string } | null, limit: number): HeardLogPage {
-      const below = sorted().filter(r => !cursor || r.time < cursor.before || (r.time === cursor.before && r.id < cursor.beforeId));
-      return { ...status(), entries: below.slice(0, limit), more: below.length > limit };
+      return pageOf(sorted().filter(r => !cursor || r.time < cursor.before || (r.time === cursor.before && r.id < cursor.beforeId)), limit);
+    },
+    since(since: number, limit: number): HeardLogPage {
+      return pageOf(sorted().filter(r => r.time >= since), limit);
     },
   };
 }
+type FakeLog = ReturnType<typeof fakeLog>;
 
 /** What Recently heard does on Show older: read the page below the last row read. */
-function showOlder(older: OlderRows, log: ReturnType<typeof fakeLog>, limit = 100): OlderRows {
+function showOlder(older: OlderRows, log: FakeLog, limit = 100): OlderRows {
   return addOlderPage(older, log.page(nextOlderCursor(older), limit));
+}
+
+/** What each Recently heard poll does to the rows held: check the epoch, then read from the live list upward. */
+function poll(older: OlderRows, live: readonly HeardLogEntry[], log: FakeLog): OlderRows {
+  const held = olderForStatus(older, log.status());
+  const since = newerRowsSince(held, live);
+  return since === null ? held : addNewerRows(held, log.since(since, 500));
 }
 
 const ids = (rows: readonly { id: string }[]) => rows.map(r => r.id);
@@ -49,6 +77,7 @@ test("a tie on heard time across the live list's end hides the live row by id an
   const all = showOlder(older, log, 2);
   assert.deepEqual(ids(olderRowsToShow(all, live, log.status(), NOW)), ["b", "old"]);
   assert.equal(canShowOlder(all, log.status()), false);
+  assert.deepEqual(ids(olderRowsToShow(poll(all, live, log), live, log.status(), NOW)), ["b", "old"]);
 });
 
 test("a late capture dated before the live list shows among the older rows at its time", () => {
@@ -68,14 +97,16 @@ test("a new capture arriving while the panel is open joins the live list and nev
   // A new capture is saved and shown live while the older rows are open.
   log.add(row("r6", T + 6));
   live = [row("r6", T + 6), ...live];
-  const second = showOlder(first, log, 2);
+  const polled = poll(first, live, log);
+  assert.deepEqual(ids(polled.rows), ["r6", "r5", "r4"]);
+  const second = showOlder(polled, log, 2);
   assert.deepEqual(ids(olderRowsToShow(second, live, log.status(), NOW)), ["r3", "r2"]);
   const third = showOlder(second, log, 2);
   assert.deepEqual(ids(olderRowsToShow(third, live, log.status(), NOW)), ["r3", "r2", "r1", "r0"]);
-  assert.equal(third.rows.some(r => r.id === "r6"), false);
+  assert.equal(third.rows.filter(r => r.id === "r6").length, 1);
   assert.equal(canShowOlder(third, log.status()), false);
   // A row read twice, as a retried read can return, is kept once.
-  assert.deepEqual(ids(addOlderPage(third, { entries: [row("r1", T + 1)], more: false }).rows), ids(third.rows));
+  assert.deepEqual(ids(addOlderPage(third, { entries: [row("r1", T + 1)], more: false, epoch: third.epoch! }).rows), ids(third.rows));
 });
 
 test("with logging off and saved rows, Show older is offered before the first read and reads them", () => {
@@ -83,7 +114,7 @@ test("with logging off and saved rows, Show older is offered before the first re
   // A restart emptied the live list, and new speech stays in memory only.
   const live = [row("memory-only", T + 100)];
   assert.equal(canShowOlder(NO_OLDER_ROWS, log.status()), true);
-  const older = showOlder(NO_OLDER_ROWS, log);
+  const older = poll(showOlder(NO_OLDER_ROWS, log), live, log);
   assert.deepEqual(ids(olderRowsToShow(older, live, log.status(), NOW)), ["s2", "s1", "s0"]);
   assert.equal(canShowOlder(older, log.status()), false);
   // An empty log offers nothing, whatever the live list holds.
@@ -93,12 +124,12 @@ test("with logging off and saved rows, Show older is offered before the first re
 
 test("a full log of 5,000 reads page by page to its end, each row once, the live 50 hidden", () => {
   const log = fakeLog(Array.from({ length: 5000 }, (_, i) => row(`r${String(i).padStart(4, "0")}`, T + Math.floor(i / 3))));
-  const live = Array.from({ length: 50 }, (_, i) => row(`r${String(4999 - i).padStart(4, "0")}`, 0));
+  const live = Array.from({ length: 50 }, (_, i) => row(`r${String(4999 - i).padStart(4, "0")}`, T + Math.floor((4999 - i) / 3)));
   let older = NO_OLDER_ROWS;
   let pages = 0;
   while (canShowOlder(older, log.status())) {
     const before = olderRowsToShow(older, live, log.status(), NOW).length;
-    older = showOlder(older, log);
+    older = poll(showOlder(older, log), live, log);
     pages++;
     // Every page adds rows: a page of 100 holds at most the 50 live ones.
     assert.ok(olderRowsToShow(older, live, log.status(), NOW).length >= before + 50);
@@ -108,6 +139,74 @@ test("a full log of 5,000 reads page by page to its end, each row once, the live
   assert.equal(shown.length, 4950);
   assert.equal(new Set(ids(shown)).size, 4950);
   assert.deepEqual(ids(shown), ids(log.page(null, 5000).entries).slice(50));
+});
+
+test("speech that pushes more than the live list out while rows are held joins them before it leaves", () => {
+  // 60 saved rows, the newest 50 live. Show older holds all 60, the live 50 hidden.
+  const log = fakeLog(Array.from({ length: 60 }, (_, i) => row(`a${String(i).padStart(2, "0")}`, T + i)));
+  const liveOf = () => log.page(null, 50).entries;
+  let older = showOlder(NO_OLDER_ROWS, log);
+  assert.deepEqual(ids(olderRowsToShow(older, liveOf(), log.status(), NOW)), ids(log.page(null, 60).entries).slice(50));
+  // 51 new utterances, one poll after each: the first of them enters the live list and leaves it.
+  for (let i = 0; i < 51; i++) {
+    log.add(row(`n${String(i).padStart(2, "0")}`, T + 100 + i));
+    older = poll(older, liveOf(), log);
+  }
+  const all = ids(log.page(null, 200).entries);
+  assert.deepEqual(ids(olderRowsToShow(older, liveOf(), log.status(), NOW)), all.slice(50));
+  assert.ok(ids(olderRowsToShow(older, liveOf(), log.status(), NOW)).includes("n00"));
+  // The same burst between two polls: the read from the newest row held covers all of it.
+  for (let i = 0; i < 60; i++) log.add(row(`b${String(i).padStart(2, "0")}`, T + 200 + i));
+  older = poll(older, liveOf(), log);
+  assert.deepEqual(ids(olderRowsToShow(older, liveOf(), log.status(), NOW)), ids(log.page(null, 300).entries).slice(50));
+  assert.equal(older.loaded, true);
+});
+
+test("a row read again replaces the copy held, so one that settled while live leaves with its outcome", () => {
+  const log = fakeLog(Array.from({ length: 3 }, (_, i) => row(`r${i}`, T + i)));
+  let live = [row("r2", T + 2, "pending")];
+  log.update("r2", "pending");
+  let older = poll(showOlder(NO_OLDER_ROWS, log), live, log);
+  log.update("r2", "sent");
+  older = poll(older, live, log);
+  live = [];
+  assert.deepEqual(olderRowsToShow(older, live, log.status(), NOW).map(r => [r.id, r.outcome]),
+    [["r2", "sent"], ["r1", "ignored"], ["r0", "ignored"]]);
+});
+
+test("Clear from any window changes the epoch, and the held rows are dropped at the next poll", () => {
+  const log = fakeLog([row("s0", T), row("s1", T + 1)]);
+  const older = showOlder(NO_OLDER_ROWS, log);
+  assert.equal(older.rows.length, 2);
+  log.clear();
+  const polled = poll(older, [], log);
+  assert.deepEqual(polled, NO_OLDER_ROWS);
+  assert.equal(canShowOlder(polled, log.status()), false);
+  // A page read under the old epoch that arrives after the clear is dropped too.
+  assert.deepEqual(addOlderPage(older, log.page(null, 100)), NO_OLDER_ROWS);
+});
+
+test("a capture saved among the held rows changes the epoch, and Show older reads it in place from the newest", () => {
+  const log = fakeLog([row("a", T), row("c", T + 2), row("d", T + 3)]);
+  const older = showOlder(NO_OLDER_ROWS, log);
+  log.add(row("b", T + 1));
+  const polled = poll(older, [], log);
+  assert.deepEqual(polled, NO_OLDER_ROWS);
+  assert.equal(canShowOlder(polled, log.status()), true);
+  assert.deepEqual(ids(showOlder(polled, log).rows), ["d", "c", "b", "a"]);
+  // Saved above the newest row keeps the epoch: it is read by the next poll.
+  const epoch = log.status().epoch;
+  log.add(row("e", T + 4));
+  assert.equal(log.status().epoch, epoch);
+});
+
+test("a read above the held rows that cannot hold them all drops them to be read again", () => {
+  const log = fakeLog([row("a", T)]);
+  const older = showOlder(NO_OLDER_ROWS, log);
+  assert.deepEqual(addNewerRows(older, { entries: [row("b", T + 1)], more: true, epoch: older.epoch! }), NO_OLDER_ROWS);
+  assert.equal(newerRowsSince(NO_OLDER_ROWS, [row("x", T)]), null);
+  assert.equal(newerRowsSince(older, [row("x", T - 5)]), T - 5);
+  assert.equal(newerRowsSince(older, [row("x", T + 5)]), T);
 });
 
 test("a row read while kept is hidden once it ages past the log's retention, as the log no longer returns it", () => {
@@ -121,7 +220,7 @@ test("a row read while kept is hidden once it ages past the log's retention, as 
 
 test("the next page starts strictly below the last row read, and a fresh panel reads from the newest", () => {
   assert.equal(nextOlderCursor(NO_OLDER_ROWS), null);
-  const older = addOlderPage(NO_OLDER_ROWS, { entries: [row("x", T + 1), row("w", T)], more: true });
+  const older = addOlderPage(NO_OLDER_ROWS, { entries: [row("x", T + 1), row("w", T)], more: true, epoch: "e1" });
   assert.deepEqual(nextOlderCursor(older), { before: T, beforeId: "w" });
-  assert.deepEqual([older.loaded, older.more], [true, true]);
+  assert.deepEqual([older.loaded, older.more, older.epoch], [true, true, "e1"]);
 });

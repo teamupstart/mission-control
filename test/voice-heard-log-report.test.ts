@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildReport, entriesFromJson, formatReport, type ReportEntry } from "../scripts/voice-spike/heard-log-report.mjs";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { buildReport, entriesFromJson, formatReport, main, type HeardLogReport, type ReportEntry } from "../scripts/voice-spike/heard-log-report.mjs";
+import { tempDir } from "./temp-root.mjs";
 
 // `scripts/voice-spike/heard-log-report.mjs` over what voice dropped on 2026-12-04: four
 // utterances that named Sidekick after a word or two, and four with no name at all.
@@ -58,4 +61,26 @@ test("a saved GET /api/voice/heard answer reads without --names, from the names 
   assert.equal(report.droppedWithName, 4);
   assert.deepEqual(report.byOutcome, [{ value: "ignored", count: 8 }, { value: "sent", count: 1 }]);
   assert.deepEqual(report.byMode, [{ value: "unknown", count: 8 }, { value: "always-on", count: 1 }]);
+});
+
+test("the command line reads a saved answer, keeps what was heard since --since, and prints text or JSON", () => {
+  const file = join(tempDir("mission-heard-log-report-"), "heard.json");
+  writeFileSync(file, JSON.stringify({ entries }));
+  const since = at + 2000;
+  const json = JSON.parse(main(["--json", file, "--names", "Sidekick", "--since", String(since), "--format", "json"])) as HeardLogReport;
+  assert.equal(json.total, 6);
+  assert.deepEqual(json.utterances.map(row => row.text), ["Mm. Sidekick.", "Yeah. Sidekick, schedule an Opus 5.5 review."]);
+  // A date reads the same as its epoch milliseconds.
+  assert.deepEqual(JSON.parse(main(["--json", file, "--names", "Sidekick", "--since", new Date(since).toISOString(), "--format", "json"])), json);
+  const text = main(["--json", file, "--names", "Sidekick"]);
+  assert.match(text, /^Heard log report: 8 entries\. Roster matched: Sidekick\./);
+  assert.match(text, /4 of 8 dropped utterances \(50\.0%\) should have routed\./);
+});
+
+test("the command line refuses an unknown --format or a --since that is not a time", () => {
+  const file = join(tempDir("mission-heard-log-report-"), "heard.json");
+  writeFileSync(file, JSON.stringify({ entries }));
+  assert.throws(() => main(["--json", file, "--format", "csv"]), { message: "--format is text or json." });
+  assert.throws(() => main(["--json", file, "--since", "last tuesday"]), { message: "--since last tuesday is neither epoch milliseconds nor a date." });
+  assert.throws(() => main(["--json", file, "--verbose"]), { code: "ERR_PARSE_ARGS_UNKNOWN_OPTION" });
 });

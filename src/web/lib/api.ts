@@ -575,9 +575,18 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
   fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
-/** A page of the heard log strictly older than the cursor, newest first. Null on a failed read. */
-export async function fetchHeardLogPage(cursor: { before: number; beforeId: string } | null, limit: number, signal: AbortSignal) {
-  const query = new URLSearchParams({ limit: String(limit), ...(cursor && { before: String(cursor.before), beforeId: cursor.beforeId }) });
+/**
+ * A page of the heard log, newest first: strictly below a `before`/`beforeId` cursor, heard at or
+ * after `since`, or from the newest when `from` is null. Null on a failed read.
+ */
+export async function fetchHeardLogPage(from: { before: number; beforeId: string } | { since: number } | null, limit: number,
+  signal: AbortSignal) {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (from && "since" in from) query.set("since", String(from.since));
+  else if (from) {
+    query.set("before", String(from.before));
+    query.set("beforeId", from.beforeId);
+  }
   const read = await fetchJsonWithSignal<{ log: HeardLogPage }>("/api/voice/heard?" + query.toString(), signal);
   return read?.log ?? null;
 }

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { VOICE_MODE_LABEL, type VoiceMode } from "@shared/voice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
-import type { HeardLogStatus } from "@shared/voice-heard-log.ts";
+import { HEARD_LOG_PAGE_MAX, type HeardLogStatus } from "@shared/voice-heard-log.ts";
 import { quotedReferenceName, type SpokenName } from "@shared/voice-names.ts";
 import { fetchHeardLogPage, fetchRecentlyHeard } from "../lib/api.ts";
-import { addOlderPage, canShowOlder, nextOlderCursor, NO_OLDER_ROWS, olderRowsToShow, type OlderRows } from "../lib/heard-log-older.ts";
+import { addNewerRows, addOlderPage, canShowOlder, newerRowsSince, nextOlderCursor, NO_OLDER_ROWS, olderForStatus, olderRowsToShow,
+  type OlderRows } from "../lib/heard-log-older.ts";
 import { clearVoiceHistory, useVoiceSettingsActions, voiceSettingsActionsSnapshot } from "../lib/voice-settings-actions.ts";
 import { residentAccentStyle } from "../residents/marker.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -65,11 +66,12 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
 
 /**
  * Where what voice heard is kept, for the footer: the log's own wording while it records, and
- * the saved text it still holds after it stops.
+ * the saved text it still holds after it stops. Until the daemon has said, only what is always true.
  */
 function privacyNote(log: HeardLogStatus | undefined, compact: boolean): string {
-  if (log?.enabled) return `Text is saved on this Mac for ${log.retentionDays} days. Audio is never stored.`;
-  if (log && log.stored > 0) return compact
+  if (!log) return "Audio is never stored.";
+  if (log.enabled) return `Text is saved on this Mac for ${log.retentionDays} days. Audio is never stored.`;
+  if (log.stored > 0) return compact
     ? `New speech in memory only. Saved text kept up to ${log.retentionDays} days. Audio is never stored.`
     : `New speech stays in memory only. Saved text stays on this Mac for up to ${log.retentionDays} days. Audio is never stored.`;
   return compact ? "In memory only. Cleared on quit. Audio is never stored." : "Kept in memory, cleared when Mission Control quits. Audio is not stored.";
@@ -81,6 +83,8 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
   const [readError, setReadError] = useState("");
   // Pages of the heard log Show older has read, shown below the live list without its rows.
   const [older, setOlder] = useState<OlderRows>(NO_OLDER_ROWS);
+  const olderRef = useRef(older);
+  olderRef.current = older;
   const [olderLoading, setOlderLoading] = useState(false);
   const [olderError, setOlderError] = useState("");
   const { clearing, clearError, cleared } = useVoiceSettingsActions();
@@ -102,6 +106,17 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
       if (read) {
         setEntries(read.entries);
         setLog(read.log);
+        setOlder(held => olderForStatus(held, read.log));
+        // While older rows are held, read the rows above them again, so speech that leaves the
+        // live list joins them before it goes.
+        const since = read.log ? newerRowsSince(olderForStatus(olderRef.current, read.log), read.entries) : null;
+        if (since !== null) {
+          const clearedBefore = voiceSettingsActionsSnapshot().cleared;
+          const page = await fetchHeardLogPage({ since }, HEARD_LOG_PAGE_MAX,
+            AbortSignal.any([lifecycle.signal, AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS)]));
+          if (lifecycle.signal.aborted || current !== generation.current) return;
+          if (page && clearedBefore === voiceSettingsActionsSnapshot().cleared) setOlder(held => addNewerRows(held, page));
+        }
       }
       setReadError(read ? "" : "Could not read recent utterances.");
       timer = setTimeout(() => void poll(), 1500);
@@ -142,7 +157,7 @@ export function RecentlyHeard({ roster, mode }: { roster: readonly SpokenName[];
     {entries?.length ? <ul>{entries.map(entry => <HeardRow key={entry.id} entry={entry} roster={roster} now={now} compact />)}</ul>
       : <div className="rh-pop-empty">{knownEmpty ? nothingYet : readStatus}</div>}
     <footer><p className="rh-privacy">{privacyNote(log, true)}</p>
-      <Tooltip label={clearLabel}><button type="button" className="btn rh-btn-sm" disabled={clearing || knownEmpty}
+      <Tooltip label={clearLabel}><button type="button" className="btn rh-btn-sm" disabled={clearing || (knownEmpty && !saved)}
         onClick={() => void clear()}>Clear</button></Tooltip></footer>
   </section>;
   return <section aria-label="Recently heard" className="rh-dialog" data-anchor="voice/heard">

@@ -41,6 +41,12 @@ export interface HeardLogStatus {
   maxEntries: number;
   /** Entries kept now and younger than the retention, whether or not the log is still recording. */
   stored: number;
+  /**
+   * Changes whenever rows read earlier may be gone or have a row saved among them: when the daemon
+   * starts, on Clear, and when a capture is saved below the newest row. Rows read under another
+   * epoch are read again from the newest.
+   */
+  epoch: string;
 }
 
 /**

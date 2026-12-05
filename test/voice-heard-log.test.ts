@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { HeardEntry, VoiceCard } from "../src/shared/voice-routing.ts";
 import type { HeardCaptureMode } from "../src/shared/voice-heard-log.ts";
@@ -378,6 +378,57 @@ test("Clear deletes every entry, a later card change writes nothing back, and no
   assert.equal(onDisk().length, 0);
   assert.equal(log.status().stored, 0);
   assert.deepEqual(holding(), []);
+});
+
+test("Clear empties the write-ahead log, and tries again while another reader holds it open", async () => {
+  const log = new VoiceHeardLog({ enabled: () => true, roster: () => roster, mode: () => "always-on", now: () => clock, walRetryMs: 10 });
+  const marker = `amber kestrel ${serial}`;
+  log.insert(entry(`Steve, ${marker}`));
+  const wal = join(home, "harness.db-wal");
+  assert.ok(readFileSync(wal).includes(marker));
+  // A reader in a transaction, as a backup or the report script can be, keeps the WAL in use.
+  const reader = new DatabaseSync(join(home, "harness.db"), { readOnly: true });
+  try {
+    reader.exec("BEGIN");
+    reader.prepare("SELECT COUNT(*) AS n FROM voice_heard_log").get();
+    log.clear();
+    assert.equal(log.status().stored, 0);
+    assert.ok(statSync(wal).size > 0);
+    reader.exec("COMMIT");
+    for (let i = 0; i < 250 && statSync(wal).size > 0; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(statSync(wal).size, 0);
+    assert.equal(readdirSync(home, { withFileTypes: true }).filter(file => file.isFile()
+      && readFileSync(join(home, file.name)).includes(marker)).length, 0);
+  } finally {
+    reader.close();
+  }
+});
+
+test("the epoch changes at startup, on Clear, and when a new capture is saved below the newest row, and only then", () => {
+  const log = makeLog();
+  const first = log.status().epoch;
+  const earliest = entry("Mm, first");
+  log.insert(earliest);
+  clock += 10;
+  log.insert(entry("Mm, second"));
+  // The same capture recorded again keeps its row, so nothing was saved among the others.
+  log.insert(earliest);
+  assert.equal(log.status().epoch, first);
+  log.insert(entry("Mm, late", { time: clock - 5 }));
+  const late = log.status().epoch;
+  assert.notEqual(late, first);
+  clock += 10;
+  log.insert(entry("Mm, third"));
+  assert.equal(log.status().epoch, late);
+  // Heard in the same millisecond as the newest row, it sorts below it by id.
+  log.insert(entry("Mm, tied", { time: clock, id: "a-tied" }));
+  const tied = log.status().epoch;
+  assert.notEqual(tied, late);
+  log.clear();
+  const cleared = log.status().epoch;
+  assert.notEqual(cleared, tied);
+  closeDb();
+  assert.notEqual(makeLog().status().epoch, cleared);
 });
 
 test("the report script reads the stored log read-only, as the route returns it", () => {

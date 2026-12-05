@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import type { SpokenNameIdentity } from "@shared/voice-names.ts";
 import {
@@ -32,6 +33,8 @@ import { openDb } from "../db.ts";
 //      they expire or are cleared.
 // Pruning runs on insert, when the daemon starts, and on Clear, which deletes every row. A read
 // shows nothing older than seven days, so a row past its age is invisible until the next prune.
+// The status's epoch changes when rows a reader already holds may be gone or have a row saved
+// among them: at startup, on Clear, and when a capture is saved below the newest row.
 
 /** What `RecentlyHeard` tells the log. Each call is one write, by the entry's id. */
 export interface HeardLogSink {
@@ -53,7 +56,11 @@ export interface VoiceHeardLogOptions {
   now?: () => number;
   maxEntries?: number;
   retentionMs?: number;
+  /** How long to wait before emptying the write-ahead log again while a reader holds it open. */
+  walRetryMs?: number;
 }
+
+const WAL_RETRY_MS = 5_000;
 
 interface Row {
   id: string; heard_at: number; mode: HeardCaptureMode | null; text: string; outcome: HeardEntry["outcome"]; rule: string;
@@ -89,11 +96,15 @@ export class VoiceHeardLog implements HeardLogSink {
   private readonly now: () => number;
   private readonly maxEntries: number;
   private readonly retentionMs: number;
+  private readonly walRetryMs: number;
+  private epoch = randomUUID();
+  private walRetry: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly options: VoiceHeardLogOptions) {
     this.now = options.now ?? Date.now;
     this.maxEntries = options.maxEntries ?? HEARD_LOG_MAX_ENTRIES;
     this.retentionMs = options.retentionMs ?? HEARD_LOG_RETENTION_MS;
+    this.walRetryMs = options.walRetryMs ?? WAL_RETRY_MS;
     // Startup: what aged out while the daemon was down goes before anything can read it.
     this.guard(() => this.secure(() => this.prune()));
   }
@@ -102,11 +113,17 @@ export class VoiceHeardLog implements HeardLogSink {
     if (!this.options.enabled()) return;
     this.guard(() => this.secure(d => {
       const closest = closestRosterName(entry.text, this.options.roster());
+      const newest = d.prepare("SELECT heard_at, id FROM voice_heard_log ORDER BY heard_at DESC, id DESC LIMIT 1")
+        .get() as { heard_at: number; id: string } | undefined;
       // The same capture recorded again, as after a restart forgot its id, keeps its first row.
-      d.prepare(`INSERT OR IGNORE INTO voice_heard_log (${COLUMNS}, updated_at)
+      const { changes } = d.prepare(`INSERT OR IGNORE INTO voice_heard_log (${COLUMNS}, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(entry.id, entry.time, mode ?? this.options.mode(),
         entry.text, ...changing(entry), closest?.name ?? null, closest?.position ?? null, closest?.match ?? null,
         closest?.referenceName ? 1 : 0, this.now());
+      // Saved below the newest row, the capture lands among rows a reader may already hold.
+      if (changes && newest && (entry.time < newest.heard_at || (entry.time === newest.heard_at && entry.id < newest.id))) {
+        this.epoch = randomUUID();
+      }
       this.prune();
     }));
   }
@@ -128,7 +145,8 @@ export class VoiceHeardLog implements HeardLogSink {
   status(): HeardLogStatus {
     const stored = this.guard(() => (openDb().prepare("SELECT COUNT(*) AS n FROM voice_heard_log WHERE heard_at >= ?")
       .get(this.cutoff()) as { n: number }).n) ?? 0;
-    return { enabled: this.options.enabled(), retentionDays: HEARD_LOG_RETENTION_DAYS, maxEntries: this.maxEntries, stored };
+    return { enabled: this.options.enabled(), retentionDays: HEARD_LOG_RETENTION_DAYS, maxEntries: this.maxEntries, stored,
+      epoch: this.epoch };
   }
 
   /**
@@ -153,12 +171,25 @@ export class VoiceHeardLog implements HeardLogSink {
 
   /**
    * Delete every stored entry. The deleted text is overwritten in the database file, and the
-   * write-ahead log that held it is emptied when no reader holds it open. A later update for a
-   * cleared entry finds no row and writes nothing.
+   * write-ahead log that held it is emptied. A later update for a cleared entry finds no row and
+   * writes nothing.
    */
   clear(): void {
     this.secure(d => d.exec("DELETE FROM voice_heard_log"));
-    openDb().prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    this.epoch = randomUUID();
+    this.emptyWal();
+  }
+
+  /**
+   * Empty the write-ahead log, which still holds frames with the deleted text. Another connection
+   * reading the database (a backup, the fleet worker's read transaction, the report script) blocks
+   * this without an error, so it is tried again until it succeeds.
+   */
+  private emptyWal(): void {
+    clearTimeout(this.walRetry);
+    this.walRetry = undefined;
+    const { busy } = openDb().prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+    if (busy) this.walRetry = setTimeout(() => this.guard(() => this.emptyWal()), this.walRetryMs).unref();
   }
 
   private cutoff(): number {

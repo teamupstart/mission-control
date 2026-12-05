@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
 import type { HeardEntry } from "../src/shared/voice-routing.ts";
 import type { HeardLogPage, HeardLogStatus } from "../src/shared/voice-heard-log.ts";
-import { app, applyFeatureFlagIntent, capture, listenerId, post, readHeard, say, token, utterancePath, voiceStateStore } from "./helpers/voice-http.ts";
+import { act, app, applyFeatureFlagIntent, capture, listenerId, post, readHeard, registry, say, token, utterancePath, voiceStateStore }
+  from "./helpers/voice-http.ts";
+import { answers, put, question } from "./helpers/voice-question.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 
 const { openDb } = await import("../src/server/db.ts");
 
 // The heard log through the voice routes: `GET /api/voice/heard` with and without a log query,
-// Clear log, Clear, the off switch, and the voice gate.
+// its epoch, answers that settle without a card of their own, Clear log, Clear, the off switch,
+// and the voice gate.
 
 const request = (path: string, method = "GET", body?: unknown) => app.request(path, {
   method, headers: { host: "localhost", ...(body === undefined ? {} : { "content-type": "application/json" }) },
@@ -25,11 +28,15 @@ afterEach(async () => { await request("/api/voice/config", "PUT", { heardLog: tr
 
 test("every heard utterance is logged with its mode and nearest name, and the log pages by since, before and limit", async () => {
   const status = (await heard()).log;
-  assert.deepEqual(status, { enabled: true, retentionDays: 7, maxEntries: 5000, stored: 0 });
+  const { epoch, ...rest } = status;
+  assert.deepEqual(rest, { enabled: true, retentionDays: 7, maxEntries: 5000, stored: 0 });
+  assert.equal(typeof epoch, "string");
   assert.equal("entries" in status, false);
   const started = Date.now();
-  for (const text of ["Steve, check the build", "Yeah. Will, run the tests", "Okay."]) {
-    assert.deepEqual(await (await say(text)).json(), { accepted: true });
+  // Each capture heard 10 ms after the last, so the log's order is the order spoken.
+  for (const [index, text] of ["Steve, check the build", "Yeah. Will, run the tests", "Okay."].entries()) {
+    const response = await post(utterancePath(), { ...capture(text), capturedAt: started - 30 + index * 10 }, token);
+    assert.deepEqual(await response.json(), { accepted: true });
   }
   // The row follows the card past its cancel window to the outcome the outbox reports.
   await until(async () => (await page("?limit=10")).entries.some(row => row.outcome === "queued"));
@@ -102,6 +109,63 @@ test("a page cursor splits captures heard in the same millisecond without skippi
   const rest = await page(`?since=${at}&limit=2&before=${at}&beforeId=tie-b`);
   assert.deepEqual(rest.entries.map(row => row.id), ["tie-a"]);
   assert.equal(rest.more, false);
+});
+
+test("the epoch changes on Clear and when a capture is saved below the newest row, and only then", async () => {
+  const at = Date.now() - 1000;
+  const sayAt = async (text: string, time: number) =>
+    assert.deepEqual(await (await post(utterancePath(), { ...capture(text), capturedAt: time }, token)).json(), { accepted: true });
+  const epoch = async () => (await heard()).log.epoch;
+  const first = await epoch();
+  await sayAt("Mm, first", at);
+  await sayAt("Mm, second", at + 10);
+  assert.equal(await epoch(), first);
+  // Heard between the two, it lands among rows a reader may already hold.
+  await sayAt("Mm, late", at + 5);
+  const late = await epoch();
+  assert.notEqual(late, first);
+  await sayAt("Mm, third", at + 20);
+  assert.equal(await epoch(), late);
+  assert.equal((await request("/api/voice/heard/log", "DELETE")).status, 204);
+  const logCleared = await epoch();
+  assert.notEqual(logCleared, late);
+  assert.equal((await request("/api/voice/heard", "DELETE")).status, 204);
+  assert.notEqual(await epoch(), logCleared);
+});
+
+test("an answer's row settles with it when a correction took over its card and when the footer sent or cancelled it", async t => {
+  const row = async (id: string) => (await page("?limit=50")).entries.find(entry => entry.id === id);
+  // In-process requests resolve without the event loop turning, as it does between real ones, so
+  // let each utterance's deferred update run before the next step.
+  const spoken = async (text: string, id?: string) => {
+    await say(text, id);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const settled = async (id: string, outcome: HeardEntry["outcome"]) => {
+    await until(async () => (await row(id))?.outcome === outcome);
+    assert.equal((await row(id))?.outcome, outcome, id);
+  };
+  // A correction rekeys the answer's card to its own id; the answer's row still settles.
+  const corrected = question();
+  await spoken("Steve, option B", "answer");
+  await spoken("no, A", "correction");
+  assert.equal(answers()[0]?.text, "SQLite");
+  assert.equal((await act("correction", "send-now?source=card")).status, 200);
+  assert.equal(registry.getReview(corrected.id)?.status, "answered");
+  await settled("answer", "sent");
+  assert.equal((await row("answer"))?.rule, "voice-answer");
+  // A footer answer publishes no card at all.
+  const footer = question("Which cache?");
+  t.after(registry.voiceRouter!.openCards.connect("footer"));
+  assert.equal((await put("/api/voice/open-cards", { windowId: "footer", focused: true,
+    cards: [{ kind: "question", id: footer.id, focused: true }] })).status, 200);
+  await spoken("Steve, option A", "footer-cancelled");
+  await spoken("cancel");
+  await settled("footer-cancelled", "cancelled");
+  await spoken("Steve, option B", "footer-sent");
+  assert.equal((await act("footer-sent", "send-now?windowId=footer")).status, 200);
+  assert.equal(registry.getReview(footer.id)?.status, "answered");
+  await settled("footer-sent", "sent");
 });
 
 test("Clear log deletes the stored log only, and Clear deletes both", async () => {

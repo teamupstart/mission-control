@@ -9,7 +9,8 @@ import type { HeardLogPage } from "../../src/shared/voice-heard-log.ts";
 
 // The heard log under Settings > Voice > Recently heard: on by default, kept across a daemon
 // restart, read back with Show older by a cursor over the log alone with every row the live list
-// shows hidden by id, turned off while it still holds saved rows, and cleared with Clear log.
+// shows hidden by id, kept current while open, turned off while it still holds saved rows, and
+// cleared with Clear log here or from another window.
 
 const DROPPED = ["Hey sidekick, let's dispatch the fix", "Yeah. Sidekick, I'm having issues", "Mm."];
 // More than the log holds, so nothing can lean on comparing the two counts.
@@ -148,4 +149,46 @@ test("Show older pages the log by its cursor and hides what the live list shows:
     await expect(showOlder).toHaveCount(0);
     await shoot(older, "recently-heard-older-after-new-speech.png");
   });
+
+  await test.step("a burst that pushes more than the whole live list out while the older rows are open leaves none of it out", async () => {
+    // Each heard a millisecond after the last, so the log orders them as spoken.
+    const burst = Array.from({ length: 51 }, (_, i) => `Burst phrase ${String(i + 1).padStart(2, "0")}`);
+    const base = Date.now();
+    for (const [i, phrase] of burst.entries()) expect((await say(daemon, phrase, { capturedAt: base + i })).ok).toBe(true);
+    await expect(history).toContainText("50 recent · 107 in the heard log");
+    // The first of the burst entered the live list and left it: it heads the older rows.
+    const all = [burst[0]!, "New while the panel is open", ...later, ...expected];
+    await expect.poll(async () => (await heardIn(older)).toSorted()).toEqual(all.toSorted());
+    expect((await heardIn(older))[0]).toBe(burst[0]);
+    for (const phrase of burst.slice(1)) await expect(history.getByRole("cell", { name: phrase, exact: true })).toHaveCount(1);
+    await expect(showOlder).toHaveCount(0);
+    await shoot(history, "recently-heard-older-after-burst.png");
+  });
+
+  await test.step("Clear log from another window takes the older rows away here at the next poll", async () => {
+    expect((await page.request.delete(daemon.baseURL + "/api/voice/heard/log")).status()).toBe(204);
+    await expect(older).toHaveCount(0);
+    await expect(history).toContainText("50 recent");
+    await expect(history).not.toContainText("in the heard log");
+    await expect(showOlder).toHaveCount(0);
+    await shoot(history, "recently-heard-after-clear-elsewhere.png");
+  });
+});
+
+test("until the daemon says whether it keeps a log, the footer only says that audio is never stored", async ({ dashboard: page, daemon }) => {
+  const shoot = evidence(page);
+  await enableVoice(daemon);
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route(url => url.pathname === "/api/voice/heard" && !url.search, async route => {
+    if (route.request().method() === "GET") await held;
+    await route.continue();
+  });
+  await openVoiceTab(page, "Recently heard", daemon.baseURL);
+  const history = page.getByRole("region", { name: "Recently heard" });
+  const footer = history.locator("footer");
+  await expect(footer).toHaveText("Audio is never stored.");
+  await shoot(history, "recently-heard-before-first-read.png");
+  release();
+  await expect(footer).toHaveText("Text is saved on this Mac for 7 days. Audio is never stored.");
 });

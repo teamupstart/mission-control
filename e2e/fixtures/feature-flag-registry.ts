@@ -14,6 +14,7 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-history" as const;
 
 export const FEATURE_FLAGS = [
   { id: "preview-navigation", label: "Preview navigation", description: "Try a new way to move between sessions while keeping your existing workspace, preferences and running tasks exactly where you left them.", stage: "preview", keywords: ["wayfinding"] },

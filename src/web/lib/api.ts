@@ -1,4 +1,5 @@
 import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
+import type { SessionlessFailedTaskCursor, SessionlessFailedTaskPage } from "@shared/sessionless-failed-tasks.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
@@ -2536,6 +2537,10 @@ export const api = {
       ...(confirmIncompleteScout ? { confirmIncompleteScout: true } : {}),
     }),
   deleteTask: (id: string) => del(`/api/tasks/${encodeURIComponent(id)}`),
+  sessionlessFailedTasks: (cursor: SessionlessFailedTaskCursor | null, signal?: AbortSignal) => {
+    const query = cursor ? `?${new URLSearchParams({ createdAt: String(cursor.createdAt), id: cursor.id })}` : "";
+    return request<SessionlessFailedTaskPage & ActionResult>("GET", `/api/tasks/sessionless-failures${query}`, undefined, { signal });
+  },
   /**
    * The board's bulk edit: one change to several backlog tasks, written to all of them or
    * to none. A refusal names the task that stopped it.

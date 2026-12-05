@@ -621,10 +621,12 @@ The loopback card routes are `POST /api/voice/cards/:id/cancel`,
 A finished card reads its stored task’s repository from `GET /api/voice/tasks/:id/follow-up`,
 including tasks that have aged out of the dashboard’s recent list.
 
-`GET /api/voice/heard` returns `{ entries }` for the 50 most recent captures, sorted by capture
-time with the latest arrival first for ties. Entries include
+`GET /api/voice/heard` returns `{ entries, log }`: `entries` holds the 50 most recent captures,
+sorted by capture time with the latest arrival first for ties, and `log` is the heard log's status.
+[Reading it](#the-heard-log) covers that status and how to page the saved log. Entries include
 ignored speech, cancellations, the routing rule and any observed pause. A failed delivery includes the reason in the entry’s detail. Muted and unavailable
-captures leave no record. `DELETE /api/voice/heard` clears the list. Captures, timings and
+captures leave no record. `DELETE /api/voice/heard` clears the list and the [heard log](#the-heard-log).
+Apart from the heard log, captures, timings and
 card history exist only in memory and disappear on daemon restart or disabling voice. Across a preview
 toggle, the daemon remembers the last 50 accepted capture IDs so a retried “cancel” cannot dismiss
 a newly opened card. A daemon restart clears those IDs. A message
@@ -990,7 +992,7 @@ search result opens the tab that holds its control before highlighting it.
 | **Names & routing** | **When a sentence is unclear**: When unsure (Ask or Show), then the [decision model](#faster-routing) and its keys. **Who you can address**, the [roster](#who-can-be-addressed) |
 | **Spoken replies** | **Spoken replies**: Speak replies aloud, the [voice picker](#mission-control-voices), Play sample and the voice download. **Answering by voice**: Plan forms by voice |
 | **On screen** | **Live transcript**, **Confirmation card**, **In the window** (the indicators) |
-| **Recently heard** | The utterances voice heard, how each was matched and what happened, and Clear |
+| **Recently heard** | **Heard log**: Keep a log of what voice heard, and Clear log. Then the utterances voice heard, how each was matched and what happened, Clear and Show older |
 
 In Push-to-talk, End-of-speech delay, Separator word, Auto-mute on calls and Ask aloud are
 disabled and keep their saved values, and each says why: End-of-speech delay reads “Applies to
@@ -1028,6 +1030,7 @@ the utterance and the word is ordinary speech.
 | Announce reports (preview) | Spoken replies | `spokenReplies.reports` | on |
 | Private inbox announcements (preview) | Spoken replies | `spokenReplies.privateAnnouncements` | off |
 | Plan forms by voice | Spoken replies | `planFormsByVoice` | on |
+| Keep a log of what voice heard | Recently heard | `heardLog` | on |
 
 ### Faster routing
 
@@ -1083,6 +1086,7 @@ never wrote needs no migration.
 | `whenUnsure` | `show` | `show` the candidates, or `ask` aloud |
 | `speech` | `{ voice: null, playback: true }` | `voice` is Automatic (null) or a saved engine and voice ID. `playback` false keeps every sample and question silent |
 | `planFormsByVoice` | `true` | Whether speech may fill a plan-decision form |
+| `heardLog` | `true` | Whether the text of what voice heard is kept on this Mac for seven days. See [The heard log](#the-heard-log) |
 | `inputDevice` | `built-in` | `built-in`, `system-default`, or a device id from a listener |
 | `decisionProvider` | `null` | Null for automatic, or `off`, `openai`, `jev` |
 | `showTranscript` | `true` | Show the live transcript during capture |
@@ -1101,7 +1105,81 @@ If an indicator save takes over five seconds, Settings reports that the change i
 
 While a mute or unmute request is pending, the dashboard shows its progress and disables the other mute controls in that window. If the daemon takes more than five seconds to confirm the change, the controls become available again. The indicators continue to show the daemon's latest mode, including a change that arrives after the timeout.
 
-**Recently heard** shows the latest 50 utterances, newest first, including the match, deciding rule and outcome. An exact opening name routes with or without a pause. A name mentioned later alone does not address an agent. A read that takes over five seconds shows an error and keeps the last known rows until polling succeeds. Clear empties the daemon’s in-memory history, even when the table is empty or cannot refresh. If Clear times out, the table reports that deletion is unconfirmed, resumes polling and lets you retry. Audio is never stored.
+**Recently heard** shows the latest 50 utterances, newest first, including the match, deciding rule and outcome. An exact opening name routes with or without a pause. A name mentioned later alone does not address an agent. A read that takes over five seconds shows an error and keeps the last known rows until polling succeeds. Clear empties the daemon’s in-memory history and the heard log, even when the table is empty or cannot refresh. If Clear times out, the table reports that deletion is unconfirmed, resumes polling and lets you retry. While the heard log holds entries, **Show older** reads it 100 rows at a time below the recent rows, newest first, and hides any row the recent list already shows. See [Reading it](#the-heard-log) for how it pages. Audio is never stored.
+
+### The heard log
+
+The heard log keeps the text of what voice heard so you can see which speech was dropped and why,
+and tune routing from it. It is on by default. Turn it off with **Keep a log of what voice heard**
+under **Settings > Voice > Recently heard**; the row reads “Keeps the text of what voice heard on
+this Mac for 7 days, never audio, to improve routing.” **Clear log** beside it deletes every saved
+entry at once and leaves the in-memory list. Clear in Recently heard deletes both. The footer
+under Recently heard says where text is kept: saved for 7 days while the log is on, in memory only
+when it is off, and that saved text stays until it ages out when the log is off but still holds
+entries.
+
+**What is stored.** One row per Recently heard entry, whatever its outcome (sent, queued, held,
+ignored, not running, unsure, cancelled, failed or control): when it was heard, whether the capture
+was Push-to-talk or Always-on, the transcript text, the outcome, the deciding rule, the matched name,
+the words prefix recovery looked past, and the roster name closest to the first five words, with its
+word position and whether it matched exactly or by sound. Audio, word timings and the listener's
+partial transcripts are never stored.
+
+**How a row is written.** The row is inserted when voice records the capture. Every later change is
+a rewrite of that row by the entry's ID: once the routing step that recorded it has run, each time
+its card changes, and when the entry leaves the in-memory list. A card that settles after the
+in-memory list let its entry go, such as a delivery queued behind a busy agent for hours, rewrites
+the row's outcome and detail from the card. A rewrite never adds a row, never deletes one and never
+changes when the speech was heard, so a row that was pruned or cleared stays gone and a kept row
+keeps its place. A write that fails, such as when the database cannot be written, is skipped: voice
+keeps routing, Recently heard keeps the entry, and the daemon log gets a warning that names the error
+and never the text.
+
+**Where.** In the `voice_heard_log` table of the daemon's own database, `harness.db` in the state
+home. Nothing in it leaves the machine: it is not sent to a decision model, a telemetry exporter or
+an issue report, and the daemon log never prints its text. Only the gated voice routes read it.
+
+**Retention.** The log keeps the newest 5,000 captures heard in the last seven days. Older rows are
+deleted when a capture is saved, when the daemon starts, and by Clear, never by a rewrite. A capture
+that arrives late, dated before the newest 5,000, is saved and deleted at once by design. A row past
+seven days is no longer shown or counted and is deleted at the next save or daemon start. Deleted
+text is overwritten in the database file, and Clear log also empties the database's write-ahead
+log, so the text does not linger in the live database. [Full-database backups](storage.md#backups)
+copy `harness.db` whole, so a backup holds the heard log as it stood when the copy was taken. Clear
+log does not change a backup already taken; it leaves under the backups' own count, age and size
+limits. Turning the log off stops new rows and rewrites at once;
+rows already kept stay readable until they age out or you clear them. Agents may turn the log off
+through the settings tool. Only you can turn it on.
+
+**Reading it.** `GET /api/voice/heard` returns `{ entries, log }`, where `log` is the status
+`{ enabled, retentionDays, maxEntries, stored }`. Add `since` (milliseconds, inclusive), `limit`
+(1 to 500, default 100), or a `before` cursor (milliseconds, with `beforeId` for ties) and `log`
+also carries `entries`, newest first by heard time and then ID, each a Recently heard entry with
+`mode` and `closest`, and `more` when older rows remain. The next page passes the last row's time
+and ID as `before` and `beforeId`. Pages cover the log alone; the in-memory list never shifts them.
+**Show older** reads these pages and hides, by ID, any row the recent list shows. Captures heard in
+the same millisecond, late captures dated before the recent list, and new speech while the panel is
+open neither repeat nor skip a row. A row the recent list lets go of while the panel is open
+appears among the older rows once a page holding it has been read. `DELETE /api/voice/heard/log`
+deletes the stored log only.
+
+**Which dropped speech should have routed.** `scripts/voice-spike/heard-log-report.mjs` reads the
+log and prints counts by outcome and rule, the dropped utterances with a roster name (exact or
+sound-alike) within their first five words, their share of all dropped utterances, and a ranked
+table of the words heard before the name with their position:
+
+```sh
+node --import tsx scripts/voice-spike/heard-log-report.mjs                  # the state home's log
+node --import tsx scripts/voice-spike/heard-log-report.mjs --names Sidekick,Steve
+curl -s 'http://127.0.0.1:7317/api/voice/heard?limit=500' > heard.json
+node --import tsx scripts/voice-spike/heard-log-report.mjs --json heard.json --names Sidekick
+```
+
+`--db` names another `harness.db`, `--json` reads a saved `GET /api/voice/heard` answer (with or
+without the log), `--names` gives the roster to match against (otherwise each row's stored nearest
+name, then any name the router matched), `--since` limits the window, and `--format json` prints the
+report as JSON. The database is opened read-only, and like the route it reads only rows heard in
+the last seven days, even before the daemon's next prune deletes older ones.
 
 With
 `voice` off, `GET /api/ui/config` omits `voice` (the stored value is kept and returns with the

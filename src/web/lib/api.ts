@@ -6,6 +6,7 @@ import type { TaskPlanInputChange } from "@shared/managed-plans.ts";
 import type { FeatureFlagIntent, FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { HEADLESS_SETUP_ROUTES, type HeadlessSetupRead, type HeadlessSetupLine, type SetupStepId } from "@shared/headless-setup.ts";
 import type { HeardEntry, VoiceCard } from "@shared/voice-routing.ts";
+import type { HeardLogPage, HeardLogStatus } from "@shared/voice-heard-log.ts";
 import { VOICE_DASHBOARD_CONFIRM_MS } from "@shared/voice-answers.ts";
 import type { VoiceConfig, VoiceConfigPatch, VoiceIndicatorId, VoiceInputDevice, VoiceModelState, VoiceProviderIntent, VoiceRevision, VoiceState } from "@shared/voice.ts";
 import type { VoiceDecisionKeyReport, VoiceKeyProvider } from "@shared/voice-decide.ts";
@@ -573,7 +574,13 @@ export async function fetchVoiceCardTime(signal: AbortSignal, header = "X-Voice-
   }
 }
 export const fetchRecentlyHeard = (signal: AbortSignal) =>
-  fetchJsonWithSignal<{ entries: HeardEntry[] }>("/api/voice/heard", signal);
+  fetchJsonWithSignal<{ entries: HeardEntry[]; log?: HeardLogStatus }>("/api/voice/heard", signal);
+/** A page of the heard log strictly older than the cursor, newest first. Null on a failed read. */
+export async function fetchHeardLogPage(cursor: { before: number; beforeId: string } | null, limit: number, signal: AbortSignal) {
+  const query = new URLSearchParams({ limit: String(limit), ...(cursor && { before: String(cursor.before), beforeId: cursor.beforeId }) });
+  const read = await fetchJsonWithSignal<{ log: HeardLogPage }>("/api/voice/heard?" + query.toString(), signal);
+  return read?.log ?? null;
+}
 /** The live listener's input devices, or null while the `voice` flag is off or on a failed read. */
 export const fetchVoiceDevices = (signal?: AbortSignal) => fetchJson<{ devices: VoiceInputDevice[]; listener: boolean }>("/api/voice/devices", { signal });
 /** The decision provider in use and each provider's key source; never a key. Null while voice is off. */
@@ -2648,6 +2655,7 @@ export const api = {
     return signal.aborted ? { ok: false, error: "The request timed out." } : result;
   },
   clearRecentlyHeard: (signal: AbortSignal) => request("DELETE", "/api/voice/heard", undefined, { signal }),
+  clearHeardLog: (signal: AbortSignal) => request("DELETE", "/api/voice/heard/log", undefined, { signal }),
   setVoiceIndicator: (id: VoiceIndicatorId, enabled: boolean, signal: AbortSignal) =>
     put<VoiceUiWriteResult>("/api/voice/indicators", { id, enabled }, { signal }),
   setVoiceMuted: (muted: boolean, signal: AbortSignal) =>

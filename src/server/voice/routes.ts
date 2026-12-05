@@ -6,6 +6,8 @@ import { askAloudPossible, askSentence, SpeechInstanceSchema, VOICE_INSTANCE_HEA
 import { z } from "zod";
 import { VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceHeardLog } from "./heard-log.ts";
+import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
 import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
@@ -523,6 +525,16 @@ export function registerVoiceUtteranceRoutes(
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
     }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+  // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
+  const heardLog = new VoiceHeardLog({
+    enabled: () => getVoiceConfig().heardLog,
+    roster: () => voiceStateStore.routingState().roster,
+    mode: () => {
+      const { mode } = voiceStateStore.routingState();
+      return mode === "listening" ? "always-on" : mode === "push-to-talk" || mode === "auto-muted" || mode === "waiting-for-key" ? "push-to-talk" : null;
+    },
+  });
+  router.heard.log = heardLog;
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;
@@ -704,12 +716,28 @@ export function registerVoiceUtteranceRoutes(
       if (captureKey) router.speechFinished(captureKey);
     }
   });
+  // Recently heard, and the heard log behind it. `since`, `before`/`beforeId` and `limit` ask for a
+  // page of the log as well, paged over the log alone. Ambient speech: the same gate as every
+  // voice route, never cached.
   app.get("/api/voice/heard", gate, (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ entries: router.heard.list() });
+    const raw = c.req.query();
+    const entries = router.heard.list();
+    if (!heardLogQueryRequested(raw)) return c.json({ entries, log: heardLog.status() });
+    const { since, before, beforeId, limit } = raw;
+    const query = HeardLogQuerySchema.safeParse({ since, before, beforeId, limit });
+    if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "Invalid heard log query." }, 400);
+    return c.json({ entries, log: heardLog.list(query.data) });
   });
+  // Clear in Recently heard deletes what it shows: the in-memory list and the stored log.
   app.delete("/api/voice/heard", gate, (c) => {
     router.clearHistory();
+    heardLog.clear();
+    return c.body(null, 204);
+  });
+  // Clear log in Settings > Voice deletes the stored log only.
+  app.delete("/api/voice/heard/log", gate, (c) => {
+    heardLog.clear();
     return c.body(null, 204);
   });
   app.post("/api/voice/cards/:id/cancel", gate, (c) => {

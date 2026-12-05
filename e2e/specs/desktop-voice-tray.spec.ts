@@ -327,7 +327,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(popover.getByRole("button", { name: "Cancel" })).toBeHidden();
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
-    await expect(history.locator("footer")).toContainText("In memory only. Cleared on quit. Audio is never stored.");
+    await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     for (const property of ["width", "border-radius"]) {
       await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
     }

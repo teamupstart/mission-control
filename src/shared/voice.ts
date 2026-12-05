@@ -169,6 +169,11 @@ export const VoiceConfigSchema = z.object({
   whenUnsure: z.enum(VOICE_WHEN_UNSURE).default("show"),
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
+  /**
+   * Whether the text of what voice heard is kept on this machine for seven days (the heard log,
+   * `src/server/voice/heard-log.ts`). Never audio. On by default: the operator asked for it.
+   */
+  heardLog: z.boolean().default(true),
   /** `built-in`, `system-default`, or a device id from a listener's hello. */
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars).default(VOICE_INPUT_DEVICE_BUILT_IN),
   /** Null means automatic: the first key present, in the order contract E fixes. */
@@ -203,6 +208,7 @@ export const VoiceConfigPatchSchema = z.object({
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
+  heardLog: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),

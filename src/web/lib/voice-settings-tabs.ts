@@ -48,7 +48,7 @@ export const VOICE_SETTINGS_TABS = [
     id: "heard",
     label: "Recently heard",
     hint: "What voice heard recently, who it matched, and what happened",
-    anchors: ["voice/heard"],
+    anchors: ["voice/heard-log", "voice/heard"],
   },
 ] as const;
 

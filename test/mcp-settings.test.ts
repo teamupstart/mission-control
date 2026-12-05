@@ -497,6 +497,22 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
+  await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
+    const before = getVoiceConfig();
+    assert.equal(before.heardLog, true);
+    try {
+      const read = await call(claude, { ...get, key: "voice.heardLog" });
+      assert.ok(read.ok && read.operation === "get");
+      await call(claude, { ...set, key: "voice.heardLog", value: false });
+      assert.equal(getVoiceConfig().heardLog, false);
+      // Keeping ambient speech is the operator's choice: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.heardLog", value: true }, "protected", "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
+    } finally {
+      setVoiceConfig({ heardLog: true });
+    }
+  });
+
   await t.test("Conductor runtime writes preserve observation consent and reject invalid runtimes", async t => {
     const before = getPipelinesConfig();
     t.after(() => {

@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 164 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 177 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>164</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>177</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -530,7 +530,7 @@ LIMIT 20;
 
           <div class="catalog">
             <details class="family" open>
-              <summary><strong>Tasks and work episodes</strong><span>19 tables</span></summary>
+              <summary><strong>Tasks and work episodes</strong><span>20 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>tasks</code><p>The backlog and execution record: intent, harness choices, repository and worktree coordinates, current session binding, source or schedule provenance, status, and outcome.</p></div>
                 <div class="table-row"><code>task_shaping_text</code><p>The task context section the task's latest shaped launch delivered in turn one, one row per task. Written in the same transaction as the summary on <code>tasks.shaping</code>, replaced by the next launch that delivers a section and deleted by one that delivers none.</p></div>
@@ -539,6 +539,7 @@ LIMIT 20;
                 <div class="table-row"><code>session_work_episodes</code><p>The current unit of work associated with a live session, including its branch, the last accepted primary pull request poll's state and observation time, and restart rebind state.</p></div>
                 <div class="table-row"><code>session_work_episode_prompts</code><p>Prompt timestamps for one session and episode, used to make prompting idempotent.</p></div>
                 <div class="table-row"><code>work_episode_prs</code><p>One work episode's pull request in a SECONDARY repository of a multi-repo task, one row per repo, with its state, head and merge instant. The primary repo's pull request is never in here - it stays on the episode and binding rows - so a single-repo task has no rows at all.</p></div>
+                <div class="table-row"><code>work_episode_sibling_prs</code><p>The pull requests a work episode's own agent was observed creating with <code>gh pr create</code> while that episode was the agent's current, settled episode and bound to an active task, with their merge, close and operator-resolution instants. A creation outside that state is not recorded, so a pull request missing here is not a tracking failure. A row in the same repository as the episode's primary pull request, other than the primary and other than a pull request another task tracks, is a stacked sibling: the task does not complete, close its session or release dependents on a merge while one is still open. <code>needs_decision</code> marks one opened from a branch not built on the episode's own, which the operator confirms or resolves.</p></div>
                 <div class="table-row"><code>task_work_episode_bindings</code><p>The current one-to-one task and work-episode association. A unique session index prevents two active tasks from claiming the same session.</p></div>
                 <div class="table-row"><code>historical_task_work_episode_bindings</code><p>Retained task-to-episode provenance after the current binding moves on.</p></div>
                 <div class="table-row"><code>retro_followups</code><p>The one-to-one link from a completed source task and merged work episode to its separate post-merge retro task. The pair is unique so retries and duplicate clicks reuse the same follow-up without reopening or mutating the source task.</p></div>
@@ -555,7 +556,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>39 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>44 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
@@ -578,7 +579,11 @@ LIMIT 20;
                 <div class="table-row"><code>terminal_launch_warnings</code><p>Stores the names of variables missing at a terminal launch. The launch directory identifies the warning until discovery binds it to the agent process, so its session can show the same warning after a daemon restart.</p></div>
                 <div class="table-row"><code>managed_launches</code><p>Terminal launch provenance and original directory grants.</p></div>
                 <div class="table-row"><code>managed_episodes</code><p>Recoverable work episodes, observed delivery, end intent and verified shutdown.</p></div>
-                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode.</p></div>
+                <div class="table-row"><code>managed_episode_checkouts</code><p>Checkout generations reserved by an enrolled episode, with the visible reason a recovery capture is still pending, and the guarded return&#39;s outcome: returned with its time, or the visible reason it is held. A returned row gives up its path (the original moves to <code>released_path</code>) so the next tenant can use it.</p></div>
+                <div class="table-row"><code>managed_recovery_captures</code><p>Recovery diff capture attempts for an ended episode&#39;s owned checkout: the attempt&#39;s private staging and item paths, recorded before any resource exists, the verified published base, the source fingerprint (including a digest of the raw working-file bytes), and the published item&#39;s digest and expiry. A verified empty delta is a metadata-only proof with no item or expiry. The recovery bytes live under the state home&#39;s <code>recovery-diffs</code> directory, never in archives or backups.</p></div>
+                <div class="table-row"><code>managed_return_intents</code><p>Write-ahead records of guarded checkout returns: the exact native lease or disposable Git registration, the source fingerprint and recovery evidence that authorized the attempt, the daemon incarnation and Git worker process group allowed to act on it, and its settlement. A restart replays from this row and never removes a path or settles a return before the prior worker has provably exited.</p></div>
+                <div class="table-row"><code>managed_release_receipts</code><p>Immutable receipts for native pool slots a managed return published as available, written in the same transaction as availability and keyed by pool, slot, lease, owner and checkout generation, so a later tenant of the slot can never satisfy or overwrite them. Each is marked settled with its end obligation.</p></div>
+                <div class="table-row"><code>managed_recovery_restores</code><p>Restore attempts from a recovery diff to a separate checkout: requested destination, attempt-private path, the reserved and promoted directory identities that let a restart finish or abort the same attempt, a manifest of the promoted contents that an abort must match before it removes them, the identity and content manifest of the attempt-private workspace that cleanup must match before it removes anything there, and the durable handoff time.</p></div>
                 <div class="table-row"><code>sdk_child_lifetimes</code><p>Unresolved SDK child process lifetimes. A confirmed child exit removes its row. The SDK session retains driver tracking and closure evidence.</p></div>
                 <div class="table-row"><code>sdk_sessions</code><p>Restorable daemon-owned session identity, runtime choices, lifecycle status, whether a turn was interrupted, and the measured resident native-compaction token limit replayed on resume.</p></div>
                 <div class="table-row"><code>session_runtime_transfers</code><p>Durable reservations for Continue in terminal: expected task and pinned workflow ownership, source process lifetime, prepared resume lease, launch proof, revision and recovery outcome. An unresolved row holds ownership across source removal and daemon restart until a proven successor is adopted or absence permits safe settlement. It contains neither credentials nor copied workflow evidence.</p></div>
@@ -588,6 +593,7 @@ LIMIT 20;
                 <div class="table-row"><code>spoken_turn_review_waits</code><p>Links a queued spoken message to each eligible question or plan that was blocking its session when the message arrived. A compatible child can file the review when it next polls. Deleting the review or outbox row removes the link.</p></div>
                 <div class="table-row"><code>skills_acks</code><p>The last skill catalog generation acknowledged by each stable session note key.</p></div>
                 <div class="table-row"><code>attention_dismissals</code><p>Attention-inbox items the operator dismissed without resolving them, one record per dismissal key: the key's item id, a short fingerprint of what it said when dismissed, when, and a never-reused revision that orders writes. When a dismissed row comes back is set out in <a href="attention-and-alerts.md#dismiss-a-row-without-resolving-it">Dismiss a row without resolving it</a>.</p></div>
+                <div class="table-row"><code>attention_snoozes</code><p>Stuck rows the operator set aside with Remind me later under the <code>inbox-title-bar</code> preview, one per session: the row's item id, the stall rule it hides, when it comes back, and when it was snoozed. The snooze sweep deletes each once its time has passed. See <a href="attention-and-alerts.md#inbox-categories-preview">Inbox categories (preview)</a>.</p></div>
                 <div class="table-row"><code>reports</code><p>Agent reports posted with <code>post_report</code>, one record per report and never deleted: who posted it as they were named at the time, its task and repository, title, body, link and attached document name, the chain it replaced, and when it was first opened and read. Its attached document is a copy under the state home, not in the database. See <a href="sessions.md#agent-reports">Agent reports</a>.</p></div>
                 <div class="table-row"><code>report_mutes</code><p>One record per agent whose reports the operator muted: the author key its reports carry, its name when muted, and when. Muting never changes a report, so unmuting lists every report still waiting. See <a href="attention-and-alerts.md#when-reports-get-chatty">When reports get chatty</a>.</p></div>
                 <div class="table-row"><code>voice_announcements</code><p>One row per claimed logical key. Questions use the review ID and reports use the chain root. Each row records the claim time. Mission Control adds the handoff time when it sends audio to a listener. Spoken text stays out of the table. See the <a href="voice.md#spoken-inbox-announcements-preview">start and final slot rules in the voice reference</a> and <a href="voice.md#direct-spoken-answers-preview">Direct spoken answers</a>.</p></div>
@@ -596,6 +602,19 @@ LIMIT 20;
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>
                 <div class="table-row"><code>session_actions</code><p>Reusable workflow instructions with exact Markdown prompts, required skill capabilities, and server-owned completion proof kinds.</p></div>
                 <div class="table-row"><code>builtin_session_action_overrides</code><p>The operator's instruction for an editable built-in session action, today only Grill, keyed by action id and overlaid on the shipped text by the workflow store. A NULL instruction is a reset to the shipped text; the row stays so its revision only moves forward. Not read by any settings backup domain.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Storage usage</strong><span>7 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>storage_units</code><p>Allocated bytes, source and measurement time for each accounting path.</p></div>
+                <div class="table-row"><code>storage_top_level_directories</code><p>Marks directory units so a later walk can distinguish them from root files.</p></div>
+                <div class="table-row"><code>storage_reconciles</code><p>Start and finish times, outcome and drift for the latest 200 full walks.</p></div>
+                <div class="table-row"><code>storage_schedule</code><p>The walk scheduling baseline, its daemon generation and orderly handoff status.</p></div>
+                <div class="table-row"><code>storage_retained_walk</code><p>A completed measurement displayed until its unit sizes can be adopted.</p></div>
+                <div class="table-row"><code>storage_ledger_update</code><p>When a saved unit change last updated the displayed figures.</p></div>
+                <div class="table-row"><code>storage_ledger_adoption</code><p>Timing and any partial-read warning of the full walk that supplied the saved units.</p></div>
               </div>
             </details>
 

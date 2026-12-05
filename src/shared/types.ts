@@ -699,6 +699,43 @@ export interface ManagedEpisodeView {
   deliveryOutcome: string | null;
   observedPrState: PrState | "observed" | null;
   checkouts: string[];
+  /** Per owned checkout recovery-diff state. Present only on session history reads. */
+  recovery?: RecoveryCheckoutView[];
+}
+
+/**
+ * One owned checkout's recovery diff, as Session history shows it. `saved` items are
+ * restorable until `expiresAt`; `no-changes` records a verified empty delta with no item.
+ */
+export interface RecoveryCheckoutView {
+  repoRoot: string;
+  path: string;
+  state: "waiting-shutdown" | "pending" | "saving" | "saved" | "no-changes" | "expired";
+  reason: string | null;
+  itemId: string | null;
+  baseOid: string | null;
+  expiresAt: number | null;
+  /**
+   * For a saved link, the milliseconds left until `expiresAt` on the daemon's clock when this
+   * view was read, so a page can schedule its refresh without trusting its own wall clock.
+   */
+  expiresInMs: number | null;
+  restores: RecoveryRestoreView[];
+  /**
+   * The guarded return of this checkout to its provider. `held` carries `returnReason`, the
+   * precise reason it is kept in place; `returned` means the provider reset or removed it and
+   * the episode no longer reserves it.
+   */
+  returnState: "pending" | "held" | "returned";
+  returnReason: string | null;
+}
+
+export interface RecoveryRestoreView {
+  id: string;
+  destination: string;
+  state: "restoring" | "promoting" | "completed" | "failed" | "aborted" | "blocked";
+  error: string | null;
+  completedAt: number | null;
 }
 
 export interface Session {
@@ -3431,6 +3468,31 @@ export interface MissionReport {
     needsYou: number;
     exited: number;
     backlog: number;
+    /**
+     * The Inbox's figures, computed by the daemon with the dashboard's own fold
+     * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
+     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
+     */
+    inbox?: {
+      /** Asks owed: the fold's `total`, which the tray title and the dock badge show. */
+      asks: number;
+      /** `asks - stillWorking`. */
+      blocking: number;
+      /** Questions whose agent keeps working past them. */
+      stillWorking: number;
+      /** Agent reports waiting to be read. Never part of `asks`. */
+      unreadReports: number;
+      /**
+       * True only when the daemon's own dismissals or snoozes read failed, so the figures are the
+       * held fold's. A dashboard that cannot read them does not make the daemon held.
+       */
+      held: boolean;
+      /** Sessions in the Board's Needs you column, over the whole fleet. */
+      needYou: number;
+      /** Sessions in the Board's Working column, over the whole fleet. */
+      working: number;
+    };
   };
   needsYou: ReportItem[];
   working: ReportItem[];

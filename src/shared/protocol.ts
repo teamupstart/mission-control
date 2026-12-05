@@ -4,7 +4,7 @@ export { shapingConfigView, ShapingIntentSchema, ShapingTestRequestSchema } from
 export type { ShapingConfigView, UnsupportedShaperView } from "./shaping.ts";
 import type { TaskSkillPrompt } from "./shaping.ts";
 import { INBOX_MESSAGE_KINDS, type InboxMessageKind } from "./inbox.ts";
-import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
+import { TASK_RETENTION_DEFAULT_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_DEFAULT_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, RECOVERY_DIFF_RETENTION_MAX_DAYS } from "./worktree-retention.ts";
 import { PLAN_APPROVAL_DECISION, PlanIdentitySchema, PlanReviewInputSchema, TaskPlanInputChangeSchema, TaskPlanInputsSchema } from "./managed-plans.ts";
 import { workflowFindingReason } from "./workflow-reasons.ts";
 import { NO_MISTAKES_REVIEW_WORKFLOW_ID } from "./builtin-workflow.ts";
@@ -53,6 +53,8 @@ import { LLM_JOB_IDS } from "./llm-jobs.ts";
 import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
+import type { StallKind } from "./stall.ts";
+import { INBOX_CATEGORIES, type InboxCategory } from "./inbox/categories.ts";
 import { MEANWHILE_MAX_CHARS, oneLine } from "./async-input.ts";
 import { VOICE_UI_DEFAULTS, VoiceRevisionSchema, VoiceUiConfigPatchSchema, VoiceUiConfigSchema } from "./voice.ts";
 import { SpokenNameSchema } from "./voice-names.ts";
@@ -1863,6 +1865,49 @@ export const DismissAttentionItemsSchema = z
   .strict();
 
 /**
+ * The Stuck rules a "Remind me later" can name: every `StallKind`. A snooze hides only the rule
+ * it names, so a session that stalls under another rule shows its Stuck row at once.
+ */
+export const ATTENTION_SNOOZE_RULES = [
+  "escalated",
+  "silent-working",
+  "unfinished-work",
+  "workflow-parked",
+] as const satisfies readonly StallKind[];
+/** A stall rule a Stuck snooze can name. */
+export type AttentionSnoozeRule = (typeof ATTENTION_SNOOZE_RULES)[number];
+// Every rule a stall can fire under can be snoozed: a kind missing here fails to compile.
+const _everyStallKindSnoozable: Exclude<StallKind, AttentionSnoozeRule> extends never ? true : never = true;
+void _everyStallKindSnoozable;
+
+/**
+ * A Stuck row the operator asked to be reminded about later (`attention_snoozes`), as
+ * `GET /api/attention/snoozes` returns it. `itemId` is the row's own id, `stuck:<sessionId>`, so a
+ * session holds at most one. It hides the row while the stall's rule is `rule` and the daemon's
+ * clock is before `until`; the daemon's snooze sweep deletes it once `until` has passed.
+ */
+export interface AttentionSnooze {
+  itemId: string;
+  rule: AttentionSnoozeRule;
+  until: number;
+  snoozedAt: number;
+}
+
+/**
+ * Remind me later on a Stuck row (`POST /api/attention/snoozes`). The daemon computes `until` from
+ * its own clock and the chosen preset, so no browser clock is ever stored. A newer snooze of the
+ * same row replaces the older one.
+ */
+export const SnoozeAttentionItemSchema = z
+  .object({
+    itemId: z.string().regex(/^stuck:./).max(ATTENTION_DISMISSAL_LIMITS.itemIdLength),
+    rule: z.enum(ATTENTION_SNOOZE_RULES),
+    delay: z.enum(REVIEW_SNOOZE_DELAY_IDS),
+  })
+  .strict();
+export type SnoozeAttentionItem = z.infer<typeof SnoozeAttentionItemSchema>;
+
+/**
  * Start a report session for one launch failure (`POST /api/launch-failures/report`).
  *
  * The daemon builds the session's brief from `taskId` alone, so the browser never carries the
@@ -2059,10 +2104,48 @@ export const McpUpdateTaskSchema = UpdateTaskFieldsSchema.omit({
   additionalRepositories: z.array(z.string().trim().min(1)).max(MAX_TASK_EXTRA_REPOS).optional(),
 }).strict();
 
+/**
+ * A further pull request the task's own session opened in its primary repository beside
+ * `prUrl`, such as one layer of a stack it split its change into. `holdsCompletion` is true
+ * while it is still open on an episode the task owns: the task does not complete, close its
+ * session or release its dependents on a merge until every such pull request has merged,
+ * closed, or been resolved by an operator's Mark done.
+ */
+export interface McpTaskStackedPr {
+  prUrl: string;
+  state: "open" | "merged" | "closed" | "resolved";
+  holdsCompletion: boolean;
+  /**
+   * Opened from a branch not built on the task's own branch and still holding: whether it
+   * belongs to the task is the operator's decision. It holds until it merges or closes, or
+   * until Mark done resolves it.
+   */
+  awaitingDecision: boolean;
+}
+
+export interface McpTaskStackOwnershipConflict {
+  prUrl: string;
+  otherTaskIds: string[];
+}
+
 /** Durable task facts plus pull request references, without session-private state. */
 export type McpTaskSnapshot = Task & {
   prUrl: string | null;
   repoPrs: TaskRepoPrSummary[];
+  /** Present only when the task's session opened more than one pull request in a repository. */
+  stackedPrs?: McpTaskStackedPr[];
+  /**
+   * Present only when the base of such a stack is also another task's own pull request. The
+   * task's merges do not complete it, and its dependents wait, until an operator decides with
+   * Mark done.
+   */
+  stackOwnershipConflicts?: McpTaskStackOwnershipConflict[];
+  /**
+   * Present only while such a stack holds the task and includes a pull request opened from a
+   * branch not built on the task's own: whether it belongs to the task is the operator's call,
+   * whichever pull request the poller adopted as the primary. Mark done resolves it.
+   */
+  stackDecisionPrs?: string[];
   /** The after-work prompt of the launch `shaping` describes, when one was written. */
   shapingAfterWork?: TaskSkillPrompt;
 };
@@ -3847,10 +3930,13 @@ const WorktreeRepositoryKeySchema = z
  * do not repeat any of these values.
  */
 const TaskRetentionDaysSchema = z.number().int().min(TASK_RETENTION_MIN_DAYS).max(TASK_RETENTION_MAX_DAYS);
+/** Stamped on each verified recovery diff when it is published; edits apply to future diffs. */
+const RecoveryDiffRetentionDaysSchema = z.number().int().min(RECOVERY_DIFF_RETENTION_MIN_DAYS).max(RECOVERY_DIFF_RETENTION_MAX_DAYS);
 
 export const WorktreesConfigSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.default(TASK_RETENTION_DEFAULT_DAYS),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.default(RECOVERY_DIFF_RETENTION_DEFAULT_DAYS),
     enabled: z.boolean().default(true),
     maxSlots: z
       .number()
@@ -3894,6 +3980,7 @@ const WorktreeRepositoryConfigPatchSchema = z
 export const WorktreesConfigPatchSchema = z
   .object({
     taskRetentionDays: TaskRetentionDaysSchema.optional(),
+    recoveryDiffRetentionDays: RecoveryDiffRetentionDaysSchema.optional(),
     enabled: z.boolean().optional(),
     maxSlots: z
       .number()
@@ -4704,6 +4791,20 @@ export const UI_CONFIG_DEFAULTS = {
     notify: { blockingQuestions: true, filedQuestions: true, reports: true, stuck: true },
     reportsInInbox: true,
   },
+  /**
+   * Which kinds of row the Inbox lists and counts (Settings > Inbox, behind the
+   * `inbox-title-bar` preview). Every category defaults on: turning one off is the operator's
+   * choice, never the shipped state.
+   */
+  inbox: {
+    categories: Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, true])) as Record<InboxCategory, boolean>,
+  },
+  /**
+   * Whether the Reports category has been given `alerts.reportsInInbox`'s value. Set once, by the
+   * daemon, the first time it sees the `inbox-title-bar` flag on, so an operator who had turned
+   * reports out of the inbox keeps them out.
+   */
+  inboxCategoriesSeeded: false,
   richText: true,
   keybindingHints: true,
   guidedDispatch: true,
@@ -4913,6 +5014,23 @@ export const UiConfigSchema = z.object({
       reportsInInbox: z.boolean().default(UI_CONFIG_DEFAULTS.alerts.reportsInInbox),
     })
     .prefault(UI_CONFIG_DEFAULTS.alerts),
+  /**
+   * The Inbox categories (`UI_CONFIG_DEFAULTS.inbox`). Each key defaults on, so a record stored
+   * before a category existed, or before this object existed at all, reads every category on.
+   * Published as `inbox.categories.<category>`, which is never renamed.
+   */
+  inbox: z
+    .object({
+      categories: z
+        .object(Object.fromEntries(INBOX_CATEGORIES.map((id) => [id, z.boolean().default(true)])) as Record<
+          InboxCategory,
+          z.ZodDefault<z.ZodBoolean>
+        >)
+        .prefault({}),
+    })
+    .prefault({}),
+  /** See `UI_CONFIG_DEFAULTS.inboxCategoriesSeeded`. A migration marker, never an operator choice. */
+  inboxCategoriesSeeded: z.boolean().default(UI_CONFIG_DEFAULTS.inboxCategoriesSeeded),
   /** Render agent/human turns as markdown. On by default: agents write markdown. */
   richText: z.boolean().default(UI_CONFIG_DEFAULTS.richText),
   /* `usageBarCollapsed` lived here and is gone: the topbar's second row it folded was
@@ -6410,6 +6528,11 @@ export const EndManagedEpisodeSchema = z.object({
 
 export type EndManagedEpisode = z.infer<typeof EndManagedEpisodeSchema>;
 
+/** Restore a recovery diff to a separate checkout at an absolute path the daemon validates. */
+export const RestoreRecoveryItemSchema = z.object({
+  destination: z.string().min(1).max(4096),
+}).strict();
+
 export const LaunchSessionTerminalSchema = z.object({
   backend: z.enum(TERMINAL_BACKEND_IDS),
   payload: z.enum(["shell", "agent"]),
@@ -7609,6 +7732,7 @@ const WorkflowContextSnapshotFields = z.object({
       omittedMiddleBytes: z.number().int().positive().optional(),
     })).max(100),
     transcriptAnchor: z.number().int().nonnegative().nullable(),
+    transcriptSeal: z.object({ file: z.hash("sha256"), prefix: z.hash("sha256") }).nullable().optional(),
     transcriptTruncated: z.boolean(),
     transcriptOmittedHeadBytes: z.number().int().nonnegative().default(0),
     transcriptMiddleOmitted: z.boolean().default(false),

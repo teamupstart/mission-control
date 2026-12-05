@@ -13,7 +13,7 @@ import { buildApp, type RouteDeps } from "../src/server/routes.ts";
 import { adoptPr } from "../src/server/inspector/worker.ts";
 import { getInspectorPr, readStackPromptClaim, recordInspectorPrLineage, recordStackObservation, updateInspectorPr } from "../src/server/db.ts";
 import { setForemanConfig } from "../src/server/foreman/config.ts";
-import { stackStandingFor } from "../src/server/stacking/delivery.ts";
+import { readStackStanding as stackStandingFor } from "../src/server/stacking/delivery.ts";
 import { getForemanConfig } from "../src/server/foreman/config.ts";
 import { decideReviewFollowup, followupPrs, followupSessionBlocker, foremanSettleMs } from "../src/server/foreman/review-followup.ts";
 import { stackPromptCandidate } from "../src/server/stacking/delivery.ts";

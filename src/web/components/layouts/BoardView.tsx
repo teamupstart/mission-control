@@ -1,6 +1,8 @@
 import { Fragment, useState } from "react";
 import { Keycap } from "../Keycap.tsx";
 import { reviewShortcutTarget } from "../../lib/review-shortcut.ts";
+import { askDots, asksHeldBy } from "../../lib/inbox-title-bar.ts";
+import type { SessionAsks } from "@shared/inbox/index.ts";
 import type { AssignResetConfirm, Session } from "@shared/types.ts";
 import { provisioningTasks } from "@shared/session.ts";
 import { FailedLaunchList, fleetFailureGroups } from "../LaunchFailures.tsx";
@@ -332,6 +334,7 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
       selected={s.id === props.selectedId}
       onOpen={() => props.onSelect(s.id)}
       onOpenQueue={() => props.onSelect(s.id, "queue")}
+      onOpenAsks={() => props.onOpenReviews(s.id)}
       onComplete={() => props.onComplete(s.id)}
       onCursorTo={() => props.onCursorTo(s.id)}
       registerEl={props.registerEl}
@@ -757,6 +760,11 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
                     <span className="board-col-n n-awaiting">{head.awaiting} awaiting</span>
                   </Tooltip>
                 )}
+                {/* One dot per ask the column's sessions hold, beside its session pill: the
+                    Inbox mark's ring split, restricted to this column. */}
+                {c.id === "attention" && g !== null && props.askShares && (
+                  <NeedsYouAskDots sessionIds={g.sessions.map((s) => s.id)} shares={props.askShares} />
+                )}
                 {idleRail ? (
                   <span className="idle-rail-total">{count} {count === 1 ? "session" : "sessions"}</span>
                 ) : g === null || head!.free === null ? (
@@ -893,5 +901,27 @@ export function BoardView(props: SessionViewProps): React.JSX.Element {
         )}
       </aside>
     </main>
+  );
+}
+
+/**
+ * The Needs you header's ask dots (the `inbox-title-bar` preview): one 6px dot per ask held by the
+ * column's sessions, amber for blocking and blue for still working, at most eight and then `+n`.
+ * Sessions stay a number and asks stay marks, so the two units never share a figure. The dots
+ * are `aria-hidden`; the header's accessible text carries the count in words.
+ */
+function NeedsYouAskDots({ sessionIds, shares }: { sessionIds: readonly string[]; shares: ReadonlyMap<string, SessionAsks> }): React.JSX.Element | null {
+  const held = asksHeldBy(sessionIds, shares);
+  const total = held.blocking + held.stillWorking;
+  if (total === 0) return null;
+  const { dots, more } = askDots(held.blocking, held.stillWorking);
+  return (
+    <span className="board-ask-dots">
+      <span className="sr-only">{total} {total === 1 ? "ask" : "asks"}</span>
+      {dots.map((dot, index) => (
+        <span key={index} className={`board-ask-dot${dot === "working" ? " is-working" : ""}`} aria-hidden />
+      ))}
+      {more > 0 && <span className="board-ask-more" aria-hidden>+{more}</span>}
+    </span>
   );
 }

@@ -4,6 +4,7 @@
  * worktree pinned to the captured commit, runs the configured command, records its real
  * verdict, and removes the tree.
  */
+import type { StorageUnitSink } from "../src/server/storage-unit-sink.ts";
 import { after, afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -418,21 +419,27 @@ test("the repair refuses a remnant two registrations name, and keeps both and it
 
 test("a repository that cannot be read refuses the repair and leaves the tree for the next retry", async () => {
   const { repo, path, ref } = await providerTree("git-provider-repair-unreadable-repo");
+  const events: string[][] = [];
+  const storageUnitSink: StorageUnitSink = { touched(path, reason) { events.push([path, reason]); } };
+  const provider = new GitCheckTreeProvider({ storageUnitSink });
   interruptRemoval(path);
   const notARepository = join(home, "git-provider-repair-not-a-repository");
   mkdirSync(notARepository, { recursive: true });
 
-  const refused = await new GitCheckTreeProvider().handBack({ ...ref, repoRoot: notARepository });
+  const refused = await provider.handBack({ ...ref, repoRoot: notARepository });
   assert.equal(refused.code, 1);
   assert.match(refused.stderr, /has no \.git file, and its repository could not be read: .*not a git repository/);
   assert.equal(existsSync(join(path, ".git")), false);
   assert.ok(existsSync(join(path, "src", "left.txt")));
   assert.equal(adminDirs(repo).length, 1, "the refused repair changed the registration");
 
+  assert.deepEqual(events, []);
+
   // The next reclamation pass reads the right repository and finishes the job.
-  assert.equal((await new GitCheckTreeProvider().handBack(ref)).code, 0);
+  assert.equal((await provider.handBack(ref)).code, 0);
   assert.equal(existsSync(path), false);
   assert.deepEqual(adminDirs(repo), []);
+  assert.deepEqual(events, [[path, "removed"]]);
 });
 
 test("the repair finds a registration whose gitdir is recorded relative to its administrative directory", async (t) => {
@@ -492,14 +499,14 @@ test("git removes only pre-identity intact trees, inside its deadlines, and a ti
   const { repo, head } = mkRepo("git-provider-deadlines");
   const calls: { args: string; timeoutMs: number | undefined }[] = [];
   let removalTimesOut = true;
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     const command = args.slice(2).join(" ");
     calls.push({ args: command, timeoutMs: options?.timeoutMs });
     if (removalTimesOut && command.startsWith("worktree remove")) {
       return { ...stubRun({ code: 1, stdout: "", stderr: "" }), outcomeUnknown: true, timedOut: true };
     }
     return runCommand(bin, args, options);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
 
   const legacy = attemptRef();
@@ -544,14 +551,14 @@ for (const failing of ["the remnant's files", "the registration"] as const) {
     // put `gitdir` anywhere.
     let registrationEntries = 0;
     let registrationRemoved = 0;
-    const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+    const git = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
       if (name !== "src" && name !== "gitdir") registrationRemoved++;
       const target = failing === "the registration"
         ? name !== "src" && name !== "gitdir" && registrationRemoved === registrationEntries - 1
         : name === "src";
       if (fail && target) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
       await removeEntryAnchored(directory, name);
-    });
+    } });
     const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
     const ref = attemptRef();
     const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -585,7 +592,7 @@ for (const replacement of ["a directory with a valid .git pointer", "a symlink o
     mkdirSync(outside, { recursive: true });
     writeFileSync(join(outside, "keep.txt"), "not a check tree\n");
     let replaced = false;
-    const provider = new GitCheckTreeProvider(async (bin, args, options) => {
+    const provider = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
       const result = await runCommand(bin, args, options);
       if (args.includes("--git-common-dir") && !replaced) {
         // Another process moves the held tree away and puts something else at its path.
@@ -601,7 +608,7 @@ for (const replacement of ["a directory with a valid .git pointer", "a symlink o
         }
       }
       return result;
-    });
+    } });
     const tree = await providerTree(`git-provider-repair-replaced-${replacement.split(" ")[1]}`, provider);
     interruptRemoval(tree.path);
 
@@ -633,7 +640,7 @@ test("a replacement without .git stays whole on every later pass, across a resta
   const { repo, head } = mkRepo("git-provider-repair-replacement-persists");
   let replaced = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     const result = await runCommand(bin, args, options);
     if (args.includes("--git-common-dir") && !replaced) {
       // During the first repair, another process moves the tree away and puts its own
@@ -644,7 +651,7 @@ test("a replacement without .git stays whole on every later pass, across a resta
       writeFileSync(join(path, "replacement.txt"), "someone else's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -771,7 +778,7 @@ test("a replacement whose .git names this registration is never handed to git, a
   const removals: string[] = [];
   let replaced = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (args.includes("--git-common-dir") && !replaced) {
@@ -785,7 +792,7 @@ test("a replacement whose .git names this registration is never handed to git, a
       writeFileSync(join(path, "replacement.txt"), "someone else's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -823,7 +830,7 @@ for (const budget of ["within budget", "an index over budget", "a listing over b
   test(`a pre-upgrade remnant's checkout comparison, ${budget}, runs at most once and keeps the instruction`, async () => {
     const { repo, head } = mkRepo(`git-provider-repair-legacy-budget-${budget.split(" ")[1]}`);
     const listings: (number | undefined)[] = [];
-    const git = new GitCheckTreeProvider(async (bin, args, options) => {
+    const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
       if (args.includes("ls-files")) {
         listings.push(options?.maxBuffer);
         if (budget === "a listing over budget") {
@@ -831,7 +838,7 @@ for (const budget of ["within budget", "an index over budget", "a listing over b
         }
       }
       return runCommand(bin, args, options);
-    });
+    } });
     const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
     const ref = attemptRef();
     const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -871,7 +878,7 @@ test("an intact tree swapped for a valid-pointer replacement after its identity 
   const removals: string[] = [];
   let replaced = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (args.includes("--git-common-dir") && !replaced) {
@@ -885,7 +892,7 @@ test("an intact tree swapped for a valid-pointer replacement after its identity 
       writeFileSync(join(path, "replacement.txt"), "someone else's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -913,7 +920,7 @@ test("a pre-upgrade remnant that fills up after it was seen empty is kept, and t
   const { repo, head } = mkRepo("git-provider-legacy-fills-up");
   let filled = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     const result = await runCommand(bin, args, options);
     if (args.includes("--git-common-dir") && !filled) {
       // Between this pass seeing the remnant empty and removing it, a file arrives.
@@ -921,7 +928,7 @@ test("a pre-upgrade remnant that fills up after it was seen empty is kept, and t
       writeFileSync(join(path, "arrived.txt"), "not this check's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -947,10 +954,10 @@ test("a pre-upgrade remnant that fills up after it was seen empty is kept, and t
 test("what a pre-upgrade remnant is said to hold is checked again on every pass", async () => {
   const { repo, head } = mkRepo("git-provider-legacy-evidence-current");
   let listings = 0;
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.includes("ls-files")) listings++;
     return runCommand(bin, args, options);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -974,10 +981,10 @@ test("what a pre-upgrade remnant is said to hold is checked again on every pass"
 test("a pre-upgrade remnant a person was asked about is not handed to git when a valid .git appears in it", async () => {
   const { repo, head } = mkRepo("git-provider-legacy-sticky");
   const removals: string[] = [];
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     return runCommand(bin, args, options);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1041,7 +1048,7 @@ test("an asked-about pre-upgrade remnant seen empty, then given a valid .git and
   const removals: string[] = [];
   let refill = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (refill && args.includes("--git-common-dir")) {
@@ -1053,7 +1060,7 @@ test("an asked-about pre-upgrade remnant seen empty, then given a valid .git and
       writeFileSync(join(path, "arrived.txt"), "not this check's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1087,7 +1094,7 @@ for (const interrupted of ["after its .git is gone", "after the whole tree is go
     const broken = join(repo, ".git", "worktrees", "unrelated-broken");
     mkdirSync(join(broken, "gitdir"), { recursive: true });
     let fail = true;
-    const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+    const git = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
       if (fail && interrupted === "after its .git is gone" && name !== ".git") {
         // The tree's pointer is already gone when the pass stops.
         await removeEntryAnchored(directory, ".git");
@@ -1097,7 +1104,7 @@ for (const interrupted of ["after its .git is gone", "after the whole tree is go
         throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
       }
       await removeEntryAnchored(directory, name);
-    });
+    } });
     const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
     const ref = attemptRef();
     const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1120,10 +1127,10 @@ for (const interrupted of ["after its .git is gone", "after the whole tree is go
 test("an asked-about pre-upgrade lease keeps its protection through other refusals until it settles", async () => {
   const { repo, head } = mkRepo("git-provider-legacy-protection-lasts");
   const removals: string[] = [];
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1181,17 +1188,17 @@ for (const when of ["before the registration is looked up", "after its final rea
       renameSync(`${registration}-copy`, registration);
       writeFileSync(join(registration, "theirs"), "someone else's\n");
     };
-    const git = new GitCheckTreeProvider(
-      async (bin, args, options) => {
+    const git = new GitCheckTreeProvider({
+      execute: async (bin, args, options) => {
         const result = await runCommand(bin, args, options);
         if (when === "before the registration is looked up" && args.includes("--git-common-dir")) swap();
         return result;
       },
-      async (directory, name) => {
+      removeEntry: async (directory, name) => {
         if (when === "after its final read" && name === "HEAD") swap();
         await removeEntryAnchored(directory, name);
       },
-    );
+    });
     const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
     const ref = attemptRef();
     const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1252,7 +1259,7 @@ test("a pre-upgrade remnant that gains a .git during its first pass is kept on t
   const removals: string[] = [];
   let appear = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (appear && args.includes("--git-common-dir")) {
@@ -1261,7 +1268,7 @@ test("a pre-upgrade remnant that gains a .git during its first pass is kept on t
       writeFileSync(join(path, ".git"), `gitdir: ${join(realpathSync(repo), ".git", "worktrees", admin!)}\n`);
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1288,7 +1295,7 @@ test("a pre-upgrade lease's scanned registration swapped for a copy is left whol
   let swap = false;
   let registration = "";
   const displaced = join(home, "git-provider-legacy-scan-swap-original");
-  const git = new GitCheckTreeProvider(undefined, undefined, () => {
+  const git = new GitCheckTreeProvider({ beforeRegistrationRemoval: () => {
     if (!swap) return;
     swap = false;
     // After the scan matched it, another process copies it - same backlink - into its place,
@@ -1297,7 +1304,7 @@ test("a pre-upgrade lease's scanned registration swapped for a copy is left whol
     renameSync(registration, displaced);
     renameSync(`${registration}-copy`, registration);
     writeFileSync(join(registration, "theirs"), "someone else's\n");
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1339,7 +1346,7 @@ test("a pre-upgrade remnant whose first pass fails to read its repository as a .
   const removals: string[] = [];
   let sabotage = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     if (sabotage && args.includes("--git-common-dir")) {
       sabotage = false;
@@ -1349,7 +1356,7 @@ test("a pre-upgrade remnant whose first pass fails to read its repository as a .
       return stubRun({ code: 128, stdout: "", stderr: "fatal: unable to read repository" });
     }
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1374,11 +1381,11 @@ test("a pre-upgrade remnant whose first pass fails to read its repository as a .
 test("a recorded registration emptied down to its name by an interrupted pass is finished after a restart", async () => {
   const { repo, head } = mkRepo("git-provider-registration-gitdir-gone");
   let stop = true;
-  const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+  const git = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
     await removeEntryAnchored(directory, name);
     // The pass stops right after the registration's last entry, `gitdir`, went.
     if (stop && name === "gitdir") throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1399,7 +1406,7 @@ test("a pre-upgrade remnant's protection survives a daemon that stops while its 
   const removals: string[] = [];
   let stopMidPass = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     if (stopMidPass && args.includes("--git-common-dir")) {
       stopMidPass = false;
@@ -1410,7 +1417,7 @@ test("a pre-upgrade remnant's protection survives a daemon that stops while its 
       throw new Error("daemon stopped");
     }
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1447,7 +1454,7 @@ test("an empty pre-upgrade remnant that fills while its read fails is protected 
   const removals: string[] = [];
   let fill = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     if (fill && args.includes("--git-common-dir")) {
       fill = false;
@@ -1458,7 +1465,7 @@ test("an empty pre-upgrade remnant that fills while its read fails is protected 
       return stubRun({ code: 128, stdout: "", stderr: "fatal: unable to read repository" });
     }
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1550,12 +1557,12 @@ test("a registration renamed within worktrees/ after its final lookup is still f
   const { repo, head } = mkRepo("git-provider-registration-renamed-late");
   let registration = "";
   let renamed = false;
-  const git = new GitCheckTreeProvider(undefined, undefined, () => {
+  const git = new GitCheckTreeProvider({ beforeRegistrationRemoval: () => {
     if (renamed) return;
     renamed = true;
     // After the lookup checked it, it moves to another name - and nothing takes the old one.
     renameSync(registration, `${registration}-moved`);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1609,7 +1616,7 @@ test("a registration moved away while it is emptied, its name taken by an empty 
   const { repo, head } = mkRepo("git-provider-registration-moved-while-emptied");
   let registration = "";
   let moved = false;
-  const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+  const git = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
     if (!moved && name === "HEAD") {
       // Mid-emptying, the registration moves within worktrees/ and an empty directory takes
       // its old name.
@@ -1618,7 +1625,7 @@ test("a registration moved away while it is emptied, its name taken by an empty 
       mkdirSync(registration);
     }
     await removeEntryAnchored(directory, name);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1642,7 +1649,7 @@ test("a pre-upgrade remnant that gains a .git while ownership reads git's worktr
   const removals: string[] = [];
   let arrive = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (arrive && args.slice(2, 4).join(" ") === "worktree list") {
@@ -1652,7 +1659,7 @@ test("a pre-upgrade remnant that gains a .git while ownership reads git's worktr
       writeFileSync(join(path, ".git"), `gitdir: ${join(realpathSync(repo), ".git", "worktrees", admin!)}\n`);
     }
     return result;
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1680,20 +1687,19 @@ test("an already-emptied registration moved away just before its removal is not 
   let stopAfterGitdir = true;
   let swapBeforeRemoval = false;
   let registration = "";
-  const git = new GitCheckTreeProvider(
-    undefined,
-    async (directory, name) => {
+  const git = new GitCheckTreeProvider({
+    removeEntry: async (directory, name) => {
       await removeEntryAnchored(directory, name);
       if (stopAfterGitdir && name === "gitdir") throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
     },
-    () => {
+    beforeRegistrationRemoval: () => {
       if (!swapBeforeRemoval) return;
       swapBeforeRemoval = false;
       // The emptied registration moves within worktrees/ and an empty directory takes its name.
       renameSync(registration, `${registration}-moved`);
       mkdirSync(registration);
     },
-  );
+  });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1724,7 +1730,7 @@ test("a directory that appears at a pre-upgrade path git's listing found empty i
   const removals: string[] = [];
   let appear = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (appear && args.slice(2, 4).join(" ") === "worktree list") {
@@ -1737,7 +1743,7 @@ test("a directory that appears at a pre-upgrade path git's listing found empty i
       writeFileSync(join(path, "theirs.txt"), "someone else's\n");
     }
     return result;
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1853,7 +1859,7 @@ test("a pre-upgrade intact tree replaced while ownership reads git's worktree li
   const removals: string[] = [];
   let swap = false;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     const result = await runCommand(bin, args, options);
     if (swap && args.slice(2, 4).join(" ") === "worktree list") {
@@ -1867,7 +1873,7 @@ test("a pre-upgrade intact tree replaced while ownership reads git's worktree li
       writeFileSync(join(path, "theirs.txt"), "someone else's\n");
     }
     return result;
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -1922,13 +1928,13 @@ test("an absent pre-upgrade path is guarded without asking anyone, even when git
   const removals: string[] = [];
   let unreadable = true;
   let path = "";
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     if (unreadable && args.slice(2, 4).join(" ") === "worktree list") {
       return stubRun({ code: 128, stdout: "", stderr: "fatal: unable to read repository" });
     }
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -1963,10 +1969,10 @@ test("an absent pre-upgrade path is guarded without asking anyone, even when git
 test("a locked intact pre-upgrade tree is not handed to git, and the copied unlock command lets it settle", async () => {
   const { repo, head } = mkRepo("git-provider-legacy-intact-locked");
   const removals: string[] = [];
-  const git = new GitCheckTreeProvider(async (bin, args, options) => {
+  const git = new GitCheckTreeProvider({ execute: async (bin, args, options) => {
     if (args.slice(2, 4).join(" ") === "worktree remove") removals.push(args.at(-1)!);
     return runCommand(bin, args, options);
-  });
+  } });
   const pass = () => new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) })
     .reclaimLeaked();
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
@@ -2025,14 +2031,14 @@ test("a registration locked while it is being removed keeps its gitdir and asks 
   const { repo, head } = mkRepo("git-provider-locked-mid-removal");
   let registration = "";
   let locked = false;
-  const git = new GitCheckTreeProvider(undefined, async (directory, name) => {
+  const git = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
     if (!locked && name === "HEAD") {
       // After the entries were listed, someone locks the registration.
       locked = true;
       writeFileSync(join(registration, "locked"), "being inspected\n");
     }
     await removeEntryAnchored(directory, name);
-  });
+  } });
   const leases = new CheckLeaseManager(db, { verifyBase: verifyPinnedBase, acquisitionProvider: asMissionRow(git) });
   const ref = attemptRef();
   const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
@@ -2058,7 +2064,7 @@ test("a registration replaced after its final read is left whole", async () => {
   const [admin] = adminDirs(repo);
   const registration = join(repo, ".git", "worktrees", admin!);
   let replaced = false;
-  const provider = new GitCheckTreeProvider(undefined, async (directory, name) => {
+  const provider = new GitCheckTreeProvider({ removeEntry: async (directory, name) => {
     if (name === "HEAD" && !replaced) {
       // After the registration was read and checked, another process swaps in its own.
       replaced = true;
@@ -2068,7 +2074,7 @@ test("a registration replaced after its final read is left whole", async () => {
       writeFileSync(join(registration, "HEAD"), "someone else's\n");
     }
     await removeEntryAnchored(directory, name);
-  });
+  } });
   interruptRemoval(path);
 
   const refused = await provider.handBack(ref);
@@ -2186,4 +2192,25 @@ test("a git directory whose name ends in a space is found, and its half-removed 
   assert.equal(returned.code, 0, returned.stderr);
   assert.equal(existsSync(taken.path), false);
   assert.equal(existsSync(join(gitDir, "worktrees")), false, "the registration was left behind");
+});
+
+test("Git check acquisition and startup recovery report creation and verified removal to their injected storage sinks", async () => {
+  const events: Array<[string, string]> = [];
+  const storageUnitSink: StorageUnitSink = { touched(path, reason) { events.push([path, reason]); } };
+  const { repo, head } = mkRepo("storage-check-provider");
+  const ref = attemptRef();
+  const leases = new CheckLeaseManager(db, { storageUnitSink });
+  const path = await leases.acquireForAttempt({ ...ref, repoRoot: repo, headSha: head });
+  assert.equal(leaseRows.get(ref.attemptId)?.provider, "git");
+  assert.deepEqual(events, [[path, "created"]]);
+
+  const recovered: Array<[string, string]> = [];
+  const restarted = new CheckLeaseManager(db, { storageUnitSink: {
+    touched(path, reason) { recovered.push([path, reason]); },
+  } });
+  await restarted.reconcileOnStartup();
+  assert.equal(leaseRows.get(ref.attemptId)?.cleanupState, "returned");
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(events, [[path, "created"]]);
+  assert.deepEqual(recovered, [[path, "removed"]]);
 });

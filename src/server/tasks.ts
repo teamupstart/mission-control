@@ -6319,7 +6319,9 @@ export class TaskManager {
   /** Stop only an agent this task launched, leaving assigned operator sessions alone. */
   private async quiesceLaunchedAgentBeforeCapture(t: Task): Promise<void> {
     // A provisional SDK launch can show an operator question before its task binds.
-    const pendingId = t.status === "dispatching" && !t.sessionId ? this.supervisor?.liveSessionForTask(t.id) : null;
+    const provisional = liveRun.deadline !== null && t.status === "dispatching" &&
+      !t.sessionId && !providerOwnsTaskCompletion(t.kind);
+    const pendingId = provisional ? this.supervisor?.liveSessionForTask(t.id) : null;
     const id = t.sessionId ?? (pendingId && this.registry.sdkLaunchTaskId(pendingId) === t.id ? pendingId : null);
     const session = id ? this.registry.getSession(id) : undefined;
     if ((!taskHasRepository(t) || taskHasWorktrees(t) || providerOwnsTaskCompletion(t.kind)) && session?.runtime === "sdk") {

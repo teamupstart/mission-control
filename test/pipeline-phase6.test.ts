@@ -1147,6 +1147,10 @@ test("failed cancellation during provider reservation leaves the task running", 
 });
 
 test("successful cancellation during provider reservation prevents host launch", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
   const taskId = "pipeline-cancel-reservation-success";
   const repoRoot = "/repo/cancel-reservation-success";
   const registry = new Registry();

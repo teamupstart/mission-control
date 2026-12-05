@@ -405,7 +405,9 @@ let db: DatabaseSync | undefined;
 // 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
 // 114: bind individually measured storage units to the physical state directory they measured.
 // 115: keep the committed direct handoff receipt time for after-work recovery.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 115;
+// 116: the voice heard log (`voice_heard_log`), a new empty table: the text of what voice heard,
+//      never audio, kept for seven days and at most 5,000 entries.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 116;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6198,6 +6200,35 @@ function migrate(d: DatabaseSync): void {
       until      INTEGER NOT NULL,
       snoozed_at INTEGER NOT NULL
     );
+  `);
+
+  // The voice heard log (schema 116, `src/server/voice/heard-log.ts`): one row per Recently heard
+  // entry, rewritten as its outcome settles, while Settings > Voice keeps the log on. Text only,
+  // never audio. The owner deletes rows older than seven days and past the newest 5,000 on every
+  // insert and when the daemon starts, and deletes them all on Clear. Diagnostics never read it.
+  // A new table, so it is created here beside its upgrade path, and an upgraded database opens
+  // with an empty log.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS voice_heard_log (
+      id                     TEXT PRIMARY KEY,
+      heard_at               INTEGER NOT NULL,
+      mode                   TEXT CHECK (mode IS NULL OR mode IN ('push-to-talk', 'always-on')),
+      text                   TEXT NOT NULL,
+      outcome                TEXT NOT NULL,
+      rule                   TEXT NOT NULL,
+      matched_name           TEXT,
+      matched_reference_name INTEGER NOT NULL DEFAULT 0,
+      prefix                 TEXT,
+      suggested_json         TEXT,
+      pause_ms               INTEGER,
+      detail                 TEXT NOT NULL DEFAULT '',
+      closest_name           TEXT,
+      closest_position       INTEGER,
+      closest_match          TEXT CHECK (closest_match IS NULL OR closest_match IN ('exact', 'sound-alike')),
+      closest_reference_name INTEGER NOT NULL DEFAULT 0,
+      updated_at             INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_heard_log_heard ON voice_heard_log(heard_at, id);
   `);
 
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:

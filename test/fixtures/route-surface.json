@@ -17,6 +17,7 @@
   "DELETE /api/tasks/:id": "404 {\"error\":\"no such task\",\"ok\":false}",
   "DELETE /api/voice/decision-key": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/heard": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
+  "DELETE /api/voice/heard/log": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/voice/speech/model/download": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"voice\"}",
   "DELETE /api/workflow-bindings/:id": "503 {\"error\":\"Workflow manager unavailable\"}",

@@ -52,7 +52,7 @@ follow the dashboard's feature and build gates.
 | `voice-roster` | 3 | Status | Voice address roster derived from residents and session call signs |
 | `voice-confirmation` | 3 | Read/write | `ui.voice.confirmation` uses the same placement owner as the dashboard. |
 | `voice-indicators` | 3 | Read/write | `ui.voice.indicators` exposes one selection intent per registered indicator. |
-| `voice-heard` | 3 | Protected status | Voice's in-memory heard text may be private |
+| `voice-heard` | 3 | Protected status | Voice's heard text, in memory and in the heard log, may be private |
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
@@ -64,6 +64,7 @@ follow the dashboard's feature and build gates.
 | `voice-when-unsure` | 3 | Read/write | `voice.whenUnsure` selects routing behavior when confidence is low. |
 | `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` preview flag is on. `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. Sample playback and the model download are operator actions. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
+| `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |

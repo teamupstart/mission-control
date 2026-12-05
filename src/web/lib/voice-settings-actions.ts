@@ -10,9 +10,13 @@ interface VoiceSettingsActions {
   indicatorError: string;
   clearing: boolean;
   clearError: string;
+  clearingLog: boolean;
+  logError: string;
+  /** Advances on every confirmed deletion, so Recently heard drops the older rows it fetched. */
+  cleared: number;
 }
 
-let actions: VoiceSettingsActions = { saving: null, indicatorError: "", clearing: false, clearError: "" };
+let actions: VoiceSettingsActions = { saving: null, indicatorError: "", clearing: false, clearError: "", clearingLog: false, logError: "", cleared: 0 };
 const listeners = new Set<() => void>();
 
 function publish(patch: Partial<VoiceSettingsActions>): void {
@@ -26,6 +30,8 @@ function subscribe(listener: () => void): () => void {
 }
 
 const snapshot = () => actions;
+/** The current actions outside render, such as after an awaited read. */
+export const voiceSettingsActionsSnapshot = snapshot;
 export function useVoiceSettingsActions(): VoiceSettingsActions {
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
@@ -49,6 +55,20 @@ export async function clearVoiceHistory(): Promise<boolean> {
   const result = await api.clearRecentlyHeard(deadline);
   const error = deadline.aborted ? "Clear timed out. Deletion is unconfirmed. Check the history and retry."
     : result.ok ? "" : result.error ?? "Could not clear recent utterances.";
-  publish({ clearing: false, clearError: error });
-  return result.ok && !deadline.aborted;
+  const ok = result.ok && !deadline.aborted;
+  publish({ clearing: false, clearError: error, ...(ok && { cleared: actions.cleared + 1 }) });
+  return ok;
+}
+
+/** Clear log in Settings > Voice: deletes the stored heard log, leaving the in-memory list. */
+export async function clearHeardLog(): Promise<boolean> {
+  if (actions.clearingLog) return false;
+  publish({ clearingLog: true, logError: "" });
+  const deadline = AbortSignal.timeout(5000);
+  const result = await api.clearHeardLog(deadline);
+  const error = deadline.aborted ? "Clear timed out. Deletion is unconfirmed. Check the log and retry."
+    : result.ok ? "" : result.error ?? "Could not clear the heard log.";
+  const ok = result.ok && !deadline.aborted;
+  publish({ clearingLog: false, logError: error, ...(ok && { cleared: actions.cleared + 1 }) });
+  return ok;
 }

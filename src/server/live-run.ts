@@ -1,3 +1,12 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+const delegatedAdmission = new AsyncLocalStorage<() => void>();
+
+/** Attach daemon-granted admission to one operation in the separate worker process. */
+export function withLiveRunAdmission<T>(assertAllowed: () => void, run: () => T): T {
+  return delegatedAdmission.run(assertAllowed, run);
+}
+
 /** Process-owned admission window. Scheduler restarts never recreate its monotonic deadline. */
 export class LiveRun {
   readonly deadline: number | null;
@@ -15,6 +24,11 @@ export class LiveRun {
 
   assertCanStart(): void {
     if (!this.allowsStart()) throw new LiveRunDraining();
+    delegatedAdmission.getStore()?.();
+  }
+
+  get remainingMs(): number | null {
+    return this.deadline === null ? null : Math.max(0, this.deadline - this.now());
   }
 
   /** Covers asynchronous preparation and result persistence, including deferred starts. */

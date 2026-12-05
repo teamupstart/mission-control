@@ -1199,8 +1199,9 @@ export type DispatchOutcome =
    * launches held, or a priority session). A caller that launches on its own waits that out
    * rather than treating it as a failure, and it reads that from here, never by asking the
    * hold again later, when it may already have lifted.
+   * `draining`: the daemon's admission window expired before dispatch.
    */
-  | { ok: false; error: string; task?: Task; launchHeld?: true };
+  | { ok: false; error: string; task?: Task; launchHeld?: true; draining?: true };
 
 export type PipelineRecoveryOutcome =
   | { ok: true; task: Task }
@@ -4227,7 +4228,7 @@ export class TaskManager {
    */
   async dispatch(id: string, options: DispatchOptions = {}): Promise<DispatchOutcome> {
     await this.titling.get(id);
-    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message };
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, draining: true };
     // Read only AFTER the wait - the task may have been cancelled or removed during it.
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task" };
@@ -4391,7 +4392,7 @@ export class TaskManager {
       // The launch hold asked again, in front of the launch: stacked readiness above can wait
       // on GitHub, and Pause all or a priority session may have begun meanwhile. The same claim
       // and the same refusal as the first check.
-      if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, task: this.registry.getTask(id) ?? t };
+      if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, task: this.registry.getTask(id) ?? t, draining: true };
       const heldNow = options.overridePauseHold === true ? null : this.launchHold();
       if (heldNow) return { ok: false, error: heldNow, task: this.registry.getTask(id) ?? t, launchHeld: true };
       void this.dispatcher.dispatch(id, launch);

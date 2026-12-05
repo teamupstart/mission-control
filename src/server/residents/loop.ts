@@ -127,7 +127,6 @@ export class ResidentLoop {
     });
   }
   private observe(id: string): void {
-    if (!instanceRun.allowsStart()) { this.cancelTimer(id); return; }
     let run = getResidentRun(id)?.run;
     if (!run || run.endedAt !== null || run.launchState !== "launched") { this.cancelTimer(id); return; }
     const session = this.session(run);
@@ -156,6 +155,7 @@ export class ResidentLoop {
     }
     if (cycle?.completedAt !== null && cycle?.completedAt !== undefined &&
         completeResidentGeneration(id, cycle.generation, cycle.completedAt)) this.publish(id);
+    if (!instanceRun.allowsStart()) { this.cancelTimer(id); return; }
     const current = getResidentRun(id)!.run;
     // Run now pressed while busy: human turns and the turn in progress went first; now it runs.
     if (current.runRequestedAt !== null) { this.cancelTimer(id); void this.wake(id, "run_now"); return; }
@@ -391,9 +391,11 @@ export class ResidentLoop {
       if (accepted) recordInjection(session.id, text, "resident");
       else releaseInjection(session.id, text);
     } catch (error) {
-      settleResidentClaim(claim, crossed ? "unconfirmed" : "released", this.now());
-      if (reserved && !crossed) releaseInjection(session.id, text);
-      if (!crossed && error instanceof LiveRunDraining) restore(true);
+      const draining = error instanceof LiveRunDraining;
+      const unconfirmed = crossed && !draining;
+      settleResidentClaim(claim, unconfirmed ? "unconfirmed" : "released", this.now());
+      if (reserved && !unconfirmed) releaseInjection(session.id, text);
+      if (draining) restore(true);
     }
     this.publish(id);
   }

@@ -52,10 +52,10 @@ export async function startPi(
     get runtimeClosed() { return driver?.runtimeClosed; },
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,
-    send: async (turn: SdkTurn) => requireReady().send(turn),
-    sendIfIdle: async (turn: SdkTurn) => {
+    send: async (turn: SdkTurn, assertCanSubmit) => requireReady().send(turn, assertCanSubmit),
+    sendIfIdle: async (turn: SdkTurn, assertCanSubmit) => {
       if (abort.signal.aborted) throw new Error("this Pi session's driver has stopped");
-      return initialized && driver && !ui.waiting ? driver.sendIfIdle(turn) : null;
+      return initialized && driver && !ui.waiting ? driver.sendIfIdle(turn, assertCanSubmit) : null;
     },
     answer: async (id: string, answer: SessionRequestAnswer) => ui.answer(id, answer),
     interrupt: async () => { ui.cancel(); if (driver) await driver.interrupt(); },

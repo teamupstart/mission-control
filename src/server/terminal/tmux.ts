@@ -311,12 +311,12 @@ function serverAbsent(result: Awaited<ReturnType<TerminalExec>>, socket: string)
 export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
   const bin = () => resolveBin(TMUX_BIN);
   /** Discovery uses the configured environment; captured handles explicitly pin their socket. */
-  const tmux = (args: string[], opts: { timeoutMs?: number; input?: string } = {}) =>
+  const tmux = (args: string[], opts: Parameters<TerminalExec>[2] = {}) =>
     exec(bin(), args, { ...opts, env: binEnv(TMUX_BIN) });
   const cmd = async (
     args: string[],
     fail: string,
-    opts: { timeoutMs?: number; input?: string } = {},
+    opts: Parameters<TerminalExec>[2] = {},
   ): Promise<TerminalResult> => toResult(await tmux(args, opts), fail);
 
   /** The check and the destructive command run together in tmux's non-waiting queue. */
@@ -376,6 +376,7 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
     text: string,
     pasteFlags: string[],
     fail: string,
+    beforePaste?: () => void,
   ): Promise<TerminalResult> => {
     // An empty payload writes nothing, and has to SUCCEED at writing nothing. The old
     // `send-keys -l -- ""` was a no-op that exited 0; the buffer form is not, and the
@@ -395,13 +396,18 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
     // tmux resolves both the buffer and the pane BEFORE writing, so a non-zero exit here
     // means nothing reached the pane - the one thing a caller most needs to be true.
     // -d: drop the buffer after, so a pane's buffer never outlives the write.
-    const pasted = await cmd(
-      tmuxScopedArgs(t.session, ["paste-buffer", ...pasteFlags, "-d", "-b", buf, "-t", paneTarget(t)]),
-      fail,
-    );
-    if (!pasted.ok) {
-      // A failed paste never reached -d, so the buffer would otherwise outlive the write.
-      await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed");
+    let pasted: TerminalResult | undefined;
+    try {
+      pasted = await cmd(
+        tmuxScopedArgs(t.session, ["paste-buffer", ...pasteFlags, "-d", "-b", buf, "-t", paneTarget(t)]),
+        fail,
+        beforePaste ? { beforeSpawn: beforePaste } : undefined,
+      );
+    } finally {
+      if (!pasted?.ok) {
+        // A refusal before paste never reached -d either.
+        await cmd(tmuxScopedArgs(t.session, ["delete-buffer", "-b", buf]), "tmux delete-buffer failed");
+      }
     }
     return pasted;
   };
@@ -472,8 +478,8 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
       // -p: bracketed paste, so embedded newlines do not submit. That flag and `text`'s `-r`
       // are the entire difference between the two verbs now. `-p` carries no Enter, so the
       // block sits in the composer and `injectPrompt` owns the submit - `heldInComposer`.
-      paste: async (t, text) =>
-        heldInComposer(await viaBuffer(t, text, ["-p"], "tmux paste-buffer failed")),
+      paste: async (t, text, beforePaste) =>
+        heldInComposer(await viaBuffer(t, text, ["-p"], "tmux paste-buffer failed", beforePaste)),
     },
 
     capture: async (t) => {
@@ -530,7 +536,7 @@ export function tmuxMultiplexer(exec: TerminalExec = defaultExec): Multiplexer {
         // `new-session`'s own parser.
         const result = await tmux(
           ["new-session", "-d", "-P", "-F", TMUX_ADDRESS_FORMAT.join(SEP), "-s", spec.name, "-c", spec.cwd, "--", shellCommand(spec.argv)],
-          { timeoutMs: SESSION_TIMEOUT_MS },
+          { timeoutMs: SESSION_TIMEOUT_MS, ...(spec.beforeSpawn ? { beforeSpawn: spec.beforeSpawn } : {}) },
         );
         const address = tmuxAddress(result.stdout.trim().split(SEP));
         const created = { ...toResult(result, "tmux new-session failed"), ...(address ? { session: address } : {}) };

@@ -415,6 +415,52 @@ test("an SDK error after the acceptance boundary remains uncertain", async () =>
   clearPendingTurns(f.key);
 });
 
+test("a typed SDK drain refusal with the same owner keeps the message queued for next startup", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const name = "sdk-definite-drain-refusal";
+  const f = sdkFixture(name, async () => {
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "send exactly once after restart";
+  const queued = f.manager.submit(f.id, text).pendingTurn!;
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the drain refusal to be released");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(f.registry.getGoal(f.id), null);
+
+  f.manager.stop();
+  admitting = true;
+  const restarted = sdkFixture(name, async () => "started");
+  t.after(() => restarted.manager.stop());
+  idle(restarted.registry, restarted.id);
+  await until(() => listPendingTurns(f.key).length === 0, "the restored conversation to accept the queued turn");
+  assert.deepEqual(restarted.calls, [text]);
+});
+
+test("a typed SDK drain refusal after a conversation-owner change remains uncertain", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = sdkFixture("sdk-drain-owner-race", async () => {
+    f.registry.registerSdkSession({
+      id: "sdk:other-drain-owner",
+      name: "Other owner",
+      agent: "claude",
+      cwd: "/repo/other-drain-owner",
+      agentSessionId: f.key,
+    });
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "this row's owner changed");
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the ownership race to be recorded");
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /ownership changed/);
+});
+
 test("an SDK failure before the acceptance boundary remains safely retryable", async () => {
   const registry = new Registry();
   const id = "sdk:pre-boundary-error";

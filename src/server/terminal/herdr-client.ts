@@ -180,6 +180,7 @@ interface Request<T> {
   schema: z.ZodType<T>;
   mutation: boolean;
   operation: string;
+  beforeWrite?: () => void;
 }
 
 interface Pending<T> extends Request<T> {
@@ -535,9 +536,9 @@ export interface HerdrClient extends HerdrPaneRequests {
   resolvedServer(): Promise<HerdrResult<HerdrPaneRequests>>;
   sendText(paneId: string, text: string): Promise<TerminalResult>;
   sendKeys(paneId: string, keys: readonly string[]): Promise<TerminalResult>;
-  sendInput(paneId: string, text: string, keys?: readonly string[]): Promise<TerminalResult>;
+  sendInput(paneId: string, text: string, keys?: readonly string[], beforeWrite?: () => void): Promise<TerminalResult>;
   focusAgent(paneId: string): Promise<TerminalResult>;
-  createWorkspace(spec: { label: string; cwd: string; focus: boolean }): Promise<HerdrResult<HerdrWorkspaceCreated>>;
+  createWorkspace(spec: { label: string; cwd: string; focus: boolean; beforeWrite?: () => void }): Promise<HerdrResult<HerdrWorkspaceCreated>>;
   splitPane(spec: { paneId: string; cwd: string }): Promise<HerdrResult<HerdrPane>>;
   renameWorkspace(workspaceId: string, label: string): Promise<TerminalResult>;
   closeWorkspace(workspaceId: string): Promise<TerminalResult>;
@@ -699,6 +700,7 @@ export function createHerdrClient(
   };
 
   const sendOne = async <T>(batch: SocketBatch, request: Request<T>): Promise<HerdrResult<T>> => {
+    request.beforeWrite?.();
     const [result] = await batch.send([request]);
     return result ?? failure(`Herdr ${request.operation} did not settle`);
   };
@@ -861,9 +863,9 @@ export function createHerdrClient(
       mutation: true, operation: `text write to ${paneId}`,
     }),
     sendKeys: (paneId, keys) => mutate(sendKeysRequest(paneId, keys)),
-    sendInput: (paneId, text, keys = []) => mutate({
+    sendInput: (paneId, text, keys = [], beforeWrite) => mutate({
       method: "pane.send_input", params: { pane_id: paneId, text, keys }, schema: OkSchema,
-      mutation: true, operation: `bracket-aware paste to ${paneId}`,
+      mutation: true, operation: `bracket-aware paste to ${paneId}`, beforeWrite,
     }),
     focusAgent: (paneId) => mutate({
       method: "agent.focus",
@@ -885,6 +887,7 @@ export function createHerdrClient(
       ),
       mutation: true,
       operation: `workspace create for ${spec.label}`,
+      beforeWrite: spec.beforeWrite,
     }, deps.actionTimeoutMs, true),
     splitPane: async (spec) => {
       const result = await one({

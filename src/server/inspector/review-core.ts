@@ -57,5 +57,6 @@ export function runInspectorReview(
   });
   return runStructured<typeof InspectorVerdictSchema>(
     run, prompt, raw => parseModelReply(raw, InspectorVerdictSchema), "The inspector",
+    undefined, { deferOnDrain: true },
   );
 }

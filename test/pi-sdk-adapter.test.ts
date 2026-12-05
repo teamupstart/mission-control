@@ -462,6 +462,23 @@ test("an image attachment is read and encoded before it reaches Pi", async () =>
   ]);
 });
 
+test("expiry while encoding an image prevents the Pi SDK from accepting it", async (t) => {
+  const png = join(home, "shot-after-expiry.png");
+  writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  const { sdk, handle } = await launch({ prompt: "" });
+  t.after(() => handle.stop());
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const sending = handle.sendIfIdle(
+    { text: "look", images: [{ path: png, mediaType: null }] },
+    () => run.assertCanStart(),
+  );
+  // The read is already in flight, but Pi has not yet been handed the image.
+  now = 1000;
+  await assert.rejects(sending, LiveRunDraining);
+  assert.equal(sdk.runtime.session.deliveries.length, 0);
+});
+
 test("an attachment whose type cannot be established is refused by name", async () => {
   const blob = join(home, "mystery.bin");
   writeFileSync(blob, "not an image");

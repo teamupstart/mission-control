@@ -1062,16 +1062,19 @@ export interface SdkSessionHandle {
    * disposition keeps "accepted into a busy driver's FIFO" distinct from "started" and
    * "steered into the active turn", because those can look identical in the transcript
    * until the current turn finishes.
+   * Call assertCanSubmit after preparing input and immediately before its first handoff.
+   * Throwing through this callback confirms that no input was submitted.
    */
-  send(turn: SdkTurn): Promise<SdkSendDisposition>;
+  send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition>;
   /**
    * Start a new turn only while the driver is positively idle.
    *
    * Null is a measured busy result. It is used by Mission Control's editable outbox so a
    * pending message never becomes a Codex steer or enters Claude's internal FIFO between
    * an idle observation and the driver's own acceptance boundary.
+   * Apply assertCanSubmit at the same handoff boundary as send.
    */
-  sendIfIdle(turn: SdkTurn): Promise<"started" | null>;
+  sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null>;
   interrupt(): Promise<void>;
   /** Resolve a pending `SessionRequest` (permission, question, plan, approval). */
   answer(requestId: string, answer: SessionRequestAnswer): Promise<void>;

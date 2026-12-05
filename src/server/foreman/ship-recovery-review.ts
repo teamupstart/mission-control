@@ -88,6 +88,8 @@ export async function reviewShipRecovery(
     buildShipRecoveryReviewPrompt(input),
     (raw) => parseModelReply(raw, ShipRecoveryReviewSchema),
     "Foreman ship recovery",
+    undefined,
+    { deferOnDrain: true },
   );
   if (result.kind !== "ok") return { kind: "failed", reason: result.reason };
   if (result.value.action === "continue" && forbiddenRecoveryInstruction(result.value.instruction)) {

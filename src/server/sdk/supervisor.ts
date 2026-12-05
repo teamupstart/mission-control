@@ -925,7 +925,7 @@ export class SdkSupervisor {
             cycle: this.registry.getSession(id)?.workCycle,
           });
         }
-        const disposition = await handle.send(turn);
+        const disposition = await handle.send(turn, () => liveRun.assertCanStart());
         // A delivered turn resumes the work, so a retry waiting on the same session would
         // only repeat it. Cancelled only once the driver took the turn: a refused send must
         // leave the retry in place, or nothing would ever finish the failed turn.
@@ -995,7 +995,7 @@ export class SdkSupervisor {
       const acceptance: TurnAcceptance = {};
       this.acceptingTurns.set(id, acceptance);
       try {
-        const disposition = await handle.sendIfIdle(turn);
+        const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
         if (disposition === "started") this.cancelCapacityRetry(id);
         if (disposition === null) {
           const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);

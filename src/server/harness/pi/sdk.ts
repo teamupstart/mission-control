@@ -250,9 +250,9 @@ class PiSdkSession implements SdkSessionHandle {
    * this driver does not use it - both join one run, and steering is the one an operator
    * pressing Send on a busy session means.
    */
-  async send(turn: SdkTurn): Promise<SdkSendDisposition> {
+  async send(turn: SdkTurn, assertCanSubmit?: () => void): Promise<SdkSendDisposition> {
     this.requireLive();
-    return (await this.deliver(turn, "steer")) === "steered" ? "steered" : "started";
+    return (await this.deliver(turn, "steer", assertCanSubmit)) === "steered" ? "steered" : "started";
   }
 
   /**
@@ -268,10 +268,10 @@ class PiSdkSession implements SdkSessionHandle {
    *
    * The pre-check is an optimization; the refusal is the guarantee.
    */
-  async sendIfIdle(turn: SdkTurn): Promise<"started" | null> {
+  async sendIfIdle(turn: SdkTurn, assertCanSubmit?: () => void): Promise<"started" | null> {
     this.requireLive();
     if (!this.session.idle || this.ui.waiting || this.clearing) return null;
-    return (await this.deliver(turn, null)) === "refused-busy" ? null : "started";
+    return (await this.deliver(turn, null, assertCanSubmit)) === "refused-busy" ? null : "started";
   }
 
   /**
@@ -291,6 +291,7 @@ class PiSdkSession implements SdkSessionHandle {
   private async deliver(
     turn: SdkTurn,
     whenBusy: PiStreamingBehavior | null,
+    assertCanSubmit?: () => void,
   ): Promise<"started" | "steered" | "refused-busy"> {
     const images = turn.images?.length
       ? await Promise.all(turn.images.map((image) => encodeImage(image.path, image.mediaType)))
@@ -300,6 +301,7 @@ class PiSdkSession implements SdkSessionHandle {
     let steered = false;
     let accepted = false;
     let refusedBusy = false;
+    assertCanSubmit?.();
     await new Promise<void>((resolve, reject) => {
       const running = session
         .prompt(turn.text, {

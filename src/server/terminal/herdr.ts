@@ -205,8 +205,10 @@ export function herdrMultiplexer(
       // `pane.send_input` observes the pane's live bracketed-paste mode. No synthetic
       // markers are added, and no Enter key is included on this composer path - which is
       // the whole of what `heldInComposer` claims.
-      paste: async (target, text) =>
-        heldInComposer(unsupported() ?? (await client.sendInput(target.paneId, text))),
+      paste: async (target, text, beforePaste) =>
+        heldInComposer(unsupported() ?? (await (beforePaste
+          ? client.sendInput(target.paneId, text, undefined, beforePaste)
+          : client.sendInput(target.paneId, text)))),
     },
 
     capture: async (target) => {
@@ -238,6 +240,7 @@ export function herdrMultiplexer(
           label: spec.name,
           cwd: spec.cwd,
           focus: spec.select,
+          ...(spec.beforeSpawn ? { beforeWrite: spec.beforeSpawn } : {}),
         });
         if (!created.ok) return asTerminal(created);
 
@@ -254,7 +257,16 @@ export function herdrMultiplexer(
         };
 
         const command = shellCommand(spec.argv);
-        const delivered = await client.sendInput(paneId, command);
+        let delivered: TerminalResult;
+        try {
+          delivered = await (spec.beforeSpawn
+            ? client.sendInput(paneId, command, undefined, spec.beforeSpawn)
+            : client.sendInput(paneId, command));
+        } catch (error) {
+          const closed = await client.closeWorkspace(workspaceId);
+          if (closed.ok) throw error;
+          return { ok: false, outcomeUnknown: true, error: closed.error ?? "Herdr workspace close failed" };
+        }
         if (!delivered.ok) {
           // An outcome-unknown delivery may have reached the pane and started an agent, so
           // it is the one failure that keeps its workspace.

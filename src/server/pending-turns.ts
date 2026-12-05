@@ -1469,10 +1469,11 @@ export class PendingTurnManager {
         );
         // Withdrawn only when the refusal came before the acceptance boundary (see above).
         if (!handoff.acceptanceBoundaryCrossed) withdrawPersonDelivery(personSend);
-      } else if (handoff.acceptanceBoundaryCrossed) {
+      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining)) {
         // Once the supervisor crossed its serialized acceptance guard, a thrown
         // transport response is not proof of refusal: Codex may already have written
-        // `turn/start`. Keep fail-closed uncertainty instead of automatically replaying
+        // `turn/start`. A typed drain refusal proves the driver never submitted the turn.
+        // Keep fail-closed uncertainty for every other error instead of automatically replaying
         // the same text on the next idle transition. markBoundaryUncertain also carries
         // the row through a concurrent reset.
         this.markBoundaryUncertain(

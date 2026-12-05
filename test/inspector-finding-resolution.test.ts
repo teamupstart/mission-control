@@ -710,6 +710,44 @@ test("the real worker abandons a recovered review when Live consent is withdrawn
   assert.equal((await allowance(key)).remainingReviews, 1);
 });
 
+test("a live Inspector sweep owns thread publication and its ledger through drain", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const prior = "dc436b4e2f";
+  const marker = formatMarker({ id: "finding-1", fingerprint: prior, round: 4 });
+  writeGithubState({
+    headSha: headA, threadBody: marker,
+    threadComments: [{ databaseId: 101, body: marker, createdAt: "2026-07-23T12:00:00Z", author: { login: "operator" } }],
+  });
+  setInspectorConfig({ enabled: true, mode: "live", repoAllowlist: [project], maxCommentsPerRound: 8 });
+  setShippingConfig({ autoMerge: false, codeRabbitAutoResolve: false });
+  const key = adopt(620);
+  seedReviewedPr(key, prior);
+  process.env.FAKE_RESOLVED = JSON.stringify([prior]);
+  process.env.FAKE_FIRST_FINDINGS = JSON.stringify([
+    { path: "src/example.ts", line: 1, title: "New finding", body: "Needs attention", severity: "major" },
+  ]);
+  const releasePath = join(temp, "release-timed-resolution");
+  process.env.FAKE_RELEASE_RESOLUTION_PATH = releasePath;
+  const sweep = runOneSweep();
+  try {
+    await waitFor("a post-model thread resolution awaiting GitHub", () => readGithubState().threadResolved);
+    admitting = false;
+    assert.equal(liveRun.inFlight, 1, "the sweep still owns the review after its model call ended");
+    assert.equal(getInspectorPr(key)?.round, 5);
+    assert.deepEqual(readGithubState().posts, []);
+  } finally {
+    writeFileSync(releasePath, "");
+    delete process.env.FAKE_RELEASE_RESOLUTION_PATH;
+    await sweep;
+  }
+  assert.equal(getInspectorPr(key)?.round, 6);
+  assert.equal(getInspectorPr(key)?.headSha, headA);
+  assert.deepEqual(readGithubState().actions, ["resolved thread T_1", `accepted review for ${headA}`]);
+  assert.equal(liveRun.inFlight, 0, "publication and durable settlement released the sweep");
+});
+
 test("the real worker reports a post-model GitHub ref lookup failure and preserves the recovery slot", async () => {
   writeGithubState({ headSha: headA });
   armConsent();

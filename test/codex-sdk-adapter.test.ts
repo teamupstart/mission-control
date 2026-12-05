@@ -219,6 +219,20 @@ test("expiry during Codex thread startup closes the transport without submitting
   assert.equal(server.closed, true);
 });
 
+test("Codex checks admission before writing a start or steer request", async (t) => {
+  const server = new FakeServer(defaultReplies());
+  const { handle, drained } = await launch(server, { prompt: "" });
+  t.after(async () => { await handle.stop(); await drained; });
+  const started = new LiveRun(1000, () => 1000, 0);
+  const assertCanSubmit = () => started.assertCanStart();
+  await assert.rejects(handle.sendIfIdle({ text: "must not start" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(await handle.send({ text: "admitted earlier" }), "started");
+  await assert.rejects(handle.send({ text: "must not steer" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(server.calls("turn/start").length, 1, "the accepted turn is left active");
+  assert.equal(server.calls("turn/steer").length, 0);
+});
+
 test("expiry during an unseeded Codex reattach preserves the active native turn", async () => {
   let now = 0;
   const run = new LiveRun(1000, () => now);

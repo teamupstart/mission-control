@@ -5,6 +5,14 @@ import type { LlmRunner, LlmRunnerId } from "@shared/llm.ts";
 import { claudeRunner } from "./claude.ts";
 import { codexRunner } from "./codex.ts";
 
+type LlmAdmission = <T>(run: (signal?: AbortSignal) => Promise<T>) => Promise<T>;
+let delegatedAdmission: LlmAdmission | undefined;
+
+/** The separate Foreman worker delegates model admission to its daemon lease. */
+export function configureLlmAdmission(admission: LlmAdmission): void {
+  delegatedAdmission = admission;
+}
+
 // The registry of offline model providers. Extend this; do not start a parallel list.
 //
 // `Record<LlmRunnerId, LlmRunner>` is the whole enforcement mechanism, the same one
@@ -62,7 +70,12 @@ export function observedRunner(runner: LlmRunner): LlmRunner {
   return { ...runner, async run(prompt, opts) {
     liveRun.assertCanStart();
     using _operation = liveRun.track();
-    try { return await runner.run(prompt, opts); }
+    try {
+      if (!delegatedAdmission) return await runner.run(prompt, opts);
+      return await delegatedAdmission((signal) => runner.run(prompt, signal ? {
+        ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, signal]) : signal,
+      } : opts));
+    }
     catch (error) {
       if (!(error instanceof LiveRunDraining)) observeLlmFailure(error);
       throw error;

@@ -2725,6 +2725,7 @@ export class Dispatcher {
             if (phase !== "submit") liveRun.assertCanStart();
             return taskPlanInputProblem(task) ?? this.registry.promptResourceBlockerForSession(session.id);
           },
+          () => liveRun.assertCanStart(),
         );
       } catch (err) {
         acceptanceAbort?.abort();

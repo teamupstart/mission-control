@@ -52,6 +52,7 @@ import {
   type ReviewSubject,
 } from "./reviews/index.ts";
 import type { ReviewScheduler } from "../llm/review-scheduler.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 
 /** The wall-clock budget for one review provider call. Matches the Workflow Persona ceiling. */
 const DEFAULT_REVIEW_TIMEOUT_MS = 120_000;
@@ -846,6 +847,7 @@ export class EnsembleEngine {
    */
   async retryMember(runId: string, memberId: string): Promise<boolean> {
     return this.withRunLock(runId, async () => {
+      if (!liveRun.allowsStart()) return false;
       const state = this.load(runId);
       if (!state || ensembleIsTerminal(state.run.status)) return false;
       const member = state.members.find((m) => m.id === memberId);
@@ -900,18 +902,13 @@ export class EnsembleEngine {
         effort: role.effort,
         workUnitFrom: this.workUnitPeers(state.run.id, taskId),
       });
-      // Dispatch the retry DIRECTLY, not through the wave's service loop: the member's original stage
-      // may already have SUCCEEDED (its peers settled while this one failed), and `advanceLocked`
-      // skips a succeeded member stage, so `launchReadyMembers` would never run and the reserved Task
-      // would sit backlog forever. `reserveAttempt` already moved the member to `launching`; take the
-      // attempt to `launching` and hand it to the owner, with the same rejection handling a wave launch has.
+      // Hand the retry to the Task owner now so the operator's launch-hold override applies.
+      // A deferred attempt returns to pending, where stage servicing can resume it later.
       this.store.setAttemptStatus(reserved.id, ["pending"], "launching", {}, now);
       // A person pressed Retry, so this launch is theirs and goes through the launch hold.
-      void this.tasks
-        .dispatch({ taskId, baseSha: input.baseSha, model: role.model, effort: role.effort, overridePauseHold: true })
-        .catch((err) =>
-          this.onDispatchRejected(state.run.id, member.id, reserved.id, err instanceof Error ? err.message : String(err), false),
-        );
+      void this.dispatchMember(state.run.id, member.id, reserved.id, {
+        taskId, baseSha: input.baseSha, model: role.model, effort: role.effort, overridePauseHold: true,
+      });
       this.event(runId, "member_retried", { memberId, attempt: attemptNumber }, `member_retried:${member.id}:${attemptNumber}`);
       // Advance so the downstream barrier re-opens: the retried member is no longer settled, so a run
       // parked at review returns to waiting until it submits.
@@ -1457,7 +1454,12 @@ export class EnsembleEngine {
         return "published";
       }
       const status = this.stageStatus(state, stage);
-      if (status === "succeeded") continue;
+      if (status === "succeeded") {
+        // A manual retry can have been deferred after its original member stage succeeded.
+        // Resume that same attempt when the next instance admits launches again.
+        if (stage.driverKind === "member" && await this.launchReadyMembers(state, stage)) return "progressed";
+        continue;
+      }
       if (status === "failed") {
         await this.failRun(state.run.id, `stage ${stage.id} could not complete`);
         return "published";
@@ -2377,13 +2379,14 @@ export class EnsembleEngine {
    * TaskManager; the member is `launching` the instant its attempt is dispatched, and the engine
    * learns it is `running` from the next reconcile, never from the dispatch call returning.
    */
-  private async launchReadyMembers(state: RunState, stage: EnsembleStageSpec & { driverKind: "member"; roleKeys: string[] }): Promise<void> {
+  private async launchReadyMembers(state: RunState, stage: EnsembleStageSpec & { driverKind: "member"; roleKeys: string[] }): Promise<boolean> {
     const ceiling = state.run.plan.budget.maxConcurrentMembers;
     const roleSet = new Set(stage.roleKeys);
     let occupied = state.members.filter(
       (m) => OCCUPYING_MEMBER_STATUSES.includes(m.status ?? "pending") && this.attemptDispatched(state, m),
     ).length;
     const launchedTotal = state.attempts.length;
+    let launched = false;
     // A person's own Launch goes through the operator's launch hold; anything the engine launches
     // later on its own waits it out, pending, and the manager wakes the run when it lifts.
     const byOperator = this.operatorLaunches.has(state.run.id);
@@ -2392,10 +2395,10 @@ export class EnsembleEngine {
       if (member.status !== "launching") continue;
       const attempt = this.latestAttempt(state, member.id);
       if (!attempt || attempt.status !== "pending") continue; // already dispatched
-      if (occupied >= ceiling) break;
+      if (occupied >= ceiling || !liveRun.allowsStart()) break;
       if (launchedTotal > state.run.plan.budget.maxMembers) {
         await this.failRun(state.run.id, "a member launch would exceed the plan's hard member cap");
-        return;
+        return launched;
       }
       const held = byOperator ? null : this.launchHold();
       if (held) {
@@ -2404,32 +2407,34 @@ export class EnsembleEngine {
       }
       const role = state.run.plan.roles.find((r) => r.key === member.roleKey);
       this.store.setAttemptStatus(attempt.id, ["pending"], "launching", {}, this.now());
-      const memberId = member.id;
-      const attemptId = attempt.id;
       // Fire-and-forget so the launch loop is not blocked, but with a rejection handler: if the
       // dispatch itself is refused or throws, the member would otherwise sit `launching` with a Task
       // that never goes live, and no durable Task change would wake the run - the wave would stall
       // until a restart. The launch's own failures are still handled by the Dispatcher marking the
       // Task failed (which the reconcile then folds in); this covers the dispatch call rejecting.
-      void this.tasks
-        .dispatch({
-          taskId: attempt.taskId!,
-          baseSha: attempt.baseSha!,
-          model: role?.model ?? null,
-          effort: role?.effort ?? null,
-          ...(byOperator ? { overridePauseHold: true } : {}),
-        })
-        .catch((err) =>
-          this.onDispatchRejected(
-            state.run.id,
-            memberId,
-            attemptId,
-            err instanceof Error ? err.message : String(err),
-            !byOperator && err instanceof MemberLaunchHeldError,
-          ),
-        );
+      void this.dispatchMember(state.run.id, member.id, attempt.id, {
+        taskId: attempt.taskId!,
+        baseSha: attempt.baseSha!,
+        model: role?.model ?? null,
+        effort: role?.effort ?? null,
+        ...(byOperator ? { overridePauseHold: true } : {}),
+      });
       this.event(state.run.id, "member_launched", { memberId: member.id }, `member_launched:${attempt.id}`);
       occupied += 1;
+      launched = true;
+    }
+    return launched;
+  }
+
+  private async dispatchMember(runId: string, memberId: string, attemptId: string, request: MemberDispatchRequest): Promise<void> {
+    using _operation = liveRun.track();
+    try {
+      await this.tasks.dispatch(request);
+    } catch (error) {
+      await this.onDispatchRejected(
+        runId, memberId, attemptId, error instanceof Error ? error.message : String(error),
+        error instanceof LiveRunDraining || (!request.overridePauseHold && error instanceof MemberLaunchHeldError),
+      );
     }
   }
 
@@ -2443,19 +2448,18 @@ export class EnsembleEngine {
    * exactly as if the check had seen it. Decided from the refusal, never by asking the hold again:
    * the operator may already have resumed, and the wake that lift sent has then come and gone. The
    * wake below is what launches it in that case; while the hold stands, that wake holds it again.
-   * An operator's own retry claimed the override, so it is never deferred - nothing would launch it
-   * again.
+   * Timed drain defers even an operator's retry. The next instance can dispatch the same attempt.
    */
   private async onDispatchRejected(
     runId: string,
     memberId: string,
     attemptId: string,
     detail: string,
-    refusedForHold: boolean,
+    deferred: boolean,
   ): Promise<void> {
     await this.withRunLock(runId, async () => {
       const now = this.now();
-      if (refusedForHold) {
+      if (deferred) {
         this.store.setAttemptStatus(attemptId, ["launching"], "pending", {}, now);
         this.log("info", { event: "ensemble_member_launch_held", runId, memberId, reason: detail });
         return;

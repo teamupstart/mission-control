@@ -1204,10 +1204,43 @@ test("expiry while stopping a stale Claude query prevents its authentication rel
   await collect(handle.events, event => event.kind === "bound");
   stale.emit(NOT_LOGGED_IN("agent-auth-expiring"));
   await collect(handle.events, event => event.kind === "turn_done");
+  let ended = false;
+  const exit = collect(handle.events, event => event.kind === "exited").then((events) => {
+    ended = true;
+    return events;
+  });
 
   await assert.rejects(handle.sendIfIdle({ text: "continue after claude login" }), LiveRunDraining);
   assert.deepEqual(stale.control, ["return"]);
   assert.equal(starts.length, 1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(ended, false, "auth deferral leaves the conversation owned until daemon shutdown");
+  await handle.stop();
+  assert.ok((await exit).some(event => event.kind === "exited"));
+});
+
+test("expiry during a Claude replacement query's startup prevents its first submitted input", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { starts, deps } = wedgedAuthDeps({ staleIgnoresInputClose: false });
+  const startQuery = deps.query;
+  deps.query = async (params) => {
+    params.assertCanStart?.();
+    const query = await startQuery(params);
+    if (params.options.resume === "agent-auth-handoff") now = 1000;
+    return query;
+  };
+  const assertCanSubmit = () => run.assertCanStart();
+  const handle = await claudeSdkSpec(deps).launch(launchOpts({ prompt: "", assertCanStart: assertCanSubmit }));
+  t.after(() => handle.stop());
+  starts[0]!.query.emit(INIT("agent-auth-handoff"));
+  await collect(handle.events, event => event.kind === "bound");
+  starts[0]!.query.emit(NOT_LOGGED_IN("agent-auth-handoff"));
+  await collect(handle.events, event => event.kind === "turn_done");
+
+  await assert.rejects(handle.send({ text: "continue after claude login" }, assertCanSubmit), LiveRunDraining);
+  assert.equal(starts.length, 2, "the already-admitted replacement query started");
+  assert.equal(starts[1]!.turns.length, 0, "the new query never received the refused turn");
 });
 
 test("authentication recovery resumes even when the stale process never drains after return()", async (t) => {

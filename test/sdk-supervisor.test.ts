@@ -3873,6 +3873,34 @@ test("drain holds capacity retries for next startup and lets an active SDK resul
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
 });
 
+test("expiry during driver preparation refuses a serialized send and rolls back its durable reservation", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const handle = fakeHandle();
+  const handoff = async (turn: SdkTurn, assertCanSubmit?: () => void) => {
+    await Promise.resolve();
+    admitting = false;
+    assertCanSubmit?.();
+    handle.sent.push(turn);
+    return "started" as const;
+  };
+  handle.send = handoff;
+  handle.sendIfIdle = handoff;
+  const fake = withFakeDriver(async () => handle);
+  t.after(fake.restore);
+  const supervisor = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  const session = await supervisor.start({ ...START, prompt: "" });
+  for (const method of ["send", "sendWhenIdle"] as const) {
+    admitting = true;
+    await assert.rejects(supervisor[method](session.id, { text: "wait for next startup" }), LiveRunDraining);
+    assert.equal(getSdkSession(session.id)?.turnInProgress, false);
+    assert.equal(supervisor.hasInFlightWork(), false);
+    assert.equal(handle.sent.length, 0);
+  }
+});
+
 test("SDK expiry during driver preparation declines turn one before adopting a session", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const id = "sdk:expired-during-driver-start";

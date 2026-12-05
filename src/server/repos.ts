@@ -3,7 +3,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { STATE_DIR, envVar } from "./config.ts";
-import { run } from "./util/exec.ts";
+import { run, type RunResult } from "./util/exec.ts";
 import { bareRepositoryStatus, isBareRepository, mainRepoRoot } from "./util/git.ts";
 import { indexedDirectories } from "./repo-index-config.ts";
 
@@ -556,31 +556,72 @@ export async function insideWorkTree(
 ): Promise<"worktree" | "not-worktree" | "unknown"> {
   if (!existsSync(p)) return "not-worktree";
   const r = await git("git", ["-C", p, "rev-parse", "--is-inside-work-tree"]);
-  // A check that never ran is no answer: no exit code at all, or no process, which is how `run`
-  // reports Git failing to start (not found, or refused by the kernel) alongside a `code` of 1.
-  if (r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null) return "unknown";
+  if (unanswered(r)) return "unknown";
   return r.code === 0 && r.stdout.trim() === "true" ? "worktree" : "not-worktree";
 }
 
+/**
+ * A git call that never answered: killed, overflowed, no exit code, or no process at all,
+ * which is how `run` reports Git failing to start (not found, or refused by the kernel)
+ * alongside a `code` of 1. Nothing it printed says anything about the path.
+ */
+function unanswered(r: RunResult): boolean {
+  return r.outcomeUnknown || r.overflowed || r.code === null || r.childPid === null;
+}
+
 export async function resolveRepoRoot(p: string): Promise<string | null> {
-  if (!existsSync(p)) return null;
-  const r = await run("git", ["-C", p, "rev-parse", "--show-toplevel"]);
-  if (r.outcomeUnknown || r.overflowed) return null;
-  const top = r.stdout.trim();
-  if (r.code !== 0 || !top) {
-    const bare = await run("git", ["-C", p, "rev-parse", "--is-bare-repository", "--absolute-git-dir"]);
-    if (bare.code !== 0 || bare.outcomeUnknown || bare.overflowed) return null;
-    const [kind, dir] = bare.stdout.trim().split("\n");
-    return kind === "true" && dir && isBareRepository(dir) ? realpathSync(dir) : null;
+  const probed = await probeRepoRoot(p);
+  return probed.kind === "repo" ? probed.repoRoot : null;
+}
+
+/**
+ * The limit for each `rev-parse` behind `resolveRepoRoot`. `run`'s 4s default was too tight:
+ * on a loaded machine `POST /api/tasks` lost its `rev-parse` to that default and refused a
+ * real checkout. Matches the local Git limit in `git/remote-default.ts`.
+ */
+export const REPO_ROOT_TIMEOUT_MS = 15_000;
+
+type RepoRootProbe =
+  | { kind: "repo"; repoRoot: string }
+  | { kind: "not-a-repo" }
+  // Git died, overflowed or never started before it answered, so nothing was established.
+  | { kind: "unanswered"; command: string; started: boolean };
+
+async function probeRepoRoot(p: string): Promise<RepoRootProbe> {
+  if (!existsSync(p)) return { kind: "not-a-repo" };
+  const top = ["rev-parse", "--show-toplevel"];
+  const r = await run("git", ["-C", p, ...top], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
+  if (unanswered(r)) {
+    return { kind: "unanswered", command: `git ${top.join(" ")}`, started: r.childPid !== null };
   }
-  const owner = mainRepoRoot(top);
-  if (owner) return owner;
+  const toplevel = r.stdout.trim();
+  if (r.code !== 0 || !toplevel) {
+    const bareArgs = ["rev-parse", "--is-bare-repository", "--absolute-git-dir"];
+    const bare = await run("git", ["-C", p, ...bareArgs], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
+    if (unanswered(bare)) {
+      return { kind: "unanswered", command: `git ${bareArgs.join(" ")}`, started: bare.childPid !== null };
+    }
+    if (bare.code !== 0) return { kind: "not-a-repo" };
+    const [kind, dir] = bare.stdout.trim().split("\n");
+    return kind === "true" && dir && isBareRepository(dir)
+      ? { kind: "repo", repoRoot: realpathSync(dir) }
+      : { kind: "not-a-repo" };
+  }
+  const owner = mainRepoRoot(toplevel);
+  if (owner) return { kind: "repo", repoRoot: owner };
   try {
-    return realpathSync(top);
+    return { kind: "repo", repoRoot: realpathSync(toplevel) };
   } catch {
-    return top;
+    return { kind: "repo", repoRoot: toplevel };
   }
 }
+
+type ResolvedRepoPath = { repoRoot: string; path: string };
+
+type RepoPathProbe =
+  | { kind: "repo"; resolved: ResolvedRepoPath }
+  | { kind: "not-a-repo" }
+  | { kind: "unanswered" };
 
 /**
  * The repository a path belongs to, AND the canonical form of the path itself.
@@ -593,11 +634,15 @@ export async function resolveRepoRoot(p: string): Promise<string | null> {
  * `path` is canonical (symlinks followed) so it can be compared against `repoRoot` by
  * prefix, which is what makes "is this inside that repository" answerable at all.
  */
-export async function resolveRepoPath(
-  p: string,
-): Promise<{ repoRoot: string; path: string } | null> {
-  const repoRoot = await resolveRepoRoot(p);
-  if (!repoRoot) return null;
+export async function resolveRepoPath(p: string): Promise<ResolvedRepoPath | null> {
+  const probe = await probeRepoPath(p);
+  return probe.kind === "repo" ? probe.resolved : null;
+}
+
+export async function probeRepoPath(p: string): Promise<RepoPathProbe> {
+  const root = await probeRepoRoot(p);
+  if (root.kind !== "repo") return root;
+  const { repoRoot } = root;
   // `path` is expressed against `repoRoot`, NOT against whichever tree the caller happened
   // to be standing in. That distinction is the whole difficulty here: `resolveRepoRoot`
   // walks a linked worktree back to the repository that owns it, so for a path inside
@@ -609,7 +654,9 @@ export async function resolveRepoPath(
   // So: take the subpath within the tree the caller named, then re-root it onto the
   // repository. Sessions normally run in pooled worktrees, so this is the common case, not
   // an exotic one.
-  const top = await run("git", ["-C", p, "rev-parse", "--show-toplevel"]);
+  const top = await run("git", ["-C", p, "rev-parse", "--show-toplevel"], { timeoutMs: REPO_ROOT_TIMEOUT_MS });
+  // Unanswered says nothing about where `p` sits, so it must not fall back to the root.
+  if (unanswered(top)) return { kind: "unanswered" };
   const toplevel = top.code === 0 ? top.stdout.trim() : "";
   const canonical = (dir: string): string => {
     try {
@@ -623,11 +670,13 @@ export async function resolveRepoPath(
   const sub = tree && here !== tree && here.startsWith(`${tree}/`)
     ? here.slice(tree.length + 1)
     : "";
-  return { repoRoot, path: sub ? join(repoRoot, sub) : repoRoot };
+  return { kind: "repo", resolved: { repoRoot, path: sub ? join(repoRoot, sub) : repoRoot } };
 }
 
 /** A resolved repo root a task may be filed against, or the sentence refusing it. */
-export type TaskRepoRoot = { ok: true; repoRoot: string } | { ok: false; error: string };
+export type TaskRepoRoot =
+  | { ok: true; repoRoot: string }
+  | { ok: false; error: string; unanswered?: true };
 
 /**
  * Resolve a repo root for a task, and refuse one that is not a repo's main checkout.
@@ -724,8 +773,21 @@ export async function resolveTaskExtraRepoRoots(
 }
 
 export async function resolveTaskRepoRoot(p: string): Promise<TaskRepoRoot> {
-  const repoRoot = await resolveRepoRoot(p);
-  if (!repoRoot) return { ok: false, error: `not a git repository: ${p}` };
+  const probed = await probeRepoRoot(p);
+  // A git that was stopped, or never started, said nothing about the path. Reporting it as
+  // "not a git repository" would state something false about the operator's checkout.
+  if (probed.kind === "unanswered") {
+    const why = probed.started
+      ? `was stopped before it answered (it is allowed ${REPO_ROOT_TIMEOUT_MS / 1000}s)`
+      : "could not start";
+    return {
+      ok: false,
+      unanswered: true,
+      error: `could not tell whether ${p} is a git repository: \`${probed.command}\` ${why}. Try again.`,
+    };
+  }
+  if (probed.kind === "not-a-repo") return { ok: false, error: `not a git repository: ${p}` };
+  const repoRoot = probed.repoRoot;
   // The main checkout is the one `mainRepoRoot` maps to ITSELF. Anything else is a
   // worktree we could not attribute to a repo - see above.
   if (mainRepoRoot(repoRoot) !== repoRoot) {

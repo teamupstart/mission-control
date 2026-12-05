@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tempDir } from "./temp-root.mjs";
 import { fileURLToPath, URL } from "node:url";
 import { buildApp } from "../src/server/routes.ts";
 import { mainRepoRoot } from "../src/server/util/git.ts";
@@ -37,6 +40,25 @@ test("resolves a real repo path to a canonical git root", async () => {
   assert.ok(body.repoRoot.length > 0, "a resolved root should be a non-empty path");
   assert.equal(body.repoRoot, mainRepoRoot(repoDir));
   assert.equal(body.path, body.repoRoot, "an entry at the root stays repo-wide");
+});
+
+test("an unanswered second rev-parse returns a retryable repository check error", async () => {
+  const bin = join(tempDir("vanishing-git-"), "git");
+  // Answer the root probe with real Git, then leave no executable for the subpath probe.
+  writeFileSync(bin, '#!/bin/sh\ngit "$@" || exit 1\nrm "$0"\n', { mode: 0o755 });
+  const previous = process.env.MISSION_GIT_BIN;
+  process.env.MISSION_GIT_BIN = bin;
+  try {
+    const res = await resolve(fileURLToPath(new URL("../src/shared", import.meta.url)));
+    assert.equal(existsSync(bin), false);
+    assert.equal(res.status, 503);
+    const { error } = await res.json();
+    assert.match(error, /repository check did not finish/i);
+    assert.match(error, /try again/i);
+  } finally {
+    if (previous === undefined) delete process.env.MISSION_GIT_BIN;
+    else process.env.MISSION_GIT_BIN = previous;
+  }
 });
 
 test("rejects a path that isn't a git repository", async () => {

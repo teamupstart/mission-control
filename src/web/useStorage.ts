@@ -31,6 +31,7 @@ export interface StorageState {
   saving: boolean;
   savingLimits: boolean;
   backingUp: boolean;
+  requestingMeasurement: boolean;
   /** Why the last write failed, or null. Cleared by the next one that succeeds. */
   error: string | null;
   /** What the last write did, or null. */
@@ -60,8 +61,13 @@ function failure(result: { error?: string; message?: string }): string {
  * same walk, a finished or failed answer is further along than one still measuring.
  */
 export function mergeStorageHealth(shown: StorageHealth | null, next: StorageHealth): StorageHealth {
-  if (!shown) return next;
-  return measurementOrder(shown.usage, next.usage) > 0 ? { ...next, usage: shown.usage } : next;
+  if (!shown || measurementOrder(shown.usage, next.usage) <= 0) return next;
+  // The daemon evaluated the storage-limit occurrence against the selected total.
+  // Backup failures, free-space warnings and configuration arrive independently.
+  return {...next, usage: shown.usage, problems: [
+    ...next.problems.filter(problem => problem.kind !== "storage-limit"),
+    ...shown.problems.filter(problem => problem.kind === "storage-limit"),
+  ]};
 }
 
 /** Positive when `a` describes a later point in the measurement than `b`. */
@@ -95,6 +101,7 @@ export function useStorage(
   const [saving, setSaving] = useState(false);
   const [savingLimits, setSavingLimits] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+  const [requestingMeasurement, setRequestingMeasurement] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -193,14 +200,20 @@ export function useStorage(
   }, [reload]);
 
   const measure = useCallback(async (): Promise<void> => {
-    const result = await api.measureStorage();
-    if (!result.ok) {
-      setError(`Measuring could not start: ${failure(result)}`);
-      return;
+    if (requestingMeasurement) return;
+    setRequestingMeasurement(true);
+    try {
+      const result = await api.measureStorage();
+      if (!result.ok) {
+        setError(`Measuring could not start: ${failure(result)}`);
+        return;
+      }
+      setError(null);
+      await reload();
+    } finally {
+      setRequestingMeasurement(false);
     }
-    setError(null);
-    await reload();
-  }, [reload]);
+  }, [reload, requestingMeasurement]);
 
   return {
     view,
@@ -209,6 +222,7 @@ export function useStorage(
     saving,
     savingLimits,
     backingUp,
+    requestingMeasurement,
     error,
     notice,
     save,

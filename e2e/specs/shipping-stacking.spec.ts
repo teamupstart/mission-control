@@ -564,7 +564,7 @@ test("the merge queue names both stacking holds and a non-default base", async (
 // the child is retargeted to main, and with Foreman off the merge queue offers the restack
 // prompt, whose button types it into the child's (fake) session.
 type LifecycleRow = { key: string; mergeBlock: string | null; stack: { parentPrUrl: string; history: { from: string; to: string }[] } | null;
-  stackStanding: { label: string | null; actions: string[] } | null };
+  stackStanding: { state: string; label: string | null; actions: string[] } | null };
 
 /**
  * A two-pull-request stack through the real flow: a parent task opens #`parentNumber` and
@@ -907,4 +907,33 @@ test("a child merged into its finished parent's branch reads Stack broken, keeps
   await expect(queued.getByRole("button", { name: "Send recovery prompt" })).toHaveCount(0);
   await shoot(queued, "merge-queue-recovering");
   expect((await childTask()).status, "the stray merge still completed nothing").not.toBe("done");
+});
+
+test("a child merged before its parent shows what it awaits and completes when carried to main", async ({ dashboard, daemon }) => {
+  test.setTimeout(240_000);
+  const { parent, child, parentPr, childPr, row } = await openStack(daemon, 151, 152);
+  const childMerge = "ca11".repeat(10);
+  const mergedChild = { ...childPr, state: "MERGED" as const, mergeCommit: childMerge, mergedAt: new Date().toISOString() };
+  writeGhPullRequests(daemon.home, [parentPr, mergedChild]);
+  await boardLayout(dashboard, daemon);
+  const waiting = dashboard.getByText("Waiting for #151 to carry this merge into main", { exact: true });
+  // Continue through the parent merge even if the intermediate label regresses.
+  await expect.soft(waiting).toBeVisible({ timeout: 30_000 });
+  await shoot(dashboard, "child-awaiting-parent-merge");
+  writeGhCompare(daemon.home, { [`${childMerge}...${parentPr.headRefOid}`]: "ahead" });
+  writeGhPullRequests(daemon.home, [
+    { ...parentPr, state: "MERGED", mergeCommit: "face".repeat(10), mergedAt: new Date().toISOString() },
+    mergedChild,
+  ]);
+  await expect.poll(async () => {
+    const tasks = await api<Task[]>(daemon, "/api/tasks");
+    const standing = (await row())?.stackStanding;
+    return {
+      parent: tasks.find(task => task.id === parent.id)?.status,
+      child: tasks.find(task => task.id === child.id)?.status,
+      stack: standing?.state,
+      label: standing?.label,
+    };
+  }, { timeout: 30_000 }).toEqual({ parent: "done", child: "done", stack: "released", label: null });
+  await expect(waiting).toHaveCount(0);
 });

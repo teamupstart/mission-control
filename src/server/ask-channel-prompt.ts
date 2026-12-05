@@ -24,7 +24,11 @@ Send requests through the attention inbox. Never ask as ordinary prose or throug
 
 If \`${ask}\` returns a receipt, the answer will arrive later as a message. Continue work that does not depend on the answer. If nothing else remains, say what is waiting and end your turn. If \`${plan}\` returns a receipt, do only read-only preparation, then end your turn and wait for the answer before acting on the plan. A receipt or dismissal grants no approval.
 
-When waiting on someone or something other than the operator, use \`${blocker}\`. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.`;
+Outside routine local command waits, use \`${blocker}\` when waiting on someone or something other than the operator. If another person owns the answer, ask where they will see it and include the link in the blocker. Then end your turn.
+
+## Waiting for local commands
+
+For a long-running local command, prefer a completion notification or a wait that returns when the command exits. If you need to poll, do independent work first. Schedule the first check near the expected finish, using a longer wait or interruptible sleep if the harness supports it. If the command is still running, back off between checks within the tool's limits. Check sooner if the command needs input or an error needs attention.`;
 }
 
 export function askChannelRedirect(serverName: string): string {

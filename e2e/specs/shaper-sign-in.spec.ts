@@ -670,6 +670,10 @@ test("a sign-out refusal that lands after another window signed the connection o
   await expect(signInButton).toBeEnabled();
   await expect(signIn(page)).toContainText("Not signed in.");
   await expect(signIn(page).getByRole("alert")).toHaveCount(0);
+  // Sign in appeared disabled under the pointer that pressed Sign out, then enabled. Its
+  // tooltip must not outlive the pointer leaving: the enabled button never saw the hover.
+  await page.mouse.move(0, 0);
+  await expect(page.locator(".tooltip")).toHaveCount(0);
   await capture(page, "7-late-refusal-dropped");
   await page.unroute("**/api/shaping/sign-out");
 });

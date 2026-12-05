@@ -114,10 +114,19 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // Recovery diffs add POST /api/recovery-items/:id/restore, which refuses a request that is not
   // a trusted loopback JSON request with 403 before reading its body.
   // Workflow decisions add the session decision-history read and the operator recording route.
+  // Inbox rules add GET and POST /api/attention/snoozes and DELETE /api/attention/snoozes/:itemId,
+  // which answer 404 with `inbox-title-bar` off, and GET /api/ui/config's default body gains
+  // `inbox.categories` (all on) and `inboxCategoriesSeeded: false`. Guarded checkout return adds
+  // POST /api/managed-episodes/:id/return, which refuses a request that is not a trusted loopback
+  // JSON request with 403.
+  // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
+  // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
+  // Deferred workflow criteria add the run's read and move routes, its proof approval route and
+  // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 521);
+  assert.equal(others.length, 529);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "e028b39063c7a66e5e469cf85254bc669a39fb240b355c0eccbec17e00fa9243");
+    "f2afff6ae2039632fa1e2fe8c4099ce280ee2ec8dae3a417567b621433a2e5ea");
 });
 
 function sourceFiles(dir: string): string[] {

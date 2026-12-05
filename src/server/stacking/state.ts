@@ -1,5 +1,6 @@
 import type { InspectorPr, Task } from "@shared/types.ts";
 import {
+  awaitingParentLanding,
   expectedStackBase,
   parentMergedOffDefault,
   strayMergeUndecided,
@@ -204,6 +205,11 @@ export async function observeStackLifecycle(
     parentEpisodeId,
     retargetError,
   };
+  if (awaitingParentLanding(observation) && parent.state === "MERGED" && parent.baseRefName === defaultBranch
+      && parent.headSha && snapshot.mergeCommitSha) {
+    const contains = await github.isAncestor(dir, pr.owner, pr.repo, snapshot.mergeCommitSha, parent.headSha);
+    if (contains.ok && typeof contains.value === "boolean") observation.childMergeInLandedParent = contains.value;
+  }
   recordStackObservation(pr.key, observation, now);
   return observation;
 }
@@ -256,7 +262,7 @@ export async function observeClosedStackChildren(
     // whether it needs a recovery), the branch it merged into and the default branch, or - for a
     // merge into a finished parent's branch - the merge commit and times the recovery needs.
     const mergedUnread = o?.childState === "MERGED"
-      && (Boolean(o.parentUnreadSince) || !o.baseRefName || !o.defaultBranch || strayMergeUndecided(o));
+      && (Boolean(o.parentUnreadSince) || !o.baseRefName || !o.defaultBranch || awaitingParentLanding(o) || strayMergeUndecided(o));
     if (row.observedState !== "CLOSED" && o?.childState !== "CLOSED" && !mergedUnread) continue;
     // A confirmed MERGED parent is terminal for a closed child: the offered action (Reopen
     // against main) cannot change, so reading it again buys nothing and spends the shared gh

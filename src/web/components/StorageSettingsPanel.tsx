@@ -335,17 +335,30 @@ function UsageMeter({ health }: { health: StorageHealth }): React.JSX.Element | 
 
 function MeasureLine({
   health,
+  requestingMeasurement,
   onMeasure,
   now,
 }: {
   health: StorageHealth;
+  requestingMeasurement: boolean;
   onMeasure: () => void;
   now: number;
 }): React.JSX.Element {
   const { usage } = health;
+  let buttonLabel = usage.measuredAt === null ? "Measure now" : "Measure again";
   let text: string;
-  if (usage.measuring) text = "Measuring the state directory. This can take a few minutes on large pools.";
-  else if (usage.tracking?.mode === "ledger" && usage.updatedAt != null) {
+  if (usage.measuring) {
+    buttonLabel = "Measuring…";
+    text = "Measuring the state directory. This can take a few minutes on large pools.";
+  } else if (requestingMeasurement) {
+    buttonLabel = "Starting…";
+    text = "Requesting a storage measurement.";
+  } else if (usage.tracking?.mode === "ledger" && usage.measuredAt === null && usage.totalBytes !== null) {
+    text = usage.tracking.restored ? "Restored running estimate." : "Running estimate.";
+    if (usage.updatedAt != null) text += ` Updated ${relativeTime(usage.updatedAt, now)}.`;
+    text += " Measure now for a full check.";
+  }
+  else if (usage.tracking?.mode === "ledger" && usage.measuredAt !== null && usage.updatedAt != null) {
     const age = relativeTime(usage.updatedAt, now);
     const check = usage.reconcile;
     if (usage.tracking.restored) {
@@ -368,15 +381,18 @@ function MeasureLine({
     ? "Not measured yet. Measure now or wait for the next full check."
     : "Not measured yet. The first measurement runs a few minutes after the daemon starts.";
   else text = `Measured ${relativeTime(usage.measuredAt, now)}${usage.durationMs === null ? "" : `, in ${Math.max(1, Math.round(usage.durationMs / 1000))}s`}.`;
+  if (usage.tracking?.watcher === "unavailable") text += " File-change tracking is unavailable on this system, so sizes inside running checkouts refresh on a timer.";
+  const pending = usage.tracking?.pendingUnits ?? 0;
+  if (pending) text += ` Re-measuring ${pending} checkout${pending === 1 ? "" : "s"}.`;
   return (
     <div className="storage-measure" role="status">
-      <span>{text}</span>
-      {usage.error && <span className="storage-red">{usage.error}</span>}
-      <Tooltip label="Walk the state directory again and refresh every size">
-        <button type="button" className="btn btn-ghost" disabled={usage.measuring} onClick={onMeasure}>
-          {usage.measuring ? "Measuring…" : usage.measuredAt === null ? "Measure now" : "Measure again"}
+      <Tooltip label={usage.tracking?.mode === "ledger" ? "Walk the whole state directory now. Checkout and backup sizes update between full checks." : "Walk the state directory again and refresh every size"}>
+        <button type="button" className="btn btn-ghost" disabled={usage.measuring || requestingMeasurement} onClick={onMeasure}>
+          {buttonLabel}
         </button>
       </Tooltip>
+      <span>{text}</span>
+      {usage.error && <span className="storage-red">{usage.error}</span>}
     </div>
   );
 }
@@ -431,6 +447,7 @@ function SlotStrip({ pool, label }: { pool: IdleCachePoolView; label: string }):
 
 function OverviewTab({
   health,
+  requestingMeasurement,
   idle,
   backupConfig,
   onOpen,
@@ -438,6 +455,7 @@ function OverviewTab({
   now,
 }: {
   health: StorageHealth;
+  requestingMeasurement: boolean;
   idle: IdleCacheState;
   backupConfig: DatabaseBackupsConfig | null;
   onOpen: (tab: StorageTabId) => void;
@@ -470,6 +488,7 @@ function OverviewTab({
       <Problems problems={health.problems} onOpen={onOpen} />
       <section className="storage-band" aria-label="Disk use">
         <h3>Disk use</h3>
+        <MeasureLine health={health} requestingMeasurement={requestingMeasurement} onMeasure={onMeasure} now={now} />
         <VolumeMeter health={health} />
         <UsageMeter health={health} />
         {usage.totalBytes !== null && (
@@ -530,7 +549,6 @@ function OverviewTab({
             </tbody>
           </table>
         )}
-        <MeasureLine health={health} onMeasure={onMeasure} now={now} />
       </section>
     </>
   );
@@ -829,6 +847,9 @@ function PoolsTab({
         its dependencies and build output already in place. The idle-cache budget caps how much
         those warm slots may hold across every pool.
       </p>
+      {state.health?.usage.tracking?.mode === "ledger" && plan?.sizesMeasuredAt != null && (
+        <p className="settings-hint">Oldest idle checkout measurement {relativeTime(plan.sizesMeasuredAt, Date.now())}.</p>
+      )}
       {plan && plan.budgetBytes !== null && (
         <Meter
           label={<><strong>Idle caches</strong> across {plan.pools.length} {plan.pools.length === 1 ? "pool" : "pools"}</>}
@@ -1306,7 +1327,15 @@ export function StorageSettingsPanelView({
         {!health ? (
           <p className="settings-hint" role="status">Checking storage…</p>
         ) : tab === "overview" ? (
-          <OverviewTab health={health} idle={idle} backupConfig={state.view?.config ?? null} onOpen={choose} onMeasure={() => void actions.measure()} now={now} />
+          <OverviewTab
+            health={health}
+            requestingMeasurement={state.requestingMeasurement}
+            idle={idle}
+            backupConfig={state.view?.config ?? null}
+            onOpen={choose}
+            onMeasure={() => void actions.measure()}
+            now={now}
+          />
         ) : tab === "backups" ? (
           <BackupsTab state={state} actions={actions} now={now} />
         ) : tab === "pools" ? (
@@ -1344,7 +1373,7 @@ export function StorageSettingsPanel({
     worktreesRevision,
     shown?.limits.poolIdleBudgetBytes ?? "none",
     shown?.limits.poolKeepWarm ?? "none",
-    shown?.usage.measuredAt ?? "unmeasured",
+    shown?.usage.updatedAt ?? shown?.usage.measuredAt ?? "unmeasured",
   ].join(":");
   const { reload, requestRemoval, executeRemoval, closeRemoval, ...idle } = useIdleCache(true, planRevision);
   return (

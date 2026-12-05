@@ -721,6 +721,13 @@ export interface RecoveryCheckoutView {
    */
   expiresInMs: number | null;
   restores: RecoveryRestoreView[];
+  /**
+   * The guarded return of this checkout to its provider. `held` carries `returnReason`, the
+   * precise reason it is kept in place; `returned` means the provider reset or removed it and
+   * the episode no longer reserves it.
+   */
+  returnState: "pending" | "held" | "returned";
+  returnReason: string | null;
 }
 
 export interface RecoveryRestoreView {
@@ -3463,6 +3470,31 @@ export interface MissionReport {
     needsYou: number;
     exited: number;
     backlog: number;
+    /**
+     * The Inbox's figures, computed by the daemon with the dashboard's own fold
+     * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
+     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
+     */
+    inbox?: {
+      /** Asks owed: the fold's `total`, which the tray title and the dock badge show. */
+      asks: number;
+      /** `asks - stillWorking`. */
+      blocking: number;
+      /** Questions whose agent keeps working past them. */
+      stillWorking: number;
+      /** Agent reports waiting to be read. Never part of `asks`. */
+      unreadReports: number;
+      /**
+       * True only when the daemon's own dismissals or snoozes read failed, so the figures are the
+       * held fold's. A dashboard that cannot read them does not make the daemon held.
+       */
+      held: boolean;
+      /** Sessions in the Board's Needs you column, over the whole fleet. */
+      needYou: number;
+      /** Sessions in the Board's Working column, over the whole fleet. */
+      working: number;
+    };
   };
   needsYou: ReportItem[];
   working: ReportItem[];

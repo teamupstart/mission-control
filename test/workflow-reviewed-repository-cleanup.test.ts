@@ -116,7 +116,7 @@ test("Inspector pass promptly releases this run, and re-run and rebind readers s
   service.setActiveRequestLookup(() => request);
   const lease = await service.materialize(request, new AbortController().signal);
   const registry = new Registry();
-  registry.applyDiscovery([{ syntheticId: "session-review", agent: "claude", name: "work", nameSource: "process",
+  registry.applyDiscovery([{ syntheticId: "session-review", agentSessionId: "note-review", agent: "claude", name: "work", nameSource: "process",
     cwd: source.repo, gitBranch: "feature", gitRoot: source.repo, repoRoot: source.repo, pid: 42, tty: "tty1",
     terminals: [], startedAt: 1 }]);
   const seen: string[] = [];

@@ -20,6 +20,38 @@ test("the exact first word addresses Will with absent, adjacent, paused or overl
   }
 });
 
+test("a shared name uses the only running entry for openings, later splits and recovered addresses", () => {
+  const steve = { ...agent("Steve"), state: "running" as const };
+  const alice = { ...agent("Alice"), state: "running" as const };
+  const roster = [agent("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
+  const decide = (text: string) => routeUtterance(
+    VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery: true });
+  for (const [text, match] of [["Steve, review", "exact"], ["Steven, review", "phonetic"], ["Um, Steve, review", "exact"]] as const) {
+    const decision = decide(text);
+    assert.ok(decision.kind === "addressed", text);
+    assert.equal(decision.target, steve);
+    assert.equal(decision.match, match);
+  }
+  const split = decide("Steve, check the build, and Alice, review");
+  assert.ok(split.kind === "needs-model" && split.reason === "second-name");
+  assert.equal(split.target, steve);
+  assert.deepEqual(split.candidates, [steve, alice]);
+  assert.deepEqual(split.splits, [{ target: alice, at: 28, head: "check the build", tail: "review" }]);
+  const suggested = decide("Um, Steve and Alice, review");
+  assert.ok(suggested.kind === "suggest");
+  assert.deepEqual(suggested.candidates, [steve, alice]);
+});
+
+test("Will and Willow stay ambiguous for a phonetic match when only Will is running", () => {
+  const roster = [{ ...agent("Will"), state: "running" as const }, agent("Willow")];
+  const decision = routeUtterance(VoiceUtteranceSchema.parse({
+    id: "sound", capturedAt: 1, text: "Well, review", backend: "fluidaudio",
+  }), { roster });
+  assert.ok(decision.kind === "needs-model" && decision.reason === "ambiguous-name");
+  assert.equal(decision.match, "phonetic");
+  assert.deepEqual(decision.candidates, roster);
+});
+
 test("a prefix and a later mention alone do not address an agent", () => {
   for (const name of ["Willow", "William"]) assert.equal(route("Will send it", [name]).kind, "ignored");
   assert.equal(route("Please ask Will").kind, "ignored");

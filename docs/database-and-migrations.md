@@ -393,7 +393,17 @@ states. A run that moves from `waiting_for_session` into an evidence-readiness s
 readiness branch from then on, so a readiness failure records a new streak there rather than
 clearing. Existing runs upgrade with no streak.
 
+### Same-session stacked pull requests
+
+Schema version 111 adds `work_episode_sibling_prs`: the pull requests a ship session's agent was
+observed creating in its current, task-bound work episode, so the task can wait on the ones beside
+its primary. The table is created empty on upgrade; nothing is backfilled. See
+[same-session stacks](inspector-and-shipping.md) for the behavior it records.
+
 ### Storage usage ledger
+
+Schema version 114 records the resolved directory for individual storage unit measurements in
+`storage_units.resolved_root`. Older rows use the directory recorded by their full walk.
 
 Schema version 110 adds `storage_units`, keyed by relative accounting path with
 allocated bytes, measurement time, source and unit-walk timing, and
@@ -423,3 +433,14 @@ survive failed writes after deactivation. Such a row, including one from a
 preview database that predates the marker, requires a full interval from boot.
 A walk first commits a history row with its start time.
 Completion updates that same row and commits adopted units in one transaction. Other dirty units are flushed every 30 seconds and on shutdown.
+
+### Guarded managed checkout return
+
+Schema version 112 adds `managed_return_intents`, one write-ahead row per destructive
+attempt on an ended managed episode's checkout, and `managed_release_receipts`, the
+immutable record of a native pool release written with the slot's availability. It also
+adds `return_state`, `return_hold`, `returned_at` and `released_path` to
+`managed_episode_checkouts`. Existing rows upgrade with no return state, which means the checkout
+has not been returned. Only a checkout row that also records an end request
+(`end_requested_at`) is a pending return obligation; a legacy row without one is never selected
+for return. [Worktrees and checks](worktrees-and-checks.md) describes the return itself.

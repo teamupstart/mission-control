@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import type { ManagedEpisodeView, RecoveryCheckoutView, Task } from "@shared/types.ts";
 import type { TerminalTargetView } from "@shared/terminal.ts";
+import { episodeAwaitingSettlement, episodeNeedsAttention } from "../lib/episode-needs-attention.ts";
 import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
 import { Tooltip } from "./Tooltip.tsx";
 import { api, fetchTerminalTargets } from "../lib/api.ts";
@@ -21,13 +22,9 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   const [episodes, setEpisodes] = useState<ManagedEpisodeView[]>([]);
   const [readError, setReadError] = useState<string | null>(null);
   const [revision, refresh] = useState(0);
-  // A saved link the daemon already counts as due keeps polling until it reports it expired.
-  const waiting = episodes.some(e => e.state === "recoverable" || e.state === "ending" ||
-    e.recovery?.some(r => r.state === "waiting-shutdown" || r.state === "pending" || r.state === "saving" ||
-      // The coordinator keeps retrying a held return on its own schedule, so a held one can still
-      // change (settle, or take a new reason) with no action on this page.
-      r.returnState === "pending" || r.returnState === "held")) ||
-    savedTimeLeft(episodes).some(left => left <= 0);
+  // A saved diff has its own expiry timer. Other outstanding work can settle on the
+  // daemon without a Board action, including a checkout with no recovery view yet.
+  const waiting = episodes.some(episodeAwaitingSettlement);
   useEffect(() => {
     if (!enabled) return;
     let current = true;
@@ -36,7 +33,7 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
       const rows = await api.managedHistory();
       if (!current) return;
       setReadError(rows ? null : "Could not load session history. Retrying…");
-      if (rows) setEpisodes(rows);
+      if (rows) setEpisodes(rows.filter(episodeNeedsAttention));
       else if (!waiting) retry = window.setTimeout(read, 5000);
     };
     void read();
@@ -52,13 +49,13 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
     const expiry = window.setTimeout(() => refresh(n => n + 1), Math.min(next + 250, SAVED_POLL_MS));
     return () => window.clearTimeout(expiry);
   }, [enabled, episodes]);
-  return { episodes, readError, refresh: () => refresh(n => n + 1) };
+  return { episodesNeedingAttention: episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 
-export function ManagedEpisodeHistory({ tasks, episodes, readError, refresh }: {
+export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episodes, readError, refresh }: {
   tasks: Task[];
   readError: string | null;
-  episodes: ManagedEpisodeView[];
+  episodesNeedingAttention: ManagedEpisodeView[];
   refresh: () => void;
 }) {
   const [targets, setTargets] = useState<TerminalTargetView[]>([]);

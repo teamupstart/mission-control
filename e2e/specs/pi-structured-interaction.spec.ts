@@ -171,6 +171,9 @@ test("a Pi trust answer after expiry leaves the unstarted task in Backlog at the
   expect(installed.ok(), await installed.text()).toBe(true);
   const runtime = await dashboard.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { pi: "sdk" } } });
   expect(runtime.ok(), await runtime.text()).toBe(true);
+  // The disposable tree exercises real cleanup without depending on a host-specific native occupancy probe.
+  const worktrees = await dashboard.request.put(`${daemon.baseURL}/api/worktrees/config`, { data: { enabled: false } });
+  expect(worktrees.ok(), await worktrees.text()).toBe(true);
   const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
     data: { kind: "flag", id: "live-duration", enabled: true },
   });

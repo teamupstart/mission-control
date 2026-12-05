@@ -880,7 +880,7 @@ export class VoiceRouter {
       });
     // Bind every potential part to the roster session present when the utterance arrived.
     const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
-      prefixRecovery: state.prefixRecovery === true });
+      prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
     // An unsure card reserves its delivery slot so it can still be picked at capacity.
     if ((decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest") &&
         this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {

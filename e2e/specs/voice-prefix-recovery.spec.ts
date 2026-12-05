@@ -104,9 +104,10 @@ test("prefix recovery is an off-by-default preview: with it on, a call sign in t
       await card.getByRole("button", { name: "Cancel", exact: true }).click();
     });
 
-    await test.step("on: a relay, a bare name, lone noise words and a name glued on as the sixth word open no card", async () => {
-      for (const text of ["Tell Steve, check the build.", REPORTED_SIDEKICK_NAME_ONLY.text, ...REPORTED_NOISE_WORDS.map(noise => noise.text), SIXTH_WORD]) await say(daemon, text);
-      await expect.poll(async () => (await heard(page, daemon)).filter(entry => entry.outcome === "ignored").length).toBeGreaterThanOrEqual(8);
+    await test.step("on: a relay, a bare name, lone noise words, a name glued on as the sixth word and a mention that only sounds like a name open no card", async () => {
+      for (const text of ["Tell Steve, check the build.", REPORTED_SIDEKICK_NAME_ONLY.text, ...REPORTED_NOISE_WORDS.map(noise => noise.text), SIXTH_WORD,
+        "I think Stevie broke it again.", "So Lunar check the build"]) await say(daemon, text);
+      await expect.poll(async () => (await heard(page, daemon)).filter(entry => entry.outcome === "ignored").length).toBeGreaterThanOrEqual(10);
       await expect(page.getByRole("status").filter({ hasText: "Who is this for?" })).toHaveCount(0);
     });
 
@@ -339,6 +340,8 @@ test("native Always-on audio through recognition and the router: prefix recovery
       // silent guess the opening rule already makes with the flag off, "Steve and Luna, check the build."; the
       // holdout allows none.
       expect(summarize(on).wrongRecipients, `${set}: wrong recipients with the flag on`).toBe(0);
+      // An ordinary mention never opens a card in Always-on: the window asks by sound only with punctuation after the name.
+      expect(on.filter(row => row.score === "needless-ask").map(row => ({ id: row.id, heard: row.heard })), `${set}: needless asks`).toEqual([]);
       expect(on.filter((row, i) => UNSAFE_SCORES.has(row.score) && !excusedUnsafe(row, off?.[i], set === "dev" ? "dev" : "holdout"))
         .map(row => ({ id: row.id, score: row.score, outcome: row.outcome })), `${set}: unsafe outcomes the address window does not excuse`).toEqual([]);
       // A second entry in a case's window may only be dropped speech: no second route, ask, Cancel or control.

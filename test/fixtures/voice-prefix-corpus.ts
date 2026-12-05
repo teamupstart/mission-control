@@ -239,9 +239,9 @@ export function scorePrefixOutcome(gold: PrefixGold, outcome: PrefixOutcome): Pr
 export type PrefixOpening = "call-sign" | "possessive" | "other";
 
 export function prefixOpening(text: string, roster: readonly string[] = PREFIX_AUDIO_ROSTER): PrefixOpening {
-  // Only whitespace joins the words of a call sign. A letter, digit or apostrophe after it, or punctuation other than
-  // a comma glued to a next word ("Max-stop", "Max.stop"), makes it part of another word.
-  const exact = (name: string) => new RegExp(`^[\\p{P}\\s]*${name.split(" ").join("\\s+")}(?![\\p{L}\\p{N}'’]|[^\\s,\\p{L}\\p{N}]+[\\p{L}\\p{N}])`, "iu");
+  // Only whitespace joins the words of a call sign. A letter or digit after it, or punctuation other than a comma glued
+  // to a next word ("Max-stop", "Max.stop", "Steve's"), makes it part of another word. A closing quote ("'Steve',") does not.
+  const exact = (name: string) => new RegExp(`^[\\p{P}\\s]*${name.split(" ").join("\\s+")}(?![\\p{L}\\p{N}]|[^\\s,\\p{L}\\p{N}]+[\\p{L}\\p{N}])`, "iu");
   if (roster.some(name => exact(name).test(text))) return "call-sign";
   return /^[\p{P}\s]*[^\s,]*?[’']s(?![\p{L}\p{N}])/u.test(text) ? "possessive" : "other";
 }

@@ -220,7 +220,7 @@ export const FEATURE_FLAGS = [
       "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
       "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
       "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
-      "five words can be sent to it; the cancel countdown still applies, and routes that already work never change.",
+      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",

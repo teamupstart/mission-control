@@ -310,6 +310,13 @@ export interface VoiceRouteContext {
    * the first `VOICE_ADDRESS_WINDOW_WORDS` words.
    */
   prefixRecovery?: boolean;
+  /**
+   * The capture is a push-to-talk hold: the operator meant it for someone. Within the address
+   * window a word that only sounds like a call sign, or misses one by a letter, then asks wherever
+   * it is. In Always-on it asks only with punctuation right after it, so ordinary speech that
+   * happens to contain such a word ("So I can see it.", "can" for Quinn) opens no card.
+   */
+  localHold?: boolean;
 }
 
 /**
@@ -325,7 +332,7 @@ export function routeUtterance(utterance: VoiceUtterance, context: VoiceRouteCon
   const soundAlike = (decision.kind === "addressed" || decision.kind === "needs-model") && decision.match === "phonetic";
   if (!soundAlike && !(decision.kind === "ignored" && (decision.reason === "no-name" || decision.reason === "near-miss"))) return decision;
   // A first word the window passes over as a filler (“Well” for Will) is still offered, never sent.
-  return addressInWindow(utterance, context.roster) ?? recoverCancel(utterance) ?? (soundAlike ? soundAlikeAsk(decision, "") : null) ?? decision;
+  return addressInWindow(utterance, context) ?? recoverCancel(utterance) ?? (soundAlike ? soundAlikeAsk(decision, "") : null) ?? decision;
 }
 
 function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): Decision {
@@ -557,6 +564,13 @@ function exactNameAt(text: string, start: Token, next: Token | undefined, names:
   return null;
 }
 
+/** A wrapped name glued to the next word, “(Steve)check”, split where the opening rule splits it. */
+function wrappedNameAt(text: string, start: Token, roster: readonly SpokenName[], names: readonly { target: SpokenName; name: string }[]) {
+  const rest = text.slice(start.index);
+  const end = wrappedAddressBoundary(rest, roster);
+  return end < rest.length ? exactNameAt(text, { raw: rest.slice(0, end), index: start.index }, undefined, names) : null;
+}
+
 interface WindowStart { start: Token; word: number; exact: SpokenName | null }
 
 /** Where a call sign may start in the window, with the exact roster name spelled from there. Relayed and possessive names are left out. */
@@ -569,7 +583,7 @@ function windowStarts(text: string, tokens: Token[], roster: readonly SpokenName
       // in “one two three four Mm.Sidekick” Sidekick is the sixth word, outside the window.
       if (Array.from(text.slice(0, start.index).matchAll(SPOKEN_WORD)).length >= VOICE_ADDRESS_WINDOW_WORDS) return starts;
       if (relayedAt(text, start.index)) continue;
-      const exact = exactNameAt(text, start, tokens[word + 1], names);
+      const exact = exactNameAt(text, start, tokens[word + 1], names) ?? wrappedNameAt(text, start, roster, names);
       // "Uh Steve's build broke" talks about Steve. A later name in the window can still address.
       if (exact?.possessive) continue;
       starts.push({ start, word, exact: exact?.target ?? null });
@@ -619,9 +633,11 @@ function soundAlikeAsk(decision: Decision, prefix: string): Decision | null {
 /**
  * The earliest call sign in the first `VOICE_ADDRESS_WINDOW_WORDS` words, read through the opening
  * rule from where it starts. An exact name anywhere in the window comes before a sound-alike or a
- * near miss, which only asks. Null when the window holds no name that survives the guards.
+ * near miss, which only asks: in Always-on only with punctuation right after it, unless it is the
+ * first word the opening rule itself heard as an address (see `VoiceRouteContext.localHold`). Null
+ * when the window holds no name that survives the guards.
  */
-function addressInWindow(utterance: VoiceUtterance, roster: readonly SpokenName[]): Decision | null {
+function addressInWindow(utterance: VoiceUtterance, { roster, localHold }: VoiceRouteContext): Decision | null {
   const { text } = utterance;
   const tokens = tokensIn(text, 0);
   const starts = windowStarts(text, tokens, roster);
@@ -649,6 +665,10 @@ function addressInWindow(utterance: VoiceUtterance, roster: readonly SpokenName[
     const nameLength = decision.kind === "ignored" ? 1 : normalized(ask.candidates[0]!.name).split(" ").length;
     const last = nameLength === 1 ? start : tokens[candidate.word + nameLength - 1];
     if (!last || POSSESSIVE.test(last.raw)) continue;
+    // Unsure cards wait for a pick and count against the card limit, so ambient speech must not open them:
+    // without a boundary, "Uh can see what" (can for Quinn) reads exactly like "Uh Stevie check the build".
+    const openingAddress = start === tokens[0] && decision.kind !== "ignored";
+    if (!localHold && !openingAddress && !delimitedAfter(text, last)) continue;
     return ask;
   }
   return null;

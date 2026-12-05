@@ -119,17 +119,48 @@ test("a push-to-talk hold with no call sign asks who it is for, or shows a not-s
   }
 });
 
-test("the same unaddressed words in Always-on are ignored without a card", async ({ daemon, dashboard: page }) => {
+/** Ordinary speech with a word that only sounds like Steve, and no punctuation after it. */
+const SOUND_ALIKE_MENTION = "Uh Stevie check the build";
+
+test("the same unaddressed words in Always-on are ignored without a card, as is a word that only sounds like a call sign", async ({ daemon, dashboard: page }) => {
   await setupCards(page, daemon);
   expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: {
     kind: "flag", id: "voice-prefix-recovery", enabled: true,
   } })).ok()).toBe(true);
   await runningAgent(page, daemon, "Steve");
   const text = "Check how the title fits in the conversation window and on the cards.";
-  await say(daemon, text);
+  for (const words of [text, SOUND_ALIKE_MENTION, "I think Stevie broke it again."]) await say(daemon, words);
   await expect.poll(async () => ((await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json()).entries as HeardEntry[])
-    .find(entry => entry.text === text)?.rule).toBe("no-name");
+    .filter(entry => [text, SOUND_ALIKE_MENTION, "I think Stevie broke it again."].includes(entry.text)).map(entry => [entry.rule, entry.outcome]))
+    .toEqual([["no-name", "ignored"], ["no-name", "ignored"], ["no-name", "ignored"]]);
   await expect(page.getByRole("status").filter({ hasText: "Who is this for?" })).toHaveCount(0);
+  // With punctuation after it, the sound-alike asks in Always-on too.
+  await say(daemon, "Uh, Stevie, check the build.");
+  const unsure = page.getByRole("status").filter({ hasText: "Who is this for?" });
+  await expect(unsure.locator("u")).toHaveText("Stevie,");
+  await expect(unsure.getByRole("button", { name: /Steve/ })).toBeVisible();
+});
+
+test("in a push-to-talk hold a word that only sounds like a call sign asks for that call sign", async ({ daemon, dashboard: page }) => {
+  await runningAgent(page, daemon, "Luna");
+  await runningAgent(page, daemon, "Steve");
+  const { hold, stop } = await holdToTalk(page, daemon);
+  try {
+    await hold(SOUND_ALIKE_MENTION);
+    const unsure = page.getByRole("status").filter({ hasText: "Who is this for?" });
+    await expect(unsure).toContainText("Not sent: something came before the name.");
+    await expect(unsure.locator("u")).toHaveText("Stevie");
+    await expect(unsure.getByRole("button", { name: /Steve/ })).toBeVisible();
+    await expect(unsure.getByRole("button", { name: /Luna/ })).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await captureCard(unsure, "hold-sound-alike-ask");
+    const { entries } = await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json() as { entries: HeardEntry[] };
+    expect(entries.filter(entry => entry.text === SOUND_ALIKE_MENTION).map(entry => [entry.rule, entry.suggested, entry.prefix]))
+      .toEqual([["suggested-prefix", ["Steve"], "Uh "]]);
+    expect(withDaemonDb(daemon, db => db.prepare("SELECT count(*) AS n FROM session_spoken_turns").get()?.n)).toBe(0);
+  } finally {
+    stop();
+  }
 });
 
 test("each reported Sidekick message recovers its address after a push-to-talk release", async ({ daemon, dashboard: page }) => {

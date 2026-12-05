@@ -24,6 +24,8 @@ const utterance = (text: string, words: VoiceUtterance["words"] = []) =>
   VoiceUtteranceSchema.parse({ id: "one", capturedAt: 1, text, words, backend: "fluidaudio" });
 const route = (text: string, prefixRecovery = true, roster = scoutRoster, words: VoiceUtterance["words"] = []) =>
   routeUtterance(utterance(text, words), { roster, prefixRecovery });
+/** The same capture from a push-to-talk hold. */
+const held = (text: string, roster = scoutRoster) => routeUtterance(utterance(text), { roster, prefixRecovery: true, localHold: true });
 
 function outcome(decision: VoiceRouteDecision): PrefixOutcome {
   switch (decision.kind) {
@@ -72,6 +74,8 @@ test("on the scout's written corpus every prefixed address routes or asks, nothi
   assert.equal(scores.dropped, undefined);
   // The accepted cost: these mentions name an agent in their first five words with no relay word or possessive.
   assert.deepEqual(scores["unintended-send"], ["m01", "m02", "m04", "m07", "m08", "m10", "m11", "m12", "m13", "m14", "m15"]);
+  // No ordinary mention opens a card: a word that only sounds like a name asks only with punctuation after it.
+  assert.equal(scores["needless-ask"], undefined);
   // Relays, possessives and a bare name stay unrouted.
   assert.deepEqual(scores["kept-unrouted"], ["c03", "m03", "m05", "m06", "m09", "m16", "m17", "s05"]);
   // Two names in the window: the first wins and the second is a split or mention, as the opening rule does for c08.
@@ -210,6 +214,10 @@ test("a first word that only sounds like a call sign is read like any word in th
   // With no exact name in the window the sound-alike asks on an unsure card: it is never sent and the model is never asked.
   assert.deepEqual(route("Steven, check the build."), { kind: "suggest", candidates: [steve], text: "check the build.", prefix: "", pauseMs: null });
   assert.equal(outcome(route("Steven, check the build.", false)), "route:Steve");
+  // A first word the opening rule sends by sound asks with or without punctuation after it, in Always-on too.
+  assert.equal(outcome(route("Steven check the build")), "ask:Steve");
+  assert.equal(outcome(route("Can you look at this?", true, PREFIX_AUDIO_ROSTER.map(agent))), "ask:Quinn");
+  assert.equal(outcome(route("Can you look at this?", false, PREFIX_AUDIO_ROSTER.map(agent))), "route:Quinn");
   assert.equal(outcome(route("Steven, tell Luna to check the build.")), "ask:Steve");
   assert.equal(outcome(route("Well, Steven, check the build.")), "ask:Steve");
   // A filler that sounds like two names is offered as both when nothing else in the window is a name.
@@ -217,6 +225,11 @@ test("a first word that only sounds like a call sign is read like any word in th
     text: "check the build.", prefix: "", pauseMs: null });
   // An exact first word is final, whatever follows it.
   assert.equal(outcome(route("Will, Luna is done.")), "route:Will");
+  // A wrapped name glued to the next word is read as the opening rule reads it, so it stays the earliest exact name.
+  const wrapped = route("Um, (Steve)check Luna is ready.");
+  assert.deepEqual([wrapped.kind, wrapped.kind === "needs-model" && wrapped.reason === "second-name" && wrapped.target.name, "prefix" in wrapped && wrapped.prefix],
+    ["needs-model", "Steve", "Um, "]);
+  assert.equal(outcome(route("(Steve)check Luna is ready.", false)), "route:Steve");
 });
 
 test("the router offers a sound-alike first word on an unsure card and sends nothing until a pick", async t => {
@@ -258,16 +271,22 @@ test("a name several agents share routes to its sole running owner, and otherwis
 });
 
 test("a sound-alike or one-letter near miss in the window asks; an off-roster name or a filler that sounds like one does not", () => {
-  const ask = (text: string, roster = scoutRoster) => {
-    const decision = route(text, true, roster);
+  const asked = (decision: VoiceRouteDecision, text: string) => {
     assert.equal(decision.kind, "suggest", text);
     return decision.kind === "suggest" ? [decision.candidates.map(c => c.name), decision.text, decision.prefix] : [];
   };
+  const ask = (text: string, roster = scoutRoster) => asked(route(text, true, roster), text);
+  const askHeld = (text: string, roster = scoutRoster) => asked(held(text, roster), text);
   assert.deepEqual(ask("Uh, Steven, check the build."), [["Steve"], "check the build.", "Uh, "]);
   assert.deepEqual(ask("Um, Wil, check the build."), [["Will"], "check the build.", "Um, "]);
-  // Without a boundary after the name too, and as the first word.
-  assert.deepEqual(ask("Uh Stevie check the build"), [["Steve"], "check the build", "Uh "]);
+  // As the first word too, with punctuation after it.
   assert.deepEqual(ask("Stev, check the build."), [["Steve"], "check the build.", ""]);
+  // With no punctuation after the name, an Always-on capture reads like ordinary speech and opens no card;
+  // a push-to-talk hold was meant for someone, so it asks.
+  for (const text of ["Uh Stevie check the build", "Stev check the build"]) assert.deepEqual(route(text), { kind: "ignored", reason: text.startsWith("Uh") ? "no-name" : "near-miss",
+    ...(!text.startsWith("Uh") && { closest: "Steve" }) }, text);
+  assert.deepEqual(askHeld("Uh Stevie check the build"), [["Steve"], "check the build", "Uh "]);
+  assert.deepEqual(askHeld("Stev check the build"), [["Steve"], "check the build", ""]);
   const withCarol = PREFIX_AUDIO_ROSTER.map(agent);
   assert.deepEqual(ask("Um, Caroline, run the tests.", withCarol), [["Carol"], "run the tests.", "Um, "]);
   assert.equal(route("Um, Noah, check the build.", true, withCarol).kind, "ignored");
@@ -275,12 +294,44 @@ test("a sound-alike or one-letter near miss in the window asks; an off-roster na
   assert.equal(outcome(route("Uh, Steven. Luna, check the build.")), "route:Luna");
   // "well" is the filler, not Will.
   assert.equal(route("Um, well, check the build.").kind, "ignored");
-  // Any other word that sounds like a name asks, even a common one: "can" sounds like Quinn. Asking sends nothing.
-  assert.deepEqual(ask("Uh can zoom.", withCarol), [["Quinn"], "zoom.", "Uh "]);
+  // Any other word that sounds like a name asks in a hold, even a common one: "can" sounds like Quinn. Asking sends nothing.
+  assert.deepEqual(askHeld("Uh can zoom.", withCarol), [["Quinn"], "zoom.", "Uh "]);
+  assert.equal(route("Uh can zoom.", true, withCarol).kind, "ignored");
+  assert.deepEqual(ask("Uh, can, zoom.", withCarol), [["Quinn"], "zoom.", "Uh, "]);
   // A relay word or a possessive guards a sound-alike as well.
   assert.equal(route("Tell Steven, check the build.").kind, "ignored");
   const stop = route("Wait, Luni, stop.");
   assert.ok(stop.kind === "suggest" && stop.command === "stop");
+});
+
+// Inspector, PR 2022: an unsure card waits for a pick and the router opens at most five, so Always-on speech
+// that merely contains a word like a name must not open one.
+const AMBIENT_SOUND_ALIKES = ["So I can see the build is green.", "Mike, can you look?", "Uh can see what",
+  "Okay so we'll see what happens.", "I think Stevie broke it again.", "Same here, let's ship.", "May I ask a question?",
+  "Yeah we'll grab lunch at noon."];
+
+test("in Always-on, ordinary speech with a word that sounds like a call sign opens no card; the same words in a hold ask", () => {
+  const roster = PREFIX_AUDIO_ROSTER.map(agent);
+  for (const text of AMBIENT_SOUND_ALIKES) {
+    assert.equal(route(text, true, roster).kind, "ignored", text);
+    assert.equal(held(text, roster).kind, "suggest", `${text} asks in a hold`);
+  }
+});
+
+test("Always-on ambient speech cannot fill the unsure cards: a real address after it still opens its card", async t => {
+  const { router, cards, delivered, say, entry } = routerWith(true, PREFIX_AUDIO_ROSTER.map(agent));
+  t.after(() => router.reset());
+  const ids: string[] = [];
+  for (const text of AMBIENT_SOUND_ALIKES) ids.push(await say(text));
+  assert.equal(cards.length, 0);
+  assert.deepEqual(ids.map(id => entry(id).outcome), AMBIENT_SOUND_ALIKES.map(() => "ignored"));
+  const id = await say("Uh, Steven, check the build.");
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.reason, cards.at(-1)?.candidates.map(c => c.title)],
+    [id, "unsure", "suggested-prefix", ["Steve"]]);
+  // In a push-to-talk hold the same words ask who they are for, offering the name they sound like.
+  const hold = await say("Uh can see what", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, cards.at(-1)?.candidates.map(c => c.title)], [hold, "suggested-prefix", ["Quinn"]]);
+  assert.deepEqual(delivered, []);
 });
 
 test("Cancel after a known filler is the Cancel control; after an unknown word it is left alone", () => {
@@ -440,8 +491,13 @@ test("the audio scoring accepts a changed route only where the flag-off rule hea
   assert.equal(await offRule("Well, Luna, try the other branch."), "ambiguous-name");
   assert.equal(await offRule("Steve, check the build."), "exact");
   assert.deepEqual(["Steve, check the build.", "Steven, check the build.", "Steve's build broke.", "Well, Luna, try it.", "Release Captain, tag it.",
-    "Release. Captain, tag it.", "Max-stop.", "Will you look?", "Cancel."].map(text => prefixOpening(text)),
-  ["call-sign", "other", "possessive", "other", "call-sign", "other", "other", "call-sign", "other"]);
+    "Release. Captain, tag it.", "Max-stop.", "Will you look?", "Cancel.", "'Steve', check it.", "‘Steve’, check it.", "'Steve's build'"]
+    .map(text => prefixOpening(text)),
+  ["call-sign", "other", "possessive", "other", "call-sign", "other", "other", "call-sign", "other", "call-sign", "call-sign", "possessive"]);
+  // The router hears a quoted opening as the exact call sign too, so its route may never change.
+  assert.equal(await offRule("'Steve', check it, Luna, run tests."), "second-name");
+  assert.equal(approvedRouteChange({ off: "route:Steve", offRule: "second-name", opening: prefixOpening("'Steve', check it, Luna, run tests."),
+    on: "ask:Steve", onWindowRoute: false }), false);
 
   const change = (offOutcome: PrefixOutcome, rule: string, text: string, on: PrefixOutcome, onWindowRoute = false) =>
     approvedRouteChange({ off: offOutcome, offRule: rule, opening: prefixOpening(text), on, onWindowRoute });

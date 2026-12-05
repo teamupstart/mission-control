@@ -322,11 +322,13 @@ test("a confirmed landing through the parent supersedes a cached stray verdict",
   assert.equal(f.registry.getTask(f.taskId)?.status, "running");
   db.recordStackObservation(key, { ...strayObservation(), parentMergedAt: 3, childMergeInLandedParent: true }, 4);
   const noteKey = f.episode().agentSessionId!;
+  const decidedAt = Date.now();
   db.upsertQueue({ noteKey, cwd: f.cwd, branch: null, wrapupAskedAt: null, wrapupAnswer: null, promptedGoal: null,
     promptedEvidence: null, promptedActivityAt: null, promptedLegacyCutoverGeneration: null, promptedConsumedGeneration: 1,
     promptedDirectHandoff: null, promptedRecovery: null, updatedAt: Date.now(),
     promptedDecision: { logicalKey: noteKey, generation: 1, outcome: "held", summary: "Missing route",
-      gaps: [{ id: "route", path: "", detail: "Wire the Board route" }], decidedAt: Date.now() } });
+      gaps: [{ id: "route", path: "", detail: "Wire the Board route" }], decidedAt } });
+  assert.equal(f.registry.bindTaskToWorkEpisode(f.taskId, f.id, f.episode(), decidedAt + 1), true);
   await poll(f, onBranch(f, child, "merged"), watch);
   assert.equal(f.registry.getTask(f.taskId)?.status, "running");
   const row = db.getInspectorPr(key)!;

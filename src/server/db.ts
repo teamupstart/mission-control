@@ -9535,7 +9535,10 @@ export function bindTaskWorkEpisode(binding: TaskWorkEpisodeBinding): void {
            AND task_work_episode_bindings.branch IS excluded.branch
            THEN task_work_episode_bindings.work_head_sha ELSE NULL END,
          merged_at        = excluded.merged_at,
-         bound_at         = excluded.bound_at,
+         -- A refresh of the same conversation and episode retains its verifier decisions.
+         bound_at         = CASE WHEN task_work_episode_bindings.episode_id = excluded.episode_id
+           AND task_work_episode_bindings.agent_session_id = excluded.agent_session_id
+           THEN task_work_episode_bindings.bound_at ELSE excluded.bound_at END,
          updated_at       = excluded.updated_at`,
     ).run(
       binding.taskId,

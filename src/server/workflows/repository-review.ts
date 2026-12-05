@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { credentialRepair, repositoryProviderEnvironment } from "./persona-workload/credentials.ts";
 import { codexTokenSplit } from "../harness/codex/usage.ts";
 import { reportLlmSpend, spendReportIsRecordable } from "../llm/spend.ts";
@@ -174,6 +175,7 @@ export class RepositoryReview {
     });
     service.setActiveRequestLookup(key => this.current(key) ?? null);
     const executor = this.injected ?? await this.localExecutor(service);
+    liveRun.assertCanStart();
     if (executor.repositoryEvidenceCapability !== request.requiredCapability) throw new Error("Repository executor capability mismatch");
     // Scheduling and executable lookup can yield after the engine's check. Recheck before
     // dispatch, and keep enforcing the grant through materialization and the provider gate.
@@ -264,6 +266,7 @@ export class RepositoryReview {
       if (request.accounting.purpose === "inspector_review") reportInspectorSpend(request.execution, terminal.result);
       if (terminal.result.status === "failed") {
         errorCode = terminal.result.code;
+        if (errorCode === "live_run_draining") throw new LiveRunDraining();
         const { diagnostic, capabilityReason, providerFailure } = terminal.result;
         if (providerFailure === "authentication") {
           const repair = credentialRepair(request.execution.provider);

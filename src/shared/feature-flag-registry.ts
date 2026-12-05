@@ -27,6 +27,8 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const LIVE_DURATION_FLAG_ID = "live-duration" as const;
+
 export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
 export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
@@ -42,6 +44,15 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 export const FEATURE_FLAGS = [
+  {
+    id: LIVE_DURATION_FLAG_ID,
+    label: "Timed live runs",
+    description: "Allow MISSION_LIVE_DURATION to limit new work, drain active work and shut down cleanly. Takes effect at daemon startup.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can configure automatic daemon shutdown.",
+    keywords: ["duration", "deadline", "drain", "shutdown"],
+  },
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
     label: "Inbox in the title bar",

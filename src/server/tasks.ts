@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { type ManagedEpisode, endManagedEpisode, endManagedEpisodeInTransaction, joinEpisodeLauncher, holdManagedShutdown, cancelAbandonedPreparations, activeManagedEpisodes, managedDeparture, episodeForTask, reconcileManagedReceipt, runtimeDeparted, confirmManagedShutdown, managedEpisode, recordProvisionalCompletion, recordEpisodeDelivery } from "./managed-episodes.ts";
 import { underTestRunner } from "./util/test-runner.ts";
 import { getSdkSession, listSdkSessions, sdkSessionIsLive } from "./sdk/store.ts";
@@ -184,7 +185,7 @@ import {
   type TaskWorkEpisodeBinding,
 } from "./db.ts";
 import { completionPolicyForOccurrence } from "./schedules/store.ts";
-import { taskHasWorktrees, taskMergeQuorum, taskRepoRefs, type QuorumVerdict, type TaskRepoRef } from "@shared/task-repos.ts";
+import { taskHasWorktrees, taskHoldsLaunchResources, taskMergeQuorum, taskRepoRefs, type QuorumVerdict, type TaskRepoRef } from "@shared/task-repos.ts";
 import { appendRank, placeBacklogRank, prependRank } from "./backlog-rank.ts";
 import {
   isRetentionRetryable,
@@ -953,6 +954,7 @@ export interface TaskArchiveGate {
  */
 const DISABLED_REFUSAL =
   "task is disabled - Foreman will not schedule it (launch it yourself to override)";
+const RETAINED_LAUNCH_RESOURCES_REFUSAL = "reclaim the retained terminal or worktrees before starting this task";
 
 /**
  * Give a resolved edge the operator's stack/after-merge choice. An absent `mode` means
@@ -1197,8 +1199,9 @@ export type DispatchOutcome =
    * launches held, or a priority session). A caller that launches on its own waits that out
    * rather than treating it as a failure, and it reads that from here, never by asking the
    * hold again later, when it may already have lifted.
+   * `draining`: the daemon's admission window expired before dispatch.
    */
-  | { ok: false; error: string; task?: Task; launchHeld?: true };
+  | { ok: false; error: string; task?: Task; launchHeld?: true; draining?: true };
 
 export type PipelineRecoveryOutcome =
   | { ok: true; task: Task }
@@ -3713,6 +3716,7 @@ export class TaskManager {
     workUnit?: TaskWorkUnitSource,
     operatorRequest = false,
   ): Task {
+    if (!liveRun.allowsStart() && !input.backlog) throw new LiveRunDraining();
     const creator = taskKindCreator(input.kind);
     const refusal = taskKindBacklogRefusal(input.kind);
     if (creator === "resident-launch") {
@@ -4224,6 +4228,7 @@ export class TaskManager {
    */
   async dispatch(id: string, options: DispatchOptions = {}): Promise<DispatchOutcome> {
     await this.titling.get(id);
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, draining: true };
     // Read only AFTER the wait - the task may have been cancelled or removed during it.
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task" };
@@ -4252,6 +4257,7 @@ export class TaskManager {
       return { ok: false, error: RESIDENT_TASK_REFUSAL, task: t };
     }
     if (t.status === "backlog" || (t.status === "failed" && !t.worktreePath)) {
+      if (taskHoldsLaunchResources(t)) return { ok: false, error: RETAINED_LAUNCH_RESOURCES_REFUSAL, task: t };
       if (!taskAllowsBacklog(t)) {
         return { ok: false, error: taskKindBacklogRefusal(t.kind), task: t };
       }
@@ -4386,6 +4392,7 @@ export class TaskManager {
       // The launch hold asked again, in front of the launch: stacked readiness above can wait
       // on GitHub, and Pause all or a priority session may have begun meanwhile. The same claim
       // and the same refusal as the first check.
+      if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, task: this.registry.getTask(id) ?? t, draining: true };
       const heldNow = options.overridePauseHold === true ? null : this.launchHold();
       if (heldNow) return { ok: false, error: heldNow, task: this.registry.getTask(id) ?? t, launchHeld: true };
       void this.dispatcher.dispatch(id, launch);
@@ -4460,6 +4467,8 @@ export class TaskManager {
 
   /** Reserve and launch the one Mission Control-owned successor to a retryable failure. */
   async retryPipelineAttempt(id: string, input: PipelineRetry): Promise<PipelineRecoveryOutcome> {
+    if (!liveRun.allowsStart()) return { ok: false, code: "task_conflict", error: new LiveRunDraining().message };
+    using _operation = liveRun.track();
     const task = this.registry.getTask(id);
     if (!task) return { ok: false, code: "task_conflict", error: "no such task" };
     if (!conductorIntegrationEnabled()) {
@@ -4481,6 +4490,9 @@ export class TaskManager {
       return { ok: false, code: "unsupported_provider", error: "the provider has no Engineer lifecycle", task };
     }
     const capability = await lifecycle.capability();
+    const drainRefusal = (): string | null => liveRun.allowsStart() ? null : new LiveRunDraining().message;
+    const afterCapability = drainRefusal();
+    if (afterCapability) return { ok: false, code: "task_conflict", error: afterCapability, task };
     if (!authorized()) {
       return pipelineRecoveryConsentFailure(task);
     }
@@ -4500,6 +4512,7 @@ export class TaskManager {
       lifecycle,
       capabilities: capability.value,
       authorized,
+      beforeReserve: drainRefusal,
     });
     if (!prepared.ok) return { ...prepared, task };
     const recoveryAttempt = prepared.commission.recovery?.attempt;
@@ -4543,6 +4556,7 @@ export class TaskManager {
         });
         if (completed) this.registry.upsertPipelineCommission(completed);
       } else {
+        liveRun.assertCanStart();
         const replacing = updatePipelineCommissionRecovery({
           commissionId: prepared.commission.id,
           attempt: recoveryAttempt,
@@ -4551,6 +4565,7 @@ export class TaskManager {
         });
         if (replacing) this.registry.upsertPipelineCommission(replacing);
         try {
+          liveRun.assertCanStart();
           if (task.sessionId) {
             const replaced = await this.stopPipelineEngineerHost(id, task.sessionId);
             const current = this.registry.getTask(id);
@@ -4568,6 +4583,7 @@ export class TaskManager {
           if (!authorized()) {
             return pipelineRecoveryConsentFailure(this.registry.getTask(id) ?? task);
           }
+          liveRun.assertCanStart();
           if (task.homeName) {
             const stopped = await killHome(
               task.homeName,
@@ -4612,8 +4628,10 @@ export class TaskManager {
               task: launchTask ?? task,
             };
           }
+          liveRun.assertCanStart();
           await this.dispatcher.dispatch(id);
         } catch (error) {
+          if (error instanceof LiveRunDraining) throw error;
           const message = error instanceof Error ? error.message : String(error);
           persistHostFailure(message);
           return { ok: false, code: "host_launch_failure", error: message, task: this.registry.getTask(id) ?? task };
@@ -4631,6 +4649,9 @@ export class TaskManager {
       }
       const outcome = pipelineRecoveryOutcomeFor(latest.recovery);
       return outcome.ok ? { ok: true, task: current } : { ...outcome, task: current };
+    } catch (error) {
+      if (!(error instanceof LiveRunDraining)) throw error;
+      return { ok: false, code: "task_conflict", error: error.message, task: this.registry.getTask(id) ?? task };
     } finally {
       this.pipelineRecoveries.delete(recoveryKey);
     }
@@ -4964,10 +4985,13 @@ export class TaskManager {
         : this.personaProblem(kind, personaId);
       if (problem) return { ok: false, error: problem };
     }
-    // The repo set is replaced wholesale when named, and left alone otherwise. Safe to
-    // rebuild the entries from roots because the status guard above has already refused
-    // any patch that is not annotation on a task that left the backlog - so nothing here
-    // has a provisioned worktree to lose.
+    // A drained backlog task can still own checkouts. Both the repository roots and their
+    // order address the retained worktrees, so only a reclaimed task can replace them.
+    const changesRepositories = patch.extraRepoRoots !== undefined
+      || (patch.repoRoot !== undefined && patch.repoRoot !== t.repoRoot);
+    if (changesRepositories && taskHoldsLaunchResources(t)) {
+      return { ok: false, error: "reclaim the retained terminal or worktrees before editing the task's repositories" };
+    }
     const extraRepos =
       patch.extraRepoRoots === undefined
         ? t.extraRepos
@@ -5502,6 +5526,8 @@ export class TaskManager {
    * window they hold open is where this method's ordering rules can be broken.
    */
   async assign(id: string, sessionId: string, opts: AssignOptions = {}): Promise<AssignOutcome> {
+    using _operation = liveRun.track();
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const found = this.registry.getTask(id);
     if (!found) return { ok: false, error: "no such task", scope: "task" };
     // First, as in `dispatch`: an older row gets its work unit before this assign reads it.
@@ -5509,6 +5535,7 @@ export class TaskManager {
     if (t.status !== "backlog") {
       return { ok: false, error: `task is ${t.status}, not in the backlog`, scope: "task" };
     }
+    if (taskHoldsLaunchResources(t)) return { ok: false, error: RETAINED_LAUNCH_RESOURCES_REFUSAL, scope: "task" };
     if (!taskKindAllowsBacklog(t.kind)) {
       return { ok: false, error: taskKindBacklogRefusal(t.kind), scope: "task" };
     }
@@ -5909,6 +5936,7 @@ export class TaskManager {
       };
     }
 
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, scope: "task" };
     const done = await reset(s);
     if (!done.ok) {
       return { ok: false, error: `could not reset that agent's checkout - ${done.error}`, scope: "session" };
@@ -6141,7 +6169,10 @@ export class TaskManager {
           this.registry.getSession(s.id) ?? s,
           withTaskContext(unshapedTurn, shaping.section),
           undefined,
-          () => taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          // Once pasted, complete that admitted write; refusing its Enter would leave a
+          // backlog task liable to paste the same prompt a second time on the next startup.
+          (phase) => (phase !== "submit" && !liveRun.allowsStart() ? new LiveRunDraining().message : null)
+            ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
         );
       } catch (err) {
         discardScoutPromptBoundary(boundary);
@@ -6161,8 +6192,8 @@ export class TaskManager {
       // wrong the other way is an archive anchored into a conversation that never started.
       if (!r.ok || !r.submitVerified) discardScoutPromptBoundary(boundary);
       if (!r.ok) {
-        // Nothing was typed, and the task stays droppable. A boundary left behind would claim
-        // an episode saw a task that is still sitting in the backlog.
+        // A drain refusal occurs before paste. Other guards can still refuse submission.
+        // Discard the boundary in both cases because the pane did not confirm the turn.
         return { ok: false, error: r.error ?? "could not type into the agent's pane", scope: "session" };
       }
 
@@ -6288,7 +6319,12 @@ export class TaskManager {
 
   /** Stop only an agent this task launched, leaving assigned operator sessions alone. */
   private async quiesceLaunchedAgentBeforeCapture(t: Task): Promise<void> {
-    const session = t.sessionId ? this.registry.getSession(t.sessionId) : undefined;
+    // A provisional SDK launch can show an operator question before its task binds.
+    const provisional = liveRun.deadline !== null && t.status === "dispatching" &&
+      !t.sessionId && !providerOwnsTaskCompletion(t.kind);
+    const pendingId = provisional ? this.supervisor?.liveSessionForTask(t.id) : null;
+    const id = t.sessionId ?? (pendingId && this.registry.sdkLaunchTaskId(pendingId) === t.id ? pendingId : null);
+    const session = id ? this.registry.getSession(id) : undefined;
     if ((!taskHasRepository(t) || taskHasWorktrees(t) || providerOwnsTaskCompletion(t.kind)) && session?.runtime === "sdk") {
       if (!this.supervisor) throw new Error("this build has no session supervisor");
       if (this.supervisor.handleFor(session.id)) await this.supervisor.stop(session.id);

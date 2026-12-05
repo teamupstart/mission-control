@@ -13,6 +13,7 @@ import { validateLlmImages } from "./images.ts";
 import { finishReviewConversation } from "./review-conversation.ts";
 import { ProviderFailure } from "./provider-failure.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import type { LlmRunOptions, LlmRunner } from "@shared/llm.ts";
 import { reviewCorrectionSpendId, type LlmSpendReport } from "@shared/llm-spend.ts";
@@ -338,6 +339,7 @@ function codexRun(beforeTurn?: () => void): LlmRunner["run"] {
         const env = headlessEnv();
         const child = (() => {
           try {
+            liveRun.assertCanStart();
             beforeTurn?.();
             return spawn(executable.path, args, {
               cwd: tmpdir(),

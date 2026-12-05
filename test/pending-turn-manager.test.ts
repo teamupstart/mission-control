@@ -415,6 +415,52 @@ test("an SDK error after the acceptance boundary remains uncertain", async () =>
   clearPendingTurns(f.key);
 });
 
+test("a typed SDK drain refusal with the same owner keeps the message queued for next startup", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const name = "sdk-definite-drain-refusal";
+  const f = sdkFixture(name, async () => {
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  const text = "send exactly once after restart";
+  const queued = f.manager.submit(f.id, text).pendingTurn!;
+  await until(() => f.calls.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the drain refusal to be released");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(f.registry.getGoal(f.id), null);
+
+  f.manager.stop();
+  admitting = true;
+  const restarted = sdkFixture(name, async () => "started");
+  t.after(() => restarted.manager.stop());
+  idle(restarted.registry, restarted.id);
+  await until(() => listPendingTurns(f.key).length === 0, "the restored conversation to accept the queued turn");
+  assert.deepEqual(restarted.calls, [text]);
+});
+
+test("a typed SDK drain refusal after a conversation-owner change remains uncertain", async (t) => {
+  const { LiveRunDraining } = await import("../src/server/live-run.ts");
+  const f = sdkFixture("sdk-drain-owner-race", async () => {
+    f.registry.registerSdkSession({
+      id: "sdk:other-drain-owner",
+      name: "Other owner",
+      agent: "claude",
+      cwd: "/repo/other-drain-owner",
+      agentSessionId: f.key,
+    });
+    throw new LiveRunDraining();
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  idle(f.registry, f.id);
+  f.manager.submit(f.id, "this row's owner changed");
+  await until(() => listPendingTurns(f.key)[0]?.state === "uncertain", "the ownership race to be recorded");
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /ownership changed/);
+});
+
 test("an SDK failure before the acceptance boundary remains safely retryable", async () => {
   const registry = new Registry();
   const id = "sdk:pre-boundary-error";
@@ -706,9 +752,13 @@ test("terminal rows remain sending until a hook proves prompt pickup", async () 
   await tick();
   assert.deepEqual(f.injected, ["terminal follow up"]);
   assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, "pickup");
   await tick();
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
 });
 
@@ -755,6 +805,32 @@ test("a verified terminal submit waits for fresh activity and idle before draini
   assert.deepEqual(f.injected, ["first terminal turn", "second terminal turn"]);
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
   f.manager.stop();
+});
+
+test("terminal work keeps timed shutdown draining through a provisional discovery exit", async (t) => {
+  const name = "provisional-drain";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => f.manager.stop());
+  f.manager.submit(f.id, "terminal turn submitted before expiry");
+  await settles(() => f.injected.length === 1 && f.registry.getSession(f.id)?.pendingTurns.length === 0);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the verified submission still awaits pickup");
+  f.registry.applyDiscovery([discovered(name)]);
+  userPromptHook(f.registry, name);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.active, true);
+  assert.equal(f.registry.hasInFlightTerminalWork(), true);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([discovered(name)]);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.hasInFlightTerminalWork(), false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
 for (const runtime of ["sdk", "terminal"] as const) test(runtime + " refusal retries only the atomic spoken settlement after SQLite recovers", async t => {
@@ -969,6 +1045,7 @@ test("an unconfirmed terminal success becomes uncertain instead of duplicating",
   const turn = f.registry.getSession(f.id)?.pendingTurns[0];
   assert.equal(turn?.state, "uncertain");
   assert.match(turn?.lastError ?? "", /could not confirm/);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
   clearPendingTurns(f.key);
 });
@@ -2567,6 +2644,20 @@ test("a timed steer refused by a newly opened review resumes automatically after
   t.mock.timers.tick(120000);
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(f.sends.length, 1, "accepted steering is never replayed");
+});
+
+test("a serialized interruption refused at live expiry leaves the replacement queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = steeringFixture("draining-interrupt", { beforeInterrupt: async () => { admitting = false; } });
+  t.after(() => f.manager.stop());
+  const row = f.manager.submit(f.id, "replacement").pendingTurn!;
+  assert.ok(f.manager.expedite(f.id, row.id, row.revision, "interrupt"));
+  await until(() => !admitting && f.registry.getSession(f.id)?.pendingTurns[0]?.state === "queued", "the replacement to be released");
+  assert.equal(f.interrupts(), 0);
+  assert.deepEqual(f.sends, []);
+  assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.id, row.id);
 });
 
 test("a serialized interruption that outlives its watchdog cannot stop a later turn", async () => {

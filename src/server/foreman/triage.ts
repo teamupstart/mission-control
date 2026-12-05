@@ -13,6 +13,7 @@ import type { Verdict } from "./verdict.ts";
 import type { Pending } from "./pending.ts";
 import type { CheapAction, Divergence } from "@shared/foreman.ts";
 import { nullAsAbsent, providerJsonSchema } from "../llm/json-schema.ts";
+import { LiveRunDraining } from "../live-run.ts";
 
 // The cheap tier that sits in front of Foreman's full headless reviewer (see
 // docs/plans/foreman-watcher/plan.md). It disposes the structurally-determined and
@@ -641,6 +642,7 @@ export async function triageSession(
   try {
     raw = await deps.runModel(buildTriagePrompt(input), triageModel(cfg, deps.runner), TRIAGE_REPORT_JSON_SCHEMA);
   } catch (err) {
+    if (err instanceof LiveRunDraining) throw err;
     deps.onModelResult?.(String(err));
     return { kind: "route-up", reason: `tier1-failed: ${String(err)}` };
   }

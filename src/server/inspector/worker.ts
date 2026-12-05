@@ -6,6 +6,7 @@ import { recordCodeRabbit, failCodeRabbit } from "../db.ts";
 import { recordAutomationTransition } from "../telemetry/experience.ts";
 import { randomUUID } from "node:crypto";
 import { envVar } from "../config.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import {
   adoptInspectorPr,
   getInspectorPr,
@@ -1042,7 +1043,13 @@ async function answerFollowUp(
     prompt,
     (raw) => parseModelReply(raw, InspectorReplySchema),
     "The inspector",
-  );
+    undefined,
+    { deferOnDrain: true },
+  ).catch((error: unknown) => {
+    if (error instanceof LiveRunDraining) return null;
+    throw error;
+  });
+  if (!result) return false;
   if (result.kind !== "ok") return noteFailure(pr, `reply failed: ${result.reason}`, tick);
   const answer = result.value as InspectorReply;
 
@@ -1211,7 +1218,11 @@ async function reviewRound(
   }, (prompt) => {
     const run = invocation ??= inspectorRunOptions(cfg, TIMEOUT_MS, dir, "inspector:review", INSPECTOR_VERDICT_JSON_SCHEMA);
     return run.runner.run(prompt, run.options);
+  }).catch((error: unknown) => {
+    if (error instanceof LiveRunDraining) return null;
+    throw error;
   });
+  if (!result) return false;
   if (result.kind !== "ok") {
     // A transient failure must NEVER advance the head sha: doing so would record this
     // push as reviewed and the PR would never be looked at again.
@@ -1738,7 +1749,10 @@ export function startInspector(registry: Registry, options: InspectorStartOption
   });
 
   const tick = async (): Promise<void> => {
-    if (stopped) return;
+    if (stopped || !liveRun.allowsStart()) return;
+    // Model execution is only one part of this sweep. Keep ownership through publication
+    // and the ledger update so timed shutdown cannot leave an admitted review half-settled.
+    using _operation = liveRun.track();
     try {
       // Stacked children are observed even with both review sources off: a child keeps its
       // lifecycle (base reconciliation, broken-stack detection, the prompts it needs) whatever
@@ -1749,7 +1763,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
       const due = sweeping ? loadOpenInspectorPrs() : loadOpenInspectorPrs().filter((row) => row.stack);
       if (sweeping || due.length > 0) {
         for (const pr of due) {
-          if (stopped) break;
+          if (stopped || !liveRun.allowsStart()) break;
           // Re-read per PR so turning the feature off mid-sweep is honoured now rather
           // than after everything already queued has posted.
           if (!reviewing() && !pr.stack) break;
@@ -1793,7 +1807,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
       // Stacked children already retired as closed: their recovery action depends on a parent
       // that can still merge or close, so its state is read again every sweep (GitHub reads
       // only). Its own guard, so one failure cannot cost the open rows' sweep above.
-      if (stackLifecycle && !stopped) {
+      if (stackLifecycle && !stopped && liveRun.allowsStart()) {
         try {
           await observeClosedStackChildren(activeStackGitHub(), stackLifecycle, inspectorCheckout, Date.now());
           registry.refreshInspections();
@@ -1804,7 +1818,7 @@ export function startInspector(registry: Registry, options: InspectorStartOption
     } catch (err) {
       console.error("[inspector] tick failed:", err);
     }
-    if (stopped) return;
+    if (stopped || !liveRun.allowsStart()) return;
     timer = unref(setTimeout(tick, POLL_MS));
   };
 

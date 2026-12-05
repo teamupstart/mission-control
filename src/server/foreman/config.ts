@@ -310,6 +310,10 @@ function liveLease(now: number): ForemanLease | null {
   return cur && cur.expiresAt > now ? cur : null;
 }
 
+export function holdsForemanLease(workerId: string, now = Date.now()): boolean {
+  return liveLease(now)?.workerId === workerId;
+}
+
 /** True when some worker currently holds a live lease - i.e. a leader is alive. */
 function leaderAlive(now: number): boolean {
   return liveLease(now) !== null;

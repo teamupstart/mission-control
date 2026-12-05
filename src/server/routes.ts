@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { admitWorkStart } from "./voice/direct-answer-playback.ts";
 import { operatorDeliveryPending, stageWrittenReply } from "./voice/direct-answer-records.ts";
 import { SpokenReplyInputSchema } from "@shared/voice-direct-answers.ts";
@@ -353,7 +354,7 @@ import {
   UpdateWorkflowBindingSchema,
   WrapupSchema,
 } from "@shared/protocol.ts";
-import { advertisedDaemonCapabilities } from "@shared/daemon-protocol.ts";
+import { advertisedDaemonCapabilities, LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import {
   HEADLESS_MODE_FLAG_ID,
 } from "@shared/feature-flag-registry.ts";
@@ -460,6 +461,7 @@ import {
   foremanPlannerControl,
   foremanStatus,
   getForemanConfig,
+  holdsForemanLease,
   recordForemanPlannerHealth,
   recordForemanHealth,
   dismissForemanHealthIssues,
@@ -467,6 +469,7 @@ import {
   requestForemanPlannerRetry,
   setForemanConfig,
 } from "./foreman/config.ts";
+import { holdForemanLiveWork, releaseForemanLiveWork } from "./foreman/live-admission.ts";
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
@@ -2027,6 +2030,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     c.json({
       ok: true,
       service: "mission-control",
+      liveRun: liveRun.state,
       version: SERVICE_VERSION,
       pid: process.pid,
       capabilities: advertisedDaemonCapabilities({ headlessMode: featureEnabled(HEADLESS_MODE_FLAG_ID) }),
@@ -7181,7 +7185,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         return c.json({ ...r, amendmentError: "Could not file the Goal amendment confirmation." });
       }
     }
-    return c.json(r, r.ok ? 200 : 500);
+    return c.json(r, r.ok ? 200 : "code" in r && r.code === LIVE_RUN_DRAINING_CODE ? 409 : 500);
   });
 
   // Ask a session to run its own retrospective, or create the appropriate follow-up Task.
@@ -8360,7 +8364,24 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.post("/api/foreman/heartbeat", async (c) => {
     const parsed = await parseBody(c, ForemanHeartbeatSchema);
     if (!parsed.ok) return parsed.res;
-    return c.json(claimForemanLease(parsed.data.workerId));
+    const { workerId, liveWork } = parsed.data;
+    if (!liveWork) return c.json({ ...claimForemanLease(workerId), liveRun: liveRun.state });
+    if (liveWork.kind === "release") {
+      releaseForemanLiveWork(workerId, liveWork.id);
+      return c.body(null, 204);
+    }
+    // Work admission is subordinate to the existing lease. It cannot acquire leadership.
+    if (!holdsForemanLease(workerId)) return c.json({ error: "that worker does not hold the Foreman lease" }, 409);
+    if (!liveRun.allowsStart()) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    const remainingMs = liveRun.remainingMs;
+    if (remainingMs === null) return c.body(null, 204);
+    if (remainingMs <= 0) {
+      return c.json({ error: new LiveRunDraining().message, code: LIVE_RUN_DRAINING_CODE }, 409);
+    }
+    return holdForemanLiveWork(workerId, liveWork.id, c.req.raw.signal, remainingMs)
+      ?? c.json({ error: "that Foreman live grant is unavailable" }, 409);
   });
 
   // A leader handing the lease back on a clean shutdown, so a standby takes over
@@ -10149,6 +10170,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         task: alongside ? createWithin(create, alongside) : create(),
       };
     } catch (error) {
+      if (error instanceof LiveRunDraining) {
+        return { ok: false, status: 409, body: { error: `${error.message} Use Add to backlog to save this task.` } };
+      }
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) {
         return { ok: false, status: 409, body: { error: error.message } };
       }

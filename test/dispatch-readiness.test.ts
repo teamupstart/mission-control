@@ -361,6 +361,28 @@ test("waitForPromptAcceptedAtCwd resolves false when the agent just sits there",
   assert.equal(await registry.waitForPromptAcceptedAtCwd(CWD, BRIEF_MS), false);
 });
 
+test("drain keeps waiting for a submitted prompt through a provisional terminal exit", async (t) => {
+  const registry = new Registry();
+  const discovered = mkDiscovered({ syntheticId: "drain-transient-terminal" });
+  registry.applyDiscovery([discovered]);
+  sessionStart(registry);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  let settled = false;
+  const accepted = registry.waitForPromptAcceptedAtCwd(CWD, null, controller.signal, discovered.syntheticId)
+    .then(value => { settled = true; return value; });
+  registry.applyDiscovery([]);
+  assert.equal(registry.getSession(discovered.syntheticId)?.state, "exited");
+  await Promise.resolve();
+  assert.equal(settled, false);
+  registry.applyDiscovery([discovered]);
+  registry.applyHook({
+    agent: "claude", event: "UserPromptSubmit", sessionId: "agent-1", cwd: CWD,
+    transcriptPath: null, env: { tmuxPane: "%1" },
+  });
+  assert.equal(await accepted, true);
+});
+
 test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd", async () => {
   // Worktrees are one-per-task, and that isolation is what makes cwd a safe key here.
   const registry = new Registry();
@@ -380,4 +402,49 @@ test("waitForPromptAcceptedAtCwd ignores a `working` session at a DIFFERENT cwd"
   });
 
   assert.equal(await accepted, false, "someone else's prompt is not evidence about mine");
+});
+
+test("terminal turn-one delivery rechecks the deadline after readiness and before retrying a paste", async (t) => {
+  const { configureLiveRun } = await import("../src/server/live-run.ts");
+  configureLiveRun(60_000);
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const { mkSession, mkTask } = await import("./helpers/session-fixture.ts");
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const session = mkSession({ state: "idle", cwd: CWD });
+  let sends = 0;
+  let acknowledge!: () => void;
+  const acknowledgement = new Promise<boolean>(resolve => { acknowledge = () => resolve(true); });
+  let waiting = false;
+  const registry = {
+    getSession: () => session,
+    waitForPromptAcceptedAtCwd: (_cwd: string, timeout: number | null) => {
+      if (timeout === null) return acknowledgement;
+      waiting = true;
+      return Promise.resolve(false);
+    },
+    setTaskProvisioningSource: () => {},
+  } as unknown as InstanceType<typeof Registry>;
+  const dispatcher = new Dispatcher(registry, undefined, {
+    inject: async () => {
+      sends++;
+      admitting = false;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  const deliver = (dispatcher as unknown as {
+    deliverIntent(id: string, intent: string, cwd: string, instrumented: boolean, task: ReturnType<typeof mkTask>): Promise<void>;
+  }).deliverIntent.bind(dispatcher);
+  await assert.rejects(deliver(session.id, "work", CWD, true, mkTask()), LiveRunDraining);
+  assert.equal(sends, 0, "readiness completion cannot start a late task prompt");
+  admitting = true;
+  let finished = false;
+  const delivery = deliver(session.id, "work", CWD, true, mkTask()).then(() => { finished = true; });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(waiting, true, "the ordinary acknowledgement window elapsed");
+  assert.equal(finished, false, "dispatch ownership stays live while awaiting the submitted prompt");
+  assert.equal(sends, 1, "an unacknowledged paste is not retried after expiry");
+  acknowledge();
+  await delivery;
+  assert.equal(sends, 1);
 });

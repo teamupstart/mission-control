@@ -7491,6 +7491,15 @@ export class Registry extends EventEmitter {
     return [...this.sessions.values()].filter((s) => s.state !== "exited");
   }
 
+  /** A missed discovery sweep can mark a terminal exited before its active turn has settled. */
+  hasInFlightTerminalWork(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.runtime === "terminal" &&
+        (session.state === "working" || session.state === "starting" || session.workCycle?.active === true)) return true;
+    }
+    return false;
+  }
+
   /**
    * Apply a Claude statusLine reading (the authoritative live source: exact
    * context %, thinking level, model). Binds to a session by pane/id/cwd like a
@@ -9343,9 +9352,10 @@ export class Registry extends EventEmitter {
    */
   waitForPromptAcceptedAtCwd(
     cwd: string,
-    timeoutMs: number,
+    timeoutMs: number | null,
     signal?: AbortSignal,
     sessionId?: string,
+    taskId?: string,
   ): Promise<boolean> {
     if (signal?.aborted) return Promise.resolve(false);
     return new Promise<boolean>((resolve) => {
@@ -9362,8 +9372,13 @@ export class Registry extends EventEmitter {
       };
       const onAbort = (): void => finish(false);
 
-      timer = unref(setTimeout(() => finish(false), timeoutMs));
+      if (timeoutMs !== null) timer = unref(setTimeout(() => finish(false), timeoutMs));
       unsub = this.subscribe((e) => {
+        if ((e.type === "session_remove" && e.id === sessionId)
+          || (e.type === "task_upsert" && e.task.id === taskId && e.task.status !== "dispatching")) {
+          finish(false);
+          return;
+        }
         if (e.type === "session_upsert" && e.session.cwd === cwd && e.session.state === "working" &&
           (sessionId === undefined || e.session.id === sessionId)) {
           finish(true);

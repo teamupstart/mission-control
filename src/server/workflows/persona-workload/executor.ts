@@ -1,5 +1,6 @@
 import { repositoryCredentialKeys } from "./credentials.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { FIXED_OS_EXECUTABLES } from "../../executables/catalog.ts";
 import { openRepositoryAuditJournal } from "./audit-journal.ts";
 import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
@@ -326,7 +327,8 @@ export class LocalPersonaWorkloadExecutor implements PersonaWorkloadExecutor {
         ...(providerRunId ? { providerRunId } : {}),
       });
     } catch (error) {
-      if (error instanceof ProviderFailure || (result.status === "failed" && result.code === "provider_unavailable"))
+      if (error instanceof LiveRunDraining) result = { status: "failed", code: "live_run_draining" };
+      else if (error instanceof ProviderFailure || (result.status === "failed" && result.code === "provider_unavailable"))
         result = repositoryProviderError(error);
     } finally {
       clearTimeout(timer);

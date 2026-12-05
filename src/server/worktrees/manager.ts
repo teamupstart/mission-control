@@ -14,6 +14,7 @@ import { isWorktreeOwnerKind, needsSetupPreservation, type WorktreeOwnerKind, ty
 import { cleanupAgentSubprocessEnv } from "../agent-subprocess-env.ts";
 import { WORKTREE_POOLS_DIR, envVar } from "../config.ts";
 import { openDb } from "../db.ts";
+import { liveRun } from "../live-run.ts";
 import { run, unansweredOutcome } from "../util/exec.ts";
 import { removeTree } from "../util/remove-tree.ts";
 import { unref } from "../util/timers.ts";
@@ -327,6 +328,8 @@ type ClaimRun =
 export type DisposableClaimResult =
   /** The repository has no claim. The tree is used as it is. */
   | { kind: "none" }
+  /** The check will return the tree without running its Command. */
+  | { kind: "deferred" }
   | { kind: "succeeded" }
   /** A step failed, timed out or was stopped. The tree is proven, but its dependencies are not. */
   | { kind: "failed"; warning: WorktreeClaimWarning; fingerprintPaths: string[] }
@@ -1490,6 +1493,7 @@ export class WorktreeManager {
             claimControl,
             input.onClaimStart,
             sweepPolicy?.preservePaths,
+            input.owner.kind === "check",
           );
           if (claimed.kind === "shutdown") {
             // Left exactly as the write-ahead left it. Startup finds the slot provisioning with
@@ -1584,7 +1588,8 @@ export class WorktreeManager {
     sha: string,
     control: AbortController,
     onClaimStart: (() => void) | undefined,
-    preservePaths?: readonly string[],
+    preservePaths: readonly string[] | undefined,
+    workflowCheck: boolean,
   ): Promise<ClaimRun> {
     const fingerprint = await this.commitFingerprint(reservation.path, claim, sha);
     const recorded = this.store.slot(reservation.id);
@@ -1597,6 +1602,9 @@ export class WorktreeManager {
     ) {
       return { kind: "skipped" };
     }
+    // The fingerprint read can outlast check admission. Keep the slot untouched and let
+    // CheckRuntime return the pinned lease through its ordinary drain path.
+    if (workflowCheck && !liveRun.allowsStart()) return { kind: "skipped" };
     notifyClaimStart(onClaimStart);
     // The whole claim spends one deadline.
     const deadline = this.deps.now() + claim.timeoutMinutes * 60_000;
@@ -1785,6 +1793,7 @@ export class WorktreeManager {
       };
     }
     if (!claim) return { kind: "none" };
+    if (input.owner.kind === "check" && !liveRun.allowsStart()) return { kind: "deferred" };
     // Keyed by the tree's path, which no slot id can equal. Maintenance and the slot view look
     // only at slot ids, while shutdown and a run cancel find this claim like any other.
     const key = `disposable:${input.path}`;

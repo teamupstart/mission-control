@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { CodeRabbitResultParser, CODERABBIT_RESULT_LIMITS } from "./coderabbit-result.ts";
 import { reviewChangedPaths, type ReviewChangedPaths } from "./review-comparison.ts";
 import type { DatabaseSync } from "node:sqlite";
@@ -309,6 +310,7 @@ export class CheckRuntime {
     } catch (err) {
       // The tree is already back: `acquireForAttempt` throws this only after its return is
       // confirmed. Nothing ran, so this attempt never retakes the slot it gave up.
+      if (err instanceof LiveRunDraining) throw err;
       if (err instanceof CheckDependencyClaimError && headSha) {
         return await this.dependencyFailure(request, headSha, err.failure);
       }
@@ -331,6 +333,10 @@ export class CheckRuntime {
         reason: `the ${request.slot} check was cancelled before its Command started`,
         ranNothing: true,
       };
+    }
+
+    if (!liveRun.allowsStart()) {
+      return this.deferUnstarted(attempt.attemptId, new LiveRunDraining());
     }
 
     const parser = request.coderabbit ? new CodeRabbitResultParser(attempt.attemptId, request.coderabbit.severity, changedPaths) : null;
@@ -374,6 +380,7 @@ export class CheckRuntime {
         },
       );
     } catch (err) {
+      if (err instanceof LiveRunDraining) return this.deferUnstarted(attempt.attemptId, err, capture);
       let artifacts: WorkflowCommandArtifactDescriptor[];
       let review: import("@shared/workflow.ts").CodeRabbitReviewSummary | undefined;
       try {
@@ -427,6 +434,23 @@ export class CheckRuntime {
     return outcome.result.kind === "exited" || outcome.result.kind === "infrastructure"
       ? { ...outcome.result, artifacts, ...(review ? { review } : {}), ...(outcome.result.kind === "infrastructure" ? { started: outcome.supervisor !== null } : {}) }
       : outcome.result;
+  }
+
+  private async deferUnstarted(
+    attemptId: string,
+    refusal: LiveRunDraining,
+    capture?: ReturnType<WorkflowCommandArtifactService["beginCapture"]>,
+  ): Promise<CheckExecutionResult> {
+    let cleanup: CheckCleanup;
+    try {
+      capture?.discardUnstarted();
+    } finally {
+      cleanup = await this.settle(attemptId, "empty");
+    }
+    if (cleanup.ok && this.leases.forgetReturnedUnstartedAttempt(attemptId)) throw refusal;
+    const reason = cleanup.ok ? "the returned lease could not be cleared for retry" : cleanup.reason;
+    return { kind: "infrastructure", started: false, ranNothing: true, cleanupFailed: true,
+      reason: `the check was deferred at the live duration deadline, but ${reason}` };
   }
 
   /** Findings share the raw artifact lifecycle and quota, including partial failures. */

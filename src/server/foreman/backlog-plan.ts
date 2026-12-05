@@ -350,7 +350,7 @@ export async function planBacklog(
     (raw) => parseModelReply(raw, BacklogReportSchema),
     "The backlog planner",
     undefined,
-    { shapeGuaranteed: runner.structuredOutput?.guaranteesInputShape === true },
+    { shapeGuaranteed: runner.structuredOutput?.guaranteesInputShape === true, deferOnDrain: true },
   );
   if (result.kind === "failed") return result;
   return { kind: "ok", plan: sanitizePlan(result.value, backlog) };

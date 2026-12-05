@@ -18,6 +18,7 @@ import type { SessionCompacted, TurnDelivered } from "../src/server/registry.ts"
 import type { SessionMessages } from "../src/server/harness/index.ts";
 import { scheduleResidentIteration } from "../src/mcp/resident-pacing.ts";
 import { CompactionCompletion, CompactionError, compactionStallMs } from "../src/server/harness/compaction.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 
 const loops: ResidentLoop[] = [];
 beforeEach(() => openDb().exec("DELETE FROM resident_runs; DELETE FROM resident_profile_revisions; DELETE FROM resident_profiles; DELETE FROM sdk_sessions; DELETE FROM usage_ledger;"));
@@ -84,7 +85,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
   const calls: string[] = [];
   /** Every summary the loop published, as the registry received it. */
   const published: Array<NonNullable<ReturnType<typeof residentRunSummary>>> = [];
-  let send: "accept" | "null" | "gate_throw" | "driver_throw" = "accept";
+  let send: "accept" | "null" | "gate_throw" | "driver_throw" | "draining" = "accept";
   // A measured compaction, announced the way both drivers do: the boundary's `compacted` event
   // reaches the registry's listeners before the result that completes the operation.
   let compact = async () => {
@@ -123,6 +124,7 @@ function fixture(options: Partial<ResidentLoopSettings> | BuiltinResident = {}, 
       if (send === "gate_throw") throw new Error("gate");
       onSendWait?.();
       if (before?.() || send === "null") return null;
+      if (send === "draining") throw new LiveRunDraining();
       calls.push(turn.text);
       if (send === "driver_throw") throw new Error("lost acknowledgement");
       session = { ...session, state: "working", workCycle: { ...session.workCycle!, active: true, generation: session.workCycle!.generation + 1, completedAt: null } };
@@ -1077,4 +1079,94 @@ test("a window that closes while a compaction runs sends no wake after it; the w
   assert.equal(f.calls.filter((call) => call.includes("mission-resident:")).length, 0, "nothing over the weekend");
   await elapse(1);
   assert.match(f.calls.at(-1)!, /mission-resident:run:2/, "the held wake goes out when Monday's window opens");
+});
+
+test("an idle resident refuses a new Run now request during live drain", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  t.mock.method(liveRun, "allowsStart", () => false);
+  await assert.rejects(loop.runNow("run"), /draining/);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.run().runRequestedAt, null);
+});
+
+test("a resident turn that completes during drain still persists its next wake", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  await flush();
+  await loop.runNow("run");
+  loop.schedule(f.session, { callId: "drain", delaySeconds: 1200, reason: "wait for deployment" });
+  t.mock.method(liveRun, "allowsStart", () => false);
+  f.advance(40_000);
+  f.complete();
+  await flush();
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(f.run().nextWakeAt, f.now + 1_200_000);
+  assert.equal(f.run().wakeReason, "wait for deployment");
+  assert.equal(f.calls.length, 1);
+});
+
+test("a resident send refused at the final admission check keeps the queued wake", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  const loop = f.loop();
+  await flush();
+  f.setSend("draining");
+  f.onSendWait(() => { admitting = false; });
+
+  assert.equal(await loop.runNow("run"), "queued");
+  assert.equal(f.rows().at(-1)?.delivery, "released");
+  assert.notEqual(f.run().runRequestedAt, null);
+  assert.equal(f.run().pauseReason, null);
+  assert.deepEqual(f.calls, []);
+});
+
+test("drain between Run now and wake keeps the idle resident request queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const f = fixture();
+  const loop = f.loop();
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  assert.equal(await loop.runNow("run"), "queued");
+  assert.deepEqual(f.calls, []);
+  assert.notEqual(f.run().runRequestedAt, null);
+});
+
+test("a resident compaction refused at the live deadline remains owed without a failure or pause", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  f.setCompact(async () => { admitting = false; throw new LiveRunDraining(); });
+  const loop = f.loop();
+  const claims = f.rows().length;
+  await loop.runNow("run");
+  assert.equal(f.run().loopState, "waiting");
+  assert.equal(openDb().prepare("SELECT compaction_failures FROM resident_runs WHERE id = ?").get("run")?.compaction_failures, 0);
+  assert.equal(f.run().pauseReason, null);
+  assert.equal(f.rows().length, claims, "no wake was claimed after expiry");
+  assert.ok(f.run().nextWakeAt !== null || f.run().runRequestedAt !== null);
+});
+
+test("live drain does not restore Run now after an operator pauses the resident", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = fixture();
+  f.patch({ meta: meta({ contextPct: 95 }) });
+  const loop = f.loop();
+  f.setCompact(async () => {
+    loop.pause("run", "Paused by operator");
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  await loop.runNow("run");
+  assert.equal(f.run().loopState, "paused");
+  assert.equal(f.run().runRequestedAt, null);
+  assert.equal(f.run().pauseReason, "Paused by operator");
 });

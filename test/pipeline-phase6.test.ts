@@ -1147,6 +1147,10 @@ test("failed cancellation during provider reservation leaves the task running", 
 });
 
 test("successful cancellation during provider reservation prevents host launch", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
   const taskId = "pipeline-cancel-reservation-success";
   const repoRoot = "/repo/cancel-reservation-success";
   const registry = new Registry();
@@ -1238,9 +1242,10 @@ test("successful cancellation during provider reservation prevents host launch",
   );
 });
 
-test("cancellation after reservation settlement prevents managed host launch", async (t) => {
-  const taskId = "pipeline-cancel-after-reservation";
-  const repoRoot = "/repo/cancel-after-reservation";
+for (const action of ["cancellation", "live drain"] as const) test(`${action} after reservation settlement prevents managed host launch`, async (t) => {
+  const suffix = action === "cancellation" ? "cancel" : "drain";
+  const taskId = `pipeline-${suffix}-after-reservation`;
+  const repoRoot = `/repo/${suffix}-after-reservation`;
   const registry = new Registry();
   registry.upsertTask(mkTask({
     id: taskId,
@@ -1250,15 +1255,17 @@ test("cancellation after reservation settlement prevents managed host launch", a
     intent: "Cancel before the managed host launches",
   }));
   let reservedRun!: PipelineEngineerRunSnapshot;
+  let creates = 0;
   const cancelledRunIds: string[] = [];
   const originalLifecycle = PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle;
   PIPELINE_PROVIDERS["ai-conductor"].engineerLifecycle = {
     capability: async () => ({ ok: true, value: { supported: true } }),
     create: async ({ correlationId, attemptKey }) => {
+      creates++;
       reservedRun = {
         schemaVersion: 1,
         capability: "engineerLifecycleEventsV1",
-        engineerRunId: "engineer-cancel-after-reservation",
+        engineerRunId: `engineer-${suffix}-after-reservation`,
         correlationId,
         attemptKey,
         attempt: 1,
@@ -1270,7 +1277,7 @@ test("cancellation after reservation settlement prevents managed host launch", a
       };
       return { ok: true, value: reservedRun };
     },
-    inspectCorrelation: async () => ({ ok: true, value: [] }),
+    inspectCorrelation: async () => ({ ok: true, value: [reservedRun] }),
     replay: async () => ({ ok: true, value: [] }),
     cancel: async ({ engineerRunId }) => {
       cancelledRunIds.push(engineerRunId);
@@ -1314,14 +1321,32 @@ test("cancellation after reservation settlement prevents managed host launch", a
 
   const dispatching = dispatcher.dispatch(taskId);
   await descriptorStarted;
-  const cancellation = await tasks.cancel(taskId);
+  if (action === "cancellation") {
+    const cancellation = await tasks.cancel(taskId);
+    releaseDescriptor();
+    await dispatching;
+    assert.deepEqual(cancellation, { ok: true });
+    assert.equal(registry.getTask(taskId)?.status, "cancelled");
+    assert.deepEqual(cancelledRunIds, [reservedRun.engineerRunId]);
+    assert.equal(supervisor.starts.length, 0);
+    return;
+  }
+
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const gate = t.mock.method(liveRun, "allowsStart", () => false);
   releaseDescriptor();
   await dispatching;
-
-  assert.deepEqual(cancellation, { ok: true });
-  assert.equal(registry.getTask(taskId)?.status, "cancelled");
-  assert.deepEqual(cancelledRunIds, ["engineer-cancel-after-reservation"]);
+  const deferred = registry.getTask(taskId)!;
+  assert.equal(deferred.status, "backlog");
+  assert.equal(deferred.sessionId, null);
+  assert.notEqual(registry.pipelineCommission(deferred.pipelineCommissionId!)?.lifecycle, "cancelled");
+  assert.deepEqual(cancelledRunIds, []);
   assert.equal(supervisor.starts.length, 0);
+  gate.mock.restore();
+  await dispatcher.dispatch(taskId);
+  assert.equal(registry.getTask(taskId)?.status, "running");
+  assert.equal(supervisor.starts.length, 1);
+  assert.equal(creates, 1, "the next launch reuses the existing provider reservation");
 });
 
 test("commissioned dispatch rejects a provider reservation with mismatched identity", async (t) => {

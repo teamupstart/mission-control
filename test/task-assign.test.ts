@@ -8,6 +8,7 @@ import { writeMcpFixture } from "./helpers/mcp-fixture.ts";
 import type { ResetResult, Task } from "../src/shared/types.ts";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import { muxHandle } from "../src/shared/pane.ts";
+import { readyBacklog } from "../src/shared/backlog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Throwaway state dir, set before anything reads config - see tasks-db.test.ts.
@@ -105,6 +106,44 @@ test("a task that isn't in the backlog is refused", async () => {
   assert.equal(res.ok, false);
   assert.match(res.error!, /not in the backlog/);
 });
+
+for (const retainedHome of [true, false]) {
+  test(`assignment refuses a backlog task whose ${retainedHome ? "terminal" : "checkout"} survived drain`, async () => {
+    const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-retained-resources-");
+    gitIn(clone, "checkout", "-q", "--detach");
+    const task = mkTask({
+      repoRoot: clone,
+      homeName: retainedHome ? "retained-home" : null,
+      terminalResourceId: retainedHome ? "multiplexer:tmux:retained-home" : null,
+      worktreePath: join(clone, "retained-checkout"),
+    });
+    r.upsertTask(task);
+    let delivered = 0;
+    const options = {
+      paneReady,
+      reset: cleanReset,
+      inject: async () => {
+        delivered += 1;
+        return { ok: true, pasted: true, submitVerified: true };
+      },
+    };
+
+    const result = await tasks.assign(task.id, sessionId, options);
+    assert.equal(result.ok, false);
+    assert.equal(result.scope, "task");
+    assert.match(result.error ?? "", /reclaim the retained terminal or worktrees/);
+    assert.equal(delivered, 0);
+    assert.equal(r.getTask(task.id)?.sessionId, null);
+    assert.equal(r.getTask(task.id)?.terminalResourceId, task.terminalResourceId);
+    assert.equal(r.getTask(task.id)?.worktreePath, task.worktreePath);
+    assert.equal((await tasks.dispatch(task.id)).ok, false);
+    assert.deepEqual(readyBacklog([r.getTask(task.id)!], null), []);
+
+    r.upsertTask({ ...r.getTask(task.id)!, homeName: null, terminalResourceId: null, worktreePath: null });
+    assert.equal((await tasks.assign(task.id, sessionId, options)).ok, true);
+    assert.equal(delivered, 1);
+  });
+}
 
 test("a pipeline task cannot be typed into an existing harness session", async () => {
   const { r, tasks, sessionId } = setup();
@@ -1937,6 +1976,27 @@ test("a turn that starts during the handover's last pane probe is caught by the 
   }
 });
 
+test("live expiry after a task prompt paste does not refuse its Enter", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-submit-");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const res = await tasks.assign("t1", sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async (_session, _text, _deps, beforeWrite) => {
+      assert.equal(beforeWrite?.("preflight"), null);
+      admitting = false;
+      const refused = beforeWrite?.("submit");
+      return refused ? { ok: false, pasted: true, submitVerified: false, error: refused }
+        : { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(res.ok, true, res.error);
+  assert.equal(r.getTask("t1")?.status, "running");
+});
+
 test("an edit that lands during the handover's last pane probe is caught by the guard at delivery", async () => {
   setShaping(true);
   try {
@@ -2365,4 +2425,19 @@ test("a session whose pane changes while the handover is shaped is not pasted a 
   } finally {
     setShaping(false);
   }
+});
+
+test("draining refuses backlog assignment even with pause and disabled overrides", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  t.mock.method(liveRun, "allowsStart", () => false);
+  const registry = new Registry();
+  const task = mkTask({ id: "duration-assignment", status: "backlog" });
+  registry.upsertTask(task);
+  const before = registry.getTask(task.id);
+  const manager = new TaskManager(registry);
+  t.after(() => manager.stop());
+  const result = await manager.assign(task.id, "idle-session", { overridePauseHold: true, overrideDisabled: true });
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.match(result.error ?? "", /draining/);
+  assert.deepEqual(registry.getTask(task.id), before);
 });

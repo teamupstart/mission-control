@@ -4,6 +4,7 @@ import { basename, dirname, resolve } from "node:path";
 import { PersonaWorkloadResultSchema } from "@shared/repository-access.ts";
 import { WORKFLOW_EXECUTION_LIMITS } from "@shared/workflow.ts";
 import { ProviderFailure } from "../../llm/provider-failure.ts";
+import { liveRun, LiveRunDraining } from "../../live-run.ts";
 import { terminateCheckGroup, unwatchCheckGroup } from "../check-group.ts";
 import { spawnCheckProcess, TailRing } from "../check-spawn.ts";
 import type { WorkflowStore } from "../store.ts";
@@ -24,8 +25,10 @@ export class LocalRepositoryWorkloadOwnership {
   }
 
   async runProvider(launch: RepositoryProviderLaunch, node: string, bundle: string) {
+    liveRun.assertCanStart();
     const id = launch.request.workloadId;
     const reply = new TailRing(WORKFLOW_EXECUTION_LIMITS.verdictJsonBytes + 64 * 1024);
+    let drainRefusal: LiveRunDraining | undefined;
     const outcome = await spawnCheckProcess({
       attemptId: id, command: [node, bundle], cwd: launch.cwd, env: launch.env, signal: launch.signal,
       interruptionReason: "Repository reviewer was cancelled",
@@ -33,6 +36,10 @@ export class LocalRepositoryWorkloadOwnership {
       input: JSON.stringify({ request: launch.request, binary: launch.binary, mcp: launch.mcp }),
       maxOutputBytes: 0, capture: { push: (kind, chunk) => { if (kind === "stdout") reply.push(chunk); } },
       onSupervisorReady: ({ pid, identity }) => {
+        if (!liveRun.allowsStart()) {
+          drainRefusal = new LiveRunDraining();
+          throw drainRefusal;
+        }
         this.store.transact(db => {
           if (!this.authorized(id) || Date.now() >= launch.request.deadline) throw new Error("Repository provider launch authorization expired");
           const changed = db.prepare(`UPDATE workflow_repository_local_owners SET group_pid=?, group_identity=?
@@ -43,6 +50,7 @@ export class LocalRepositoryWorkloadOwnership {
       },
     });
     if (outcome.emptiness !== "empty") throw new Error("Repository provider group cleanup is unconfirmed");
+    if (drainRefusal) throw drainRefusal;
     const supervisor = outcome.supervisor;
     if (supervisor) this.clearEmptyGroup(id, supervisor.pid, supervisor.identity);
     const { text, truncatedBytes } = reply.read();

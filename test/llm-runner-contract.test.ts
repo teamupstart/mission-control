@@ -175,9 +175,10 @@ const {
   configureClaudeRunnerTransport,
 } = await import("../src/server/llm/claude.ts");
 const { codexRunner, configureCodexRunnerTransport } = await import("../src/server/llm/codex.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 type LlmSpendReport = import("../src/shared/llm-spend.ts").LlmSpendReport;
-const { HEADLESS_CWD } = await import("../src/server/claude-cli.ts");
+const { HEADLESS_CWD, runClaudeToolTrace } = await import("../src/server/claude-cli.ts");
 const { parseModelJson, runStructured, unwrapEnvelope } = await import("../src/server/llm/structured.ts");
 const { LLM_RUNNER_IDS, grantRefusal } = await import("../src/shared/llm.ts");
 // The one caller that holds tools, and therefore the one that decides whether the grant
@@ -290,6 +291,43 @@ test("the registry answers for every declared runner", () => {
   }
   assert.equal(allLlmRunners().length, LLM_RUNNER_IDS.length);
   assert.equal(llmRunner().id, DEFAULT_LLM_RUNNER_ID, "the no-argument runner is the default");
+});
+
+test("the print, trace and exec transports refuse work when the deadline passes during executable resolution", async t => {
+  t.after(configureClaudeRunnerTransport(() => "print"));
+  t.after(configureCodexRunnerTransport(() => "exec"));
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const spawn = t.mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+
+  for (const run of [() => llmRunner("claude").run("print"), () => llmRunner("codex").run("exec"),
+    () => runClaudeToolTrace("trace")]) {
+    admitting = true;
+    const result = run();
+    admitting = false;
+    await assert.rejects(result, LiveRunDraining);
+  }
+  assert.equal(spawn.mock.calls.some(call => [fakeBin, fakeCodexBin].includes(call.arguments[0])), false);
+});
+
+test("the Claude SDK propagates a drain refusal during lazy query preparation", async t => {
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const fake = fakeClaudeSdk();
+  t.after(configureClaudeRunnerTransport(() => "sdk", {
+    ...fake.deps,
+    async query(params) {
+      await Promise.resolve();
+      admitting = false;
+      params.assertCanStart?.();
+      return fake.deps.query(params);
+    },
+  }));
+
+  await assert.rejects(llmRunner("claude").run("prepared before expiry"), LiveRunDraining);
+  assert.equal(fake.calls(), 0);
 });
 
 test("a run carries no way to see a previous one", async () => {

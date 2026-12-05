@@ -2,6 +2,7 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   realpathSync,
@@ -17,6 +18,7 @@ import type {
   ClaudeSdkUserMessage,
 } from "../src/server/harness/claude/sdk-types.ts";
 import { claudeSdkTranscriptPath } from "../src/server/harness/claude/sdk.ts";
+import { defaultClaudeSdkOneShotDeps } from "../src/server/harness/claude/sdk-deps.ts";
 import { DENY_PATHS, DENY_SETTINGS, REVIEW_TOOLS } from "../src/server/inspector/worker.ts";
 import { HEADLESS_CWD } from "../src/server/claude-cli.ts";
 import { headlessTranscriptDir } from "../src/server/goal/prune.ts";
@@ -30,6 +32,7 @@ import {
   writeImageDescriptor,
 } from "./helpers/llm-image-fixtures.ts";
 import { tempDir } from "./temp-root.mjs";
+import { liveRun, LiveRunDraining } from "../src/server/live-run.ts";
 
 // What is at stake: this is the new boundary around app-owned Claude calls. A regression
 // here is silent in the dangerous cases. Reusing a session lets one review influence the
@@ -486,6 +489,21 @@ process.stdin.on("data", () => {
     if (previous.cwd === undefined) delete process.env.MC_EXPECTED_GRANT_CWD;
     else process.env.MC_EXPECTED_GRANT_CWD = previous.cwd;
   }
+});
+
+test("the vendor query constructor rechecks deadline admission after its lazy import", async t => {
+  const fakeBin = join(root, "drain-claude");
+  const marker = join(root, "drain-claude-started");
+  writeFileSync(fakeBin, '#!/bin/sh\n: > "$MC_CLAUDE_START_MARKER"\n', { mode: 0o755 });
+  let checks = 0;
+  t.mock.method(liveRun, "allowsStart", () => ++checks === 1);
+  await assert.rejects(runClaudeSdkOneShot("prepared before expiry", {}, {
+    ...defaultClaudeSdkOneShotDeps,
+    executable: async () => fakeBin,
+    env: () => ({ ...process.env, MC_CLAUDE_START_MARKER: marker }),
+  }), LiveRunDraining);
+  assert.equal(checks, 2);
+  assert.equal(existsSync(marker), false);
 });
 
 test("a timeout aborts the controller and rejects without waiting for the stream", async () => {

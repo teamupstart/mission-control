@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "./live-run.ts";
 import { transferForNote, transferHold } from "./session-transfers/store.ts";
 import { randomUUID } from "node:crypto";
 import type { MessageSendDisposition, PendingTurn, ServerEvent, Session, SdkSendDisposition, TurnOrigin } from "@shared/types.ts";
@@ -374,6 +375,11 @@ export class PendingTurnManager {
     if (this.steerTimer) clearTimeout(this.steerTimer);
     this.steerTimer = null;
     this.steerScans.clear();
+  }
+
+  /** Retain submitted turns until pickup and completion are observed or their owner leaves. */
+  hasInFlightTerminalWork(): boolean {
+    return this.pickup.size > 0 || this.terminalDrainBoundaries.size > 0;
   }
 
   /**
@@ -791,9 +797,13 @@ export class PendingTurnManager {
     }
     const drainBoundary = this.terminalDrainBoundaries.get(key);
     if (drainBoundary) {
-      if (drainBoundary.sessionId !== session.id || session.state === "exited") {
+      if (drainBoundary.sessionId !== session.id) {
         this.terminalDrainBoundaries.delete(key);
       } else {
+        if (session.state === "exited") {
+          this.cancelIdleTimer(key);
+          return;
+        }
         const observedAt = this.pickupActivityAt(session, drainBoundary.writeBoundaryAt);
         if (observedAt !== null) {
           drainBoundary.activityObservedAt = Math.max(
@@ -1068,6 +1078,8 @@ export class PendingTurnManager {
   }
 
   private async drainOne(key: string): Promise<void> {
+    if (!liveRun.allowsStart()) return;
+    using _operation = liveRun.track();
     if (this.stopped || this.draining.has(key) || this.pickup.has(key) || transferForNote(key)) return;
     const session = this.registry.sessionForNoteKey(key);
     if (!session) return;
@@ -1457,10 +1469,11 @@ export class PendingTurnManager {
         );
         // Withdrawn only when the refusal came before the acceptance boundary (see above).
         if (!handoff.acceptanceBoundaryCrossed) withdrawPersonDelivery(personSend);
-      } else if (handoff.acceptanceBoundaryCrossed) {
+      } else if (handoff.acceptanceBoundaryCrossed && !(err instanceof LiveRunDraining)) {
         // Once the supervisor crossed its serialized acceptance guard, a thrown
         // transport response is not proof of refusal: Codex may already have written
-        // `turn/start`. Keep fail-closed uncertainty instead of automatically replaying
+        // `turn/start`. A typed drain refusal proves the driver never submitted the turn.
+        // Keep fail-closed uncertainty for every other error instead of automatically replaying
         // the same text on the next idle transition. markBoundaryUncertain also carries
         // the row through a concurrent reset.
         this.markBoundaryUncertain(
@@ -1500,6 +1513,7 @@ export class PendingTurnManager {
     let spokenRefusal: string | null = null;
     let spokenEcho: HumanEchoTicket | null = null;
     const beforeWrite = (): string | null => {
+      if (!boundaryCrossed && !liveRun.allowsStart()) return new LiveRunDraining().message;
       const current = this.registry.getSession(session.id);
       if (
         !current ||
@@ -1654,6 +1668,7 @@ export class PendingTurnManager {
   }
 
   private acceptanceBlocker(handoff: SdkHandoff, steer = false): string | null {
+    if (!liveRun.allowsStart()) return new LiveRunDraining().message;
     const current = this.registry.getSession(handoff.sessionId);
     if (current && transferHold(current)) return transferHold(current);
     if (
@@ -1782,6 +1797,7 @@ export class PendingTurnManager {
       const interrupt = async (): Promise<void> => {
         try {
           const beforeInterrupt = (): string | null => {
+            if (!liveRun.allowsStart()) return new LiveRunDraining().message;
             const blocker = guard();
             if (blocker) return blocker;
             const current = this.registry.getSession(session.id)!;

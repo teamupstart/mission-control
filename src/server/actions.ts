@@ -1,5 +1,6 @@
 import { transferHold } from "./session-transfers/store.ts";
 import { PAUSED_SESSION_REASON } from "@shared/pause.ts";
+import type { LIVE_RUN_DRAINING_CODE } from "@shared/daemon-protocol.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { readInventory } from "./terminal/inventory.ts";
 import type { PermissionMode, ResetPreview, ResetResult, Session, Task, ThinkingLevel } from "@shared/types.ts";
@@ -813,6 +814,7 @@ async function sendTextLocked(
  */
 export interface InjectResult extends ActionResult {
   pasted: boolean;
+  code?: typeof LIVE_RUN_DRAINING_CODE;
   /**
    * True ONLY when the collapsed-paste placeholder was seen PENDING before the Enter and
    * seen GONE after it. Verification is that transition, never a single reading, because
@@ -1091,6 +1093,7 @@ export async function injectPrompt(
   text: string,
   deps: InjectDeps = defaultInjectDeps,
   beforeWrite?: PromptWriteGuard,
+  beforePaste?: () => void,
 ): Promise<InjectResult> {
   // A refusal here is `pasted: false`, and that is the contract doing its job rather
   // than a detail: the lock turns a would-be write away BEFORE any byte reaches the
@@ -1099,7 +1102,7 @@ export async function injectPrompt(
   return withPaneLock<InjectResult>(
     session,
     () => undelivered({ ok: false, error: PANE_BUSY }),
-    () => injectPromptLocked(session, text, deps, phase => writeHold(session) ?? beforeWrite?.(phase) ?? null),
+    () => injectPromptLocked(session, text, deps, phase => writeHold(session) ?? beforeWrite?.(phase) ?? null, beforePaste),
   );
 }
 
@@ -1108,6 +1111,7 @@ async function injectPromptLocked(
   text: string,
   deps: InjectDeps,
   beforeWrite?: PromptWriteGuard,
+  beforePaste?: () => void,
 ): Promise<InjectResult> {
   // Refused ahead of every pane question, and `undelivered` because nothing was written:
   // this session's pane is real and writable, and the process behind it reads none of it.
@@ -1141,7 +1145,8 @@ async function injectPromptLocked(
 
   const resourceBlock = beforeWrite?.();
   if (resourceBlock) return undelivered({ ok: false, error: resourceBlock });
-  const pasted = await paste(text);
+  beforePaste?.();
+  const pasted = await paste(text, beforePaste);
   if (!pasted.ok) {
     // The one place `TerminalResult.outcomeUnknown` decides something, and the reason the
     // interface makes it required. A paste that REPORTED failure resolved its target

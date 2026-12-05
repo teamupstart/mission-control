@@ -1,3 +1,4 @@
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
 import { PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
@@ -529,6 +530,8 @@ export class WorkflowEngine {
   private pumping = false;
   private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private inFlight = new Set<Promise<void>>();
+
+  hasInFlightWork(): boolean { return this.inFlight.size > 0; }
   private scheduledAttempts = new Set<string>();
   private readonly scheduledCodeRabbitRuns = new Set<string>();
   /**
@@ -1034,7 +1037,7 @@ export class WorkflowEngine {
   }
 
   private async pump(): Promise<void> {
-    if (this.stopped || this.pumping) return;
+    if (this.stopped || this.pumping || !liveRun.allowsStart()) return;
     this.pumping = true;
     try {
       const schedulingNow = this.now();
@@ -1155,6 +1158,8 @@ export class WorkflowEngine {
     checkLimitHeld = false,
     checkSlot?: CheckSlot,
   ): Promise<void> {
+    if (!liveRun.allowsStart()) return;
+    using _operation = liveRun.track();
     const resolved = this.resolveAttempt(initial);
     if (!resolved) return;
     const { submission, run, version, node } = resolved;
@@ -1301,12 +1306,15 @@ export class WorkflowEngine {
     // Set when the call that just failed overlapped a host suspension. Read once per
     // execution, right after `runStructured` returns.
     let hostSuspended = false;
+    let deferred = false;
+    let executionRecorded = false;
     let unavailableCorrection: string | null = null;
     let firstConversationId: string | undefined;
     let openingUsage: LlmSpendModelUsage[] | undefined;
     let resumeId: string | undefined;
     const observer: StructuredAttemptObserver = {
       start: (attempt, request) => {
+        if (!liveRun.allowsStart()) { deferred = true; return false; }
         if (
           this.store.getRun(run.id)?.status !== "running"
           || this.store.getSubmission(submission.id)?.status !== "running"
@@ -1342,6 +1350,11 @@ export class WorkflowEngine {
           if (resumeId && callResult.error) unavailableCorrection = `${callResult.error}. The correction call was not sent.`;
           return;
         }
+        if (deferred) {
+          this.store.finishLlmCall(id, "interrupted", 0, "live_run_draining", this.now());
+          return;
+        }
+        executionRecorded = true;
         const mark = callMarks.get(attempt);
         // A token limit is the provider's answer and stands whenever it arrives. Any other
         // failure of a call the host slept through is evidence about the host.
@@ -1469,22 +1482,29 @@ export class WorkflowEngine {
       let runDirect = runner?.run.bind(runner);
       let citationCorrectionOffset: number | undefined;
       const result = await runStructured(
-        (request) => readRepository ? this.repositoryReview.run({
-          attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
-          ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
-          accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
-          execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
-          images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-        }, this.checkShutdown.signal) : runDirect!(request, {
-          role: "workflow:persona",
-          model: execution.model.id,
-          ...(effort ? { effort } : {}),
-          timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
-          images: resumeId ? [] : images,
-          ...(resumeId ? { reviewConversation: { resume: resumeId, openingUsage } } : request === prompt ? {
-            reviewConversation: { capture(id, usage) { firstConversationId = id; openingUsage = usage; } },
-          } : {}),
-        }),
+        async (request) => {
+          try {
+            return await (readRepository ? this.repositoryReview.run({
+              attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
+              ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
+              accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
+              execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
+              images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+            }, this.checkShutdown.signal) : runDirect!(request, {
+              role: "workflow:persona",
+              model: execution.model.id,
+              ...(effort ? { effort } : {}),
+              timeoutMs: Math.min(PERSONA_TIMEOUT_MS, remainingMs),
+              images: resumeId ? [] : images,
+              ...(resumeId ? { reviewConversation: { resume: resumeId, openingUsage } } : request === prompt ? {
+                reviewConversation: { capture(id, usage) { firstConversationId = id; openingUsage = usage; } },
+              } : {}),
+            }));
+          } catch (error) {
+            if (error instanceof LiveRunDraining) deferred = true;
+            throw error;
+          }
+        },
         index === 0 ? prompt : prompt + correctionSuffix(correction),
         (raw) => {
           const reply = parseReply(raw);
@@ -1555,11 +1575,19 @@ export class WorkflowEngine {
           },
         },
       );
+      // A call refused at the live deadline is deferred, never a missing correction: a resumed
+      // correction refused at its start reports no call, which would otherwise read as one.
+      if (deferred && result.kind !== "ok") {
+        this.store.deferAttempt(claimed.id, initial, { keepClaimedDirective: consumed > 0 || executionRecorded });
+        this.onRunChanged(run.id);
+        return;
+      }
       if (unavailableCorrection) {
         this.handleInfrastructureFailure(claimed, run.id, unavailableCorrection, true);
         return;
       }
       if (result.kind === "ok") { verdict = result.value; break; }
+
       if (readRepository && this.repositoryReview.pendingCancellations(run.id, node.id).length) {
         this.handleInfrastructureFailure(claimed, run.id, result.reason, true);
         return;
@@ -1802,6 +1830,12 @@ export class WorkflowEngine {
         scheduledSlot,
         abort.signal,
       );
+    } catch (error) {
+      if (!(error instanceof LiveRunDraining)) throw error;
+      // Local Inspector returns its reservation in the runner's finally block.
+      if (node.slot !== "inspector") this.store.releaseCheckRun(claimed.id, node.slot);
+      this.store.deferAttempt(claimed.id, initial);
+      this.onRunChanged(run.id);
     } finally {
       if (this.checkAttemptAborts.get(claimed.id) === abort) this.checkAttemptAborts.delete(claimed.id);
     }
@@ -1963,6 +1997,7 @@ export class WorkflowEngine {
          * locatability are all asked first, and none of them may spend a run.
          */
         reserveRun: () => {
+          liveRun.assertCanStart();
           const reservation = this.store.reserveCheckRun(
             run.id,
             claimed.id,
@@ -1986,6 +2021,7 @@ export class WorkflowEngine {
         // supervisor's durable identity by attempt id, and `claimed.id` is that id.
       }, deps);
     } catch (error) {
+      if (error instanceof LiveRunDraining) throw error;
       // A throw out of the runner is infrastructure by definition: nothing about the change
       // under review can be concluded from a gate that could not be asked.
       const reason = error instanceof Error ? error.message : String(error);
@@ -2164,7 +2200,11 @@ export class WorkflowEngine {
       this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());
       return raw;
     } catch (error) {
-      this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+      if (error instanceof LiveRunDraining) {
+        this.store.finishLlmCall(callId, "interrupted", 0, "live_run_draining", this.now());
+      } else {
+        this.store.finishLlmCall(callId, "failed", 0, error instanceof ProviderFailure && error.kind === "authentication" ? "provider_authentication_required" : "inspector_review_unavailable", this.now());
+      }
       throw error;
     }
   }

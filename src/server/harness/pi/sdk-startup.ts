@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from "@shared/types.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../types.ts";
 import { PiUIBridge } from "./sdk-ui.ts";
@@ -24,6 +25,15 @@ export async function startPi(
   let initialized = false;
   const ready = initialize(out, ui, abort.signal, (handle) => { driver = handle; })
     .then((handle) => { initialized = true; return handle; });
+  const acceptedPromptFingerprint = ready.then(
+    session => session.acceptedPromptFingerprint,
+    (error: unknown) => {
+      if (error instanceof LiveRunDraining) throw error;
+      return null;
+    },
+  );
+  // Direct sessions need not consume a receipt. A dispatch does, to defer its unstarted task.
+  void acceptedPromptFingerprint.catch(() => {});
   // Always observe rejection, including one that occurs after launch yielded to a question.
   void ready.catch((error: unknown) => {
     if (abort.signal.aborted && driver) return; // The stop attempt owns disposal and the exit event.
@@ -38,14 +48,14 @@ export async function startPi(
     return driver;
   };
   const handle: LaunchedSdkSession = {
-    acceptedPromptFingerprint: ready.then(session => session.acceptedPromptFingerprint, () => null),
+    acceptedPromptFingerprint,
     get runtimeClosed() { return driver?.runtimeClosed; },
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,
-    send: async (turn: SdkTurn) => requireReady().send(turn),
-    sendIfIdle: async (turn: SdkTurn) => {
+    send: async (turn: SdkTurn, assertCanSubmit) => requireReady().send(turn, assertCanSubmit),
+    sendIfIdle: async (turn: SdkTurn, assertCanSubmit) => {
       if (abort.signal.aborted) throw new Error("this Pi session's driver has stopped");
-      return initialized && driver && !ui.waiting ? driver.sendIfIdle(turn) : null;
+      return initialized && driver && !ui.waiting ? driver.sendIfIdle(turn, assertCanSubmit) : null;
     },
     answer: async (id: string, answer: SessionRequestAnswer) => ui.answer(id, answer),
     interrupt: async () => { ui.cancel(); if (driver) await driver.interrupt(); },

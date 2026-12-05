@@ -19,6 +19,9 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import { tempDir } from "./temp-root.mjs";
+import { mkSession } from "./helpers/session-fixture.ts";
+import type { BoundPane } from "../src/server/terminal/registry.ts";
+import { LIVE_RUN_DRAINING_CODE } from "../src/shared/daemon-protocol.ts";
 
 const home = tempDir("mission-inject-authorship-");
 process.env.MISSION_HOME = home;
@@ -28,6 +31,8 @@ const { openDb } = await import("../src/server/db.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
 const { claimInjectionEcho, forgetInjections, originOf } = await import(
   "../src/server/injections.ts"
 );
@@ -156,6 +161,47 @@ test("a refused delivery leaves nothing on file to silence a later turn", async 
   assert.equal(originOf(id, PACKET), undefined, "the reservation was given back");
   assert.equal(claimInjectionEcho(id, PACKET), undefined);
 });
+
+test("the inject route distinguishes a late driver drain refusal without attaching attribution", async () => {
+  const { id, inject } = harness(async () => { throw new LiveRunDraining(); });
+  const response = await inject(PACKET, "foreman");
+  assert.equal(response.status, 409);
+  assert.partialDeepStrictEqual(await response.json(), { ok: false, pasted: false, code: LIVE_RUN_DRAINING_CODE });
+  assert.equal(claimInjectionEcho(id, PACKET), undefined);
+});
+
+for (const expiresBeforePaste of [true, false]) test(
+  expiresBeforePaste ? "expiry during terminal paste preparation refuses the write" : "an admitted terminal paste finishes submission during drain",
+  async (t) => {
+    let admitting = true;
+    const writes: string[] = [];
+    t.mock.method(liveRun, "allowsStart", () => admitting);
+    const ok = { ok: true, outcomeUnknown: false } as const;
+    const pane: BoundPane = {
+      kind: "multiplexer", backend: "tmux", label: "tmux", token: "drain-pane",
+      capture: null, mode: null,
+      write: {
+        text: async () => assert.fail("inject must not use the literal writer"),
+        paste: async (text, beforePaste) => {
+          await Promise.resolve();
+          if (expiresBeforePaste) admitting = false;
+          beforePaste?.();
+          writes.push(text);
+          admitting = false;
+          return { ...ok, submitted: false };
+        },
+        keys: async (keys) => { writes.push(...keys); return ok; },
+      },
+    };
+    const result = await injectPromptForRuntime(undefined, mkSession(), "queued work", {
+      pane: () => pane, capture: async () => null, sleep: async () => {},
+    });
+    assert.equal(result.ok, !expiresBeforePaste);
+    assert.equal(result.pasted, !expiresBeforePaste);
+    assert.equal(result.code, expiresBeforePaste ? LIVE_RUN_DRAINING_CODE : undefined);
+    assert.deepEqual(writes, expiresBeforePaste ? [] : ["queued work", "enter"]);
+  },
+);
 
 test("a human's own turn is never claimed, whatever the route does with it", async () => {
   // The boundary the whole guard rests on. Text the operator typed must reach the Goal, so

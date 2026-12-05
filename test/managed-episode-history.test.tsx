@@ -72,6 +72,9 @@ test("waiting states are blue and a returned checkout says Returned", () => {
   assert.match(html, /<span class="tile-flag mh-state is-wrap">Waiting for shutdown<\/span>/);
   assert.equal(html.match(/class="mh-card tone-working"/g)?.length, 2);
   assert.match(html, /<span class="tile-flag mh-returned">Returned<\/span>/);
+  // The kicker's tone follows the typed disposition, so each one is pinned here.
+  assert.match(html, /<span class="mh-kind">Ended without shipping<\/span>/);
+  assert.match(render([{ ...closed, disposition: "Completed" }]), /<span class="mh-kind k-done">Completed<\/span>/);
   assert.match(html, />Retry shutdown<\/button>/);
   assert.doesNotMatch(html, />Retry return</);
 });

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { ManagedEpisodeView, RecoveryCheckoutView, Task } from "@shared/types.ts";
+import type { ManagedEndDisposition, ManagedEpisodeView, RecoveryCheckoutView, Task } from "@shared/types.ts";
 import type { TerminalTargetView } from "@shared/terminal.ts";
 import { episodeAwaitingSettlement, episodeNeedsAttention } from "../lib/episode-needs-attention.ts";
 import { episodeDeliveryLabel } from "../lib/session-end-actions.ts";
@@ -52,15 +52,23 @@ export function useManagedEpisodeHistory(enabled: boolean, liveIds: string) {
   return { episodesNeedingAttention: episodes, readError, refresh: () => refresh(n => n + 1) };
 }
 
-/** The state an episode's spine, flag and tone show: amber needs you, blue is the daemon waiting, grey is closed. */
-function episodeState(e: ManagedEpisodeView): { label: string; tone: "attention" | "working" | "neutral" } {
-  if (e.receiptPending) return { label: "Waiting for resume launch confirmation", tone: "working" };
-  if (e.state === "ending") return { label: "Waiting for shutdown", tone: "working" };
-  if (e.state === "recoverable") return { label: "Recoverable", tone: "attention" };
-  return { label: "Closed", tone: "neutral" };
+/**
+ * The state an episode's spine, flag and tone show: amber needs you, blue is the daemon waiting,
+ * grey is closed. `wrap` belongs to the state, not to its copy's length: a waiting state may wrap
+ * onto a second line in a narrow column, and the flag is never cut short.
+ */
+function episodeState(e: ManagedEpisodeView): { label: string; tone: "attention" | "working" | "neutral"; wrap: boolean } {
+  if (e.receiptPending) return { label: "Waiting for resume launch confirmation", tone: "working", wrap: true };
+  if (e.state === "ending") return { label: "Waiting for shutdown", tone: "working", wrap: true };
+  if (e.state === "recoverable") return { label: "Recoverable", tone: "attention", wrap: false };
+  return { label: "Closed", tone: "neutral", wrap: false };
 }
 
-const DISPOSITION_TONE: Record<string, string> = { "Unexpected exit": "k-exit", Completed: "k-done" };
+/** The kicker's tone, keyed by the typed disposition; no disposition yet means an unexpected exit. */
+const DISPOSITION_TONE: Record<ManagedEndDisposition, string> = { Completed: "k-done", "Ended without shipping": "" };
+function dispositionTone(disposition: ManagedEndDisposition | null): string {
+  return disposition === null ? "k-exit" : DISPOSITION_TONE[disposition];
+}
 
 export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episodes, readError, refresh }: {
   tasks: Task[];
@@ -111,8 +119,8 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
       return <article key={e.id} className={`mh-card tone-${state.tone}`}
         ref={el => { if (el) cards.current.set(e.id, el); else cards.current.delete(e.id); }}>
         <div className="mh-head"><strong className="mh-title">{task?.title ?? e.taskId ?? e.name}</strong>
-          <span className={`tile-flag mh-state${state.label.length >= 20 ? " is-wrap" : ""}`}>{state.label}</span></div>
-        <div className="mh-why"><span className={`mh-kind ${DISPOSITION_TONE[disposition] ?? ""}`}>{disposition}</span>
+          <span className={`tile-flag mh-state${state.wrap ? " is-wrap" : ""}`}>{state.label}</span></div>
+        <div className="mh-why"><span className={`mh-kind ${dispositionTone(e.disposition)}`.trimEnd()}>{disposition}</span>
           {e.deliveryOutcome && !confirm && <span className="mh-delivery">{e.deliveryOutcome}</span>}
           {e.holdReason && <span className="mh-hold">{e.holdReason}</span>}</div>
         {paths.length > 0 && <ul className="mh-cos">{paths.map(path => {

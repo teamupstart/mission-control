@@ -903,6 +903,7 @@ export class SdkSupervisor {
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       // Cross the durable boundary BEFORE the driver can accept the turn. If this write
       // fails, delivery must reject without invoking the driver; accepting first leaves a
       // crash window where restart reads an idle row and silently drops acknowledged work.
@@ -957,11 +958,8 @@ export class SdkSupervisor {
         if (humanEcho) releaseHumanEcho(humanEcho);
         // The driver rejected the turn, so it will not produce a completion for the slot we
         // reserved. Retire exactly that slot; any older accepted turn remains recoverable.
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
-          this.recordTurnInProgress(id, remaining > 0);
-        }
+        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -990,6 +988,7 @@ export class SdkSupervisor {
       const blocked = transferForSource(id) ? TRANSFER_HOLD_REASON : beforeSend?.();
       if (blocked) throw new Error(blocked);
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
+      const deferredRecovery = unfinished === 0 && getSdkSession(id)?.turnInProgress === true;
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
       const acceptance: TurnAcceptance = {};
@@ -997,20 +996,11 @@ export class SdkSupervisor {
       try {
         const disposition = await handle.sendIfIdle(turn, () => liveRun.assertCanStart());
         if (disposition === "started") this.cancelCapacityRetry(id);
-        if (disposition === null) {
-          const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-          this.unfinishedTurns.set(id, remaining);
-          if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
-            this.recordTurnInProgress(id, remaining > 0);
-          }
-        }
+        if (disposition === null) this.rollbackTurnReservation(id, handle, acceptance);
         return disposition;
       } catch (err) {
-        const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
-        this.unfinishedTurns.set(id, remaining);
-        if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
-          this.recordTurnInProgress(id, remaining > 0);
-        }
+        const keepRecovery = err instanceof LiveRunDraining && (deferredRecovery || acceptance.capacityFailure !== undefined);
+        this.rollbackTurnReservation(id, handle, acceptance, keepRecovery);
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -2264,6 +2254,21 @@ export class SdkSupervisor {
         `(attempt ${plan.attempt} of ${plan.maxAttempts})`,
     );
     return capacityRetryActivity(plan);
+  }
+
+  /** Release only the refused send's own reservation. An admitted retry may have already
+   * left the timer map, and a late drain refusal leaves that older turn for startup. */
+  private rollbackTurnReservation(
+    id: string,
+    handle: SdkSessionHandle,
+    acceptance: TurnAcceptance,
+    preserveDeferredRecovery = false,
+  ): void {
+    const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
+    this.unfinishedTurns.set(id, remaining);
+    if (remaining > 0 || preserveDeferredRecovery || !this.restoreCapacityRetry(id, handle, acceptance)) {
+      this.recordTurnInProgress(id, remaining > 0 || preserveDeferredRecovery);
+    }
   }
 
   /** A provisional send can defer a capacity retry before its disposition is known. */

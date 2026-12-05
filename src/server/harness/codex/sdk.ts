@@ -314,6 +314,7 @@ const ACTIVITY_CAP = 120;
  * dashboard produces - so in practice nothing is forgotten at all.
  */
 const RETIRED_THREAD_CAP = 64;
+const COMPLETED_TURN_CAP = 64;
 const THREAD_PARENT_CAP = 512;
 
 /** Insert, then drop the oldest entries past `cap`. Insertion order is Map/Set order. */
@@ -409,6 +410,8 @@ class CodexSdkSession implements SdkSessionHandle {
    * as a precondition and FAILS if it has moved.
    */
   private activeTurnId: string | null = null;
+  /** A completed turn's delayed start response must not make it active again. */
+  private readonly completedTurns = new Map<string, true>();
   /** The turn paired with the latest `thread/status: active` notification. */
   private statusActiveTurnId: string | null = null;
   /** The most recent per-turn token usage, reported with `turn_done`. */
@@ -550,6 +553,7 @@ class CodexSdkSession implements SdkSessionHandle {
     };
     assertCanSubmit?.();
     const started = await this.client.request<TurnStartResponse>("turn/start", params);
+    if (this.completedTurns.has(started.turn.id)) return;
     // Recorded from the RESPONSE as well as from `turn/started`, so a second `send` racing
     // the notification cannot see an idle thread and start a turn that never runs.
     // Notifications can also overtake the response. Preserve state if `turn/started` and
@@ -1242,6 +1246,8 @@ class CodexSdkSession implements SdkSessionHandle {
       this.finalAnswerCompletion = null;
     }
     if (this.statusActiveTurnId === turnId) this.statusActiveTurnId = null;
+    this.completedTurns.set(turnId, true);
+    capped(this.completedTurns, COMPLETED_TURN_CAP);
     this.activeTurnId = null;
     this.out.emit({ kind: "turn_done", usage: this.lastUsage, ...(failure ? { failure } : {}) });
     this.compaction.finish();

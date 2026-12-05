@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { MULTIPLEXER_IDS } from "../src/shared/terminal.ts";
 import { executableSpec } from "../src/server/executables/catalog.ts";
+import { LiveRunDraining } from "../src/server/live-run.ts";
 import { binUnsupportedReason, resolveBin } from "../src/server/terminal/bin.ts";
 import {
   HERDR_BIN,
@@ -17,6 +18,7 @@ import {
   type HerdrClientDeps,
 } from "../src/server/terminal/herdr-client.ts";
 import { MULTIPLEXERS } from "../src/server/terminal/registry.ts";
+import { TerminalLaunchDrainCleanupError } from "../src/server/terminal/launch-error.ts";
 import { terminalTargetViews } from "../src/server/terminal/targets.ts";
 import { ALL_KEYS, type Key } from "../src/server/terminal/types.ts";
 import type { TerminalExec } from "../src/server/terminal/exec.ts";
@@ -575,7 +577,7 @@ test("uncertain command delivery preserves the created workspace and outcome", a
  * All three shapes of `pane.process_info` are covered, because the difference between them is
  * the difference between closing a stuck workspace and closing a live agent's.
  */
-function launchFake(processInfo: (paneId: string) => unknown | null) {
+function launchFake(processInfo: (paneId: string) => unknown | null, close?: "refused" | "unknown") {
   const pane = pastedPane();
   return fakeHerdrSocket((request, socket) => {
     if (request.method === "workspace.create") {
@@ -599,9 +601,48 @@ function launchFake(processInfo: (paneId: string) => unknown | null) {
       const answer = processInfo(String(request.params.pane_id));
       if (answer === null) refuse(socket, request.id, "process inspection denied");
       else reply(socket, request.id, answer);
+    } else if (request.method === "workspace.close" && close === "refused") {
+      refuse(socket, request.id, "close refused");
+    } else if (request.method === "workspace.close" && close === "unknown") {
+      socket.write("malformed\n");
     } else reply(socket, request.id, { type: "ok" });
   });
 }
+
+test("Herdr keeps the drain refusal and reports the workspace if rollback fails", async () => {
+  for (const close of [undefined, "refused", "unknown"] as const) {
+    const fake = await launchFake(shellOnly, close);
+    try {
+      const refusal = new LiveRunDraining();
+      let checks = 0;
+      await assert.rejects(
+        herdrMultiplexer(execStatus(fake.path), instant()).sessions!.spawnDetached({
+          name: "work", cwd: "/repo", select: false, argv: ["agent"], sidePane: false,
+          beforeSpawn: () => { if (++checks === 2) throw refusal; },
+        }),
+        (error: unknown) => {
+          assert.ok(error instanceof LiveRunDraining);
+          if (close === undefined) {
+            assert.equal(error, refusal);
+          } else {
+            assert.ok(error instanceof TerminalLaunchDrainCleanupError);
+            assert.deepEqual(error.home, {
+              homeName: "work",
+              homeBackend: "herdr",
+              terminalResourceId: "multiplexer:herdr:new-workspace",
+            });
+            assert.match(error.cleanupError, close === "refused" ? /close refused/ : /malformed/i);
+          }
+          return true;
+        },
+      );
+      assert.deepEqual(fake.requests.map(({ method }) => method), ["workspace.create", "workspace.close"]);
+      assert.deepEqual(fake.requests.at(-1)?.params, { workspace_id: "new-workspace" });
+    } finally {
+      await fake.close();
+    }
+  }
+});
 
 test("a pane still running only its login shell is a failed launch, and its workspace is closed", async () => {
   const fake = await launchFake(shellOnly);

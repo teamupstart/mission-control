@@ -50,7 +50,7 @@ export interface StructuredAttemptObserver {
   start(attempt: number, prompt: string): boolean | void;
   finish(
     attempt: number,
-    result: { parsed: boolean; raw: string | null; error: string | null; providerFailure?: ProviderFailureKind },
+    result: { parsed: boolean; raw: string | null; error: string | null; providerFailure?: ProviderFailureKind; draining?: true },
   ): void;
 }
 
@@ -136,7 +136,10 @@ export async function runStructured<S extends ZodTypeAny = ZodTypeAny, T = TypeO
       }
       raw = await run(p);
     } catch (err) {
-      if (opts?.deferOnDrain && err instanceof LiveRunDraining) throw err;
+      if (opts?.deferOnDrain && err instanceof LiveRunDraining) {
+        observer?.finish(attempt, { parsed: false, raw: null, error: err.message, draining: true });
+        throw err;
+      }
       const error = String(err);
       const providerFailure = providerFailureKind(err);
       observer?.finish(attempt, { parsed: false, raw: null, error, providerFailure: providerFailure ?? undefined });

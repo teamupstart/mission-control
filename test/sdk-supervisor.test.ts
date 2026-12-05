@@ -3946,6 +3946,70 @@ test("live expiry at the serialized capacity retry send leaves the original turn
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
 });
 
+test("a capacity retry refused at the final admission gate remains unfinished until restart", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { handle, supervisor, session, continuations } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "bound", agentSessionId: "native-late-capacity-retry", transcriptPath: null, modelId: null, pid: null });
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  let driverRefusals = 0;
+  handle.sendIfIdle = async (turn, assertCanSubmit) => {
+    assert.equal(turn.text, CAPACITY_CONTINUATION_PROMPT);
+    await Promise.resolve();
+    admitting = false;
+    try {
+      assertCanSubmit?.();
+    } catch (error) {
+      if (error instanceof LiveRunDraining) driverRefusals++;
+      throw error;
+    }
+    handle.sent.push(turn);
+    return "started";
+  };
+  t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+  await drain();
+  assert.equal(driverRefusals, 1);
+  assert.equal(continuations(), 0);
+  assert.equal(supervisor.hasInFlightWork(), false, "deferred recovery leaves shutdown free to proceed");
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true, "the refused retry did not finish the earlier turn");
+  await supervisor.stopAll();
+  assert.equal(getSdkSession(session.id)?.status, "suspended");
+  const restoredHandle = fakeHandle();
+  const replacement = withFakeDriver(async () => restoredHandle);
+  const restarted = new SdkSupervisor(new Registry(), MISSION_TEST_MCP_DEPS);
+  try {
+    admitting = true;
+    await restarted.restore();
+    assert.deepEqual(restoredHandle.sent.map(turn => turn.text), [RESTART_CONTINUATION_PROMPT]);
+  } finally {
+    await restarted.stopAll();
+    replacement.restore();
+  }
+});
+
+test("a refused human send preserves an existing capacity recovery marker", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { handle, supervisor, session } = await startWorking(t);
+  t.after(() => supervisor.stopAll());
+  handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+  await drain();
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  handle.send = async (_turn, assertCanSubmit) => {
+    admitting = false;
+    assertCanSubmit?.();
+    return "started";
+  };
+  await assert.rejects(supervisor.send(session.id, { text: "Try a smaller task" }), LiveRunDraining);
+  assert.equal(getSdkSession(session.id)?.turnInProgress, true);
+  assert.equal(supervisor.hasInFlightWork(), false);
+});
+
 test("a successful active SDK turn persists completion after live expiry before shutdown", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const handle = fakeHandle();

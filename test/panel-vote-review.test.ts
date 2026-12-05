@@ -28,7 +28,8 @@ const { panelVoteStrategy } = await import("../src/server/ensembles/strategies/p
 const { aggregatePanelVotes, parsePanelVerdict, PANEL_LENSES } = await import(
   "../src/shared/ensemble-strategies/panel-vote.ts"
 );
-const { ENSEMBLE_LIMITS, ensemblePayload } = await import("../src/shared/ensemble.ts");
+const { ENSEMBLE_LIMITS, ensemblePayload, readReviewAttemptReceipt } = await import("../src/shared/ensemble.ts");
+const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 const { buildPanelBallotPrompt } = await import("../src/server/ensembles/reviews/prompt.ts");
 const { EnsembleManager } = await import("../src/server/ensembles/manager.ts");
 const { Registry } = await import("../src/server/registry.ts");
@@ -495,6 +496,44 @@ test("a panel that never reaches quorum fails the run rather than promoting on o
   for (const artifact of store.listArtifacts(run.id)) {
     assert.equal(artifact.status, "ready", "every immutable snapshot survives a failed panel");
   }
+});
+
+test("drain waits for an admitted panel judge and preserves a below-quorum review for restart", async (t) => {
+  let admitting = true;
+  let firstCall = true;
+  let recovering = false;
+  let release!: () => void;
+  const response = new Promise<void>((resolve) => { release = resolve; });
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const { store, gateway, engine } = harness(async (prompt) => {
+    if (recovering) return ballot(prompt);
+    if (firstCall) {
+      firstCall = false;
+      await response;
+      return ballot(prompt);
+    }
+    admitting = false;
+    throw new LiveRunDraining();
+  });
+  const run = makeRun(store, panelPlan(3, 3));
+  const completedPanel = runToPanel(engine, gateway, store, run.id);
+  t.after(async () => { release(); await completedPanel.catch(() => {}); });
+  await waitFor(() => store.listLlmCalls(run.id).filter((call) => call.state === "interrupted").length === 2);
+  assert.equal(store.getRun(run.id)?.status, "evaluating");
+  assert.ok(liveRun.inFlight > 0, "the admitted judge still holds drain open");
+
+  release();
+  await waitFor(() => store.getRun(run.id)?.status === "waiting");
+  const firstAttempt = store.listStageAttempts(run.id).find((attempt) => attempt.driverKind === "review")!;
+  assert.equal(firstAttempt.status, "interrupted");
+  assert.equal(readReviewAttemptReceipt(firstAttempt.output).kind, "draining");
+  assert.deepEqual(store.listEvaluations(run.id).map((evaluation) => evaluation.status).sort(),
+    ["interrupted", "interrupted", "succeeded"]);
+
+  recovering = true;
+  admitting = true;
+  await engine.recover(run.id);
+  assert.equal(await completedPanel, "awaiting_decision");
 });
 
 // ---- recovery ----

@@ -469,7 +469,7 @@ function reviewStageBudget(
     // `interrupted` and `cancelled` spend neither budget: nobody read an answer, so nobody gave
     // one. Interruptions are counted here rather than in shared because they are not a CHARGE -
     // they are the thing the crash-loop ceiling bounds, and only the daemon asks that question.
-    if (attempt.status === "interrupted") interrupted += 1;
+    if (attempt.status === "interrupted" && readReviewAttemptReceipt(attempt.output).kind !== "draining") interrupted += 1;
   }
   // Only the NEWEST row can owe a wait. An older backoff was either already served or made moot
   // by whatever opened a row after it - a restart's interruption included.
@@ -934,6 +934,7 @@ export class EnsembleEngine {
       // on.
       if (stage.driverKind === "member" || stage.driverKind === "decision") return false;
       if (stage.driverKind === "review") {
+        if (!liveRun.allowsStart()) return false;
         const status = this.stageStatus(state, stage);
         const budget = reviewStageBudget(state.stageAttempts, stage.id);
         const waiting = budget.retryAt !== null && budget.retryAt > this.now();
@@ -1795,6 +1796,7 @@ export class EnsembleEngine {
     driver: ReviewDriver,
     opts: { operatorGranted?: boolean } = {},
   ): void {
+    if (!liveRun.allowsStart()) return;
     const now = this.now();
     const budget = reviewStageBudget(state.stageAttempts, stage.id);
     const attemptNumber = budget.latestNumber + 1;
@@ -1861,6 +1863,7 @@ export class EnsembleEngine {
     driver: ReviewDriver,
     signal: AbortSignal,
   ): Promise<void> {
+    using _operation = liveRun.track();
     const prepared = await this.withRunLock(runId, async () => this.prepareReview(runId, stageId, stageAttemptId));
     if (prepared.kind === "abandon") return;
     if (prepared.kind === "insufficient") {
@@ -1895,11 +1898,12 @@ export class EnsembleEngine {
     };
     let outcome: ReviewOutcome;
     try {
+      liveRun.assertCanStart();
       outcome = await driver.run(context);
     } catch (err) {
       outcome = {
         ok: false,
-        kind: "infrastructure",
+        kind: err instanceof LiveRunDraining ? "draining" : "infrastructure",
         detail: err instanceof Error ? err.message : String(err),
         evaluations: [],
       };
@@ -2120,13 +2124,16 @@ export class EnsembleEngine {
     // A failure, and which KIND decides which budget pays for it. The driver already classified
     // it; collapsing all three into one `failed` row is what made a provider blip cost the same
     // as a model returning prose, and made a restart cost the same as both.
-    if (outcome.kind === "interrupted") {
+    if (outcome.kind === "interrupted" || outcome.kind === "draining") {
       // Nobody read this answer, so nobody gave one: settle the row without spending anything.
       this.store.finishStageAttempt(
         stageAttemptId,
         ["running"],
         "interrupted",
-        { error: `${outcome.kind}: ${outcome.detail}` },
+        {
+          error: `${outcome.kind}: ${outcome.detail}`,
+          ...(outcome.kind === "draining" && { output: { kind: outcome.kind } }),
+        },
         now,
       );
       this.event(
@@ -2135,7 +2142,8 @@ export class EnsembleEngine {
         { stageId, detail: outcome.detail },
         `review_interrupted:${stageAttemptId}`,
       );
-      await this.advanceLocked(runId);
+      if (outcome.kind === "draining") this.setRunStatus(runId, "waiting", { activeStageId: stageId });
+      else await this.advanceLocked(runId);
       this.publish(runId);
       return;
     }

@@ -174,7 +174,7 @@ export interface ReviewDriverContext {
   stillActive(): boolean;
 }
 
-export type ReviewFailureKind = "empty_evidence" | "invalid_output" | "infrastructure" | "interrupted";
+export type ReviewFailureKind = "empty_evidence" | "invalid_output" | "infrastructure" | "interrupted" | "draining";
 
 /**
  * One evaluation row this attempt opened, and how the engine must settle it.

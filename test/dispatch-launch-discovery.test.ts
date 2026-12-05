@@ -554,3 +554,48 @@ test("drain preserves an operator turn accepted while terminal dispatch waits fo
   assert.equal(deliveries, 0, "a later daemon must not dispatch another worker over the retained terminal");
   assert.equal(registry.getTask(task.id)?.status, "backlog");
 });
+
+test("drain keeps an unmatched Herdr workspace on the queued task when its close fails", async () => {
+  const { TerminalLaunchDrainCleanupError } = await import("../src/server/terminal/launch-error.ts");
+  const registry = new Registry();
+  const repo = seedRepo("drain-herdr-rollback");
+  const checkout = join(home, "drain-herdr-slot");
+  const task = mkTask({ id: "drain-herdr-rollback", status: "dispatching", repoRoot: repo, agent: "claude" });
+  registry.upsertTask(task);
+  const retained = {
+    homeName: "work", homeBackend: "herdr", terminalResourceId: "multiplexer:herdr:retained-workspace",
+  } as const;
+  let launches = 0;
+  let teardowns = 0;
+  let deliveries = 0;
+  const dispatcher = new Dispatcher(registry, async () => { teardowns++; }, {
+    resolveRuntime: () => "terminal",
+    missionMcpDescriptor: async () => MISSION_DESCRIPTOR,
+    verifyMissionMcpTools: async () => ({ ok: true }),
+    worktrees: reusedSlotPool(repo, checkout),
+    spawn: async () => {
+      launches++;
+      throw new TerminalLaunchDrainCleanupError(retained, "Herdr close was not confirmed");
+    },
+    inject: async () => {
+      deliveries++;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  await dispatcher.dispatch(task.id);
+
+  const deferred = registry.getTask(task.id)!;
+  assert.equal(deferred.status, "backlog");
+  assert.equal(deferred.sessionId, null);
+  assert.equal(deferred.launchFailure, null);
+  assert.equal(deferred.homeName, retained.homeName);
+  assert.equal(deferred.homeBackend, retained.homeBackend);
+  assert.equal(deferred.terminalResourceId, retained.terminalResourceId);
+  assert.equal(deferred.worktreePath, realpathSync(checkout));
+  assert.match(deferred.error ?? "", /Herdr close was not confirmed/);
+  assert.deepEqual(readyBacklog([deferred], null), []);
+  await dispatcher.dispatch(task.id);
+  assert.equal(launches, 1);
+  assert.equal(deliveries, 0);
+  assert.equal(teardowns, 0);
+});

@@ -23,7 +23,7 @@ import {
   type PendingTerminalLaunch,
   type TaskLaunchFailure,
 } from "@shared/launch-failure.ts";
-import { TerminalLaunchError } from "./terminal/launch-error.ts";
+import { TerminalLaunchDrainCleanupError, TerminalLaunchError } from "./terminal/launch-error.ts";
 import type { NamedAgentEnvironment } from "./executables/named-variable.ts";
 import { terminalLaunchEnvironment } from "./agent-environment.ts";
 import { discardTerminalReceipt } from "./terminal/dispatch-observation.ts";
@@ -1455,6 +1455,10 @@ export class Dispatcher {
       });
     } catch (err) {
       if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
+      const drainCleanupFailure = err instanceof TerminalLaunchDrainCleanupError ? err : null;
+      if (drainCleanupFailure) {
+        retireOwnHome = () => this.retireSupersededHome(drainCleanupFailure.home, drainCleanupFailure.cleanupError);
+      }
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);
       pendingAgentStateHome = null;
       // A replaced attempt's failure is its own: the task row, its status and its resources
@@ -1463,8 +1467,15 @@ export class Dispatcher {
         await retireOwnHome?.();
         return;
       }
-      const cur = this.registry.getTask(taskId);
-      if (!cur) return;
+      let cur = this.registry.getTask(taskId);
+      if (!cur) {
+        if (drainCleanupFailure) await retireOwnHome?.();
+        return;
+      }
+      if (drainCleanupFailure) {
+        recordHome(drainCleanupFailure.home);
+        cur = this.registry.getTask(taskId)!;
+      }
       // A cancel/complete that settled the task in flight owns its terminal state
       // (and outcome) - don't overwrite it to `failed`. Only a cancel tears down;
       // a mid-flight complete keeps its worktree (Mark done must not discard work),
@@ -1485,24 +1496,26 @@ export class Dispatcher {
         return;
       }
       if (err instanceof LiveRunDraining) {
-        // The task prompt was deferred, but the discovered terminal may have accepted work
-        // from the operator while dispatch waited. Keep its home and checkout in that case.
+        // Keep a recorded workspace whose close failed, or a terminal that accepted operator
+        // work while dispatch waited, along with its checkout.
         const ownsAttempt = () => currentAttempt() && this.stillDispatching(taskId);
-        const terminalWork = () => {
+        const preservesTerminal = () => {
+          if (drainCleanupFailure) return true;
           const terminal = terminalSessionId ? this.registry.getSession(terminalSessionId) : undefined;
           return terminal?.state === "working" || terminal?.workCycle?.active === true
             || (terminal?.workCycle?.generation ?? 0) > 0;
         };
-        const returned = task.kind === "pipeline" || (!terminalWork() && await this.teardownTaskResources(
+        const returned = !preservesTerminal() && (task.kind === "pipeline" || await this.teardownTaskResources(
           taskId, cur, cur.error, ownsAttempt, undefined, {
             deleteFallbackBranch: provisionedWorktrees,
-            beforeHomeClose: () => ownsAttempt() && !terminalWork(),
+            beforeHomeClose: () => ownsAttempt() && !preservesTerminal(),
           },
         ));
         const latest = this.registry.getTask(taskId);
         if (currentAttempt() && latest?.status === "dispatching") {
-          const keepsTerminal = terminalWork();
-          this.recordDeferredLaunch(task, latest, returned || keepsTerminal ? task.error : latest.error, keepsTerminal);
+          const keepsHome = preservesTerminal();
+          const error = drainCleanupFailure?.cleanupError ?? (returned || keepsHome ? task.error : latest.error);
+          this.recordDeferredLaunch(task, latest, error, keepsHome);
         }
         observeDispatchFinished({ taskId, workUnitId, ...dispatchFacts(resolution, task), outcome: "superseded" });
         return;
@@ -2753,11 +2766,14 @@ export class Dispatcher {
   }
 
   /** A replacement can own the same display name. Only the returned resource identifies the old terminal. */
-  private async retireSupersededHome(home: SpawnedHome): Promise<void> {
+  private async retireSupersededHome(home: SpawnedHome, priorCleanupError?: string): Promise<void> {
     if (!home.terminalResourceId) return;
-    await (this.deps.killHome ?? killHome)(
+    const closed = await (this.deps.killHome ?? killHome)(
       home.homeName, this.deps.homeDeps, home.homeBackend ?? null, home.terminalResourceId,
-    ).catch(() => {});
+    ).catch(() => null);
+    if (priorCleanupError && !closed?.ok) {
+      console.warn(`[dispatch] Could not confirm cleanup of superseded workspace ${home.terminalResourceId}. ${priorCleanupError}`);
+    }
   }
 
   /**

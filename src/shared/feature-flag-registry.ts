@@ -6,6 +6,9 @@ import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
 /** The one owner of the headless-mode flag id: the gates and the shared contracts import it from here. */
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 
+/** Preview for the fenced code block Copy button. */
+export const CODE_BLOCK_COPY_FLAG_ID = "code-block-copy" as const;
+
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
 
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
@@ -232,6 +235,16 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: CODE_BLOCK_COPY_FLAG_ID,
+    label: "Copy button on code blocks",
+    description:
+      "Add a Copy button to the top-right corner of every fenced code block in the conversation, " +
+      "plans and reports, so a command can be copied without selecting it by hand. Files preview is unchanged.",
+    stage: "preview",
+    sessionSetting: "Controls the Copy button on fenced code blocks in conversations, plans and reports.",
+    keywords: ["copy", "clipboard", "code block", "fence", "command", "markdown"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

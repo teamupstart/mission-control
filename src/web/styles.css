@@ -33023,6 +33023,404 @@ span.line-run-prov {
   .restoring-tile-spinner { animation: none; }
 }
 
+/* ---- Session history: one card per managed episode ----------------------------------
+   A sibling of the Board session tile, drawn with its parts: the state-toned spine, a
+   state flag in the head, `.tile-flag` pills and `.btn` actions at the foot. Its own
+   classes rather than `.restoring-tile`, which belongs to the Restoring column's dashed
+   provisional look. State is primary (the spine and the flag: amber for Recoverable, blue
+   while the daemon is waiting, grey once Closed), then the title, then the disposition
+   kicker with the hold reason and delivery beside it. Each checkout is a compact block, and
+   an action's error is a tinted alert inside the card it belongs to. */
+.mh-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 9px 9px 0;
+  padding: 7px 9px;
+  color: var(--danger-text);
+  font-size: 11.5px;
+  border: 1px solid color-mix(in oklab, var(--danger) 40%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--danger) 8%, var(--panel));
+}
+.mh-banner > i {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  border-top-color: var(--danger);
+  border-radius: 50%;
+  animation: fleet-spinner-spin 0.8s linear infinite;
+}
+.mh-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 11px 10px 14px;
+  color: var(--fg);
+  background: linear-gradient(var(--panel), var(--panel-2));
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.mh-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  border-radius: 10px 0 0 10px;
+  background: var(--tone-color, var(--neutral));
+}
+.mh-card.tone-attention {
+  border-color: color-mix(in oklab, var(--attention) 30%, var(--border));
+}
+.mh-card .btn {
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: 7px;
+}
+.mh-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.mh-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-display);
+  font-size: 12.5px;
+  font-weight: 640;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.tile-flag.mh-state {
+  flex: none;
+  max-width: 52%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--tone-color);
+  border-color: color-mix(in oklab, var(--tone-color) 45%, var(--border));
+  background: color-mix(in oklab, var(--tone-color) 12%, transparent);
+}
+.tile-flag.mh-state.is-wrap {
+  white-space: normal;
+  text-align: right;
+  line-height: 1.3;
+  border-radius: 8px;
+}
+.mh-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 7px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.mh-kind {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.mh-kind.k-exit {
+  color: var(--danger-text);
+}
+.mh-kind.k-done {
+  color: var(--pr-open);
+}
+.mh-hold {
+  flex: 1 1 100%;
+  color: var(--fg);
+}
+.mh-delivery {
+  color: var(--muted);
+}
+.mh-delivery::before {
+  content: "↗ ";
+  color: var(--pr-merged);
+}
+.mh-cos {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border-soft);
+}
+.mh-cos > li {
+  padding: 7px 0 6px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.mh-cos > li:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+.mh-co {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.mh-co-line {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.mh-path {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  font: 10.5px/1.3 var(--mono);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-radius: 3px;
+}
+.mh-path:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.mh-path .dim {
+  color: var(--dim);
+}
+.mh-stat {
+  display: flex;
+  gap: 6px;
+}
+.tile-flag.mh-held {
+  color: var(--attention);
+  border-color: color-mix(in oklab, var(--attention) 40%, var(--border));
+  background: color-mix(in oklab, var(--attention) 9%, transparent);
+}
+.tile-flag.mh-returned {
+  color: var(--idle);
+  border-color: color-mix(in oklab, var(--idle) 40%, var(--border));
+  background: color-mix(in oklab, var(--idle) 9%, transparent);
+}
+.mh-diff {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.mh-diff > i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--neutral);
+  transform: translateY(-1px);
+}
+.mh-diff b {
+  font-weight: 650;
+}
+.mh-diff.d-saved {
+  color: var(--fg);
+}
+.mh-diff.d-saved > i {
+  background: var(--idle);
+}
+.mh-diff.d-wait > i,
+.mh-diff.d-pending > i,
+.mh-diff.d-saving > i {
+  background: transparent;
+  border: 1.5px solid var(--working);
+}
+.mh-diff.d-saving > i {
+  border-top-color: transparent;
+}
+.mh-diff.d-none > i {
+  background: var(--dim);
+}
+.mh-diff.d-expired {
+  color: var(--danger-text);
+}
+.mh-diff.d-expired > i {
+  background: var(--danger);
+}
+.mh-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.mh-note b {
+  color: var(--attention);
+  font-weight: 650;
+}
+.mh-restores {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+.mh-restores li {
+  display: flex;
+  gap: 6px;
+}
+.mh-restores li::before {
+  flex: none;
+  width: 10px;
+  text-align: center;
+  content: "✕";
+  color: var(--danger);
+}
+.mh-restores .r-completed::before {
+  content: "✓";
+  color: var(--idle);
+}
+.mh-restores .r-restoring::before,
+.mh-restores .r-promoting::before {
+  content: "↻";
+  color: var(--working);
+}
+.mh-restores code {
+  color: var(--fg);
+  font: 10px var(--mono);
+  overflow-wrap: anywhere;
+}
+.mh-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mh-card > .mh-acts {
+  padding-top: 2px;
+}
+.mh-alert {
+  margin: 0;
+  padding: 6px 8px;
+  color: var(--danger-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  border: 1px solid color-mix(in oklab, var(--danger) 45%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--danger) 10%, var(--panel));
+}
+.mh-alert::before {
+  content: "! ";
+  font-weight: 800;
+}
+.mh-inset {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-2);
+}
+.mh-inset.confirm {
+  border-color: color-mix(in oklab, var(--attention) 40%, var(--border));
+  background: color-mix(in oklab, var(--attention) 7%, var(--bg-2));
+}
+.mh-inset h3 {
+  margin: 0;
+  color: var(--dim);
+  font: 650 9.5px/1 var(--sans);
+  letter-spacing: 0.3px;
+  text-transform: uppercase;
+}
+.mh-inset p {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+.mh-inset .sub {
+  color: var(--muted);
+}
+.mh-targets {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.mh-target {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  text-align: left;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--panel);
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.mh-target:hover:not(:disabled) {
+  border-color: color-mix(in oklab, var(--working) 55%, var(--border));
+  background: color-mix(in oklab, var(--working) 10%, var(--panel));
+}
+.mh-target:focus-visible {
+  outline: 2px solid var(--select);
+  outline-offset: 1px;
+}
+.mh-target .g {
+  color: var(--working);
+}
+.mh-target .t {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.mh-target small {
+  color: var(--dim);
+  font-size: 10.5px;
+}
+.mh-target:disabled {
+  color: var(--dim);
+  background: transparent;
+  cursor: not-allowed;
+}
+.mh-target:disabled .g {
+  color: var(--dim);
+}
+.mh-target:disabled small {
+  color: var(--muted);
+}
+.mh-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+.mh-field input {
+  width: 100%;
+  padding: 5px 7px;
+  color: var(--fg);
+  font: 11px var(--mono);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+}
+.mh-field input:focus {
+  outline: 2px solid var(--select);
+  outline-offset: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mh-banner > i { animation: none; }
+}
+
 /* ---- ensemble clusters: sibling members, framed together ----
    A run's members are one piece of work spread over several agents, and on a board they
    scatter like unrelated sessions. The frame is presentational ONLY - it carries no drag

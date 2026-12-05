@@ -166,6 +166,46 @@ test("trust approval, timeout correlation, stop and managed queue controls use t
   await shoot(dashboard, "proven-pr");
 });
 
+test("a Pi trust answer after expiry leaves the unstarted task in Backlog at the next startup", async ({ dashboard, daemon }) => {
+  const installed = await dashboard.request.post(`${daemon.baseURL}/api/setup/install`, { data: { id: "pi-integration" } });
+  expect(installed.ok(), await installed.text()).toBe(true);
+  const runtime = await dashboard.request.put(`${daemon.baseURL}/api/harnesses/config`, { data: { sessionRuntime: { pi: "sdk" } } });
+  expect(runtime.ok(), await runtime.text()).toBe(true);
+  const flag = await dashboard.request.put(`${daemon.baseURL}/api/feature-flags`, {
+    data: { kind: "flag", id: "live-duration", enabled: true },
+  });
+  expect(flag.ok(), await flag.text()).toBe(true);
+  await daemon.shutdown();
+  await daemon.restart({ MISSION_LIVE_DURATION: "18s" });
+  const title = "Run Pi after the next startup";
+  const created = await dashboard.request.post(`${daemon.baseURL}/api/tasks`, {
+    data: { repoRoot: daemon.repo, title, intent: "Prepare a release note", kind: "ship", agent: "pi", workflowId: null },
+  });
+  expect(created.ok(), await created.text()).toBe(true);
+  const task = await created.json() as { id: string };
+  await dashboard.goto(daemon.baseURL);
+  await dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first().click();
+  const trust = dashboard.getByRole("button", { name: /Trust project$/ });
+  await expect(trust).toBeVisible();
+  const beforeDrainLog = daemon.readLog().length;
+  await expect.poll(async () => {
+    const health = await dashboard.request.get(`${daemon.baseURL}/api/health`);
+    return (await health.json()).liveRun;
+  }, { timeout: 25_000 }).toBe("draining");
+  const answer = dashboard.waitForResponse(response => response.url().endsWith("/select-option"));
+  await trust.click();
+  expect((await answer).ok()).toBe(true);
+  await expect.poll(() => daemon.readLog().slice(beforeDrainLog)).toContain("shutdown finished");
+  await daemon.restart({ MISSION_LIVE_DURATION: undefined });
+  await dashboard.goto(daemon.baseURL);
+  await dashboard.getByRole("navigation", { name: "The Line" }).getByRole("button", { name: /^Backlog,/ }).click();
+  await expect(dashboard.getByRole("region", { name: "Backlog drawer" }).getByRole("button", { name: title, exact: true })).toBeVisible();
+  const queue = await dashboard.request.get(`${daemon.baseURL}/api/tasks`);
+  expect((await queue.json()) as unknown[]).toContainEqual(expect.objectContaining({
+    id: task.id, status: "backlog", sessionId: null, worktreePath: null, error: null,
+  }));
+});
+
 
 test("reset cancels an extension question before rebinding the replacement", async ({ dashboard, daemon }) => {
   await dispatch(dashboard, daemon, "PI_BLOCK");

@@ -1744,7 +1744,7 @@ test('an already aborted check acquires no worktree and never reaches platform l
   assert.deepEqual(liveRows(), []);
 });
 
-test("a check that crosses the live deadline during lease preparation releases its tree without spawning", async (t) => {
+test("a check that crosses the live deadline during lease preparation releases its tree without spawning", { skip: !SUPPORTED }, async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   const f = fixture();
   let admitting = true;

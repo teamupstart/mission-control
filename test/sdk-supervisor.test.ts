@@ -3811,6 +3811,42 @@ test("a capacity failure with a queued turn keeps the cycle open until that turn
   assert.equal(card?.workCycle?.generation, generation! + 1);
 });
 
+for (const continuing of [true, false]) {
+  test(`a capacity result before a steer acknowledgement preserves ${continuing ? "the observed continuation" : "durable retry ownership"}`, async (t) => {
+    const { handle, registry, supervisor, session, continuations } = await startWorking(t);
+    t.after(() => supervisor.stopAll());
+    const id = session.id;
+    const generation = registry.getSession(id)?.workCycle?.generation;
+    handle.send = async (turn) => {
+      handle.sent.push(turn);
+      handle.push({ kind: "turn_done", usage: null, failure: CAPACITY });
+      await drain();
+      assert.equal(getSdkSession(id)?.turnInProgress, true, "the provisional send still owns the pending work");
+      if (continuing) {
+        handle.push({ kind: "state", state: "working", activity: "reading the follow-up" });
+        await drain();
+        assert.equal(registry.getSession(id)?.activity, "reading the follow-up");
+      }
+      return "steered";
+    };
+
+    assert.equal(await supervisor.send(id, { text: "then run the tests" }), "steered");
+    assert.equal(getSdkSession(id)?.turnInProgress, true, "the acknowledgement keeps the work recoverable");
+    assert.equal(registry.getSession(id)?.workCycle?.generation, generation);
+    assert.equal(supervisor.hasInFlightWork(), continuing);
+    t.mock.timers.tick(capacityRetryPlan(1)!.delayMs);
+    await drain();
+    assert.equal(continuations(), continuing ? 0 : 1, "only a steer folded into the failed turn needs a retry");
+    assert.equal(supervisor.hasInFlightWork(), true);
+
+    handle.push({ kind: "turn_done", usage: null });
+    await drain();
+    assert.equal(registry.getSession(id)?.workCycle?.generation, generation! + 1);
+    assert.equal(getSdkSession(id)?.turnInProgress, false);
+    assert.equal(supervisor.hasInFlightWork(), false);
+  });
+}
+
 test("drain holds capacity retries for next startup and lets an active SDK result settle normally", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   t.mock.timers.enable({ apis: ["setTimeout"], now: 1_000_000 });

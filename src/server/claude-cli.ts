@@ -192,8 +192,9 @@ async function runClaudeRaw(
   prompt: string,
   opts: ClaudeRunOptions,
   outputFormat: ClaudeOutputFormat,
-  assertCanStart?: () => void,
 ): Promise<{ stdout: string; envelope: Record<string, unknown> | null; cliVersion?: string }> {
+  liveRun.assertCanStart();
+  using _operation = liveRun.track();
   const executable = await locateExecutable("claude");
   if (!executable) throw new Error('agent binary "claude" not found in the executable environment');
   return await new Promise((resolve, reject) => {
@@ -274,7 +275,7 @@ async function runClaudeRaw(
     if (opts.thinking === "off") env.MAX_THINKING_TOKENS = "0";
     const child = (() => {
       try {
-        assertCanStart?.();
+        liveRun.assertCanStart();
         return spawn(executable.path, args, {
           cwd: opts.cwd ?? HEADLESS_CWD,
           stdio: ["pipe", "pipe", "pipe"],
@@ -375,7 +376,7 @@ async function runClaudeRaw(
 
 export function runClaudePrint(prompt: string, opts: ClaudeRunOptions = {}) {
   // The init frame identifies how this executable accounts for resumed usage.
-  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json", () => liveRun.assertCanStart());
+  return runClaudeRaw(prompt, opts, opts.reviewResumeId ? "stream-json" : "json");
 }
 
 export async function runClaudeText(prompt: string, opts: ClaudeRunOptions = {}): Promise<string> {

@@ -178,7 +178,7 @@ const { codexRunner, configureCodexRunnerTransport } = await import("../src/serv
 const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 const { setLlmSpendSink } = await import("../src/server/llm/spend.ts");
 type LlmSpendReport = import("../src/shared/llm-spend.ts").LlmSpendReport;
-const { HEADLESS_CWD } = await import("../src/server/claude-cli.ts");
+const { HEADLESS_CWD, runClaudeToolTrace } = await import("../src/server/claude-cli.ts");
 const { parseModelJson, runStructured, unwrapEnvelope } = await import("../src/server/llm/structured.ts");
 const { LLM_RUNNER_IDS, grantRefusal } = await import("../src/shared/llm.ts");
 // The one caller that holds tools, and therefore the one that decides whether the grant
@@ -293,7 +293,7 @@ test("the registry answers for every declared runner", () => {
   assert.equal(llmRunner().id, DEFAULT_LLM_RUNNER_ID, "the no-argument runner is the default");
 });
 
-test("the print and exec transports refuse work when the deadline passes during executable resolution", async t => {
+test("the print, trace and exec transports refuse work when the deadline passes during executable resolution", async t => {
   t.after(configureClaudeRunnerTransport(() => "print"));
   t.after(configureCodexRunnerTransport(() => "exec"));
   let admitting = true;
@@ -302,9 +302,10 @@ test("the print and exec transports refuse work when the deadline passes during 
   syncBuiltinESMExports();
   t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
 
-  for (const id of ["claude", "codex"] as const) {
+  for (const run of [() => llmRunner("claude").run("print"), () => llmRunner("codex").run("exec"),
+    () => runClaudeToolTrace("trace")]) {
     admitting = true;
-    const result = llmRunner(id).run("prepared before expiry");
+    const result = run();
     admitting = false;
     await assert.rejects(result, LiveRunDraining);
   }

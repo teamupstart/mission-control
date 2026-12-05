@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from "@shared/types.ts";
+import { LiveRunDraining } from "../../live-run.ts";
 import { EventStream } from "../../sdk/event-stream.ts";
 import type { LaunchedSdkSession, SdkSessionHandle, SdkTurn, SessionRequestAnswer } from "../types.ts";
 import { PiUIBridge } from "./sdk-ui.ts";
@@ -24,6 +25,15 @@ export async function startPi(
   let initialized = false;
   const ready = initialize(out, ui, abort.signal, (handle) => { driver = handle; })
     .then((handle) => { initialized = true; return handle; });
+  const acceptedPromptFingerprint = ready.then(
+    session => session.acceptedPromptFingerprint,
+    (error: unknown) => {
+      if (error instanceof LiveRunDraining) throw error;
+      return null;
+    },
+  );
+  // Direct sessions need not consume a receipt. A dispatch does, to defer its unstarted task.
+  void acceptedPromptFingerprint.catch(() => {});
   // Always observe rejection, including one that occurs after launch yielded to a question.
   void ready.catch((error: unknown) => {
     if (abort.signal.aborted && driver) return; // The stop attempt owns disposal and the exit event.
@@ -38,7 +48,7 @@ export async function startPi(
     return driver;
   };
   const handle: LaunchedSdkSession = {
-    acceptedPromptFingerprint: ready.then(session => session.acceptedPromptFingerprint, () => null),
+    acceptedPromptFingerprint,
     get runtimeClosed() { return driver?.runtimeClosed; },
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,

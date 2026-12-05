@@ -6219,6 +6219,54 @@ test("a deferred legacy Persona correction keeps the directive used by the first
     "Original drain directive");
 });
 
+test("a deferred Persona correction preserves the absence of a directive across restart", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const id = "duration-no-directive";
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const store = seedSubmission(id, providerRetryGraph);
+  const requests: string[] = [];
+  const runner = providerRetryRunner(async prompt => {
+    requests.push(prompt);
+    if (requests.length === 1) {
+      admitting = false;
+      return "unparseable provider response";
+    }
+    return JSON.stringify({
+      verdict: "pass", summary: "Corrected the verdict", confidence: 0.9,
+      approvalDetails: { reason: "Intent is met", evidence: [] },
+    });
+  });
+  let engine = providerRetryEngine(store, runner, Date.now);
+  t.after(() => engine.stop());
+  t.after(() => { store.cancelRun(runId, "test_cleanup"); });
+  engine.start();
+  engine.activateSubmission(submissionId);
+  await waitFor(() => !admitting && !engine.hasInFlightWork());
+  const attempt = store.latestAttemptForNode(submissionId, "p")!;
+  assert.equal(attempt.state, "queued");
+  assert.equal(attempt.operatorDirective, null);
+  assert.equal(attempt.reviewRejections?.[0]?.basis, "parse");
+  assert.equal(store.personaOperationCorrectionCalls(attempt.reviewInput!.operationId), 1);
+  assert.equal(requests.length, 1);
+  await engine.stop();
+
+  const lateDirective = "Apply this directive only to a new Persona review";
+  assert.ok(store.setRunPersonaDirective(runId, "p", lateDirective,
+    { kind: "persona_directive_set", payload: { nodeId: "p" } }, Date.now()));
+  admitting = true;
+  engine = providerRetryEngine(new WorkflowStore(), runner, Date.now);
+  engine.start();
+  await waitFor(() => store.getRun(runId)?.status === "completed");
+  assert.equal(requests.length, 2);
+  assert.ok(requests[1]!.startsWith(requests[0]!));
+  assert.match(requests[1]!, /Correction required:/);
+  assert.equal(requests[1]!.includes(lateDirective), false);
+  assert.equal(store.getAttempt(attempt.id)?.operatorDirective, null);
+});
+
 test("a Persona refused after its call record was created is interrupted, not a failed execution", async (t) => {
   const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
   let admitting = true;

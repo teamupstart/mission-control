@@ -379,7 +379,7 @@ for (const pooled of [true, false]) {
     } };
     await assert.rejects(runtime.executorFor(ref)({ ...REQUEST, repoRoot: clone, headSha: sha }), LiveRunDraining);
     assert.equal(spawns, 0);
-    assert.deepEqual(fake.ran, [], "the dependency setup never starts after expiry");
+    assert.equal(fake.ran.length, 0, "the dependency setup never starts after expiry");
     assert.equal(slotReleases, 0, "a deferred claim never borrows the check slot");
     assert.equal(leaseRows.get(ref.attemptId), null, "a confirmed return frees the attempt id for retry");
     if (!pooled) assert.ok(disposablePath && !existsSync(disposablePath));

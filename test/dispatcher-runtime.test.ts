@@ -837,3 +837,44 @@ test("drain leaves queued dispatch untouched and defers a launch whose preparati
   assert.equal(registry.getTask(task.id)?.status, "running", "restart can recreate the fallback branch");
   assert.equal(supervisor.starts.length, 1);
 });
+
+for (const scheduled of [false, true]) {
+  for (const expiresDuringPreparation of [false, true]) {
+    test(`drain ${scheduled ? "defers scheduled" : "records an interrupted manual"} chat ${expiresDuringPreparation ? "during preparation" : "before dispatch"}`, async t => {
+      const { liveRun } = await import("../src/server/live-run.ts");
+      const registry = new Registry();
+      const id = `drain-chat-${scheduled}-${expiresDuringPreparation}`;
+      const repo = seedRepo(id);
+      const task = mkTask({ id, kind: "chat", status: "dispatching", repoRoot: repo,
+        scheduleId: scheduled ? "chat-mission" : null });
+      registry.upsertTask(task);
+      const supervisor = fakeSupervisor(registry);
+      let admitting = expiresDuringPreparation;
+      let prepared = false;
+      t.mock.method(liveRun, "allowsStart", () => admitting);
+      const dispatcher = new Dispatcher(registry, undefined, {
+        supervisor,
+        resolveRuntime: () => "sdk",
+        worktrees: new WorktreeManager(undefined, {
+          resolvePolicy: () => ({ enabled: false, maxSlots: 1, setupArgv: null }),
+        }),
+        missionMcpDescriptor: async () => {
+          prepared = true;
+          admitting = false;
+          return MISSION_DESCRIPTOR;
+        },
+        verifyMissionMcpTools: async () => ({ ok: true }),
+      });
+      await dispatcher.dispatch(id);
+      assert.equal(prepared, expiresDuringPreparation);
+      assert.deepEqual(supervisor.starts, []);
+      const result = registry.getTask(id);
+      assert.equal(result?.status, scheduled ? "backlog" : "failed");
+      if (scheduled) assert.equal(result?.error, task.error);
+      else {
+        assert.match(result?.error ?? "", /draining after its live duration/);
+        assert.ok(result?.launchFailure);
+      }
+    });
+  }
+}

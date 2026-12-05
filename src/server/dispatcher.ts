@@ -494,7 +494,7 @@ export class Dispatcher {
     if (!task) return;
     if (task.status === "backlog" && taskHoldsLaunchResources(task)) return;
     if (!liveRun.allowsStart()) {
-      if (task.status === "dispatching") this.patch(taskId, { status: "backlog" });
+      if (task.status === "dispatching") this.recordDeferredLaunch(task, task, task.error);
       return;
     }
     using worktreeUse = reserveWorktreeUse(taskRepoRefs(task).flatMap((ref) => ref.worktreePath ? [ref.worktreePath] : []));
@@ -1501,12 +1501,8 @@ export class Dispatcher {
         ));
         const latest = this.registry.getTask(taskId);
         if (currentAttempt() && latest?.status === "dispatching") {
-          this.patch(taskId, {
-            status: task.status === "failed" || (task.kind === "pipeline" && task.status === "running")
-              ? task.status : "backlog",
-            error: returned || terminalWork() ? task.error : latest.error,
-            dispatchedAt: task.dispatchedAt,
-          });
+          const keepsTerminal = terminalWork();
+          this.recordDeferredLaunch(task, latest, returned || keepsTerminal ? task.error : latest.error, keepsTerminal);
         }
         observeDispatchFinished({ taskId, workUnitId, ...dispatchFacts(resolution, task), outcome: "superseded" });
         return;
@@ -2499,6 +2495,17 @@ export class Dispatcher {
       repoRoot: taskHasRepository(task) ? task.repoRoot : null,
     });
     supervisorOwnsStateHome = true;
+    // An SDK startup question can publish a provisional card before turn one is accepted.
+    // In a timed run, keep the dispatch provisional through that question. The driver
+    // reports a typed drain refusal only after disposing the unstarted runtime.
+    if (liveRun.deadline !== null && session.acceptedPromptFingerprint instanceof Promise) {
+      try {
+        await session.acceptedPromptFingerprint;
+      } catch (error) {
+        if (error instanceof LiveRunDraining) await supervisor.stop(session.id);
+        throw error;
+      }
+    }
     // A cancel and a redispatch while the driver started put the task back in `dispatching`
     // under a later attempt. That attempt owns the task row and its resources, so this worker
     // is stopped alone, before anything binds it, and nothing else is torn down.
@@ -3049,7 +3056,22 @@ export class Dispatcher {
     }
   }
 
-  /** Merge fields onto the CURRENT registry task, never a stale local snapshot. */
+  private recordDeferredLaunch(before: Task, latest: Task, error: string | null, sessionKept = false): void {
+    if (before.status === "failed" || (before.kind === "pipeline" && before.status === "running")) {
+      this.patch(latest.id, { status: before.status, error, dispatchedAt: before.dispatchedAt });
+    } else if (taskAllowsBacklog(latest)) {
+      this.patch(latest.id, { status: "backlog", error, dispatchedAt: before.dispatchedAt });
+    } else {
+      const reason = new LiveRunDraining().message;
+      this.patch(latest.id, {
+        status: "failed",
+        error: error ? `${reason} ${error}` : reason,
+        launchFailure: this.launchFailureFor(latest, sessionKept),
+        dispatchedAt: before.dispatchedAt,
+      });
+    }
+  }
+
   /** This attempt's launch-failure record, as `cur` stood when it failed. */
   private launchFailureFor(cur: Task, sessionKept = false): TaskLaunchFailure {
     const resident = TASK_KIND_BEHAVIOR[cur.kind].launch === "resident";
@@ -3078,6 +3100,7 @@ export class Dispatcher {
     }
   }
 
+  /** Merge fields onto the CURRENT registry task, never a stale local snapshot. */
   private patch(taskId: string, fields: Partial<Task>): void {
     const cur = this.registry.getTask(taskId);
     if (!cur) return;

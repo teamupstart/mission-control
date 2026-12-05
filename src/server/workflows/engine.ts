@@ -1578,8 +1578,7 @@ export class WorkflowEngine {
       // A call refused at the live deadline is deferred, never a missing correction: a resumed
       // correction refused at its start reports no call, which would otherwise read as one.
       if (deferred && result.kind !== "ok") {
-        const keepDirective = consumed > 0 || executionRecorded;
-        this.store.deferAttempt(claimed.id, keepDirective ? { ...initial, operatorDirective: claimed.operatorDirective } : initial);
+        this.store.deferAttempt(claimed.id, initial, { keepClaimedDirective: consumed > 0 || executionRecorded });
         this.onRunChanged(run.id);
         return;
       }

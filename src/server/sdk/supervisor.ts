@@ -218,6 +218,10 @@ class SessionFrozenError extends Error {}
 /** The refusal an automated turn meets on a paused session, held or frozen. */
 const SESSION_HELD = "this session is paused - its automated turns wait until it resumes";
 
+interface TurnAcceptance {
+  capacityFailure?: { reason: string; continuing: boolean; retryScheduled: boolean };
+}
+
 export class SdkSupervisor {
   /** Live handles by session id. The only reference to a running driver. */
   private handles = new Map<string, SdkSessionHandle>();
@@ -239,7 +243,7 @@ export class SdkSupervisor {
     return this.startOwnership.size > 0 || this.acceptingTurns.size > 0
       || [...this.unfinishedTurns.values()].some(count => count > 0);
   }
-  private acceptingTurns = new Set<string>();
+  private acceptingTurns = new Map<string, TurnAcceptance>();
   /**
    * Accepted launch-window prompts held until the driver reports their native Goal key, each
    * with its follow-up's expected-echo ticket (none for the launch prompt itself).
@@ -904,7 +908,8 @@ export class SdkSupervisor {
       // crash window where restart reads an idle row and silently drops acknowledged work.
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
       let humanEcho: HumanEchoTicket | null = null;
       try {
         // A human follow-up has a second door: the agent's prompt hook reports the same text
@@ -924,16 +929,20 @@ export class SdkSupervisor {
         // A delivered turn resumes the work, so a retry waiting on the same session would
         // only repeat it. Cancelled only once the driver took the turn: a refused send must
         // leave the retry in place, or nothing would ever finish the failed turn.
-        this.cancelCapacityRetry(id);
+        // A steer acknowledged after a capacity result needs its retry unless another turn
+        // has since started.
+        if (disposition !== "steered" || !acceptance.capacityFailure || acceptance.capacityFailure.continuing) {
+          this.cancelCapacityRetry(id);
+        }
         if (acceptedGoal) this.captureAcknowledgedGoal(id, acceptedGoal, humanEcho, disposition);
         if (disposition === "steered") {
           const outstanding = this.unfinishedTurns.get(id) ?? 0;
-          // If the driver knew of an unobserved turn, the reservation already represents
-          // that turn. Otherwise retire only the reservation for this send. Either way,
-          // a completion seen before the acknowledgement must not be counted again.
-          const remaining = unfinished === 0 ? outstanding : Math.max(0, outstanding - 1);
+          // A steer uses the active turn's completion. If the driver already began a
+          // continuation after capacity failure, the outstanding reservation now owns it.
+          const remaining = unfinished === 0 || acceptance.capacityFailure?.continuing
+            ? outstanding : Math.max(0, outstanding - 1);
           this.unfinishedTurns.set(id, remaining);
-          if (remaining === 0) {
+          if (remaining === 0 && !this.restoreCapacityRetry(id, handle, acceptance)) {
             this.recordTurnInProgress(id, false);
             if (!this.shuttingDown && this.handles.get(id) === handle) {
               // The event pump already logged the completion. Only restore idle if the
@@ -950,7 +959,9 @@ export class SdkSupervisor {
         // reserved. Retire exactly that slot; any older accepted turn remains recoverable.
         const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
         this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
+          this.recordTurnInProgress(id, remaining > 0);
+        }
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -981,20 +992,25 @@ export class SdkSupervisor {
       const unfinished = this.unfinishedTurns.get(id) ?? 0;
       setSdkSessionTurnInProgress(id, true);
       this.unfinishedTurns.set(id, unfinished + 1);
-      this.acceptingTurns.add(id);
+      const acceptance: TurnAcceptance = {};
+      this.acceptingTurns.set(id, acceptance);
       try {
         const disposition = await handle.sendIfIdle(turn);
         if (disposition === "started") this.cancelCapacityRetry(id);
         if (disposition === null) {
           const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
           this.unfinishedTurns.set(id, remaining);
-          this.recordTurnInProgress(id, remaining > 0);
+          if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
+            this.recordTurnInProgress(id, remaining > 0);
+          }
         }
         return disposition;
       } catch (err) {
         const remaining = Math.max(0, (this.unfinishedTurns.get(id) ?? 1) - 1);
         this.unfinishedTurns.set(id, remaining);
-        this.recordTurnInProgress(id, remaining > 0);
+        if (remaining > 0 || !this.restoreCapacityRetry(id, handle, acceptance)) {
+          this.recordTurnInProgress(id, remaining > 0);
+        }
         throw err;
       } finally {
         this.acceptingTurns.delete(id);
@@ -2114,8 +2130,10 @@ export class SdkSupervisor {
             this.recordTurnInProgress(id, false);
           }
         }
+        const acceptance = this.acceptingTurns.get(id);
         if (evt.kind === "state" && evt.state === "working") {
-          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && !this.acceptingTurns.has(id)) {
+          if (acceptance?.capacityFailure) acceptance.capacityFailure.continuing = true;
+          if ((this.unfinishedTurns.get(id) ?? 0) === 0 && (!acceptance || acceptance.capacityFailure)) {
             this.unfinishedTurns.set(id, 1);
           }
           this.recordTurnInProgress(id, true);
@@ -2134,6 +2152,10 @@ export class SdkSupervisor {
             holdWorkCycle = true;
           } else if (!evt.failure) {
             this.capacityAttempts.delete(id);
+          }
+          if (acceptance) {
+            acceptance.capacityFailure = evt.failure?.kind === "capacity" && remaining <= 1 && (holdWorkCycle || retryPending !== null)
+              ? { reason: evt.failure.message, continuing: false, retryScheduled: retryPending !== null } : undefined;
           }
           this.recordTurnInProgress(id, remaining > 0 || retryPending !== null);
           deferIdle = remaining > 0;
@@ -2242,6 +2264,20 @@ export class SdkSupervisor {
         `(attempt ${plan.attempt} of ${plan.maxAttempts})`,
     );
     return capacityRetryActivity(plan);
+  }
+
+  /** A provisional send can defer a capacity retry before its disposition is known. */
+  private restoreCapacityRetry(id: string, handle: SdkSessionHandle, acceptance: TurnAcceptance): boolean {
+    const failure = acceptance.capacityFailure;
+    if (!failure || this.shuttingDown || this.handles.get(id) !== handle) return false;
+    if (failure.retryScheduled || this.capacityRetries.has(id)) return true;
+    const activity = this.scheduleCapacityRetry(id, handle, failure.reason);
+    if (activity === null) this.settleCapacityRetry(id);
+    else {
+      this.recordTurnInProgress(id, true);
+      this.registry.applyDriverEvent(id, { kind: "state", state: "working", activity });
+    }
+    return true;
   }
 
   /** Send the continuation, through the same idle-only boundary every automated turn uses. */

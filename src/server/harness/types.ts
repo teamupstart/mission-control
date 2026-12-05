@@ -1024,7 +1024,7 @@ export interface SdkTurn {
 }
 
 /** The native turn accepted at launch. A driver awaiting a startup answer settles this
- * after seeding, or with null if startup ends without accepting a turn. */
+ * after seeding, rejects on confirmed drain deferral, or returns null on other refusals. */
 export type LaunchedSdkSession = SdkSessionHandle & SdkLaunchReceipt;
 
 export interface SdkLaunchReceipt {

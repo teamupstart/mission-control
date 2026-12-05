@@ -2299,7 +2299,7 @@ export function parseWorkflowNodeAttemptRow(value: unknown): WorkflowNodeAttempt
       row.id,
       "operator_directive_json",
       row.operator_directive_json ?? null,
-      WorkflowPersonaDirectiveSnapshotSchema,
+      WorkflowPersonaDirectiveSnapshotSchema.nullable(),
       WORKFLOW_LIMITS.personaDirectiveBytes + 1_000,
     ),
     reviewRejections: parseNullableJson("workflow_node_attempts", row.id, "review_rejections_json", row.review_rejections_json,
@@ -10736,10 +10736,12 @@ export class WorkflowStore {
     effortUnsupported: ThinkingLevel | null = null,
   ): WorkflowNodeAttempt | null {
     return this.mutate(() => {
-      const initial = this.getAttempt(id);
-      if (!initial || !["queued", "retry_wait"].includes(initial.state)) return null;
-      let snapshot = initial.operatorDirective ?? null;
-      if (initial.persona && !snapshot) {
+      const row = this.db.prepare("SELECT * FROM workflow_node_attempts WHERE id = ?").get(id);
+      if (!row) return null;
+      const initial = parseWorkflowNodeAttemptRow(row);
+      if (!["queued", "retry_wait"].includes(initial.state)) return null;
+      let snapshot: WorkflowPersonaDirectiveSnapshot | null = null;
+      if (initial.persona && row.operator_directive_json == null) {
         const submission = this.getSubmission(initial.submissionId);
         const run = submission ? this.getRun(submission.runId) : null;
         const active = run?.personaDirectives?.find((item) => item.nodeId === initial.nodeId);
@@ -10766,15 +10768,24 @@ export class WorkflowStore {
     }, (result) => result ? { kind: "attempt", id: result.id, now } : null);
   }
 
-  /** Release an unstarted claim at the instance deadline without consuming its retry state. */
-  deferAttempt(id: string, previous: WorkflowNodeAttempt): void {
+  /**
+   * Release an unstarted execution at the instance deadline without consuming its retry state.
+   * If an earlier execution used no directive, store JSON null for that frozen absence.
+   * SQL NULL lets the first execution capture the operator's current directive.
+   */
+  deferAttempt(id: string, previous: WorkflowNodeAttempt, options: { keepClaimedDirective?: boolean } = {}): void {
     this.mutate(() => {
       this.db.prepare(`UPDATE workflow_node_attempts
         SET state = ?, retry_at = ?, started_at = ?, finished_at = ?, error = ?,
-            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?, operator_directive_json = ?
+            runner_id = ?, model_id = ?, effort = ?, effort_unsupported = ?,
+            operator_directive_json = CASE
+              WHEN ? OR operator_directive_json = 'null' THEN COALESCE(operator_directive_json, 'null')
+              ELSE ?
+            END
         WHERE id = ? AND state = 'running'`).run(
         previous.state, previous.retryAt, previous.startedAt, previous.finishedAt, previous.error,
         previous.runner, previous.model, previous.effort ?? null, previous.effortUnsupported ?? null,
+        options.keepClaimedDirective && previous.persona ? 1 : 0,
         previous.operatorDirective ? JSON.stringify(previous.operatorDirective) : null, id,
       );
     }, () => ({ kind: "attempt", id, now: Date.now() }));

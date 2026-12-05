@@ -163,6 +163,8 @@ test("Resume and Complete open in place, unavailable terminals say why, and an a
   await resume.click();
   await picker.getByRole("button", { name: /Ghostty/ }).click();
   await expect(card.getByRole("alert")).toHaveText("The terminal refused the launch.");
+  // The refused choice took focus with it; it comes back to the card's first available action.
+  await expect(resume).toBeFocused();
   await expect(history.getByRole("alert")).toHaveCount(1);
   await expect(history.getByRole("article").filter({ hasText: "Hide settled episodes" }).getByRole("alert")).toHaveCount(0);
 });

@@ -87,7 +87,9 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
   const [focusTo, setFocusTo] = useState<{ id: string; selector: string } | null>(null);
   useEffect(() => {
     if (!focusTo) return;
-    cards.current.get(focusTo.id)?.querySelector<HTMLElement>(focusTo.selector)?.focus();
+    // Only focus that the closing panel took with it: never pull focus from where the person moved it.
+    const active = document.activeElement;
+    if (!active || active === document.body) cards.current.get(focusTo.id)?.querySelector<HTMLElement>(focusTo.selector)?.focus();
     setFocusTo(null);
   }, [focusTo]);
   if (!episodes.length && !readError) return null;
@@ -100,6 +102,8 @@ export function ManagedEpisodeHistory({ tasks, episodesNeedingAttention: episode
     setError(episode.id, result.ok ? null : result.error ?? "Episode action failed");
     setSelection(null);
     setConfirming(null);
+    // A Resume or Complete taken from its panel removes the control that had focus; hand it back to the card.
+    setFocusTo({ id: episode.id, selector: FOOT });
     refresh();
   }
   return <section className="board-col tone-attention mh-col" aria-label="Managed session history">

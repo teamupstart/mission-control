@@ -23,7 +23,9 @@ export async function expectCheckoutStatus(
   await expect(checkout.locator(".mh-stat")).toHaveText(status.flag, options);
   await expect(checkout.locator(".mh-diff")).toContainText(status.diff, options);
   if (status.path) {
-    await expect(checkout.locator(".mh-path")).toContainText(status.path.split("/").filter(Boolean).slice(-2).join("/"));
+    // The visible tail exactly: its last two segments behind "…/", or a short path whole.
+    const segments = status.path.split("/").filter(Boolean);
+    await expect(checkout.locator(".mh-path [aria-hidden]")).toHaveText(segments.length > 2 ? `…/${segments.slice(-2).join("/")}` : status.path);
     await expect(checkout.locator(".mh-path .sr-only")).toHaveText(status.path);
     // The full path is for assistive technology only: the shared `.sr-only` rule collapses it to a
     // clipped 1px box, so on screen the path box holds the tail alone. Text checks ignore

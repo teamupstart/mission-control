@@ -1717,6 +1717,16 @@ function createSchemaObjects(d: DatabaseSync): void {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_runs_trigger
       ON workflow_runs(trigger_key);
+    -- A run's frozen intent is never rewritten. The operator's decision and proof outlive its submissions.
+    CREATE TABLE IF NOT EXISTS workflow_deferred_criteria (
+      run_id TEXT PRIMARY KEY,
+      follow_up_task_id TEXT NOT NULL,
+      downstream_task_id TEXT NOT NULL,
+      decision_json TEXT NOT NULL,
+      proof_json TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_workflow_deferred_criteria_consumer ON workflow_deferred_criteria(downstream_task_id);
+    CREATE INDEX IF NOT EXISTS idx_workflow_deferred_criteria_follow_up ON workflow_deferred_criteria(follow_up_task_id);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_binding
       ON workflow_runs(binding_id, updated_at);
     CREATE INDEX IF NOT EXISTS idx_workflow_runs_updated

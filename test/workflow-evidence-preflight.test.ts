@@ -1,4 +1,5 @@
 import { after, test, type TestContext } from "node:test";
+import { Hono } from "hono";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -1333,6 +1334,68 @@ test("automatic readiness sweep does not join a live manual preflight capture", 
   assert.equal(liveCaptureCalls, 1, "only the first request may enter evidence capture");
 });
 
+test("operator deferral supersedes the held readiness snapshot without skipping the Persona", async (t) => {
+  const { registerDeferredCriterionRoutes } = await import("../src/server/workflows/deferred-criterion-routes.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const id = "post-deploy-alert";
+  const text = "Show a receipt proving the monitor delivered its alert after deployment";
+  const h = await harness(t, id, undefined, {
+    compactContext: async (raw) => compactWorkflowContext(raw, {
+      runner: "claude", model: "fake", execute: async () => ({ kind: "ok", value: {
+        constraints: [], acceptanceCriteria: [text], canonicalCriteria: [{ text, material: true, suggestedProofClass: null }],
+        criterionMappings: [],
+      } }),
+    }),
+  });
+  const followUp = mkTask({ id: `${id}-deploy`, title: "Deploy monitor", status: "backlog" });
+  const downstream = mkTask({ id: `${id}-signoff`, title: "Rollout sign-off", status: "backlog" });
+  h.registry.upsertTasks([followUp, downstream]);
+  const tasks = new TaskManager(h.registry);
+  const app = new Hono();
+  registerDeferredCriterionRoutes(app, h.registry, tasks, () => h.manager);
+  applyFeatureFlagIntent({ kind: "flag", id: "deferred-workflow-criterion", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "deferred-workflow-criterion", enabled: false }));
+
+  const submitted = await h.manager.submit(h.binding.id, { requestId: "no-receipt" });
+  assert.ok(submitted.ok);
+  const { run, submission } = submitted.value;
+  await waitFor(() => h.store.getRun(run.id)?.status === "waiting_for_evidence_readiness", "expected missing proof hold");
+  const criterion = h.store.getRun(run.id)?.criteria?.canonicalCriteria[0];
+  assert.ok(criterion);
+  const path = `/api/workflow-runs/${run.id}/deferred-criterion`;
+  const move = () => app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({
+    criterionId: criterion.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+    actor: "Release operator", owner: "SRE on call",
+    requirement: { monitor: "replicas", alert: "replica unavailable", environment: "prod",
+      deployment: "deploy-91", destination: "operations", source: "monitoring" },
+  }) });
+  const dependency = { type: "task" as const, taskId: downstream.id };
+  assert.equal((await tasks.update(followUp.id, { dependencies: [dependency] })).ok, true);
+  const cycle = await move();
+  assert.equal(cycle.status, 409);
+  assert.match(await cycle.text(), /dependency cycle/);
+  assert.equal(h.store.deferredCriterion(run.id), null);
+  assert.equal((await tasks.update(followUp.id, { dependencies: [] })).ok, true);
+  const response = await move();
+  assert.equal(response.status, 201, await response.text());
+  const cyclicEdit = await tasks.update(followUp.id, { dependencies: [dependency] });
+  assert.equal(cyclicEdit.ok, false);
+  if (!cyclicEdit.ok) assert.match(cyclicEdit.error ?? "", /cycle/);
+  assert.deepEqual(h.registry.getTask(followUp.id)?.dependencies, []);
+  const visible = await app.request(`/api/tasks/${followUp.id}/deferred-criteria`);
+  assert.match(await visible.text(), /SRE on call/);
+  const refused = await tasks.dispatch(downstream.id);
+  assert.equal(refused.ok, false);
+  if (!refused.ok) assert.match(refused.error, /Deployment proof/);
+  const retry = await h.manager.retryEvidenceReadiness(run.id, submission.id, "apply-operator-move");
+  assert.ok(retry.ok, !retry.ok ? retry.message : undefined);
+  assert.equal(retry.value.submission.readiness?.status, "ready");
+  assert.equal(h.store.getSubmission(submission.id)?.readiness?.status, "gaps");
+  await waitFor(() => h.store.listAttempts(retry.value.submission.id).some((attempt) => attempt.nodeId === "persona"), "expected substantive review");
+  assert.ok(tasks.dependencyBlockers(downstream).some((blocker) => blocker.title.includes(text)));
+});
+
 test("enforced gaps wait, and in-round capture and override replays recover activation", async (t) => {
   const h = await harness(t, "evidence-preflight");
   const execution = {
@@ -1718,6 +1781,45 @@ async function exhaustedWaitingRun(
   h.store.continueExhaustedEvidenceReadiness = advance;
   return { ...h, runId, submissionId: parentId };
 }
+
+test("exhausted readiness refuses a new deferral and never activates an older unapplied deferral", async (t) => {
+  const { createDeferredCriterion } = await import("../src/server/workflows/deferred-criterion.ts");
+  const { registerDeferredCriterionRoutes } = await import("../src/server/workflows/deferred-criterion-routes.ts");
+  const { TaskManager } = await import("../src/server/tasks.ts");
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const h = await exhaustedWaitingRun(t, "exhausted-deferred-criterion");
+  const criterion = h.store.getRun(h.runId)?.criteria?.canonicalCriteria[0];
+  assert.ok(criterion);
+  const followUp = mkTask({ id: "exhausted-deploy" });
+  const downstream = mkTask({ id: "exhausted-signoff" });
+  h.registry.upsertTasks([followUp, downstream]);
+  const move = { criterionId: criterion.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+    actor: "Release operator", owner: "SRE on call",
+    requirement: { monitor: "replicas", alert: "replica unavailable", environment: "prod",
+      deployment: "deploy-91", destination: "operations", source: "monitoring" } };
+  const app = new Hono();
+  registerDeferredCriterionRoutes(app, h.registry, new TaskManager(h.registry), () => h.manager);
+  applyFeatureFlagIntent({ kind: "flag", id: "deferred-workflow-criterion", enabled: true });
+  t.after(() => applyFeatureFlagIntent({ kind: "flag", id: "deferred-workflow-criterion", enabled: false }));
+  const refused = await app.request(`/api/workflow-runs/${h.runId}/deferred-criterion`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(move),
+  });
+  assert.equal(refused.status, 409);
+  assert.match(await refused.text(), /no evidence readiness refinements remaining/);
+  assert.equal(h.store.deferredCriterion(h.runId), null);
+
+  createDeferredCriterion({ runId: h.runId, move, criterion, followUp, downstream });
+  h.registry.refreshDeploymentProofs();
+  await h.manager.sweepResumptions();
+  // The held snapshot cannot apply this older decision. Keep the pending gate visible
+  // and leave the run waiting for operator action.
+  assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_evidence_readiness");
+  assert.equal(h.store.deferredCriterion(h.runId)?.proof, null);
+  assert.deepEqual(h.registry.getTask(downstream.id)?.pendingDeploymentProofs,
+    [`Deployment proof: ${criterion.text} (${move.owner}, ${followUp.title})`]);
+  assert.deepEqual(h.store.listAttempts(h.submissionId), []);
+  assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "evidence_preflight_exhausted_continued"), false);
+});
 
 for (const phase of ["waiting", "blocked", "activating"] as const) {
   test(`exhausted preflight recovers ${phase} state once without new evidence`, async (t) => {

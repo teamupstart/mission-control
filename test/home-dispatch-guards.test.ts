@@ -121,10 +121,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // JSON request with 403.
   // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
+  // Deferred workflow criteria add the run's read and move routes, its proof approval route and
+  // the task's decision read. The move answers 404 with the preview off once the operator check passes.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 525);
+  assert.equal(others.length, 529);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a18d1164fd5122ab3094ccc23d547b5ce8ee3920e4d95f344ab48dd37763ef16");
+    "f2afff6ae2039632fa1e2fe8c4099ce280ee2ec8dae3a417567b621433a2e5ea");
 });
 
 function sourceFiles(dir: string): string[] {

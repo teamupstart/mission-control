@@ -7669,6 +7669,10 @@ const WorkflowContextSnapshotFields = z.object({
   canonicalCriteria: z.array(WorkflowCanonicalCriterionInputSchema)
     .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims)
     .default([]),
+  deferredCriterion: z.object({
+    criterionId: z.string().min(1).max(300), followUpTaskId: z.string().min(1).max(300),
+    followUpTitle: z.string(), owner: z.string().min(1).max(300),
+  }).strict().optional(),
   criterionMappings: z.array(WorkflowCriterionMappingSchema)
     .max(WORKFLOW_EVIDENCE_COVERAGE_LIMITS.maxClaims)
     .refine(

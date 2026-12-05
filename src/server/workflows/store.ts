@@ -6,6 +6,7 @@ import type { EvidenceRef, WorkflowRetentionMode } from "@shared/workflow.ts";
 import type { PersonaWorkloadRequest, PersonaWorkloadEvent } from "@shared/repository-access.ts";
 import { PersonaVerdictSchema, SpendReportSchema } from "@shared/protocol.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
+import { deferredCriterionForRun } from "./deferred-criterion.ts";
 import {
   WORKFLOW_RETENTION_MODES, WORKFLOW_RUN_STATUSES,
   workflowRunIsOpen, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector,
@@ -3383,6 +3384,23 @@ export class WorkflowStore {
       Pick<SessionActionCompletionCapability, "available" | "unavailableReason">
     > = SESSION_ACTION_COMPLETION_CAPABILITIES,
   ) {}
+
+  deferredCriterion(runId: string) {
+    return deferredCriterionForRun(runId, this.db);
+  }
+
+  private hasPendingDeferredCriterion(runId: string, readContext: () => unknown): boolean {
+    if (!this.deferredCriterion(runId)) return false;
+    const context = WorkflowContextSnapshotSchema.safeParse(readContext());
+    return context.success && !context.data.deferredCriterion;
+  }
+
+  deferredCriterionRefinementExhausted(runId: string): boolean {
+    const latest = this.latestSubmissionMetadata(runId);
+    if (latest?.status !== "waiting_for_evidence_readiness") return false;
+    const limit = evidencePreflightRefinementLimit(latest.round);
+    return latest.segment >= limit && this.consecutiveEvidencePreflightRefinements(latest.id) >= limit;
+  }
 
   /**
    * The one draft validation, so the library card, the diagnostics route and Publish cannot
@@ -12005,7 +12023,9 @@ export class WorkflowStore {
         binding.noteKey,
         binding.sessionCwd || "",
       );
-      if (generation <= (parent.stagedImageGeneration ?? 0)) {
+      // A new operator contract is a change even if it does not stage repository evidence.
+      if (generation <= (parent.stagedImageGeneration ?? 0)
+          && !(input.manualRetry && this.hasPendingDeferredCriterion(run.id, () => this.getSubmission(parent.id)?.context))) {
         return { ok: false, reason: "no_change" };
       }
       // Replays recover existing reservations, but exhaustion never buys another segment.
@@ -12072,8 +12092,10 @@ export class WorkflowStore {
       const eventId = `evidence-preflight-exhausted-continued:${latest.id}`;
       // The handoff event commits with activation. Only that exact handoff can resume it.
       if (run.status === "running" && run.currentPhase === "activating" && latest.status === "running") {
-        return Boolean(this.db.prepare("SELECT 1 FROM workflow_events WHERE event_id = ?").get(eventId))
-          && this.getSubmission(latest.id)?.readiness?.status === "gaps";
+        if (!this.db.prepare("SELECT 1 FROM workflow_events WHERE event_id = ?").get(eventId)) return false;
+        const submission = this.getSubmission(latest.id);
+        return submission?.readiness?.status === "gaps"
+          && !this.hasPendingDeferredCriterion(runId, () => submission.context);
       }
       const capturing = run.status === "capturing" && (latest.status === "running" || latest.status === "capturing");
       const waiting = latest.status === "waiting_for_evidence_readiness"
@@ -12090,7 +12112,8 @@ export class WorkflowStore {
       const version = this.getWorkflowVersionById(run.workflowVersionId);
       if (!workflowEvidenceReadinessPolicyEnforces(version?.evidenceReadinessPolicy)) return false;
       const submission = this.getSubmission(latest.id);
-      if (submission?.readiness?.status !== "gaps") return false;
+      if (submission?.readiness?.status !== "gaps"
+          || this.hasPendingDeferredCriterion(runId, () => submission.context)) return false;
       this.db.prepare(`UPDATE workflow_deliveries
         SET state = 'cancelled', error = 'preflight_exhausted', updated_at = ?
         WHERE run_id = ? AND submission_id = ? AND kind = 'evidence_readiness'

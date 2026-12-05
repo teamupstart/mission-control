@@ -1809,8 +1809,14 @@ test("exhausted readiness refuses a new deferral and never activates an older un
   assert.equal(h.store.deferredCriterion(h.runId), null);
 
   createDeferredCriterion({ runId: h.runId, move, criterion, followUp, downstream });
+  h.registry.refreshDeploymentProofs();
   await h.manager.sweepResumptions();
+  // The held snapshot cannot apply this older decision. Keep the pending gate visible
+  // and leave the run waiting for operator action.
   assert.equal(h.store.getRun(h.runId)?.status, "waiting_for_evidence_readiness");
+  assert.equal(h.store.deferredCriterion(h.runId)?.proof, null);
+  assert.deepEqual(h.registry.getTask(downstream.id)?.pendingDeploymentProofs,
+    [`Deployment proof: ${criterion.text} (${move.owner}, ${followUp.title})`]);
   assert.deepEqual(h.store.listAttempts(h.submissionId), []);
   assert.equal(h.store.listEvents(h.runId).some((event) => event.kind === "evidence_preflight_exhausted_continued"), false);
 });

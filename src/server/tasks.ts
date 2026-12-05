@@ -3648,26 +3648,31 @@ export class TaskManager {
         : dependency.type === "task" ? dependency.taskId
           : dependency.type === "source" ? filedFor.get(itemKey(dependency.sourceId, dependency.externalId)) ?? null
             : null;
-    const visiting = new Set<string>();
-    const reachesTask = (id: string): boolean => {
+    const visited = new Set<string>();
+    const visitedThroughProof = new Set<string>();
+    const reachesTask = (id: string, throughProof: boolean): boolean => {
       if (id === taskId) return true;
-      if (visiting.has(id)) return false;
-      visiting.add(id);
-      const dependencies = tasks.get(id)?.dependencies ?? [];
+      const seen = throughProof ? visitedThroughProof : visited;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      // A pending proof outlives its producer's cache entry, as do the dependencies
+      // the producer still has to satisfy if the operator re-admits it.
+      const task = tasks.get(id) ?? (throughProof ? getDurableTask(id) : undefined);
+      const dependencies = task?.dependencies ?? [];
       for (const dependency of dependencies) {
         if (dependency.satisfiedAt !== null) continue;
         const target = targetOf(dependency);
-        if (target && reachesTask(target)) return true;
+        if (target && reachesTask(target, throughProof)) return true;
       }
-      return (proofPrerequisites.get(id) ?? []).some(reachesTask);
+      return (proofPrerequisites.get(id) ?? []).some((target) => reachesTask(target, true));
     };
-    return (proofPrerequisites.get(taskId) ?? []).some(reachesTask)
-      || (proposedProofPrerequisite !== undefined && reachesTask(proposedProofPrerequisite))
+    return (proofPrerequisites.get(taskId) ?? []).some((target) => reachesTask(target, true))
+      || (proposedProofPrerequisite !== undefined && reachesTask(proposedProofPrerequisite, true))
       || proposed.some((dependency) => {
         if (dependency.satisfiedAt !== null) return false;
         const target = targetOf(dependency);
         if (dependency.type === "source" && target === taskId) return false;
-        return target !== null && reachesTask(target);
+        return target !== null && reachesTask(target, false);
       });
   }
 

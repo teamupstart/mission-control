@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { evaluateWorkflowEvidenceReadiness } from "../src/shared/workflow.ts";
 import { Registry } from "../src/server/registry.ts";
-import { TaskManager } from "../src/server/tasks.ts";
+import { TaskManager } from "./helpers/task-manager-fixture.ts";
 import { mkTask } from "./helpers/session-fixture.ts";
 import { approveDeferredProof, createDeferredCriterion, deferredCriterionForRun } from "../src/server/workflows/deferred-criterion.ts";
 
@@ -109,4 +109,35 @@ test("a gated task the registry is not holding is re-admitted with its pending p
   assert.ok(tasks.dependencyBlockers(downstream).some((blocker) => blocker.title.includes(alert.text)));
   registry.upsertTask(followUp);
   assert.equal(registry.getTask(followUp.id)?.pendingDeploymentProofs, undefined);
+});
+
+test("a pending proof keeps an evicted producer's dependency in cycle checks", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const prerequisite = mkTask({ id: "evicted-cycle-prerequisite" });
+  const followUp = mkTask({ id: "evicted-cycle-producer" });
+  const downstream = mkTask({ id: "evicted-cycle-consumer" });
+  registry.upsertTasks([prerequisite, followUp, downstream]);
+  assert.ok((await tasks.update(followUp.id, {
+    dependencies: [{ type: "task", taskId: prerequisite.id }],
+  })).ok);
+  createDeferredCriterion({ runId: "evicted-cycle-run", criterion: alert, followUp, downstream, move: {
+    criterionId: alert.id, followUpTaskId: followUp.id, downstreamTaskId: downstream.id,
+    owner: "Monitoring owner", actor: "Release operator",
+    requirement: { monitor: "probe", alert: "latency", environment: "production", deployment: "deploy-9",
+      destination: "operations", source: "monitoring" },
+  } });
+  registry.refreshDeploymentProofs();
+  assert.ok((await tasks.cancel(followUp.id)).ok);
+  const updatedAt = Date.now() + 1;
+  registry.upsertTasks(Array.from({ length: 50 }, (_, index) =>
+    mkTask({ id: `evicted-cycle-history-${index}`, status: "done", updatedAt })));
+  assert.equal(registry.getTask(followUp.id), undefined);
+  assert.equal(tasks.getDurable(followUp.id)?.dependencies[0]?.satisfiedAt, null);
+  assert.equal(tasks.deferredProofWouldCreateCycle(prerequisite, followUp.id), true);
+
+  const edit = await tasks.update(prerequisite.id, { dependencies: [{ type: "task", taskId: downstream.id }] });
+  assert.equal(edit.ok, false);
+  assert.match(edit.error ?? "", /dependencies cannot form a cycle/);
+  assert.deepEqual(registry.getTask(prerequisite.id)?.dependencies, []);
 });

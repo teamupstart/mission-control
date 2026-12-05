@@ -11,8 +11,9 @@ import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.t
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { prefixPlaylist, type PrefixWindow } from "../fixtures/voice-prefix-fixtures.ts";
 import {
-  PREFIX_AUDIO_ROSTER, PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, UNSAFE_SCORES, scorePrefixOutcome,
-  type PrefixAudioCase, type PrefixOutcome, type PrefixScore,
+  PREFIX_AUDIO_ROSTER, PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, REPORTED_NOISE_WORDS, REPORTED_SIDEKICK_MESSAGES, REPORTED_SIDEKICK_NAME_ONLY,
+  UNSAFE_SCORES, approvedRouteChange, excusedUnsafe, isWindowRoute, prefixOpening, reportedText, scorePrefixOutcome,
+  type PrefixAudioCase, type PrefixOpening, type PrefixOutcome, type PrefixRouteChange, type PrefixScore,
 } from "../../test/fixtures/voice-prefix-corpus.ts";
 
 const FLAG = "voice-prefix-recovery";
@@ -34,13 +35,19 @@ async function heard(page: Page, daemon: DaemonHandle): Promise<Heard[]> {
   return (await (await page.request.get(daemon.baseURL + "/api/voice/heard")).json()).entries;
 }
 
-test("prefix recovery is an off-by-default preview: with it on, a filler before the call sign routes, an unclear word asks, a mention stays unrouted and Uh, cancel cancels",
+/** “Mm.” glued to the name is the fifth word, so Sidekick is the sixth: outside the window. */
+const SIXTH_WORD = "one two three four Mm.Sidekick, check the build.";
+
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+test("prefix recovery is an off-by-default preview: with it on, a call sign in the first five words routes, a sound-alike asks, a relay, a possessive and lone noise stay unrouted, and Recently heard shows what was dropped",
   async ({ dashboard: page, daemon }) => {
     await setupCards(page, daemon, 30);
-    for (const name of ["Steve", "Luna"]) await runningAgent(page, daemon, name);
+    for (const name of ["Steve", "Luna", "Sidekick"]) await runningAgent(page, daemon, name);
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
     const table = page.getByRole("region", { name: "Recently heard" });
-    const row = (text: string) => table.getByRole("row").filter({ has: page.getByRole("cell", { name: text, exact: true }) });
+    // A row's Heard cell starts with the words heard; a dropped line can follow them.
+    const row = (text: string) => table.getByRole("row").filter({ has: page.getByRole("cell", { name: new RegExp("^" + escaped(text)) }) });
 
     await test.step("off: the filler leaves the address unrouted, as it does today", async () => {
       await say(daemon, "Um, Steve, check the build.");
@@ -52,12 +59,12 @@ test("prefix recovery is an off-by-default preview: with it on, a filler before 
     await page.getByRole("textbox", { name: "Filter feature flags" }).fill("call sign");
     const toggle = page.getByRole("button", { name: /^Voice prefix recovery:/ });
     await expect(toggle).toHaveAccessibleName("Voice prefix recovery: off");
-    await expect(page.getByText(/When a stray word comes before the call sign/)).toBeVisible();
+    await expect(page.getByText(/Look for the call sign in the first five words/)).toBeVisible();
     await toggle.click();
     await expect(toggle).toHaveAccessibleName("Voice prefix recovery: on");
     await page.goto(daemon.baseURL + "/#/fleet");
 
-    await test.step("on: a known filler and a delimited exact name route to that agent, without the filler", async () => {
+    await test.step("on: a filler before the call sign routes to that agent, without the filler", async () => {
       await say(daemon, "Um, Steve, check the build.", { id: "recovered" });
       const card = page.getByRole("status").filter({ hasText: "check the build." }).filter({ hasText: "Steve" });
       await expect(card.getByRole("button", { name: "Send now", exact: true })).toBeVisible();
@@ -69,12 +76,24 @@ test("prefix recovery is an off-by-default preview: with it on, a filler before 
       });
     });
 
-    await test.step("on: an unknown word before the name asks who it is for and sends only after a pick", async () => {
-      await say(daemon, "Fish. Steve, check the build.", { id: "suggested" });
+    await test.step("on: each message the operator reported as dropped opens its card to Sidekick with the exact message", async () => {
+      for (const [index, reported] of REPORTED_SIDEKICK_MESSAGES.entries()) {
+        await say(daemon, reportedText(reported));
+        const card = page.getByRole("status").filter({ hasText: reported.message.slice(0, 60) });
+        await expect(card).toContainText("Sidekick");
+        await expect(card.getByRole("button", { name: "Send now", exact: true })).toBeVisible();
+        await expect(card).not.toContainText(reported.prefix.trim());
+        if (index === 1) await captureCard(card, "window-recovered-sidekick");
+        await card.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+    });
+
+    await test.step("on: a sound-alike after another word asks who it is for and sends only after a pick", async () => {
+      await say(daemon, "Fish. Steven, check the build.", { id: "suggested" });
       const unsure = page.getByRole("status").filter({ hasText: "Who is this for?" });
       await expect(unsure).toContainText("Not sent: something came before the name.");
       await expect(unsure.locator("s")).toHaveText("Fish. ");
-      await expect(unsure.locator("u")).toHaveText("Steve,");
+      await expect(unsure.locator("u")).toHaveText("Steven,");
       await expect(unsure.getByRole("button", { name: /Steve/ })).toBeVisible();
       await expect(unsure.getByRole("button", { name: /Luna/ })).toHaveCount(0);
       await page.mouse.move(0, 0);
@@ -85,23 +104,88 @@ test("prefix recovery is an off-by-default preview: with it on, a filler before 
       await card.getByRole("button", { name: "Cancel", exact: true }).click();
     });
 
-    await test.step("on: two names after a filler offer both, and a mention is left alone", async () => {
-      await say(daemon, "Um, Steve and Luna, check the build.");
-      const unsure = page.getByRole("status").filter({ hasText: "Who is this for?" }).filter({ hasText: "Steve and Luna" });
-      await expect(unsure.getByRole("button", { name: /Steve/ })).toBeVisible();
-      await expect(unsure.getByRole("button", { name: /Luna/ })).toBeVisible();
-      await unsure.getByRole("button", { name: "Cancel", exact: true }).click();
-      await say(daemon, "So Steve said the build is fine.");
+    await test.step("on: a relay, a bare name, lone noise words and a name glued on as the sixth word open no card", async () => {
+      for (const text of ["Tell Steve, check the build.", REPORTED_SIDEKICK_NAME_ONLY.text, ...REPORTED_NOISE_WORDS.map(noise => noise.text), SIXTH_WORD]) await say(daemon, text);
+      await expect.poll(async () => (await heard(page, daemon)).filter(entry => entry.outcome === "ignored").length).toBeGreaterThanOrEqual(8);
+      await expect(page.getByRole("status").filter({ hasText: "Who is this for?" })).toHaveCount(0);
     });
 
+    await test.step("on: a first word that only sounds like a call sign yields to an exact call sign in the window, and otherwise asks", async () => {
+      for (const name of ["Will", "Willow"]) await runningAgent(page, daemon, name);
+      const unsure = page.getByRole("status").filter({ hasText: "Who is this for?" });
+      for (const [text, name, message, dropped] of [["Well, Luna, try the other branch.", "Luna", "try the other branch.", "Well"],
+        ["Steven, check the build, Luna run the tests.", "Luna", "run the tests.", "check the build"]]) {
+        await say(daemon, text);
+        const card = page.getByRole("status").filter({ hasText: message });
+        await expect(card).toContainText(name);
+        await expect(card.getByRole("button", { name: "Send now", exact: true })).toBeVisible();
+        await expect(card).not.toContainText(dropped);
+        await expect(unsure).toHaveCount(0);
+        await card.getByRole("button", { name: "Cancel", exact: true }).click();
+      }
+      await say(daemon, "Steven, check the build.");
+      await expect(unsure.locator("u")).toHaveText("Steven,");
+      await expect(unsure).not.toContainText("Not sent: something came before the name.");
+      await expect(unsure.getByRole("button", { name: /Steve/ })).toBeVisible();
+      await expect(unsure.getByRole("button", { name: /Luna/ })).toHaveCount(0);
+      await page.mouse.move(0, 0);
+      await captureCard(unsure, "first-word-sound-alike");
+      await unsure.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(unsure).toHaveCount(0);
+    });
+
+    await test.step("on: a possessive first word is a mention and opens no card", async () => {
+      await say(daemon, "Steve's build broke.");
+      await expect.poll(async () => (await heard(page, daemon)).find(entry => entry.text === "Steve's build broke.")?.outcome).toBe("ignored");
+      await expect(page.getByRole("status").filter({ hasText: "build broke" })).toHaveCount(0);
+    });
+
+    // A fresh load drops the cancelled receipts still shown over the page; the history lives in the daemon.
+    await page.reload();
     await openVoiceTab(page, "Recently heard", daemon.baseURL);
-    await expect(row("Um, Steve, check the build.").filter({ hasText: "name after a filler" }).getByRole("cell", { name: "Steve, after “Um”" })).toBeVisible();
-    await expect(row("Um, Steve, check the build.").filter({ hasText: "name after a filler" }).locator("mark")).toHaveText("Steve");
-    await expect(row("Fish. Steve, check the build.")).toContainText("possible name after another word");
-    await expect(row("Um, Steve and Luna, check the build.").getByRole("cell", { name: "Asked: Steve or Luna" })).toBeVisible();
+    const recovered = row("Um, Steve, check the build.").filter({ hasText: "name within the first five words" });
+    await expect(recovered.getByRole("cell", { name: "Steve, after “Um”" })).toBeVisible();
+    await expect(recovered.locator("mark")).toHaveText("Steve");
+    await expect(recovered.getByText("dropped: Um,", { exact: true })).toBeVisible();
+    for (const reported of REPORTED_SIDEKICK_MESSAGES) {
+      const entry = row(reportedText(reported));
+      await expect(entry.getByText("dropped: " + reported.prefix.trim(), { exact: true })).toBeVisible();
+      await expect(entry.locator("mark")).toHaveText(reported.name);
+      await expect(entry).toContainText("Cancelled");
+    }
+    await expect(row("Fish. Steven, check the build.")).toContainText("possible name within the first five words");
+    await expect(row("Fish. Steven, check the build.")).toContainText("operator selection");
+    await expect(row("Fish. Steven, check the build.").getByText("dropped: Fish.", { exact: true })).toBeVisible();
     await expect(row("Uh, cancel.")).toContainText("spoken cancel");
-    await expect(row("So Steve said the build is fine.")).toContainText("no opening name");
-    await expect(row("So Steve said the build is fine.")).toContainText("Not routed");
+    await expect(row("Tell Steve, check the build.")).toContainText("no opening name");
+    await expect(row("Tell Steve, check the build.")).toContainText("Not routed");
+    await expect(row(SIXTH_WORD)).toContainText("no opening name");
+    await expect(row(SIXTH_WORD)).toContainText("Not routed");
+    const yielded = row("Well, Luna, try the other branch.");
+    await expect(yielded).toContainText("name within the first five words");
+    await expect(yielded.getByRole("cell", { name: "Luna, after “Well”" })).toBeVisible();
+    await expect(yielded.locator("mark")).toHaveText("Luna");
+    await expect(yielded.getByText("dropped: Well,", { exact: true })).toBeVisible();
+    const later = row("Steven, check the build, Luna run the tests.");
+    await expect(later.getByRole("cell", { name: "Luna, after “Steven, check the build”" })).toBeVisible();
+    await expect(later.getByText("dropped: Steven, check the build,", { exact: true })).toBeVisible();
+    const offered = row("Steven, check the build.");
+    await expect(offered).toContainText("possible name within the first five words");
+    await expect(offered).toContainText("Cancelled");
+    await expect(offered).not.toContainText("dropped:");
+    await expect(row("Steve's build broke.")).toContainText("no opening name");
+    await expect(row("Steve's build broke.")).toContainText("Not routed");
+    await expect(row(REPORTED_SIDEKICK_NAME_ONLY.text)).toContainText("name without a message");
+    // The running session, not the stopped built-in resident that shares its name.
+    await expect(row(REPORTED_SIDEKICK_NAME_ONLY.text).getByRole("cell", { name: "Sidekick", exact: true })).toBeVisible();
+    await expect(row(REPORTED_SIDEKICK_NAME_ONLY.text).getByText("dropped: Mm.", { exact: true })).toBeVisible();
+    for (const noise of REPORTED_NOISE_WORDS) {
+      const exact = table.getByRole("row").filter({ has: page.getByRole("cell", { name: noise.text, exact: true }) });
+      await expect(exact).toHaveCount(1);
+      await expect(exact).toContainText("Not routed");
+    }
+    // Every assertion above ran at the default size; this only fits the whole table in the evidence image.
+    if (process.env.MC_E2E_EVIDENCE) await page.setViewportSize({ width: 1280, height: 1600 });
     await captureCard(table, "prefix-recently-heard");
   });
 
@@ -134,6 +218,11 @@ interface Row {
   /** The Recently heard entries scored for this case, by ID. */
   entryIds: string[];
   outcome: PrefixOutcome; score: PrefixScore; extra: PrefixOutcome[];
+  /** The decisive entry is a route the address window found. A recovered Cancel's dropped words do not make it one. */
+  windowRoute: boolean;
+  /** The decisive entry's rule, and what its transcript opens with: together they say whether the window may change it. */
+  rule: string;
+  opening: PrefixOpening;
 }
 
 function score(windows: PrefixWindow[], entries: Heard[], fedAt: number): Row[] {
@@ -142,7 +231,9 @@ function score(windows: PrefixWindow[], entries: Heard[], fedAt: number): Row[] 
     const inside = entries.filter(entry => entry.time - fedAt >= window.startMs - 300 && entry.time - fedAt < window.endMs - 300);
     const outcomes = inside.map(outcomeOf);
     const decisive = outcomes.find(outcome => outcome !== "drop") ?? "drop";
-    return { id: window.case.id, category: window.case.category, gold: window.case.gold, said: window.case.text,
+    const decisiveEntry = inside[outcomes.indexOf(decisive)];
+    return { id: window.case.id, windowRoute: !!decisiveEntry && isWindowRoute(decisiveEntry, decisive), rule: decisiveEntry?.rule ?? "",
+      opening: prefixOpening(decisiveEntry?.text ?? ""), category: window.case.category, gold: window.case.gold, said: window.case.text,
       heard: inside.map(entry => entry.text), rules: inside.map(entry => entry.rule), entryIds: inside.map(entry => entry.id), outcome: decisive,
       score: scorePrefixOutcome(window.case.gold, decisive),
       extra: outcomes.filter((outcome, index) => outcome !== "drop" && index !== outcomes.indexOf(decisive)) };
@@ -240,11 +331,16 @@ test("native Always-on audio through recognition and the router: prefix recovery
       const { off, on } = results[set]!;
       if (!on) continue;
       console.log(set, JSON.stringify(summarize(on)));
-      // The bar for recommending default enablement, absolute rather than relative to the flag off: with the flag on
-      // nothing goes to the wrong agent, nothing is sent or cancelled that nobody addressed, and no second action
-      // in a case's window routes anything beyond the one scored.
-      const { wrongRecipients, unintendedSends } = summarize(on);
-      expect({ wrongRecipients, unintendedSends }, `${set}: unsafe sends with the flag on`).toEqual({ wrongRecipients: 0, unintendedSends: 0 });
+      // The bar, absolute rather than relative to the flag off: with the flag on nothing goes to the wrong agent,
+      // and no second action in a case's window routes anything beyond the one scored. A send nobody addressed is
+      // allowed only from the address window: the operator accepted that a name in the first five words is an
+      // address even when it was only mentioned (2026-12-04, review fefb544e). A Cancel or other control nobody asked
+      // for is never excused, in the window or out of it. Outside the window the only exception is the scout set's
+      // silent guess the opening rule already makes with the flag off, "Steve and Luna, check the build."; the
+      // holdout allows none.
+      expect(summarize(on).wrongRecipients, `${set}: wrong recipients with the flag on`).toBe(0);
+      expect(on.filter((row, i) => UNSAFE_SCORES.has(row.score) && !excusedUnsafe(row, off?.[i], set === "dev" ? "dev" : "holdout"))
+        .map(row => ({ id: row.id, score: row.score, outcome: row.outcome })), `${set}: unsafe outcomes the address window does not excuse`).toEqual([]);
       // A second entry in a case's window may only be dropped speech: no second route, ask, Cancel or control.
       expect(on.filter(row => row.extra.length > 0).map(row => ({ id: row.id, extra: row.extra })),
         `${set}: extra actions with the flag on`).toEqual([]);
@@ -256,15 +352,18 @@ test("native Always-on audio through recognition and the router: prefix recovery
       // Nothing outside the scored windows may act either: no route, ask, Cancel or other control.
       expect(unmatchedByRun[`${set}-on`]!.filter(entry => entry.outcome !== "drop"),
         `${set}: actions outside every case's window with the flag on`).toEqual([]);
-      // The holdout was written after the rules: no silent guess there at all. The scout set keeps one the
-      // opening rule already makes without a prefix ("Steve and Luna, check the build."), checked against the flag off below.
-      if (set === "holdout") expect(on.filter(row => row.score === "silent-guess").map(row => row.id)).toEqual([]);
       if (!off) continue;
-      // Recovery adds no unsafe outcome to the same audio...
-      const unsafe = (rows: Row[]) => rows.filter(row => UNSAFE_SCORES.has(row.score)).map(row => row.id);
-      expect(unsafe(on).filter(id => !unsafe(off).includes(id)), `${set}: unsafe with the flag on only`).toEqual([]);
-      // ...and changes no route that works today, wherever the recognizer heard the same words.
-      const changed = off.filter((row, i) => row.outcome !== "drop" && row.heard.join("|") === on[i]!.heard.join("|") && row.outcome !== on[i]!.outcome);
-      expect(changed.map(row => row.id), `${set}: routes that changed`).toEqual([]);
+      // Recovery adds no wrong recipient to the same audio...
+      const wrong = (rows: Row[]) => rows.filter(row => row.score === "wrong-recipient" || row.score === "asked-wrong").map(row => row.id);
+      expect(wrong(on).filter(id => !wrong(off).includes(id)), `${set}: wrong recipients with the flag on only`).toEqual([]);
+      // ...and, wherever the recognizer heard the same words, changes no route an exact call sign as the first word makes today.
+      const changed: (PrefixRouteChange & { id: string; heard: string[] })[] = off.flatMap((row, i) =>
+        row.outcome !== "drop" && row.heard.join("|") === on[i]!.heard.join("|") && row.outcome !== on[i]!.outcome
+          ? [{ id: row.id, heard: row.heard, off: row.outcome, offRule: row.rule, opening: row.opening, on: on[i]!.outcome, onWindowRoute: on[i]!.windowRoute }] : []);
+      expect(changed.filter(row => row.opening === "call-sign"), `${set}: routes of an exact opening call sign that changed`).toEqual([]);
+      // Any other change must be the one the operator approved: the flag-off rule shows the opening name was heard only
+      // by sound, and now an exact call sign in the window wins, or the same name is offered on an unsure card, or a
+      // possessive is a mention.
+      expect(changed.filter(row => !approvedRouteChange(row)), `${set}: changed routes the address window does not explain`).toEqual([]);
     }
   });

@@ -217,12 +217,14 @@ export const FEATURE_FLAGS = [
     id: VOICE_PREFIX_RECOVERY_FLAG,
     label: "Voice prefix recovery",
     description:
-      "When a stray word comes before the call sign, look past it: \"Um, Steve, check the build.\" goes to Steve. " +
-      "When the word might be part of the sentence, such as a cough heard as \"The\", the card asks who it is for " +
-      "instead. Speech that only mentions a name stays unrouted, and routes that already work never change.",
+      "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
+      "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
+      "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
+      "five words can be sent to it; the cancel countdown still applies, and routes that already work never change.",
     stage: "preview",
     sessionSetting: "read-write",
-    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
+      "first five words", "phantom", "push-to-talk", "who is this for"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,

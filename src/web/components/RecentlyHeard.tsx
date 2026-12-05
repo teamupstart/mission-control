@@ -15,7 +15,8 @@ const ruleLabels: Record<string, string> = {
   "capture-limit": "duration limit", "nothing-pending": "nothing to cancel", "ambiguous-name": "ambiguous name",
   "second-name": "second name", cancel: "spoken cancel", pick: "spoken selection",
   "separator-only": "separator word only",
-  "recovered-prefix": "name after a filler", "suggested-prefix": "possible name after another word",
+  "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",
+  "unaddressed-hold": "push-to-talk without a clear recipient",
 };
 const outcomes: Record<HeardEntry["outcome"], string> = {
   pending: "Pending", resolving: "Resolving", unsure: "Unsure", cancelled: "Cancelled", sent: "Routed",
@@ -26,14 +27,16 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   const { text, matchedName, outcome, rule, detail, suggested } = entry;
   const miss = rule === "near-miss";
   const openingName = rule === "exact" || rule === "phonetic" || rule === "recovered-prefix" ? matchedName : null;
-  const count = miss ? 1 : (openingName ?? suggested?.[0])?.trim().split(/\s+/u).length ?? 0;
+  // A push-to-talk picker's rows were offered for the whole capture, not heard in it.
+  const count = rule === "unaddressed-hold" ? 0 : miss ? 1 : (openingName ?? suggested?.[0])?.trim().split(/\s+/u).length ?? 0;
   const wordPattern = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
-  const words = Array.from(text.matchAll(wordPattern));
-  // Recovery's skipped words stay unmarked: the mark shows the name that was matched.
-  const skipped = entry.prefix ? Array.from(entry.prefix.matchAll(wordPattern)).length : 0;
-  const last = count ? words[skipped + count - 1] : undefined;
-  const start = words[skipped]?.index ?? 0;
-  const end = last ? last.index + last[0].length : 0;
+  // Dropped words stay unmarked: the mark shows the name that was matched, which starts right after them.
+  const offset = entry.prefix && text.startsWith(entry.prefix) ? entry.prefix.length : 0;
+  const words = Array.from(text.slice(offset).matchAll(wordPattern));
+  const last = count ? words[count - 1] : undefined;
+  const start = offset + (words[0]?.index ?? 0);
+  const end = last ? offset + last.index + last[0].length : 0;
+  const dropped = entry.prefix?.trim() ? "dropped: " + entry.prefix.trim() : "";
   const seconds = Math.max(0, Math.floor((now - entry.time) / 1000));
   const ago = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m" : Math.floor(seconds / 3600) + "h";
   const color = roster.find(agent => agent.name === matchedName && agent.isReferenceName === entry.matchedReferenceName)?.colorId;
@@ -42,13 +45,15 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   if (compact) return <li className="rh-pop-row">
     <span className={`rh-pop-icon is-${tone}`} aria-label={outcomes[outcome]}>{tone === "routed" ? "✓" : tone === "cancel" || outcome === "ignored" ? "×" : "·"}</span>
     <q>{text}</q><time>{ago}</time>
+    {dropped && <span className="rh-pop-dropped">{dropped}</span>}
     <span className="rh-pop-reason">{tone === "routed" && matchedName ? <>To {name}</> : outcomes[outcome]} · {miss && matchedName
       ? <>near miss: {name} is only a weak match</> : rule === "phonetic" ? <>{words[0]?.[0]} sounds like {name}</>
       : detail || (outcome === "cancelled" ? "cancelled before delivery" : ruleLabels[rule] ?? rule)}</span>
   </li>;
   return <tr>
     <td className="rh-mono">{ago}</td>
-    <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}</td>
+    <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
+      {dropped && <div className="rh-dropped">{dropped}</div>}</td>
     <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
     <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>

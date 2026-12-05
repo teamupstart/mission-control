@@ -62,10 +62,12 @@ export interface HeardEntry {
   outcome: VoiceCard["state"] | "control" | "ignored";
   rule: string;
   matchedName: string | null;
+  /** Stable recipient identity, so the push-to-talk picker can order duplicate names. */
+  matchedKey?: string;
   matchedReferenceName?: true;
-  /** Words prefix recovery looked past before the name, verbatim from the start of `text`. */
+  /** Words prefix recovery dropped before the name, verbatim from the start of `text`. */
   prefix?: string;
-  /** The names an unsure card from prefix recovery offered, in the order they were heard. */
+  /** The names offered on the unsure card, in display order. */
   suggested?: string[];
   pauseMs: number | null;
   detail: string;
@@ -156,7 +158,7 @@ type Decision =
    * confirms the recipient on an unsure card; nothing is sent and no model is asked.
    */
   | { kind: "suggest"; candidates: SpokenName[]; text: string; prefix: string; command?: VoiceAddressedCommand; pauseMs: number | null }
-  | { kind: "ignored"; reason: "near-miss" | "no-name" | "no-message" | "ambiguous-pick"; closest?: string; closestReferenceName?: true };
+  | { kind: "ignored"; reason: "near-miss" | "no-name" | "no-message" | "ambiguous-pick"; closest?: string; closestReferenceName?: true } & Recovered;
 
 const BOUNDARY_PUNCTUATION = /^[\p{P}\s]+|[\p{P}\s]+$/gu;
 
@@ -303,19 +305,27 @@ export interface VoiceRouteContext {
   unsureCards?: readonly VoiceCard[];
   /** Candidates from a past card state at the time the speech was captured. */
   priorPickNames?: readonly string[];
-  /** The `voice-prefix-recovery` preview: look past a stray word or two the opening rule dropped. */
+  /**
+   * The `voice-prefix-recovery` preview: when the first word is not a call sign, look for one in
+   * the first `VOICE_ADDRESS_WINDOW_WORDS` words.
+   */
   prefixRecovery?: boolean;
 }
 
 /**
- * The opening-name rule (spike S3), then, with `prefixRecovery`, a bounded second look at an
- * utterance that rule dropped. Every decision the opening rule makes other than dropping for
- * want of an opening name is final, so recovery never changes a route that works today.
+ * The opening-name rule (spike S3), then, with `prefixRecovery`, the address window: the
+ * earliest exact call sign in the first five words. Only an exact first word is final. With the
+ * window, a possessive first word never addresses (see `routeOpening`), and a first word that
+ * only sounds like a call sign is read like any other word in the window: an exact call sign
+ * there wins (“Well, Luna, …” is for Luna), and otherwise the sound-alike asks on an unsure card.
  */
 export function routeUtterance(utterance: VoiceUtterance, context: VoiceRouteContext): Decision {
   const decision = routeOpening(utterance, context);
-  if (!context.prefixRecovery || decision.kind !== "ignored" || (decision.reason !== "no-name" && decision.reason !== "near-miss")) return decision;
-  return recoverPrefix(utterance, context.roster) ?? decision;
+  if (!context.prefixRecovery) return decision;
+  const soundAlike = (decision.kind === "addressed" || decision.kind === "needs-model") && decision.match === "phonetic";
+  if (!soundAlike && !(decision.kind === "ignored" && (decision.reason === "no-name" || decision.reason === "near-miss"))) return decision;
+  // A first word the window passes over as a filler (“Well” for Will) is still offered, never sent.
+  return addressInWindow(utterance, context.roster) ?? recoverCancel(utterance) ?? (soundAlike ? soundAlikeAsk(decision, "") : null) ?? decision;
 }
 
 function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): Decision {
@@ -363,6 +373,8 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
         // never an address, but the complete "Steven" may still sound like Steve.
         const nameKey = phoneticKey(name);
         const possessive = heard.replace(/[’']s$/u, "");
+        // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
+        if (context.prefixRecovery && possessive !== heard) return false;
         if (possessive === name) return true;
         if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
         return keysSoundAlike(heardKey, nameKey);
@@ -455,32 +467,44 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   return { kind: "addressed", target, text: body, match, pauseMs, ...(command && { command }) };
 }
 
-// ---- prefix recovery (the `voice-prefix-recovery` preview) ----
+// ---- the address window (the `voice-prefix-recovery` preview) ----
 //
-// A noise or filler word transcribed before the call sign leaves "Um, Steve, check the build."
-// without an opening name. Recovery looks past at most two such words, routes only when the
-// words are known not to carry meaning and a clear exact call sign with its own boundary follows,
-// asks on an unsure card when the address is plausible but not certain, and otherwise leaves the
-// utterance dropped. It never searches further into the sentence and never asks a model who.
+// Background noise is transcribed as words nobody said ("Mm.", "Yeah.", "So"), and the call sign
+// that follows is then no longer the first word. Operator decision, 2026-12-04 (review fefb544e):
+// a roster name within the first five words is almost certainly an address. The earliest exact
+// name there wins, in Push-to-talk and Always-on alike. The words before it are dropped and the
+// rest is the message. A message that only mentions an agent in those words can therefore be
+// sent to it. The operator accepted that: agents rarely share names with people and can be
+// renamed, the cancel countdown catches it, and muting is always available.
+//
+// Guards that remain: a relay word before the name in its own phrase ("Tell Steve, check the
+// build"), a possessive ("Uh Steve's build broke") and the roster's own ambiguity handling (a
+// name several agents share goes to its sole running owner, otherwise an unsure card). A
+// sound-alike or one-letter near miss asks on an unsure card. No model ever chooses the recipient.
 
-/** Non-lexical fillers: "Um, Steve, check the build." */
+/** How many opening words the address window searches for a call sign. */
+export const VOICE_ADDRESS_WINDOW_WORDS = 5;
+
+/** Non-lexical fillers: "Um, cancel." */
 export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
   "um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "hm", "mm", "mmm", "mhm", "mm-hmm", "uh-huh", "huh", "eh",
 ]);
-/** Discourse openers that introduce a call sign, as in "Okay, Steve, check the build." */
+/** Discourse openers: "Okay, cancel." */
 export const VOICE_PREFIX_OPENERS: ReadonlySet<string> = new Set([
   "oh", "okay", "ok", "so", "hey", "hi", "hello", "yo", "yeah", "right", "well", "and", "alright",
 ]);
-/**
- * Function words a recognizer writes for a cough or a knock. "The Atlas, our deploy box, is down."
- * is grammatical, so one of these routes only when its own punctuation cuts it off ("The. Atlas,").
- */
+/** Function words a recognizer writes for a cough or a knock: "The. Cancel." */
 export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a", "an", "you", "i"]);
-/** Before a name these report or relay speech ("Tell Steve, check the build"): never an address. */
+/** Before a name in its own phrase these report or relay speech ("Tell Steve, check the build"): never an address. */
 const RELAY_WORDS: ReadonlySet<string> = new Set([
   "tell", "told", "ask", "asked", "say", "said", "says", "let", "have", "get", "make", "ping", "message", "remind",
   "call", "text", "email", "show", "give", "send", "thank", "thanks", "dear",
 ]);
+
+/** Punctuation a recognizer can write between a noise word and the name with no space: "Mm.Sidekick". */
+const GLUE = /(?<=[\p{L}\p{N}])[.!?;:…\-‐‑–—]+(?=[\p{L}\p{N}])/gu;
+const POSSESSIVE = /[’']s[\p{P}]*$/u;
+const SPOKEN_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
 
 /** A boundary the recognizer wrote right after the name: a comma or a sentence or clause mark. */
 function delimitedAfter(text: string, token: Token): boolean {
@@ -501,124 +525,147 @@ function wordsAfter(words: VoiceUtterance["words"], tokens: Token[], skip: numbe
   return [];
 }
 
-/**
- * A recovered address carries one plain clause. After a prefix, the transcript cannot tell a name that is
- * talked about from a name that is addressed once the rest of the sentence branches:
- *
- * - a comma may set off a phrase that describes the name ("So, Steve, who is on call, said the build is
- *   fine.", "Okay, Steve, our build lead, also approved it.");
- * - "and" or "or" may continue a list the name began ("Okay, Steve, my brother and Bob approved it.").
- *
- * Recovery therefore leaves alone every message with a comma, other than before a closing courtesy word
- * ("deploy to staging, please"), or with a coordinating word. A compound command after a prefix, such as
- * "Um, Steve, check the build and run the tests.", is dropped, never sent; without the prefix the opening
- * rule routes it as before.
- */
-const COURTESY_CLOSE = /,\s*(?:please|thanks|thank you|okay|ok|now)[\p{P}\s]*$/iu;
-const COORDINATOR = /(?:^|[\s\p{P}])(?:and|or|nor|&)(?=$|[\s\p{P}])/iu;
-
-function describesName(message: string): boolean {
-  return message.replace(COURTESY_CLOSE, "").includes(",") || COORDINATOR.test(message);
+/** Where a call sign can start inside one word: at the word, or after punctuation glued into it. */
+function startsWithin(token: Token): Token[] {
+  const starts = [token];
+  for (const glue of token.raw.matchAll(GLUE)) {
+    const offset = glue.index + glue[0].length;
+    starts.push({ raw: token.raw.slice(offset), index: token.index + offset });
+  }
+  return starts;
 }
 
-function recoverPrefix(utterance: VoiceUtterance, roster: readonly SpokenName[]): Decision | null {
+/**
+ * A relay word earlier in the name's own phrase, which a comma or a sentence or clause mark ends:
+ * "Tell Steve", "I told Steve", "Tell Steve and Luna". "Let me think. Sidekick, ..." still addresses.
+ */
+function relayedAt(text: string, at: number): boolean {
+  const phrase = text.slice(0, at).split(/[,\p{Sentence_Terminal};:…]/u).at(-1) ?? "";
+  return Array.from(phrase.matchAll(SPOKEN_WORD), (word) => normalized(word[0])).some((word) => RELAY_WORDS.has(word));
+}
+
+/** The roster entry spelled exactly from `start`, longest first, preferring a sole running owner. A possessive is flagged. */
+function exactNameAt(text: string, start: Token, next: Token | undefined, names: readonly { target: SpokenName; name: string }[]) {
+  const heard = namesStartingAt(text, start, next);
+  for (let length = heard.length; length > 0; length--) {
+    const last = length === 1 ? start : next!;
+    const possessive = POSSESSIVE.test(last.raw);
+    const spelled = possessive ? heard[length - 1]!.replace(/[’']s$/u, "") : heard[length - 1]!;
+    const found = names.filter(({ name }) => name === spelled).map(({ target }) => target);
+    if (found.length) return { target: preferRunning(found)[0]!, possessive };
+  }
+  return null;
+}
+
+interface WindowStart { start: Token; word: number; exact: SpokenName | null }
+
+/** Where a call sign may start in the window, with the exact roster name spelled from there. Relayed and possessive names are left out. */
+function windowStarts(text: string, tokens: Token[], roster: readonly SpokenName[]): WindowStart[] {
+  const names = roster.map((target) => ({ target, name: normalized(target.name) }));
+  const starts: WindowStart[] = [];
+  for (let word = 0; word < tokens.length; word++) {
+    for (const start of startsWithin(tokens[word]!)) {
+      // A position counts the spoken words before it, so a word glued to the name counts on its own:
+      // in “one two three four Mm.Sidekick” Sidekick is the sixth word, outside the window.
+      if (Array.from(text.slice(0, start.index).matchAll(SPOKEN_WORD)).length >= VOICE_ADDRESS_WINDOW_WORDS) return starts;
+      if (relayedAt(text, start.index)) continue;
+      const exact = exactNameAt(text, start, tokens[word + 1], names);
+      // "Uh Steve's build broke" talks about Steve. A later name in the window can still address.
+      if (exact?.possessive) continue;
+      starts.push({ start, word, exact: exact?.target ?? null });
+    }
+  }
+  return starts;
+}
+
+/** The opening rule read from a window start, with the timed words that follow it. */
+function openingAt(utterance: VoiceUtterance, tokens: Token[], roster: readonly SpokenName[], { start, word }: WindowStart): Decision {
+  return routeOpening({ ...utterance, text: utterance.text.slice(start.index),
+    words: start === tokens[word] ? wordsAfter(utterance.words, tokens, word) : [] }, { roster });
+}
+
+/** The earliest exact call sign in the window, read from where it starts, with the words before it as the prefix. */
+function exactAt(utterance: VoiceUtterance, tokens: Token[], roster: readonly SpokenName[], candidate: WindowStart & { exact: SpokenName }): Decision | null {
+  const { start, exact } = candidate;
+  const prefix = utterance.text.slice(0, start.index);
+  const decision = openingAt(utterance, tokens, roster, candidate);
+  if (decision.kind === "addressed") return { ...decision, prefix };
+  if (decision.kind === "needs-model" && decision.reason === "second-name") {
+    // Split offsets were measured in the text after the prefix; the model reads the whole capture.
+    return { ...decision, prefix, splits: decision.splits.map(split => ({ ...split, at: split.at + start.index })) };
+  }
+  // A name several agents share, none of them the sole running one: the operator picks, never the model.
+  if (decision.kind === "needs-model") {
+    return { kind: "suggest", candidates: decision.candidates, text: decision.text, prefix, pauseMs: decision.pauseMs,
+      ...(decision.command && { command: decision.command }) };
+  }
+  if (decision.kind === "ignored" && decision.reason === "no-message") {
+    return { kind: "ignored", reason: "no-message", closest: exact.name, ...(exact.isReferenceName && { closestReferenceName: true }), prefix };
+  }
+  return null;
+}
+
+/** The operator picks from what the opening rule heard by sound: an unsure card, never a send or the model. */
+function soundAlikeAsk(decision: Decision, prefix: string): Decision | null {
+  if (decision.kind === "addressed") {
+    return { kind: "suggest", candidates: [decision.target], text: decision.text, prefix, pauseMs: decision.pauseMs, ...(decision.command && { command: decision.command }) };
+  }
+  if (decision.kind !== "needs-model") return null;
+  const command = decision.reason === "ambiguous-name" ? decision.command : undefined;
+  return { kind: "suggest", candidates: decision.reason === "second-name" ? [decision.target] : decision.candidates, text: decision.text, prefix,
+    pauseMs: decision.pauseMs, ...(command && { command }) };
+}
+
+/**
+ * The earliest call sign in the first `VOICE_ADDRESS_WINDOW_WORDS` words, read through the opening
+ * rule from where it starts. An exact name anywhere in the window comes before a sound-alike or a
+ * near miss, which only asks. Null when the window holds no name that survives the guards.
+ */
+function addressInWindow(utterance: VoiceUtterance, roster: readonly SpokenName[]): Decision | null {
   const { text } = utterance;
   const tokens = tokensIn(text, 0);
-  const names = roster.map((target) => ({ target, name: normalized(target.name) }));
-  /** The longest exact roster name starting at token `i`. */
-  const exactAt = (i: number) => {
-    const token = tokens[i];
-    if (!token) return null;
-    const heard = namesStartingAt(text, token, tokens[i + 1]);
-    for (let length = heard.length; length > 0; length--) {
-      const targets = names.filter(({ name }) => name === heard[length - 1]).map(({ target }) => target);
-      if (targets.length) return { targets: preferRunning(targets), last: tokens[i + length - 1]! };
+  const starts = windowStarts(text, tokens, roster);
+  const opening = (candidate: WindowStart) => openingAt(utterance, tokens, roster, candidate);
+  for (const candidate of starts) {
+    if (!candidate.exact) continue;
+    const decision = exactAt(utterance, tokens, roster, { ...candidate, exact: candidate.exact });
+    if (decision) return decision;
+  }
+  for (const candidate of starts) {
+    const { start } = candidate;
+    // A filler or opener that only sounds like a name ("well" for Will) is not an address.
+    const heardWord = normalized(start.raw);
+    if ([VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS, VOICE_PREFIX_NOISE_WORDS].some(words => words.has(heardWord))) continue;
+    const decision = opening(candidate);
+    const prefix = text.slice(0, start.index);
+    let ask = soundAlikeAsk(decision, prefix);
+    if (decision.kind === "ignored" && decision.reason === "near-miss" && decision.closest) {
+      const candidates = roster.filter((target) => target.name === decision.closest && !!target.isReferenceName === !!decision.closestReferenceName);
+      const after = messageAfterAddress(text, start.index, start.index + start.raw.length);
+      const command = addressedCommand(after.body, after.wrappersClosed);
+      ask = { kind: "suggest", candidates, text: after.body, prefix, pauseMs: null, ...(command && { command }) };
     }
-    return null;
-  };
-  /**
-   * A second exact name right behind the first, optionally joined by "and" or "or", with its own boundary after
-   * it. Without one, "Um, Steve and Luna said the build is fine." is two people being talked about.
-   */
-  const behind = (i: number) => {
-    const joined = !!tokens[i] && /^(?:and|or|&)$/u.test(normalized(tokens[i]!.raw));
-    const found = exactAt(joined ? i + 1 : i);
-    return found && delimitedAfter(text, found.last) ? found : null;
-  };
-  let suggestion: Decision | null = null;
+    if (ask?.kind !== "suggest" || !ask.candidates.length || !ask.text) continue;
+    const nameLength = decision.kind === "ignored" ? 1 : normalized(ask.candidates[0]!.name).split(" ").length;
+    const last = nameLength === 1 ? start : tokens[candidate.word + nameLength - 1];
+    if (!last || POSSESSIVE.test(last.raw)) continue;
+    return ask;
+  }
+  return null;
+}
+
+/** A bare Cancel after one or two fillers or openers is the Cancel control: "Uh, cancel." */
+function recoverCancel(utterance: VoiceUtterance): Decision | null {
+  const { text } = utterance;
+  const tokens = tokensIn(text, 0);
   for (const skip of [1, 2]) {
     const start = tokens[skip];
     if (!start) break;
-    // A roster name among the skipped words is an address the opening rule already judged.
-    if (skip === 2 && exactAt(1)) break;
-    const said = tokens.slice(0, skip).map(({ raw }) => normalized(raw));
-    const known = said.every((word, i) => VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word) ||
-      (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, tokens[i]!)));
-    const relayed = said.some((word) => RELAY_WORDS.has(word));
-    const prefix = text.slice(0, start.index);
-    const rest = { ...utterance, text: text.slice(start.index), words: wordsAfter(utterance.words, tokens, skip) };
-    // Unsure cards are not offered to the remainder: a pick needs the name said on its own.
-    const decision = routeOpening(rest, { roster });
-    if (decision.kind === "control") {
-      if (decision.command === "cancel" && known) return { ...decision, prefix };
-      continue;
-    }
-    let candidates: SpokenName[];
-    let message: string;
-    let command: VoiceAddressedCommand | undefined;
-    let pauseMs: number | null = null;
-    let exact = false;
-    if (decision.kind === "addressed") {
-      ({ text: message, command, pauseMs } = decision);
-      candidates = [decision.target];
-      exact = decision.match === "exact";
-    } else if (decision.kind === "needs-model") {
-      // An ambiguous name stays a question for the operator here, never for the model.
-      candidates = decision.reason === "second-name" ? [decision.target] : decision.candidates;
-      ({ text: message, pauseMs } = decision);
-      command = decision.reason === "ambiguous-name" ? decision.command : undefined;
-      exact = decision.reason === "second-name" && decision.match === "exact";
-    } else if (decision.kind === "ignored" && decision.reason === "near-miss" && decision.closest) {
-      candidates = roster.filter((target) => target.name === decision.closest && !!target.isReferenceName === !!decision.closestReferenceName);
-      const after = messageAfterAddress(text, 0, start.index + start.raw.length);
-      message = after.body;
-      command = addressedCommand(after.body, after.wrappersClosed);
-    } else {
-      continue;
-    }
-    if (!candidates.length || !message) continue;
-    // A filler or opener that only sounds like a name ("well" for Will) is the next filler, not an address.
-    const spelled = decision.kind !== "ignored" && decision.match === "exact";
-    const heardWord = normalized(start.raw);
-    if (!spelled && [VOICE_PREFIX_FILLERS, VOICE_PREFIX_OPENERS, VOICE_PREFIX_NOISE_WORDS].some(words => words.has(heardWord))) continue;
-    const nameLength = decision.kind === "ignored" ? 1 : normalized(candidates[0]!.name).split(" ").length;
-    const last = tokens[skip + nameLength - 1];
-    // "Uh Steve's build broke" talks about Steve.
-    if (!last || /[’']s[\p{P}]*$/u.test(last.raw)) continue;
-    const delimited = delimitedAfter(text, last);
-    const second = behind(skip + nameLength);
-    if (second) {
-      // "Tell Steve and Luna, check the build." relays a message; it is not addressed to either.
-      if (relayed) continue;
-      // "Um, Steve and Luna, check the build." Offer every name heard; the message follows them.
-      const after = messageAfterAddress(text, 0, second.last.index + second.last.raw.length);
-      const offered = [...new Set([...candidates, ...second.targets])];
-      if (after.body && !describesName(after.body)) suggestion ??= { kind: "suggest", candidates: offered, text: after.body, prefix, pauseMs,
-        ...(addressedCommand(after.body, after.wrappersClosed) && { command: "stop" as const }) };
-      continue;
-    }
-    // Checked after a second name: "and Luna, check the build." is the rest of an address, not an aside.
-    if (describesName(message)) continue;
-    if (known && exact && delimited && decision.kind === "addressed") return { ...decision, prefix };
-    if (known && exact && delimited && decision.kind === "needs-model" && decision.reason === "second-name") {
-      // Split offsets were measured in the text after the prefix; the model reads the whole capture.
-      return { ...decision, prefix, splits: decision.splits.map(split => ({ ...split, at: split.at + start.index })) };
-    }
-    // With no boundary after the name, "Uh Steve broke it again." reads exactly like "Uh Steve check the
-    // build": ordinary speech that mentions an agent is left alone rather than asked about.
-    if (!relayed && delimited) {
-      suggestion ??= { kind: "suggest", candidates, text: message, prefix, pauseMs, ...(command && { command }) };
-    }
+    const known = tokens.slice(0, skip).every((token) => {
+      const word = normalized(token.raw);
+      return VOICE_PREFIX_FILLERS.has(word) || VOICE_PREFIX_OPENERS.has(word) || (VOICE_PREFIX_NOISE_WORDS.has(word) && delimitedAfter(text, token));
+    });
+    if (known && barePhrase(text.slice(start.index)) === "cancel") return { kind: "control", command: "cancel", prefix: text.slice(0, start.index) };
   }
-  return suggestion;
+  return null;
 }

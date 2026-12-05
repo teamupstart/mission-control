@@ -26,20 +26,26 @@ test("a shared name uses the only running entry for openings, later splits and r
   const roster = [agent("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
   const decide = (text: string) => routeUtterance(
     VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery: true });
-  for (const [text, match] of [["Steve, review", "exact"], ["Steven, review", "phonetic"], ["Um, Steve, review", "exact"]] as const) {
+  for (const text of ["Steve, review", "Um, Steve, review"]) {
     const decision = decide(text);
     assert.ok(decision.kind === "addressed", text);
     assert.equal(decision.target, steve);
-    assert.equal(decision.match, match);
+    assert.equal(decision.match, "exact");
   }
+  // A sound-alike opening resolves to the same entry: sent by the opening rule, offered on an unsure card by the address window.
+  const soundAlike = routeUtterance(VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text: "Steven, review", backend: "fluidaudio" }), { roster });
+  assert.ok(soundAlike.kind === "addressed" && soundAlike.target === steve && soundAlike.match === "phonetic");
+  assert.deepEqual(decide("Steven, review"), { kind: "suggest", candidates: [steve], text: "review", prefix: "", pauseMs: null });
   const split = decide("Steve, check the build, and Alice, review");
   assert.ok(split.kind === "needs-model" && split.reason === "second-name");
   assert.equal(split.target, steve);
   assert.deepEqual(split.candidates, [steve, alice]);
   assert.deepEqual(split.splits, [{ target: alice, at: 28, head: "check the build", tail: "review" }]);
-  const suggested = decide("Um, Steve and Alice, review");
-  assert.ok(suggested.kind === "suggest");
-  assert.deepEqual(suggested.candidates, [steve, alice]);
+  // In the address window the first name wins, here Steve's sole running entry, exactly as the opening rule reads it.
+  const recovered = decide("Um, Steve and Alice, review");
+  assert.ok(recovered.kind === "addressed" && recovered.prefix === "Um, ");
+  assert.equal(recovered.target, steve);
+  assert.equal(recovered.text, decide("Steve and Alice, review").kind === "addressed" ? "and Alice, review" : null);
 });
 
 test("Will and Willow stay ambiguous for a phonetic match when only Will is running", () => {

@@ -698,7 +698,9 @@ export function registerVoiceUtteranceRoutes(
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
         : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
       if (!authorized) return c.json({ accepted: false });
-      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs,
+      // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
+      const localHold = heldBeforeRelease && releaseUs !== undefined;
+      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
         captureKey, dictation: dictation ?? null, onCapacity: allowRetry }) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);

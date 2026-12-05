@@ -132,6 +132,7 @@ html.voice-window, html.voice-window body, html.voice-window #root { background:
 .rh-pop-row q { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rh-pop-row time,.rh-pop-reason { color: var(--muted); font-size: 11.5px; }
 .rh-pop-reason { grid-column: 2 / 4; }
+.rh-pop-dropped { grid-column: 2 / 4; color: var(--muted); font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rh-pop-icon.is-routed { color: var(--idle); }
 .rh-pop-icon.is-cancel { color: var(--attention); }
 .rh-pop footer { padding: 8px 12px; }

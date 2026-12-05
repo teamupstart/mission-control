@@ -216,7 +216,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
         <span className="vc-grow">Asking aloud: <q>{askSentence(card.candidates.map(c => c.kind === "agent" && c.target ? spokenNameLabel(c.target) : c.title))}</q></span>
         {button("Stop", "Stop asking aloud", () => void run(() => api.stopVoiceSpeech(job.id)), "btn-ghost")}</div>
         : <><div className="vc-row"><VoiceIcon name="unsure" /><b>{card.candidates[0]?.kind === "question" ? "Which question?" : "Who is this for?"}</b></div>
-        {card.prefix !== undefined && first?.text.startsWith(card.prefix)
+        {card.reason === "unaddressed-hold" ? <Transcript className="vc-heard" text={first?.text ?? ""} />
+          : card.prefix !== undefined && first?.text.startsWith(card.prefix)
           ? <><Transcript className="vc-heard" text={first.text}><s>{card.prefix}</s><u>{first.text.slice(card.prefix.length).match(/^\S+/u)?.[0]}</u>{first.text.slice(card.prefix.length).replace(/^\S+/u, "")}</Transcript>
             <span className="vc-meta">Not sent: something came before the name.</span></>
           : <Transcript className="vc-heard" text={first?.text ?? ""}><u>{first?.text.match(/^\S+/u)?.[0]}</u>{first?.text.replace(/^\S+/u, "")}</Transcript>}</>}
@@ -229,7 +230,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
           return <RosterRow key={c.id} title={c.target ? spokenNameLabel(c.target) : c.title} target={target} detail={c.detail} state={stateOf(target)}
             pick={() => void run(() => api.voiceCardAction(card.id, "pick", { candidate: c }), "", "Recipient selection was not confirmed. ")} disabled={busy} />;
         })}
-        <div className="vc-row"><span className="vc-grow vc-hint">{waitingForSilence ? "Pick a row now, or speak once playback ends." : <>{card.candidates[0]?.kind === "question" ? (card.detail ?? "Say the ordinal, or click a question.") : "Say the name again, or click a row."} <q>Cancel</q> drops it.</>}</span>{cancel}</div>
+        <div className="vc-row"><span className="vc-grow vc-hint">{waitingForSilence ? "Pick a row now, or speak once playback ends." : <>{card.candidates[0]?.kind === "question" ? (card.detail ?? "Say the ordinal, or click a question.") : card.reason === "unaddressed-hold" ? "Say a recipient’s name or click a row." : "Say the name again, or click a row."} <q>Cancel</q> drops it.</>}</span>{cancel}</div>
         {actions.openRecentlyHeard && button("Recently heard", "Open recently heard utterances", actions.openRecentlyHeard, "vc-history-link")}</>;
       break;
     case "pending": {
@@ -268,7 +269,9 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       break;
     }
     default:
-      body = detailOnly ? <b>{card.detail}</b> : <>{card.parts.map((part, index) => <div className="vc-outcome" key={index}>{outcome(part)}</div>)}
+      // A push-to-talk hold that could not be offered keeps its words on screen: nothing was sent.
+      body = card.reason === "unaddressed-hold" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} /></>
+        : detailOnly ? <b>{card.detail}</b> : <>{card.parts.map((part, index) => <div className="vc-outcome" key={index}>{outcome(part)}</div>)}
         {(card.state === "sent" || card.state === "queued") && card.openQuestions > 0 && <>
           <div className="vc-meta">{card.openQuestions} open question{card.openQuestions === 1 ? "" : "s"}.</div>
           <SpokenHint action="answer" name={first?.target ?? ""} command="{name}, answer" instruction="to reply to one." /></>}</>;

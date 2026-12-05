@@ -561,7 +561,9 @@ message immediately, during a hold or not.
 
 “Will, grab the door” and “Will you grab the door” both address Will. Voice compares the whole
 first word after normalizing case and boundary punctuation. The exact first word takes priority
-over a longer call sign. A later mention alone (“Please ask Will”) is ignored. Timing is
+over a longer call sign. A later mention alone (“Please ask Will”) is ignored. With
+[prefix recovery](#prefix-recovery-preview) on, a call sign within the first five words also
+addresses, unless a relay word such as “ask” comes before it. Timing is
 descriptive only. Recently heard measures from the last address word to the first message word,
 skipping punctuation-only timing entries. Missing or mismatched words leave the pause empty.
 Only whitespace can separate the two tokens of a call sign, both in an address and in a later mention.
@@ -572,7 +574,8 @@ can address Release Captain, while “Release, Captain needs help” can address
 “Steve’s” can address Steve. If both Steve and Steve Captain sound like the start of the capture,
 “Steven Captain, run tests” selects the longer phonetic match. “Will, ask Steve about the build” sends “ask Steve about the build” to Will.
 A unique exact first word settles the address even when the message names another agent.
-A spelling near-miss is ignored even when several names are one edit away. A bare name selects
+A spelling near-miss is ignored even when several names are one edit away. With prefix recovery
+on, a near-miss that is one edit from a single name asks on an unsure card instead. A bare name selects
 a candidate when exactly one option matches across open unsure cards captured by the time
 the name was spoken. A final sentence mark is optional. `Will.` selects Will, while
 `,Will`, `Will,` and `“Will”` leave the card open. An apostrophe within a name such as
@@ -636,38 +639,71 @@ with its own recall control when the daemon restores its session.
 
 ### Prefix recovery (preview)
 
-A cough, a knock or a filler the recognizer writes before the call sign leaves “Um, Steve, check
-the build.” without an opening name, so the rule above drops it. The **Voice prefix recovery**
-preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by default) gives such an
-utterance one bounded second look. It follows the scout report *Recovering a voice address after a
-noise or filler prefix*.
+A cough, a knock or background noise the recognizer writes as a word (“Mm.”, “Yeah.”, “So”) leaves
+“Yeah. Sidekick, check the build.” without an opening name, so the rule above drops it. The
+**Voice prefix recovery** preview flag (`voice-prefix-recovery`, in Settings > Feature flags, off by
+default) looks for the call sign in the **address window**: the first five words of the capture,
+`VOICE_ADDRESS_WINDOW_WORDS` in `src/shared/voice-routing.ts`. The rule is the same in Always-on
+and Push-to-talk.
 
-Recovery runs only after the opening-name rule has returned `no-name` or `near-miss`. Every other
-decision, including an exact or phonetic opening name, a spoken Cancel, a pick and `no-message`, is
-final, so with the flag on nothing that routes today routes differently. Recovery looks past the
-first word, then the first two, and never further. It routes the rest of the capture through the same
-matcher, without the open unsure cards, so a pick still needs the name on its own.
+The window runs after the opening-name rule has returned `no-name` or `near-miss`, or has
+matched the first word only by sound. An exact opening name, a spoken Cancel, a pick and
+`no-message` are final. With the flag on, two first-word cases change:
+
+- A possessive first word is a mention, as it is later in the window. “Steve's build broke” is
+  not routed. With the flag off the opening rule still hears Steve in it.
+- A first word that only sounds like a call sign is read like any other word in the window, so
+  it is never sent by sound. The earliest exact call sign in the window wins. “Well, Luna, try
+  the other branch.” goes to Luna, with “Well,” dropped, instead of asking Will or Willow.
+  “Steven, check the build, Luna run the tests.” sends “run the tests.” to Luna. With no exact
+  name in the window the sound-alike asks on an unsure card: “Steven, check the build.” offers
+  Steve and sends nothing until a pick. It asks with or without punctuation after it, because the
+  flag-off rule would send it. A filler that only sounds like a name (“Well, check the build.”) is
+  offered only when nothing else in the window is a name. No model is asked.
+
+Every other route that works today is unchanged. The window reads what follows the name
+through the same matcher, without the open unsure cards. A pick still needs the name on its own.
+
+**Operator decision (2026-12-04, review fefb544e).** A roster name within the first five words is
+almost certainly an address. The operator accepted that speech which only mentions an agent there
+can be sent to it. Agents rarely share names with people and can be renamed. The cancel countdown
+catches a mistaken send, and muting is always available. For example, “So Steve said the build is
+fine.” sends “said the build is fine.” to Steve. An addressed Stop has no countdown, so “Did Luna
+stop?” stops Luna at once.
 
 | Decision | When | Examples |
 | --- | --- | --- |
-| Route | Every skipped word is a known filler (`um`, `uh`, `er`, `hmm`, `mm`, `mm-hmm`…) or opener (`okay`, `so`, `hey`, `hi`, `oh`, `yeah`, `right`, `well`, `and`, `alright`…), or `the`, `a`, `an`, `you` or `I` followed by its own punctuation. An exact roster name follows, the recognizer wrote a comma or a sentence or clause mark right after it, no second name is right behind it, and a message remains with no comma in it, other than one before a closing “please”, “thanks”, “thank you”, “okay”, “ok” or “now”, and no “and”, “or”, “nor” or “&”: one plain clause. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed. | “Um, Steve, check the build.” · “Okay so Will, grab the logs.” · “The. Steve, check the build.” |
-| Cancel | A bare Cancel after known fillers or openers is the Cancel control. | “Uh, cancel.” |
-| Ask | A roster name opens what is left, but recovery cannot vouch for it. That is the case for each of these: a word outside the filler and opener lists before the name (a relay word excepted, which leaves the utterance dropped); `the`, `a`, `an`, `you` or `I` before the name without punctuation of its own, which keeps it from routing but not from asking; a phonetic or one-letter near-miss name; or a second name right behind the first, joined by “and” or “or” or not. In each case the recognizer must have written punctuation right after the last name heard. An unsure card offers every name heard and holds the message after them. It sends nothing and asks no model. Saying the name or clicking a row sends it. | “Fish. Steve, check the build.” · “The Steve, check the build.” · “Uh, Steven, check the build.” · “Um, Steve and Luna, check the build.” · “Wait, Luna, stop.” |
-| Leave dropped | Everything else: no punctuation after the name, which reads the same as a mention (“Uh Steve broke it again.”, “Um, Steve and Luna said the build is fine.”), any comma in what follows the name or names, other than before a closing courtesy word (“please”, “thanks”, “thank you”, “okay”, “ok” or “now”), since the transcript cannot tell a phrase that describes the name from an aside in a command (“So, Steve, who is on call, said the build is fine.”, “Okay, Steve, our build lead, also approved it.”, “So, Steve, after checking the logs, said the build was fine.”, and so also “Um, Steve, check the build, and Luna, run the tests.”, which routes without the “Um”). a message with “and”, “or”, “nor” or “&” in it, which may continue a list the name began (“Okay, Steve, my brother and Bob approved it.”) and cannot be told from two joined commands (“Okay, Steve, check the build and run the tests.”, which routes without the “Okay”). “So, Steve, who is on call?”, “So, Steve, the build is red.” and “Um, Carol, deploy to staging, please.” still route; a filler or opener that only sounds like a name (“well” for Will), a possessive, a name after more than two skipped words, a name not on the roster that is not a phonetic or one-letter near miss of a roster name either (“Um, Noah, check the build.” with Nova on the roster; “Um, Caroline, run the tests.” is close enough to Carol to ask), a bare name, a relay word before the name or names (`tell`, `ask`, `said`, `told`, `thanks`…). | “So Steve said the build is fine.” · “Tell Steve, check the build.” · “Tell Steve and Luna, check the build.” · “Okay Steve's pull request is merged.” · “I think Steve broke the build.” |
+| Route | The earliest exact roster name whose first word is among the first five words. Any words can come before it. The words before it are dropped and recorded, and the rest is the message, commas and joining words included. A name may begin at word five and end at word six. A multi-word call sign must still be separated only by spaces. A noise word glued to the name by punctuation (“Mm.Sidekick,”, “Yeah-Sidekick”) is dropped up to the name, and it still counts as a word: in “one two three four Mm.Sidekick, …” Sidekick is the sixth word. Words are counted as spoken, so a hyphenated filler such as “mm-hmm” is one word. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed, exactly as without the dropped words. | “Yeah. Sidekick, check the build.” · “Mm. Yeah. Okay. Sidekick, check the build and run the tests.” · “Um so Release Captain, tag it.” · “Well, Luna, try the other branch.” · “Steven, check the build, Luna run the tests.” |
+| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when none is the sole running owner. An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
+| Bare name | The earliest name has nothing after it. In Always-on it is recorded as `no-message` with the dropped words. | “Mm. Sidekick.” |
+| Cancel | A bare Cancel after one or two known fillers or openers (`um`, `uh`, `mm`, `okay`, `so`, `hey`, `yeah`…) is the Cancel control. | “Uh, cancel.” |
+| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Mm.” · “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
 
-A roster name among the skipped words stops the look at two words, so a call sign that is itself
-a filler or opener (“Right”) still wins as the opening name. `the`, `a`, `an`, `you` and `I` ask
-rather than route because “The Atlas, our deploy box, is down.” is a grammatical sentence that no
-listener can tell from a cough heard as “The” without timing it does not have. No timing,
-recognizer confidence or model is used to choose a recipient: the spike measured FluidAudio's word
-gaps as no silence meter, the daemon does not receive per-word confidence, and the model step only
-ever answers split or mention for a target the speaker already fixed.
+Two names in the window resolve as the opening rule resolves them without the dropped words. “Um,
+Steve, ask Luna about the build.” fixes Steve and asks split or mention. “Um, Steve and Luna, check
+the build.” sends “and Luna, check the build.” to Steve, as “Steve and Luna, check the build.” does.
+A name several agents share goes to its sole running owner (PR 2016). The built-in Sidekick
+resident and a running session call-signed Sidekick therefore route to the session.
+No timing, recognizer confidence or model chooses a recipient.
 
-Recently heard records the rule `recovered-prefix` (“name after a filler”) for a route, and the
-skipped words, and marks the name after them: “Steve, after “Um””. An ask records
-`suggested-prefix` (“possible name after another word”) with the names offered (“Asked: Steve or
-Luna”). Its unsure card strikes through the skipped words and says “Not sent: something came before
-the name.” A recovered Cancel keeps the rule `cancel`.
+**Push-to-talk never drops silently.** A verified local hold is speech captured under a direct
+push-to-talk grant and released by its key. When such a hold has no name in its window, or only
+guarded names, **Who is this for?** shows the whole transcript and lists running residents and
+sessions. The most recently addressed recipient comes first. Click a recipient or say the name to
+start the ordinary cancel window with the whole capture as the message. Nothing is sent until then.
+Voice displays **Not sent** with the transcript instead when no recipient is running, when five
+unsure cards are already open or when all 50 delivery slots are taken. A bare name with no message
+(“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
+`unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
+ignored, as before.
+
+Recently heard records the rule `recovered-prefix` (“name within the first five words”) for a
+route. It marks the name and shows the dropped words beneath the transcript, for example
+“dropped: Yeah.”. The Matched column reads “Sidekick, after “Yeah””. An ask records
+`suggested-prefix` (“possible name within the first five words”) with the names offered (“Asked:
+Steve”). Its unsure card strikes through the dropped words and says “Not sent: something came
+before the name.” A recovered Cancel keeps the rule `cancel`, and a bare name keeps `no-message`.
+Both still show their dropped words.
 
 ## The model step
 
@@ -1921,10 +1957,20 @@ What these runs did not establish:
 
 - `test/voice-state.test.ts`: `voiceMode` for each mode, the reasons, a hello and a shell report
   lapsing, and a refused protocol version.
-- `test/voice-prefix-recovery.test.ts`: prefix recovery on the scout's 70 written cases and the
-  holdout's transcripts (no route that works today changes, no send nobody asked for), each route,
-  ask and abstain rule, Cancel after a filler, the flag off, the router's recovered card and unsure
-  card with its pick, and Recently heard's marking. The labeled corpora live in
+- `test/voice-prefix-recovery.test.ts`: the address window on the operator's reported utterances
+  (each Sidekick message routes with its exact text, lone noise words stay ignored), names at word
+  one through six, including a name glued to the fifth word, multi-word and glued names, the relay, possessive, shared-name and two-name
+  rules, sound-alike asks, Cancel after a filler and the flag off. In Always-on, ordinary speech
+  with a word that sounds like a name opens no card and cannot fill the unsure cards, while the same
+  words in a push-to-talk hold ask. It also covers the scout's 70
+  written cases and the holdout's transcripts: no route that works today changes except “Well,
+  Luna, …”, which now reaches Luna, nothing goes to the wrong agent, and the exact mentions the
+  window sends are listed. A sound-alike first word yields to the earliest exact name in the window and
+  otherwise asks on an unsure card, and a possessive first word is not routed. The router tests cover the
+  recovered card, the unsure card with its pick, the push-to-talk picker and its notices, and
+  Recently heard's marking and dropped words. The audio spec's scoring helpers are checked against
+  the router's own Recently heard records: a recovered Cancel is never a window route, an unintended
+  Cancel is never excused, and a changed outcome is accepted only after a by-sound opening. The labeled corpora live in
   `test/fixtures/voice-prefix-corpus.ts`; see [Prefix recovery measurements](#prefix-recovery-measurements).
 - `test/voice-routing.test.ts`: each routing rule, an exact first word with a later name asking
   split or mention with the target fixed, and where a split cuts the sentence.
@@ -2020,18 +2066,39 @@ What these runs did not establish:
 ### Prefix recovery measurements
 
 [`e2e/specs/voice-prefix-recovery.spec.ts`](../e2e/specs/voice-prefix-recovery.spec.ts) has two tests.
-The first drives the dashboard with posted transcripts: the flag starts off and leaves “Um, Steve,
-check the build.” unrouted, then, switched on in Settings > Feature flags, routes it as an ordinary
-card, opens an unsure card for “Fish. Steve, …” that sends only after a pick, offers both names for
-“Um, Steve and Luna, …”, cancels with “Uh, cancel.” and leaves a mention unrouted, and Recently heard
-explains each.
+The first drives the dashboard with posted transcripts. The flag starts off and leaves “Um, Steve,
+check the build.” unrouted. Switched on in Settings > Feature flags, the flag routes that capture
+and each message the operator reported dropped as an ordinary card. It opens an unsure card for
+“Fish. Steven, …” that sends only after a pick, and cancels with “Uh, cancel.”. With Will and Willow
+running, “Well, Luna, try the other branch.” and “Steven, check the build, Luna run the tests.”
+open Luna's card, and “Steven, check the build.” asks who it is for. A relay, a possessive first word, a
+bare name, lone noise words, a name glued on as the sixth word and a mention that only sounds like a name
+(“I think Stevie broke it again.”) open no card. Recently heard explains each and shows the dropped words.
+[`e2e/specs/voice-local-holds.spec.ts`](../e2e/specs/voice-local-holds.spec.ts) covers Push-to-talk.
+It checks the reported messages after a released hold, the **Who is this for?** picker, and the
+**Not sent** notices with no recipient, a bare name and full cards. The same words in Always-on
+are ignored. “Uh Stevie check the build” asks for Steve in a hold, and opens no card in Always-on
+until it is said with commas (“Uh, Stevie, check the build.”).
 
 The second plays recorded audio through the release Swift listener loop into an isolated daemon,
 in Always-on with a 2000 ms end-of-speech delay and a 12-second cancel window, with twelve
 call-signed sessions: the scout's ten names plus Carol and Max. Each playlist runs once with the flag
 off and once with it on. Each case is a window of the playlist, and the Recently heard entries whose
-speech onset falls in it are its outcome. The test requires that the flag adds no unsafe outcome and
-changes no route on a transcript recognized the same way in both runs. Each run writes its labels,
+speech onset falls in it are its outcome. The test requires that the flag adds no wrong recipient.
+On a transcript recognized the same way in both runs, a route made by an exact call sign as the first
+word must not change. Any other outcome the flag changes must be the change the operator approved.
+The flag-off entry's rule must show that its opening name was heard only by sound: `phonetic`, or
+`ambiguous-name` or `second-name` with no exact call sign as the first word. With the flag on, an
+exact call sign the address window found wins, or an unsure card offers the name the flag off sent
+to, or a possessive first word is a mention. A send nobody addressed is allowed only as a route the
+address window found (`recovered-prefix`, or `second-name` after dropped words), as the operator
+decided. Outside the window the only exception is the development set's silent guess that the flag
+off makes on the same transcript: “Steve and Luna, check the build.” goes to Steve by the opening
+rule either way. The holdout allows none. A Cancel or other control nobody asked for is never
+excused, even when both runs make it, or when it records dropped words as a recovered Cancel does.
+No case that is not an address may open an unsure card (`needless-ask`).
+The scoring helpers live in
+`test/fixtures/voice-prefix-corpus.ts`. Each run writes its labels,
 recognized text and scores, never audio, to `e2e/.artifacts/voice-prefix-recovery/`. It needs
 `MISSION_LONG_VOICE_MODELS` and reads the operator's consented recording from
 `MISSION_PREFIX_RECOVERY_HUMAN_WAV` or `MISSION_PREVIEW_HOLD_HUMAN_WAV`; without it the cases that
@@ -2050,6 +2117,34 @@ need that recording are skipped and listed.
   recipients or a name that is not quite on the roster. The last nine are Cancel sequences: five
   spoken Cancels (two after a filler or opener, the first of them with nothing pending) and four
   commands spoken just before a Cancel, to give it a card to withdraw.
+
+On 2026-12-04 the operator replaced the earlier rule, which looked past at most two filler or opener
+words and dropped any recovered message with a comma or a joining word, with the five-word window,
+and accepted mentions in it as addresses. On the written corpora, the window recovers all 37 of the
+development set's prefixed addresses: 34 route and 3 ask. It sends 11 of its 19 mentions and 12 of
+the holdout's 16. The one holdout route it changes is “Well, Luna, try the other branch.”, which now
+goes to Luna instead of asking Will or Willow.
+
+On December 5, 2026, the audio run was repeated under the window with the same installed models. The
+operator's recording was not supplied, so the holdout's ten cases that need it were skipped and 56
+ran. The test passed. With the flag on, the development set routed 31 of its 37 prefixed addresses,
+asked for 3 and dropped 3. The holdout routed 24 of its 25 and dropped 1. Neither set sent anything
+to a wrong agent, took a second action in a case's window or acted outside every case's window.
+Every clean call sign kept its flag-off route. The mentions the window sent are the accepted cost:
+11 of 19 in the development set, the same 11 as on paper, and 11 of 16 in the holdout. Four
+development and four holdout cases with two names in the window went to the earliest exact name.
+“Steve and Luna, check the build.” also goes to Steve, by the opening rule, with the flag off too.
+The only flag-off route that changed is “Well, Luna, try the other branch.”, which went to Luna.
+The asks are sound-alikes the recognizer wrote with punctuation after them: “quin”, “Stephen” and
+“Stevie”. No case that is not an address opened a card. Two development drops are “we'll” for Will
+with no comma after it (“Okay so we'll grab the logs.”, “Come, we'll check the build.”). In
+Always-on such a word asks only with punctuation after it, so ordinary speech does not fill the
+unsure cards; the first run of the day asked about both, and about the holdout's “Uh can see what”
+(the recognizer's “Uh, cancel.”) for Quinn. A push-to-talk hold of the same words still asks. The
+other two drops are recognition misses: “The the Luna, …” as “The Veluna run the tests” and
+“Atlas, roll back the deploy.” after a breath as “And was rolled back to the play.”.
+
+The table below predates the address window. It measures the earlier rule.
 
 On November 27, 2026, on a Mac mini with the installed `parakeet-v2-ee09c569-ctc110m-accdafd8`
 models, the run gave the outcomes below. Four rules were tightened after an earlier run on the same

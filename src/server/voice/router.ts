@@ -103,6 +103,8 @@ const MAX_CAPTURE_CLOCK_SKEW_MS = 1000;
 
 function recordMatchedName(entry: HeardEntry, target: SpokenName | null | undefined): void {
   entry.matchedName = target?.name ?? null;
+  if (target) entry.matchedKey = target.key;
+  else delete entry.matchedKey;
   if (target?.isReferenceName) entry.matchedReferenceName = true;
   else delete entry.matchedReferenceName;
 }
@@ -704,7 +706,7 @@ export class VoiceRouter {
     if (this.recentIds.size > HISTORY_LIMIT) this.recentIds.delete(this.recentIds.values().next().value!);
   }
 
-  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
+  async accept(utterance: VoiceUtterance, timing: { heldBeforeRelease?: boolean; localHold?: boolean; startHostUs?: number; speechStartHostUs?: number; captureKey?: string; dictation?: { windowId: string; target: string } | null; onCapacity?: () => void } = {}): Promise<boolean> {
     const { heldBeforeRelease, startHostUs, speechStartHostUs } = timing;
     const onsetUs = speechStartHostUs ?? startHostUs;
     const { mode, roster, backend, separatorWord } = this.state();
@@ -759,7 +761,8 @@ export class VoiceRouter {
       this.separatedCaptures.set(id, split);
       return this.routeSeparated(utterance, split);
     }
-    return this.route(utterance, time, timing.captureKey, { onCapacity: timing.onCapacity, mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined });
+    return this.route(utterance, time, timing.captureKey, { localHold: timing.localHold, onCapacity: timing.onCapacity,
+      mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined });
   }
 
   /**
@@ -887,7 +890,8 @@ export class VoiceRouter {
    * is not separated (`undefined`) lets Cancel take the newest pending action.
    */
   private async route(utterance: VoiceUtterance, time: ActionTime, captureKey?: string,
-    options: { roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void; mode?: HeardCaptureMode } = {}): Promise<boolean> {
+    options: { localHold?: boolean; roster?: SpokenName[]; cancelTarget?: string | null; heldSends?: Set<string>; onCapacity?: () => void;
+      mode?: HeardCaptureMode } = {}): Promise<boolean> {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
@@ -908,7 +912,7 @@ export class VoiceRouter {
       });
     // Bind every potential part to the roster session present when the utterance arrived.
     const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
-      prefixRecovery: state.prefixRecovery === true });
+      prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
     // An unsure card reserves its delivery slot so it can still be picked at capacity.
     if ((decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest") &&
         this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
@@ -918,7 +922,8 @@ export class VoiceRouter {
     this.rememberUtterance(id);
     const entry: HeardEntry = { id, time: capturedAt, text: utterance.text, outcome: "ignored",
       rule: decision.kind, matchedName: null, pauseMs: null, detail: "",
-      ...("prefix" in decision && decision.prefix !== undefined && { prefix: decision.prefix }) };
+      // A near miss on the first word drops nothing, so it records no prefix.
+      ...("prefix" in decision && decision.prefix && { prefix: decision.prefix }) };
     this.heard.record(entry, options.mode);
     if (this.questions) {
       const inbox = this.routeInbox(utterance, decision, entry, time, options.heldSends, roster);
@@ -930,6 +935,8 @@ export class VoiceRouter {
       entry.rule = decision.reason;
       entry.matchedName = decision.closest ?? null;
       if (decision.closestReferenceName) entry.matchedReferenceName = true;
+      // A push-to-talk hold is speech the operator meant to send: it is never dropped silently.
+      if (options.localHold && state.prefixRecovery) this.unaddressedHold(entry, decision.reason, roster, time);
       return true;
     }
     if (decision.kind === "control") {
@@ -959,7 +966,7 @@ export class VoiceRouter {
       entry.suggested = decision.candidates.map(target => target.name);
       this.openCard({ entry, time, heldSends: options.heldSends, message: decision.text, commands: [decision.command],
         pickTargets: decision.candidates, choicesOfferedAt: laterTime(time, this.now()),
-        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule, prefix: decision.prefix,
+        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule, ...(decision.prefix && { prefix: decision.prefix }),
           candidates: decision.candidates.map(agentRow), parts: [{ target: null, text: utterance.text }] } });
       return true;
     }
@@ -971,6 +978,51 @@ export class VoiceRouter {
     };
     this.openCard({ card, entry, time, message: decision.text, commands: [decision.command], heldSends: options.heldSends });
     return true;
+  }
+
+  private recipientPickerFull(): boolean {
+    return this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS ||
+      [...this.open.values()].filter(item => item.card.state === "unsure").length >= MAX_UNSURE_CARDS;
+  }
+
+  private holdNotice(entry: HeardEntry, detail: string): void {
+    entry.rule = "unaddressed-hold";
+    entry.outcome = "cancelled";
+    entry.detail = detail;
+    this.publish({ id: entry.id, state: "cancelled", reason: entry.rule, detail, parts: [{ target: null, text: entry.text }],
+      candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /**
+   * A released push-to-talk hold with no recipient in its address window. The whole capture waits on a
+   * "Who is this for?" card listing running residents and sessions, most recently addressed first, and
+   * nothing is sent until the operator picks. With nobody to offer, or no room for another card, a
+   * "Not sent" notice keeps the transcript visible instead.
+   */
+  private unaddressedHold(entry: HeardEntry, reason: Extract<VoiceRouteDecision, { kind: "ignored" }>["reason"],
+    roster: readonly SpokenName[], time: ActionTime): void {
+    const recent = new Map<string, number>();
+    for (const heard of this.heard.list()) {
+      if (heard.matchedKey && !recent.has(heard.matchedKey)) recent.set(heard.matchedKey, recent.size);
+    }
+    const candidates = roster.filter(target => target.state === "running" && target.sessionId)
+      .toSorted((a, b) => (recent.get(a.key) ?? recent.size) - (recent.get(b.key) ?? recent.size));
+    let detail: string | undefined;
+    if (reason === "ambiguous-pick") detail = "Not sent. Click a recipient on the original card.";
+    else if (reason === "no-message") detail = "Not sent. Say a message after the name.";
+    else if (!candidates.length) detail = "Not sent. No recipients are running.";
+    else if (this.recipientPickerFull()) detail = "Not sent. The voice cards are full.";
+    if (detail) {
+      this.holdNotice(entry, detail);
+      return;
+    }
+    entry.matchedName = null;
+    delete entry.matchedReferenceName;
+    entry.rule = "unaddressed-hold";
+    entry.suggested = candidates.map(target => target.name);
+    const card: VoiceCard = { id: entry.id, state: "unsure", deadline: null, openQuestions: 0, reason: entry.rule,
+      parts: [{ target: null, text: entry.text }], candidates: candidates.map(agentRow) };
+    this.openCard({ entry, card, time, message: entry.text, pickTargets: candidates, choicesOfferedAt: laterTime(time, this.now()) });
   }
 
   private routeInbox(utterance: VoiceUtterance, decision: VoiceRouteDecision, entry: HeardEntry, time: ActionTime,

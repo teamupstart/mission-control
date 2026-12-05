@@ -52,7 +52,7 @@ import { residentSkillIndex, rescanResidentSkillIndex, ResidentSkillScanCooldown
 import { canMessage, paneToken } from "@shared/pane.ts";
 import { codeRabbitCandidate, codeRabbitStanding } from "./inspector/code-rabbit-delivery.ts";
 import { appConfigRevision, claimCodeRabbit, finishCodeRabbit, claimStackPrompt, finishStackPrompt, getTask as getDurableTaskRow, inTransaction, setStackAwaitReplacement } from "./db.ts";
-import { recheckStackParent, stackParentDiffers, stackPromptCandidate, stackStandingFor } from "./stacking/delivery.ts";
+import { recheckStackParent, stackParentDiffers, stackPromptCandidate, readStackStanding } from "./stacking/delivery.ts";
 import type { PrRefs } from "./inspector/github.ts";
 import { activeStackGitHub } from "./stacking/github.ts";
 import { isStackPromptKind } from "@shared/stacking.ts";
@@ -376,6 +376,7 @@ import { ComposerActivityTracker } from "./composer-activity.ts";
 import type { QueueManager } from "./queue.ts";
 import type {
   InspectorInspection,
+  InspectorPr,
   InspectorStatus,
   KeepAwakeStatus,
   LlmStatus,
@@ -1078,11 +1079,11 @@ interface ForemanWriteRefusal {
  * bad row must not turn a whole merge-queue listing into a 500 - the same fallback the
  * Registry's own copy uses.
  */
-function safeStackStanding(...args: Parameters<typeof stackStandingFor>): ReturnType<typeof stackStandingFor> {
+function safeStackStanding(row: InspectorPr, sessions: Session[], foreman: ReturnType<typeof getForemanConfig>): ReturnType<typeof readStackStanding> {
   try {
-    return stackStandingFor(...args);
+    return readStackStanding(row, sessions, foreman);
   } catch (error) {
-    console.error("[routes] could not compute a stack standing:", args[0].key, error);
+    console.error("[routes] could not compute a stack standing:", row.key, error);
     return null;
   }
 }

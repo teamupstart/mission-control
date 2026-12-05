@@ -6,6 +6,7 @@ import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../agent-subproce
 import { ProviderFailure } from "./provider-failure.ts";
 import { assertReviewResumeId } from "./review-conversation.ts";
 import { setAwakeTimeout } from "../host-suspend.ts";
+import { liveRun } from "../live-run.ts";
 
 /**
  * One headless Codex call, driven through `@openai/codex-sdk` instead of hand-parsed argv.
@@ -95,14 +96,18 @@ export async function runWithProviderEvents<P>(
   prompt: P,
   options: { signal?: AbortSignal; outputSchema?: unknown },
   diagnostics: "fail" | "await_terminal" = "fail",
+  beforeTurn?: () => void,
 ): Promise<{ finalResponse: string; usage: Record<string, unknown> | null }> {
   // The SDK's run() throws only Error(message) for turn.failed, erasing the fact that
   // the message came from a provider event. Read the same stream directly when available.
   if (!thread.runStreamed) {
+    beforeTurn?.();
     const result = await thread.run(prompt, options);
     return { finalResponse: result.finalResponse ?? "", usage: result.usage ?? null };
   }
   const { events } = await thread.runStreamed(prompt, options);
+  // The SDK's streamed turn starts on the first read, after obtaining the iterator.
+  beforeTurn?.();
   let finalResponse = "";
   let usage: Record<string, unknown> | null = null;
   let completed = false;
@@ -222,10 +227,13 @@ export async function runCodexSdkOneShot(
     // `outputSchema` is the SDK's spelling of the exec transport's `--output-schema`. Passing
     // it keeps a structured job answering the same shape on either transport; omitting it made
     // the two paths disagree for exactly the callers that care most.
-    beforeTurn?.();
+    liveRun.assertCanStart();
     const run = runWithProviderEvents(thread, withSystemPrompt(prompt, opts.systemPrompt), {
       signal: opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal,
       ...(opts.schema ? { outputSchema: opts.schema } : {}),
+    }, "fail", () => {
+      liveRun.assertCanStart();
+      beforeTurn?.();
     });
     const result = opts.timeoutMs
       ? await withTimeout(run, opts.timeoutMs, controller)

@@ -11,6 +11,7 @@ import "./daemon-log-timestamps.ts";
 // roots before any later import can open a connection. See system-trust-startup.ts.
 import "./system-trust-startup.ts";
 import { configureLiveRun, liveRun, parseLiveDuration, watchLiveRun } from "./live-run.ts";
+import { DAEMON_LIVE_DURATION_EXIT_CODE } from "@shared/daemon-protocol.ts";
 import { reconcileTerminalEnvironmentHandoffs, stopTerminalEnvironmentHandoffs } from "./terminal/environment-handoff.ts";
 import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
@@ -1101,9 +1102,9 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
     !registry.sessionsObserved()
       || sdkSessions.hasInFlightWork()
       || workflows.engine.hasInFlightWork()
-      || registry.liveSessions().some(session => session.runtime === "terminal"
-        && (session.state === "working" || session.state === "starting" || session.workCycle?.active === true)),
-  () => void shutdown());
+      || pendingTurns.hasInFlightTerminalWork()
+      || registry.hasInFlightTerminalWork(),
+  () => void shutdown("duration"));
   // First, so a stall anywhere in the startup work below is already observed.
   startDaemonLoopWatchdog();
   if (process.platform === "darwin") stopDesktopVoice = watchDesktopVoice();
@@ -1296,7 +1297,7 @@ const server = serve({ fetch: app.fetch, hostname: HOST, port: PORT }, (info) =>
   console.log(`[mission-control] listening on ${where}`);
 });
 
-async function shutdown(): Promise<void> {
+async function shutdown(reason?: "duration"): Promise<void> {
   if (shutdownStarted) return;
   shutdownStarted = true;
   stopLiveRun();
@@ -1430,7 +1431,7 @@ async function shutdown(): Promise<void> {
     `[mission-control] shutdown finished in ${Date.now() - shutdownStartedAt}ms` +
       (forced ? ` (requests still open after ${HTTP_CLOSE_GRACE_MS}ms were closed)` : ""),
   );
-  process.exit(0);
+  process.exit(reason === "duration" && process.parentPort ? DAEMON_LIVE_DURATION_EXIT_CODE : 0);
 }
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());

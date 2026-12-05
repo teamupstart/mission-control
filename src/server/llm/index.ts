@@ -1,4 +1,4 @@
-import { liveRun } from "../live-run.ts";
+import { liveRun, LiveRunDraining } from "../live-run.ts";
 import { observeLlmFailure } from "./observations.ts";
 import { DEFAULT_LLM_RUNNER_ID, LLM_RUNNER_IDS } from "@shared/llm.ts";
 import type { LlmRunner, LlmRunnerId } from "@shared/llm.ts";
@@ -64,7 +64,7 @@ export function observedRunner(runner: LlmRunner): LlmRunner {
     using _operation = liveRun.track();
     try { return await runner.run(prompt, opts); }
     catch (error) {
-      observeLlmFailure(error);
+      if (!(error instanceof LiveRunDraining)) observeLlmFailure(error);
       throw error;
     }
   } };

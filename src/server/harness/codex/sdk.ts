@@ -1789,7 +1789,10 @@ export function codexSdkSpec(deps: CodexSdkDeps = defaultCodexSdkDeps): SdkSpec 
         // nothing else to send it is turn one by itself, for the same reason the standing block is.
         const turnOne = standingFellBackToPrompt ? opts.standingInstructionsPrompt : opts.prompt;
         const seeded = routingFellBackToPrompt ? appendBeforeRequestLine(turnOne ?? "", MISSION_CONTROL_REVIEW_INSTRUCTION) : turnOne;
-        if (seeded) await session.seed(seeded);
+        if (seeded) {
+          opts.assertCanStart?.();
+          await session.seed(seeded);
+        }
         if (unexpectedServer) {
           throw new Error(`this resident's Codex session started the MCP server ${unexpectedServer}, which is not in its snapshot`);
         }

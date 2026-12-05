@@ -3837,6 +3837,28 @@ test("drain holds capacity retries for next startup and lets an active SDK resul
   assert.equal(getSdkSession(session.id)?.turnInProgress, true);
 });
 
+test("SDK expiry during driver preparation declines turn one before adopting a session", async (t) => {
+  const { liveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
+  const id = "sdk:expired-during-driver-start";
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const fake = withFakeDriver(async (opts) => {
+    await Promise.resolve();
+    admitting = false;
+    opts.assertCanStart?.();
+    return fakeHandle();
+  });
+  t.after(fake.restore);
+  const registry = new Registry();
+  const supervisor = new SdkSupervisor(registry, MISSION_TEST_MCP_DEPS);
+  t.after(() => supervisor.stopAll());
+  await assert.rejects(supervisor.start({ ...START, sessionId: id }), LiveRunDraining);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(supervisor.hasInFlightWork(), false);
+  assert.equal(registry.getSession(id), undefined);
+  assert.equal(getSdkSession(id), null);
+});
+
 test("live expiry at the serialized capacity retry send leaves the original turn unfinished", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -23,6 +23,7 @@ import type { AppServerTransport } from "../src/server/harness/codex/app-server/
 import type { SdkEvent, LaunchedSdkSession } from "../src/server/harness/types.ts";
 import { CodexSubagents } from "../src/server/harness/codex/subagents.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // What is at stake: this adapter is the only thing standing between `codex app-server` and
@@ -202,6 +203,40 @@ async function launch(
 
 /** Let queued microtasks and the event pump settle. */
 const settle = () => new Promise((r) => setTimeout(r, 5));
+
+test("expiry during Codex thread startup closes the transport without submitting turn one", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/start": () => {
+      now = 1000;
+      return threadResponse(THREAD);
+    },
+  }));
+  await assert.rejects(launch(server, { assertCanStart: () => run.assertCanStart() }), LiveRunDraining);
+  assert.equal(server.calls("thread/start").length, 1);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.closed, true);
+});
+
+test("expiry during an unseeded Codex reattach preserves the active native turn", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const server = new FakeServer(defaultReplies({
+    "thread/resume": () => {
+      now = 1000;
+      const response = threadResponse(THREAD);
+      return { ...response, thread: { ...response.thread, status: { type: "active", activeFlags: [] },
+        turns: [{ id: "active-before-restore", status: "inProgress" }] } };
+    },
+  }));
+  const { handle, drained } = await launch(server, { resume: THREAD.id, prompt: "", assertCanStart: () => run.assertCanStart() });
+  assert.equal(handle.hasActiveTurn, true);
+  assert.equal(server.calls("turn/start").length, 0);
+  assert.equal(server.calls("turn/steer").length, 0);
+  await handle.stop();
+  await drained;
+});
 
 test("a resumed resident retains its measured native backstop after the catalog disappears", async t => {
   const home = tempDir("codex-resident-backstop-");

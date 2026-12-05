@@ -922,6 +922,8 @@ export interface SdkLaunchOptions {
   stateHome: string;
   /** The task intent, delivered as turn one - there is no separate "type the prompt" step. */
   prompt: string;
+  /** Throws before a new turn starts if the launch's admission window closed during preparation. */
+  assertCanStart?: () => void;
   model: string | null;
   effort: ThinkingLevel | null;
   /**

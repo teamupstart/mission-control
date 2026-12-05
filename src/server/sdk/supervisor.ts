@@ -618,6 +618,7 @@ export class SdkSupervisor {
         cwd: input.cwd,
         stateHome,
         prompt: input.prompt,
+        assertCanStart: () => liveRun.assertCanStart(),
         residentStateDir,
         namedEnvironment,
         residentCompaction,
@@ -1839,6 +1840,7 @@ export class SdkSupervisor {
         // No prompt: this is a continuation, and re-sending the original intent would make the
         // agent start the task over on top of whatever it had already done.
         prompt: "",
+        assertCanStart: () => liveRun.assertCanStart(),
         residentStateDir,
         residentCompaction,
         model: row.model,

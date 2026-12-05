@@ -13,6 +13,7 @@ import { tempDir } from "./temp-root.mjs";
 const home=tempDir("mc-cr-integration-");process.env.MISSION_HOME=home;
 after(()=>rmSync(home,{recursive:true,force:true}));
 const { runCheck }=await import("../src/server/workflows/checks.ts");
+const { LiveRunDraining }=await import("../src/server/live-run.ts");
 const { codeRabbitReadiness, resolveCodeRabbitComparison }=await import("../src/server/workflows/coderabbit.ts");
 const { reviewChangedPaths }=await import("../src/server/workflows/review-comparison.ts");
 const { CODERABBIT_OPERATOR_ACTION }=await import("../src/server/workflows/coderabbit-result.ts");
@@ -31,6 +32,19 @@ const summary={comparison,status:"complete" as const,counts:{critical:0,major:0,
 const cleanReview = { ...summary, counts: { ...summary.counts, minor: 0 }, titles: [] };
 const input=():RunCheckInput=>({slot:"coderabbit",command:emptyWorkflowCommandView("coderabbit"),policy:{checksEnabled:true,repoAllowlist:["/repo"]},reserveRun:()=>({granted:true,spent:0}),cwd:"/repo",repoRoot:"/repo",headSha:comparison.head,coderabbit:{yaml:enabled,dirty:false,comparison:async()=>comparison}});
 const deps=():CheckRunDeps=>({codeRabbitProbe:async()=>({command:"/fake/coderabbit",env:{HOME:home},error:null}),execute:async()=>({kind:"exited",exitCode:0,output:"",truncatedBytes:0,review:summary})});
+
+test("CodeRabbit returns its run reservation and propagates expiry before launch", async (t) => {
+  const release = t.mock.fn();
+  const refusal = new LiveRunDraining();
+  const settings = input();
+  settings.reserveRun = () => ({ granted: true, spent: 0, release });
+  await assert.rejects(runCheck(settings, {
+    ...deps(),
+    execute: async () => { throw refusal; },
+  }), (error: unknown) => error === refusal);
+  assert.equal(release.mock.callCount(), 1);
+});
+
 test("the real CodeRabbit probe hands a scrubbed managed environment to the review child", async () => {
  const bin = join(home, "coderabbit-env-fixture");
  const log = join(home, "coderabbit-env-records.jsonl");

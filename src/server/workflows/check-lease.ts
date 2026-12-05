@@ -81,7 +81,8 @@ function checkHolderToken(attemptId: string): string {
  *                  and reclamation retries with backoff. It must never delete the row or
  *                  permit a second lease for this attempt: an attempt rollover that erased
  *                  the row would erase the only record of a resource that is still owned.
- *  - `returned`  - confirmed back in the pool. Terminal, retained for audit.
+ *  - `returned`  - confirmed back in the pool. Retained for audit unless a Command was
+ *                  deferred before launch and will resume under the same attempt id.
  *  - `lost`      - the path is held by a token that is not ours. Terminal, retained for
  *                  audit, NO return issued, and the pin dropped. See `releaseForAttempt`.
  */
@@ -396,6 +397,12 @@ export class CheckLeaseStore {
    */
   delete(attemptId: string): void {
     this.db.prepare(`DELETE FROM workflow_check_leases WHERE attempt_id = ?`).run(attemptId);
+  }
+
+  deleteReturnedUnstarted(attemptId: string): boolean {
+    return Number(this.db.prepare(`DELETE FROM workflow_check_leases WHERE attempt_id = ?
+      AND cleanup_state = 'returned' AND supervisor_pid = ? AND supervisor_start_ticks = ?`)
+      .run(attemptId, NO_SUPERVISOR_PID, NO_SUPERVISOR_TICKS).changes) === 1;
   }
 }
 
@@ -2070,11 +2077,9 @@ export class CheckLeaseManager {
       // Resolved BEFORE anything is leased, so a caller naming a commit this repository does
       // not have costs an error rather than a pool slot that then has to be unwound.
       const baseSha = await this.verifyBase(repoRoot, input.headSha);
-      // One lease per attempt id, EVER - not merely one at a time. A live row means the
-      // resource is still owned and a second lease would put two writers in one tree; a
-      // terminal row means this attempt has already had its turn, and a retry is a new
-      // attempt id by construction. Both are refused here, with a message, rather than left
-      // to surface as a primary-key violation from the INSERT below.
+      // A live row means the resource is still owned. A terminal row means this attempt
+      // has already had its turn, and its retry is a new attempt id. Only a proven
+      // unstarted deferral can remove its returned row and reuse the same attempt.
       const existing = this.store.get(attemptId);
       if (existing) {
         throw new Error(
@@ -2213,6 +2218,11 @@ export class CheckLeaseManager {
     } finally {
       this.busy.delete(attemptId);
     }
+  }
+
+  /** Only call for a Command whose release gate stayed closed and whose tree is confirmed back. */
+  forgetReturnedUnstartedAttempt(attemptId: string): boolean {
+    return this.store.deleteReturnedUnstarted(attemptId);
   }
 
   /**

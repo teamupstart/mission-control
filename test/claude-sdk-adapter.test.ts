@@ -26,6 +26,7 @@ import type {
 } from "../src/server/harness/claude/sdk-types.ts";
 import type { SdkEvent } from "../src/server/harness/types.ts";
 import { CompactionError } from "../src/server/harness/compaction.ts";
+import { LiveRun, LiveRunDraining } from "../src/server/live-run.ts";
 
 // What is at stake: this adapter is the only thing standing between the vendor's message
 // stream and every surface in the app. If a permission callback is projected wrongly, a
@@ -193,6 +194,28 @@ function launchOpts(over: Record<string, unknown> = {}) {
     ...over,
   } as Parameters<ReturnType<typeof claudeSdkSpec>["launch"]>[0];
 }
+
+test("expiry while resolving the Claude executable prevents the query from starting", async () => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const { deps } = fakeDeps();
+  const executable = deps.executable;
+  deps.executable = async () => {
+    now = 1000;
+    return executable();
+  };
+  let queries = 0;
+  const query = deps.query;
+  deps.query = async (params) => {
+    queries += 1;
+    return query(params);
+  };
+  await assert.rejects(
+    claudeSdkSpec(deps).launch(launchOpts({ assertCanStart: () => run.assertCanStart() })),
+    LiveRunDraining,
+  );
+  assert.equal(queries, 0);
+});
 
 test("resident compaction waits for the observed native boundary and result", async () => {
   const { deps, started } = fakeDeps();

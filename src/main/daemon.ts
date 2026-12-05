@@ -14,6 +14,7 @@
 import { BASE_URL, PORT } from "@shared/harness-runtime.mjs";
 import { migrationPortOccupied } from "../../scripts/migration-runtime.mjs";
 import {
+  DAEMON_LIVE_DURATION_EXIT_CODE,
   DAEMON_PROTOCOL_CAPABILITIES,
   daemonHealthCompatibility,
   type DaemonCompatibility,
@@ -107,6 +108,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
     env,
+    shouldRestartAfterExit: (code) => code !== DAEMON_LIVE_DURATION_EXIT_CODE,
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {

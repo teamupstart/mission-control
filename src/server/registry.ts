@@ -7490,6 +7490,15 @@ export class Registry extends EventEmitter {
     return [...this.sessions.values()].filter((s) => s.state !== "exited");
   }
 
+  /** A missed discovery sweep can mark a terminal exited before its active turn has settled. */
+  hasInFlightTerminalWork(): boolean {
+    for (const session of this.sessions.values()) {
+      if (session.runtime === "terminal" &&
+        (session.state === "working" || session.state === "starting" || session.workCycle?.active === true)) return true;
+    }
+    return false;
+  }
+
   /**
    * Apply a Claude statusLine reading (the authoritative live source: exact
    * context %, thinking level, model). Binds to a session by pane/id/cwd like a

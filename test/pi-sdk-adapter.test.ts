@@ -22,6 +22,7 @@ const { piSdkSpec, splitPiModelId, usageFrom, toolActivity } = await import(
   "../src/server/harness/pi/sdk.ts"
 );
 const { PiSdkError } = await import("../src/server/harness/pi/sdk-errors.ts");
+const { LiveRun, LiveRunDraining } = await import("../src/server/live-run.ts");
 /** The instance type behind the dynamically imported class, for the rejection predicates. */
 type PiFailure = InstanceType<typeof PiSdkError>;
 const {
@@ -157,6 +158,25 @@ test("a live effort change is applied to the session Pi is running", async () =>
 });
 
 // ---- launch, binding, and turn one -----------------------------------------------------
+
+test("expiry while Pi binds extensions disposes the runtime without submitting turn one", async (t) => {
+  let now = 0;
+  const run = new LiveRun(1000, () => now);
+  const sdk = new FakePiSdk();
+  const session = sdk.runtime.session;
+  const bindExtensions = session.bindExtensions.bind(session);
+  t.mock.method(session, "bindExtensions", async (...args: Parameters<typeof bindExtensions>) => {
+    await bindExtensions(...args);
+    now = 1000;
+  });
+  await assert.rejects(
+    piSdkSpec(fakePiSdkDeps(sdk)).launch(launchOptions({ assertCanStart: () => run.assertCanStart() })),
+    LiveRunDraining,
+  );
+  assert.equal(sdk.created.length, 1);
+  assert.equal(session.deliveries.length, 0);
+  assert.equal(sdk.runtime.disposals, 1);
+});
 
 test("a launch binds Pi's identity and transcript before it delivers turn one", async () => {
   const { sdk, events, handle } = await launch();

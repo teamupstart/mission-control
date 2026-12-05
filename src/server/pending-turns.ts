@@ -377,6 +377,11 @@ export class PendingTurnManager {
     this.steerScans.clear();
   }
 
+  /** Retain submitted turns until pickup and completion are observed or their owner leaves. */
+  hasInFlightTerminalWork(): boolean {
+    return this.pickup.size > 0 || this.terminalDrainBoundaries.size > 0;
+  }
+
   /**
    * Establish reset as a delivery boundary before reset policy clears durable rows.
    *
@@ -792,9 +797,13 @@ export class PendingTurnManager {
     }
     const drainBoundary = this.terminalDrainBoundaries.get(key);
     if (drainBoundary) {
-      if (drainBoundary.sessionId !== session.id || session.state === "exited") {
+      if (drainBoundary.sessionId !== session.id) {
         this.terminalDrainBoundaries.delete(key);
       } else {
+        if (session.state === "exited") {
+          this.cancelIdleTimer(key);
+          return;
+        }
         const observedAt = this.pickupActivityAt(session, drainBoundary.writeBoundaryAt);
         if (observedAt !== null) {
           drainBoundary.activityObservedAt = Math.max(

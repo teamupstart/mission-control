@@ -336,8 +336,7 @@ export class CheckRuntime {
     }
 
     if (!liveRun.allowsStart()) {
-      await this.settle(attempt.attemptId, "empty");
-      throw new LiveRunDraining();
+      return this.deferUnstarted(attempt.attemptId, new LiveRunDraining());
     }
 
     const parser = request.coderabbit ? new CodeRabbitResultParser(attempt.attemptId, request.coderabbit.severity, changedPaths) : null;
@@ -381,6 +380,7 @@ export class CheckRuntime {
         },
       );
     } catch (err) {
+      if (err instanceof LiveRunDraining) return this.deferUnstarted(attempt.attemptId, err, capture);
       let artifacts: WorkflowCommandArtifactDescriptor[];
       let review: import("@shared/workflow.ts").CodeRabbitReviewSummary | undefined;
       try {
@@ -434,6 +434,23 @@ export class CheckRuntime {
     return outcome.result.kind === "exited" || outcome.result.kind === "infrastructure"
       ? { ...outcome.result, artifacts, ...(review ? { review } : {}), ...(outcome.result.kind === "infrastructure" ? { started: outcome.supervisor !== null } : {}) }
       : outcome.result;
+  }
+
+  private async deferUnstarted(
+    attemptId: string,
+    refusal: LiveRunDraining,
+    capture?: ReturnType<WorkflowCommandArtifactService["beginCapture"]>,
+  ): Promise<CheckExecutionResult> {
+    let cleanup: CheckCleanup;
+    try {
+      capture?.discardUnstarted();
+    } finally {
+      cleanup = await this.settle(attemptId, "empty");
+    }
+    if (cleanup.ok && this.leases.forgetReturnedUnstartedAttempt(attemptId)) throw refusal;
+    const reason = cleanup.ok ? "the returned lease could not be cleared for retry" : cleanup.reason;
+    return { kind: "infrastructure", started: false, ranNothing: true, cleanupFailed: true,
+      reason: `the check was deferred at the live duration deadline, but ${reason}` };
   }
 
   /** Findings share the raw artifact lifecycle and quota, including partial failures. */

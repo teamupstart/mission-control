@@ -1813,6 +1813,7 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       // A resident's login is checked before anything is started or any MCP credential issued,
       // so an expired login is reported as itself and never as a server that did not appear.
       if (opts.residentMcp) await refuseUnauthenticatedResident(deps, executable, env, opts.cwd);
+      opts.assertCanStart?.();
       const options: ClaudeSdkQueryOptions = {
         cwd: opts.cwd,
         pathToClaudeCodeExecutable: executable,
@@ -1905,7 +1906,12 @@ export function claudeSdkSpec(deps: ClaudeSdkDeps = defaultClaudeSdkDeps): SdkSp
       if (opts.residentMcp) {
         session.configureStartCheck((query, observed) => verifyResidentMcp(query, opts, settleMs, outcomeMs, observed));
       }
-      const query = await deps.query({ childOwner: opts.childOwner, prompt: session.input(), options });
+      const query = await deps.query({
+        childOwner: opts.childOwner,
+        assertCanStart: opts.assertCanStart,
+        prompt: session.input(),
+        options,
+      });
       session.attach(query);
       await session.checkStart(query);
       return session;

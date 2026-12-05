@@ -138,6 +138,7 @@ export async function startClaudeQuery(
     };
   }
   const allChildrenClosed = () => Promise.all(children.map(({ closed }) => closed)).then(() => {});
+  params.assertCanStart?.();
   try {
     const started = query({
       prompt: params.prompt as VendorParams["prompt"],

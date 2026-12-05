@@ -706,9 +706,13 @@ test("terminal rows remain sending until a hook proves prompt pickup", async () 
   await tick();
   assert.deepEqual(f.injected, ["terminal follow up"]);
   assert.equal(f.registry.getSession(f.id)?.pendingTurns[0]?.state, "sending");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, "pickup");
   await tick();
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "pickup");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
 });
 
@@ -755,6 +759,32 @@ test("a verified terminal submit waits for fresh activity and idle before draini
   assert.deepEqual(f.injected, ["first terminal turn", "second terminal turn"]);
   assert.deepEqual(f.registry.getSession(f.id)?.pendingTurns, []);
   f.manager.stop();
+});
+
+test("terminal work keeps timed shutdown draining through a provisional discovery exit", async (t) => {
+  const name = "provisional-drain";
+  const f = terminalFixture(name, async () => ({ ok: true, pasted: true, submitVerified: true }));
+  t.after(() => f.manager.stop());
+  f.manager.submit(f.id, "terminal turn submitted before expiry");
+  await settles(() => f.injected.length === 1 && f.registry.getSession(f.id)?.pendingTurns.length === 0);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the verified submission still awaits pickup");
+  f.registry.applyDiscovery([discovered(name)]);
+  userPromptHook(f.registry, name);
+
+  f.registry.applyDiscovery([]);
+  assert.equal(f.registry.getSession(f.id)?.state, "exited");
+  assert.equal(f.registry.getSession(f.id)?.workCycle?.active, true);
+  assert.equal(f.registry.hasInFlightTerminalWork(), true);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+
+  f.registry.applyDiscovery([discovered(name)]);
+  stopHook(f.registry, name);
+  assert.equal(f.registry.hasInFlightTerminalWork(), false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
 for (const runtime of ["sdk", "terminal"] as const) test(runtime + " refusal retries only the atomic spoken settlement after SQLite recovers", async t => {
@@ -969,6 +999,7 @@ test("an unconfirmed terminal success becomes uncertain instead of duplicating",
   const turn = f.registry.getSession(f.id)?.pendingTurns[0];
   assert.equal(turn?.state, "uncertain");
   assert.match(turn?.lastError ?? "", /could not confirm/);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
   f.manager.stop();
   clearPendingTurns(f.key);
 });

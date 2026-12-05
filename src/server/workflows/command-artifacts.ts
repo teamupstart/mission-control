@@ -230,9 +230,7 @@ export class WorkflowCommandOutputCapture {
     if (this.finished) return this.service.listForAttempt(this.attemptId);
     this.finished = true;
     if (this.capacityExceeded) this.trimIncompleteUtf8Tails();
-    for (const fd of this.fds.values()) {
-      try { closeSync(fd); } catch { /* best effort, metadata records failure below */ }
-    }
+    this.closeFiles();
     const facts = new Map<StreamKind, CaptureStreamFacts>();
     for (const kind of ["stdout", "stderr"] as const) facts.set(kind, this.facts(kind));
     return this.service.finalizeCapture(
@@ -241,6 +239,20 @@ export class WorkflowCommandOutputCapture {
       this.failure,
       facts,
     );
+  }
+
+  /** Admission refused the command before it ran. Its attempt may be reused. */
+  discardUnstarted(): void {
+    if (this.finished) return;
+    this.finished = true;
+    this.closeFiles();
+    this.service.discardUnstartedCapture(this.attemptId, this.temp.values());
+  }
+
+  private closeFiles(): void {
+    for (const fd of this.fds.values()) {
+      try { closeSync(fd); } catch { /* reconciled with retained output or during cleanup */ }
+    }
   }
 
   private facts(kind: StreamKind): CaptureStreamFacts {
@@ -336,6 +348,17 @@ export class WorkflowCommandArtifactService {
 
   private releaseTempPath(path: string): void {
     this.activeTempPaths.delete(path);
+  }
+
+  discardUnstartedCapture(attemptId: string, paths: Iterable<string>): void {
+    for (const path of paths) {
+      this.releaseTempPath(path);
+      try { rmSync(path, { force: true }); } catch { /* reconciled later */ }
+    }
+    this.db.prepare(`DELETE FROM workflow_command_artifact_reservations
+      WHERE attempt_id = ? AND state = 'reserved'
+        AND NOT EXISTS (SELECT 1 FROM workflow_command_artifacts WHERE attempt_id = ?)`)
+      .run(attemptId, attemptId);
   }
 
   private reserve(runId: string, attemptId: string, semanticBytes = 0): number {

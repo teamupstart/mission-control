@@ -689,7 +689,10 @@ export function piSdkSpec(deps: PiSdkDeps = defaultPiSdkDeps): SdkSpec {
           await runtime.session.bindExtensions(ui.context());
           signal.throwIfAborted();
           const first = opts.prompt || opts.standingInstructionsPrompt;
-          if (first) await session.seed(first);
+          if (first) {
+            opts.assertCanStart?.();
+            await session.seed(first);
+          }
         } catch (err) {
           if (!signal.aborted) await session.stop();
           throw err;

@@ -40,6 +40,7 @@ import { shipRecoveryMarker } from "@shared/ship-recovery.ts";
 import { activePaneDialog, reportBucket, settledIdle } from "@shared/session.ts";
 import {
   ForemanClient,
+  WrapupAnswerError,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
   flushPendingSpend,
@@ -2819,10 +2820,23 @@ export async function processPromptedWrapup(
   // that trigger's once-only guard and has to be written. This trigger's guard is
   // the consumed work-cycle generation, already stamped above, so there is nothing
   // forcing the same trade-off: leaving the ask unstamped means no card can ever double-offer.
-  await client.setWrapupAnswer(current.session.id, plan.payload, {
+  const expectedDirectHandoff = {
     logicalKey: current.candidate.logicalKey,
     generation: current.candidate.generation,
-  }).catch(() => {});
+  };
+  // The daemon checks this guard on every write, including when the first response was lost.
+  // Retry transport and server failures once. A refusal such as 409 ends the attempt.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await client.setWrapupAnswer(current.session.id, plan.payload, expectedDirectHandoff);
+      break;
+    } catch (err) {
+      const retry = attempt === 0 && (!(err instanceof WrapupAnswerError) || err.status >= 500);
+      log(`${session.name}: could not record the prompted wrap-up receipt (${String(err)})${retry ? " - retrying receipt" : ""}`);
+      if (!retry) break;
+      await sleep(BETWEEN_MS);
+    }
+  }
   log(`${session.name}: prompted work complete - sent "${plan.payload}"`);
   return true;
 }

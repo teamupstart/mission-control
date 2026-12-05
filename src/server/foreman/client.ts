@@ -146,6 +146,12 @@ async function send(method: string, path: string, body?: unknown): Promise<Respo
 
 const enc = encodeURIComponent;
 
+export class WrapupAnswerError extends Error {
+  constructor(sessionId: string, readonly status: number) {
+    super(`setWrapupAnswer ${sessionId} -> ${status}`);
+  }
+}
+
 // ---- headless spend delivery ----
 //
 // A DURABLE outbox for usage reports, and the reason it exists rather than a bare POST: the
@@ -1432,7 +1438,7 @@ export class ForemanClient implements ForemanActions {
    */
   async setWrapupAnswer(sessionId: string, answer: string, expectedDirectHandoff?: Wrapup["expectedDirectHandoff"]): Promise<void> {
     const res = await send("PUT", `/api/sessions/${enc(sessionId)}/queue/wrapup`, { answer, expectedDirectHandoff });
-    if (!res.ok) throw new Error(`setWrapupAnswer ${sessionId} -> ${res.status}`);
+    if (!res.ok) throw new WrapupAnswerError(sessionId, res.status);
   }
 
   /**

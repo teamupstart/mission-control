@@ -114,6 +114,7 @@ export interface WorktreePoolRow {
   mainCheckoutRoot: string;
   poolPath: string;
   ordinalHighWater: number;
+  setupHistoryKnown: boolean;
   lastReconciledAt: number | null;
   reconciliationError: string | null;
   createdAt: number;
@@ -129,6 +130,8 @@ export interface WorktreeSlotRow {
   state: string;
   version: number;
   requestedHeadSha: string | null;
+  /** JSON inventory of outgoing ignored paths, written once the target reset succeeds. */
+  returnCleanupIgnored: string | null;
   currentHeadSha: string | null;
   activeLeaseId: string | null;
   activeOwnerKind: string | null;
@@ -155,6 +158,9 @@ export interface WorktreeSlotRow {
   /** Read as string for the same fail-closed reason as `state`. Null is never claimed. */
   depsState: string | null;
   depsFingerprint: string | null;
+  depsInstalledRoots: string | null;
+  depsRequireSelectiveReset: boolean;
+  returnedInstallProof: string | null;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -175,6 +181,7 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
     mainCheckoutRoot: String(row.main_checkout_root),
     poolPath: String(row.pool_path),
     ordinalHighWater: Number(row.ordinal_high_water),
+    setupHistoryKnown: Number(row.setup_history_known) === 1,
     lastReconciledAt: row.last_reconciled_at === null ? null : Number(row.last_reconciled_at),
     reconciliationError: row.reconciliation_error === null ? null : String(row.reconciliation_error),
     createdAt: Number(row.created_at),
@@ -182,7 +189,13 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
   };
 }
 
+// A preview grant marks its root proof when the install needs selective cleanup.
+// The marker alone means there was no root proof for a subsequent preview skip.
+const SELECTIVE_INSTALL = "selective:";
+
 function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
+  const storedRoots = nullableString(row.deps_installed_roots);
+  const depsRequireSelectiveReset = storedRoots?.startsWith(SELECTIVE_INSTALL) === true;
   return {
     id: String(row.id),
     poolId: String(row.pool_id),
@@ -191,6 +204,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     state: String(row.state),
     version: Number(row.version),
     requestedHeadSha: row.requested_head_sha === null ? null : String(row.requested_head_sha),
+    returnCleanupIgnored: nullableString(row.return_cleanup_ignored),
     currentHeadSha: row.current_head_sha === null ? null : String(row.current_head_sha),
     activeLeaseId: row.active_lease_id === null ? null : String(row.active_lease_id),
     activeOwnerKind: row.active_owner_kind === null ? null : String(row.active_owner_kind),
@@ -213,6 +227,9 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     lastError: row.last_error === null ? null : String(row.last_error),
     depsState: nullableString(row.deps_state),
     depsFingerprint: nullableString(row.deps_fingerprint),
+    depsInstalledRoots: depsRequireSelectiveReset ? storedRoots.slice(SELECTIVE_INSTALL.length) || null : storedRoots,
+    depsRequireSelectiveReset,
+    returnedInstallProof: nullableString(row.returned_install_proof),
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -244,6 +261,11 @@ export class WorktreeStore {
     return row ? poolRow(row) : null;
   }
 
+  confirmSetupHistory(commonDirectory: string): void {
+    this.db.prepare("UPDATE worktree_pools SET setup_history_known = 1 WHERE git_common_dir = ? AND setup_history_known = 0")
+      .run(commonDirectory);
+  }
+
   poolByCommonDirectory(commonDirectory: string): WorktreePoolRow | null {
     const row = this.db.prepare(`SELECT * FROM worktree_pools WHERE git_common_dir = ?`).get(
       commonDirectory,
@@ -261,8 +283,8 @@ export class WorktreeStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO worktree_pools
-           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at, setup_history_known)
+         VALUES (?, ?, ?, ?, ?, ?, 1)`,
       )
       .run(
         input.id,
@@ -436,11 +458,15 @@ export class WorktreeStore {
     return Number(changed.changes) === 1 ? this.slot(input.slotId) : null;
   }
 
-  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number, registration: string | null = null): WorktreeSlotRow | null {
+  finalizeLease(slotId: string, version: number, currentHeadSha: string, now: number, registration: string | null = null,
+    requiresSelectiveReset = false): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
-           state = 'leased', terminal_registration = ?,
+           state = 'leased', terminal_registration = ?, returned_install_proof = NULL,
+           deps_installed_roots = CASE
+             WHEN ? AND deps_fingerprint IS NOT NULL AND COALESCE(deps_installed_roots, '') NOT LIKE '${SELECTIVE_INSTALL}%'
+             THEN '${SELECTIVE_INSTALL}' || COALESCE(deps_installed_roots, '') ELSE deps_installed_roots END,
            task_claim_lease_id = CASE WHEN active_owner_kind = 'task' THEN active_lease_id END, task_claim_dispatch = NULL,
            released_task_dispatch = NULL, killed_task_attempt = NULL, version = version + 1, current_head_sha = ?, last_used_at = ?,
            last_released_lease_id = NULL, last_released_owner_kind = NULL,
@@ -449,7 +475,7 @@ export class WorktreeStore {
            updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ?`,
       )
-      .run(registration, currentHeadSha, now, now, slotId, version);
+      .run(registration, Number(requiresSelectiveReset), currentHeadSha, now, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
@@ -465,28 +491,76 @@ export class WorktreeStore {
       .prepare(
         `UPDATE worktree_slots SET
            state = 'returning', version = version + 1, requested_head_sha = ?,
-           last_error = NULL, updated_at = ?
+           return_cleanup_ignored = NULL, last_error = NULL, updated_at = ?
          WHERE id = ? AND state IN ('leased', 'quarantined') AND version = ?`,
       )
       .run(targetSha, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
-  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number): WorktreeSlotRow | null {
+  recordReturnCleanup(slotId: string, version: number, outgoingIgnored: readonly string[]): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND return_cleanup_ignored IS NULL`)
+      .run(JSON.stringify(outgoingIgnored), slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * The return's reset and cleanup finished and the slot passed exact verification, so a resumed
+   * return has no cleanup left to run: it may only finish the accounting.
+   */
+  completeReturnCleanup(slotId: string, version: number): boolean {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET return_cleanup_ignored = NULL
+      WHERE id = ? AND state = 'returning' AND version = ?`).run(slotId, version);
+    return Number(changed.changes) === 1;
+  }
+
+  /** The provider proved checkout never started, so the exact prior lease can retry as a normal return. */
+  cancelReturnBeforeCheckout(prior: WorktreeSlotRow, returningVersion: number, now: number): boolean {
+    if (prior.state !== "leased" && prior.state !== "quarantined") return false;
+    const changed = this.db.prepare(`UPDATE worktree_slots SET state = ?, version = version + 1,
+      requested_head_sha = ?, last_error = ?, updated_at = ?
+      WHERE id = ? AND state = 'returning' AND version = ? AND active_lease_id = ?
+        AND return_cleanup_ignored IS NULL`)
+      .run(prior.state, prior.requestedHeadSha, prior.lastError, now, prior.id, returningVersion, prior.activeLeaseId);
+    return Number(changed.changes) === 1;
+  }
+
+  /**
+   * Publish a returned slot as available. `receipt`, when given, runs in the same transaction with
+   * the released row (its `lastReleased*` fields name the exact lease), so a durable record of this
+   * release commits together with availability or not at all.
+   */
+  completeRelease(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null = null,
+    receipt?: (released: WorktreeSlotRow, db: DatabaseSync) => void): WorktreeSlotRow | null {
+    if (!receipt) return this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const released = this.completeReleaseRow(slotId, version, currentHeadSha, now, returnedInstallProof);
+      if (released) receipt(released, this.db);
+      this.db.exec("COMMIT");
+      return released;
+    } catch (error) {
+      try { this.db.exec("ROLLBACK"); } catch { /* the BEGIN never took */ }
+      throw error;
+    }
+  }
+
+  private completeReleaseRow(slotId: string, version: number, currentHeadSha: string, now: number, returnedInstallProof: string | null): WorktreeSlotRow | null {
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET
-           state = 'available', version = version + 1, current_head_sha = ?,
+           state = 'available', version = version + 1, current_head_sha = ?, returned_install_proof = ?,
            last_released_lease_id = active_lease_id,
            last_released_owner_kind = active_owner_kind,
            last_released_owner_key = active_owner_key, released_task_dispatch = ${releasedTaskDispatch},
            active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
            leased_at = NULL, last_used_at = ?, quarantine_reason = NULL, quarantine_category = NULL,
-           quarantined_at = NULL, last_error = NULL,
+           quarantined_at = NULL, return_cleanup_ignored = NULL, last_error = NULL,
            updated_at = ?
          WHERE id = ? AND state = 'returning' AND version = ?`,
       )
-      .run(currentHeadSha, now, now, slotId, version);
+      .run(currentHeadSha, returnedInstallProof, now, now, slotId, version);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
@@ -521,19 +595,19 @@ export class WorktreeStore {
   }
 
   /**
-   * Undo a reservation of an available slot before anything touched it: the lease was never
-   * granted, so the slot goes back exactly as it was screened, with its release history. Only
+   * Undo an unused reservation, retaining release history. A successful acquisition reset
+   * supplies the new HEAD when the subsequent sweep defers the check. Only
    * the reservation still provisioning at its own version, under its own lease, with no
    * dependency claim begun, can be undone.
    */
-  cancelReservation(slotId: string, version: number, leaseId: string, now: number): WorktreeSlotRow | null {
+  cancelReservation(slotId: string, version: number, leaseId: string, now: number, resetHead?: string): WorktreeSlotRow | null {
     const changed = this.db.prepare(
       `UPDATE worktree_slots SET state = 'available', version = version + 1,
          active_lease_id = NULL, active_owner_kind = NULL, active_owner_key = NULL,
-         leased_at = NULL, updated_at = ?
+         current_head_sha = COALESCE(?, current_head_sha), leased_at = NULL, updated_at = ?
        WHERE id = ? AND state = 'provisioning' AND version = ? AND active_lease_id = ?
          AND COALESCE(deps_state, '') NOT IN (${WORKTREE_DEPS_WRITE_AHEAD_STATES.map(() => "?").join(", ")})`,
-    ).run(now, slotId, version, leaseId, ...WORKTREE_DEPS_WRITE_AHEAD_STATES);
+    ).run(resetHead ?? null, now, slotId, version, leaseId, ...WORKTREE_DEPS_WRITE_AHEAD_STATES);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
   }
 
@@ -623,6 +697,7 @@ export class WorktreeStore {
     now: number,
     expectedVersion?: number,
     reservationLeaseId?: string,
+    resetHead?: string,
   ): WorktreeSlotRow | null {
     if (reservationLeaseId && expectedVersion === undefined) return null;
     const where = expectedVersion === undefined ? "id = ?" : "id = ? AND version = ?";
@@ -630,20 +705,27 @@ export class WorktreeStore {
       ? ["active_lease_id", "active_owner_kind", "active_owner_key", "leased_at"]
         .map((column) => `, ${column} = CASE WHEN active_lease_id = ? THEN NULL ELSE ${column} END`).join("")
       : "";
-    const args = [reason, category, now, error, now,
+    const args = [reason, category, now, error, now, resetHead ?? null,
       ...(reservationLeaseId ? Array<string>(4).fill(reservationLeaseId) : []),
       slotId, ...(expectedVersion === undefined ? [] : [expectedVersion])];
     const changed = this.db
       .prepare(
         `UPDATE worktree_slots SET state = 'quarantined', version = version + 1,
            quarantine_reason = ?, quarantine_category = ?, quarantined_at = ?,
-           last_error = ?, updated_at = ?
+           last_error = ?, updated_at = ?, current_head_sha = COALESCE(?, current_head_sha)
            ${reservationClear}
          WHERE ${where} AND state <> 'quarantined'
            ${reservationLeaseId ? "AND state = 'provisioning'" : ""}`,
       )
       .run(...args);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
+  }
+
+  /** Under the slot lock, retire both warm proofs before a sweep can displace the install. */
+  invalidateClaim(slotId: string, version: number): void {
+    const changed = this.db.prepare(`UPDATE worktree_slots SET deps_fingerprint = NULL, deps_installed_roots = NULL,
+      deps_fingerprint_sha = NULL WHERE id = ? AND version = ?`).run(slotId, version);
+    if (!changed.changes) throw new Error("Slot changed before invalidating the cached claim");
   }
 
   /**
@@ -656,7 +738,7 @@ export class WorktreeStore {
   beginClaim(slotId: string, version: number, now: number): boolean {
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = 'claiming', deps_fingerprint = NULL,
+        `UPDATE worktree_slots SET deps_state = 'claiming', deps_fingerprint = NULL, deps_installed_roots = NULL,
            deps_fingerprint_sha = NULL, updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ?`,
       )
@@ -669,20 +751,21 @@ export class WorktreeStore {
     slotId: string,
     version: number,
     outcome:
-      | { state: "current"; fingerprint: string | null; sha: string }
+      | { state: "current"; fingerprint: string | null; installedRoots: string | null; sha: string }
       | { state: "failed"; error: string },
     now: number,
   ): boolean {
     const current = outcome.state === "current";
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = ?, deps_fingerprint = ?, deps_fingerprint_sha = ?,
+        `UPDATE worktree_slots SET deps_state = ?, deps_fingerprint = ?, deps_installed_roots = ?, deps_fingerprint_sha = ?,
            deps_claimed_at = ?, deps_last_error = ?, updated_at = ?
          WHERE id = ? AND state = 'provisioning' AND version = ? AND deps_state = 'claiming'`,
       )
       .run(
         outcome.state,
         current ? outcome.fingerprint : null,
+        current ? outcome.installedRoots : null,
         current ? outcome.sha : null,
         now,
         current ? null : outcome.error,
@@ -701,7 +784,7 @@ export class WorktreeStore {
   markClaimInterrupted(slotId: string, now: number): boolean {
     const changed = this.db
       .prepare(
-        `UPDATE worktree_slots SET deps_state = 'interrupted', deps_fingerprint = NULL,
+        `UPDATE worktree_slots SET deps_state = 'interrupted', deps_fingerprint = NULL, deps_installed_roots = NULL,
            deps_fingerprint_sha = NULL, updated_at = ?
          WHERE id = ? AND deps_state IN (${WORKTREE_DEPS_WRITE_AHEAD_STATES.map(() => "?").join(", ")})`,
       )

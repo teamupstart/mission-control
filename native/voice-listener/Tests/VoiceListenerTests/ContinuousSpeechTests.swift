@@ -3,6 +3,15 @@ import XCTest
 @testable import VoiceListener
 
 final class ContinuousSpeechTests: XCTestCase {
+    /// Playwright workers run this same bundle directly so SwiftPM can release its build lock.
+    func testLocateDesktopCaptureBundle() throws {
+        let bundle = Bundle(for: ContinuousSpeechTests.self)
+        XCTAssertEqual(bundle.bundleURL.pathExtension, "xctest")
+        let executable = try XCTUnwrap(bundle.executablePath)
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: executable))
+        print("Desktop capture XCTest bundle: \(bundle.bundleURL.path)")
+    }
+
     private func recording(_ path: String) throws -> [Float] {
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
         XCTAssertEqual(file.processingFormat.sampleRate, 16_000)
@@ -23,7 +32,7 @@ final class ContinuousSpeechTests: XCTestCase {
         // Normalize the fixture duration across system voice revisions. A short spoken phrase
         // (MISSION_LONG_VOICE_NATURAL=1) plays at the pace it was synthesized instead.
         let natural = env["MISSION_LONG_VOICE_NATURAL"] == "1"
-        let sampleCount = natural ? count : (pendingMessage == nil ? 60 : 62) * 16_000
+        let sampleCount = natural ? count : (env["MISSION_LONG_VOICE_OVERFLOW"] == "1" ? 302 : 300) * 16_000
         let pcm = natural ? source : (0..<sampleCount).map { index -> Float in
             let position = Double(index * count) / Double(sampleCount)
             let left = Int(position)
@@ -84,7 +93,7 @@ final class ContinuousSpeechTests: XCTestCase {
         let listener = Listener(daemon: daemon, microphonePermission: { "granted" }) {
             _, held, delay, limit, start, drop, stop in
             XCTAssertEqual(held, pushToTalk)
-            XCTAssertEqual(limit, .oneMinute)
+            XCTAssertEqual(limit, .fiveMinutes)
             let engine = TapFixtureEngine()
             try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 1024)
             XCTAssertTrue(engine.inputNode.setManualRenderingInputPCMFormat(format) { _ in nil })
@@ -174,7 +183,7 @@ final class ContinuousSpeechTests: XCTestCase {
             let directive = try JSONDecoder().decode(Directive.self, from: await daemon.directive(revision: nil, microphonePaused: false).data)
             let revision = directive.captureRevision ?? directive.revision
             try await feeds[index].value
-            let deadline = ContinuousClock.now + .seconds(40)
+            let deadline = ContinuousClock.now + .seconds(100)
             while daemon.pendingOnset(revision: revision) != nil {
                 if let failure { throw failure }
                 guard ContinuousClock.now < deadline else { XCTFail("Recognition did not complete"); return }
@@ -184,6 +193,10 @@ final class ContinuousSpeechTests: XCTestCase {
         }
         // A separator edit is a live directive change: it must not reopen the microphone.
         if editedSeparator != nil { XCTAssertEqual(opened, 1) }
+        var usage = rusage()
+        if getrusage(RUSAGE_SELF, &usage) == 0 {
+            print("Peak resident memory including the test audio and CPU models: \(usage.ru_maxrss) bytes")
+        }
         print("Desktop CPU capture: \(pcm.count) samples at 16 kHz, \(Double(pcm.count) / 16_000) seconds, held=\(pushToTalk), dedicated=\(dedicated), clips=\(clips.count), microphone opened \(opened) time(s)")
     }
 }

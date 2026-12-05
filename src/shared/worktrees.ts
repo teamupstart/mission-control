@@ -1,6 +1,14 @@
 import type { WorktreeClaim, WorktreesConfig } from "./protocol.ts";
 import type { TerminalBackendId } from "./terminal.ts";
 
+export function needsSetupPreservation(policy: {
+  setupArgv: readonly string[] | null;
+  preservePaths?: readonly string[];
+  setupPreservationPending?: true;
+}): boolean {
+  return policy.setupPreservationPending === true || (policy.setupArgv !== null && policy.preservePaths === undefined);
+}
+
 export const WORKTREE_INVENTORY_LIMITS = {
   repositories: 128,
   slotsPerRepository: 128,
@@ -153,6 +161,7 @@ export interface NativeWorktreeSlotView {
   provider: "mission";
   ordinal: number;
   state: string;
+  returnCleanupPending?: true;
   version: number;
   path: string;
   owner: WorktreeOwnerView | null;
@@ -198,6 +207,8 @@ export interface WorktreeRepositoryView {
   policy: {
     enabled: boolean;
     maxSlots: number;
+    preservePaths?: string[];
+    setupPreservationPending?: true;
     setupArgv: string[] | null;
     claim: WorktreeClaim | null;
   };

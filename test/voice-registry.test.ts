@@ -112,6 +112,50 @@ function harness(opts: {
 
 const brief = (roster: readonly SpokenName[]) => roster.map((entry) => `${entry.key} ${entry.name} ${entry.state}`);
 
+test("a Sidekick duplicate shares the built-in reference name and routing follows their open runs", async (t) => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const { VoiceRouter } = await import("../src/server/voice/router.ts");
+  const { VoiceUtteranceSchema } = await import("../src/shared/voice-routing.ts");
+  const builtin = BUILTIN_RESIDENTS.find(profile => profile.id === "builtin:sidekick")!;
+  const identity = builtin.settings.identity;
+  const copy = profile("copy", { ...identity, name: "Sidekick copy" });
+  const profiles: ResidentProfile[] = [{ ...profile(builtin.id, identity), builtin: true }, copy];
+
+  for (const running of [[copy.id], [builtin.id], [builtin.id, copy.id], []]) {
+    const { roster } = computeVoiceRoster({ profiles, runs: running.map(id => run(id, id)), tasks: [],
+      liveSessions: running.map(id => liveSession("session-" + id, id)), now: 3, stoppedAt: () => 0 });
+    const delivered: string[] = [];
+    const ask = t.mock.fn(async () => assert.fail("A shared spoken name must not reach a model"));
+    const router = new VoiceRouter(() => ({ mode: "listening", roster, backend: "fluidaudio" }),
+      () => ({ enabled: true, seconds: 4 }), { deliver: async target => { delivered.push(target.key); return "sent"; } },
+      () => {}, { ask });
+    t.after(() => router.reset());
+    const id = "sidekick";
+    await router.accept(VoiceUtteranceSchema.parse({ id, text: "Sidekick, if you get this, do nothing.", capturedAt: Date.now(), backend: "fluidaudio" }));
+    await router.resolution(id);
+    const card = router.activeCards()[0]!;
+    assert.deepEqual(delivered, []);
+    if (running.length === 1) {
+      const key = "resident:" + running[0];
+      assert.equal(card.state, "pending");
+      assert.equal(card.parts[0]?.target?.key, key);
+      assert.ok(await router.sendNow(id));
+      assert.deepEqual(delivered, [key]);
+    } else {
+      assert.equal(card.state, "unsure");
+      assert.equal(card.reason, "ambiguous-name");
+      assert.deepEqual(card.candidates.map(row => row.id).sort(), profiles.map(p => "resident:" + p.id).sort());
+      if (!running.length) {
+        assert.ok(await router.pick(id, "resident:" + copy.id));
+        assert.ok(await router.sendNow(id));
+        assert.equal(router.heard.list()[0]?.outcome, "not-running");
+        assert.match(router.heard.list()[0]!.detail, /isn't running\. Nothing was sent\. Relaunch the resident\./);
+      }
+    }
+    assert.equal(ask.mock.callCount(), 0);
+  }
+});
+
 test("a resident is listed by its reference name, else its profile name, and reads running while it has an open run", () => {
   const { sources, names, changes } = harness();
   sources.upsertProfile(profile("p-steve", { name: "Release Captain", description: "Cuts\n  the release", referenceName: "Steve" }));

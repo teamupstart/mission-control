@@ -160,6 +160,16 @@ test("audit metadata accepts a valid query record and rejects an added quote", (
     RepositoryQueryAuditMetadataSchema.safeParse({ ...audit, quote: "secret" }).success,
     false,
   );
+  const cancelled = { ...audit, status: "cancelled", code: "cancelled", bytes: 0 };
+  assert.deepEqual(RepositoryQueryAuditMetadataSchema.parse(cancelled), cancelled);
+  const scoped = { ...cancelled, cancellationScope: "call" };
+  assert.deepEqual(RepositoryQueryAuditMetadataSchema.parse(scoped), scoped);
+  assert.equal(RepositoryQueryAuditMetadataSchema.safeParse({ ...audit, cancellationScope: "call" }).success, false);
+  for (const [field, value] of Object.entries({
+    status: "ok", code: "timeout", items: 1, bytes: 1, truncated: true, hasNextPage: true,
+  })) {
+    assert.equal(RepositoryQueryAuditMetadataSchema.safeParse({ ...scoped, [field]: value }).success, false, field);
+  }
 });
 test("Inspector's historical deny vocabulary is unchanged", () =>
   assert.deepEqual(INSPECTOR_DENY_PATHS, [

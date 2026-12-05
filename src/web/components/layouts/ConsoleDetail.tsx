@@ -1006,7 +1006,7 @@ export function ConsoleDetail({
               reviewHistory={{ loaded: timelineReviews.loaded, failed: timelineReviews.failed, lineage: timelineReviews.lineage }}
               reports={sessionReports}
               reportControls={reportsOn ? view.reportControls : undefined}
-              onAnswerQuestion={() => view.onOpenReviews(session.id)}
+              onAnswerQuestion={(reviewId) => view.onOpenReviews(session.id, reviewId)}
               onReplyBox={setHasReply}
               onOpenFile={(href, probe) => view.onOpenFile(session.id, href, probe)}
               onCommentInFiles={view.onCommentInFiles

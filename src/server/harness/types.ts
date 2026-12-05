@@ -1,3 +1,4 @@
+import type { TranscriptSource } from "../util/file-tail.ts";
 import type { NamedAgentEnvironment } from "../executables/named-variable.ts";
 import type { HookIngest } from "@shared/protocol.ts";
 import type { HookSubagentSignal } from "./hook-subagents.ts";
@@ -331,9 +332,9 @@ export interface TranscriptMessages {
   /**
    * The opening `headTurns` (so the goal the user set is always present) plus the most
    * recent `tailTurns`. A small file comes back whole; a large one comes back head+tail
-   * with the middle elided (`truncated`).
+   * with the middle elided (`truncated`). An optional byte offset fixes the end of both reads.
    */
-  window(path: string, headTurns?: number, tailTurns?: number): TranscriptWindow;
+  window(path: TranscriptSource, headTurns?: number, tailTurns?: number, through?: number): TranscriptWindow;
   /** Turns appended after a byte offset - how the work queue scopes a window to one item. */
   since(path: string, offset: number, maxBytes?: number): TranscriptSince;
   /**
@@ -361,7 +362,7 @@ export interface TranscriptMessages {
    *
    * Returns an empty page with `atStart` when `before` is already the top of the file.
    */
-  before(path: string, before: number, wantTurns?: number): TranscriptPage;
+  before(path: TranscriptSource, before: number, wantTurns?: number): TranscriptPage;
   /**
    * The turns immediately AFTER a byte offset - `before` run the other way, and the only
    * bounded read that can reach EVERY turn past an anchor.
@@ -380,7 +381,7 @@ export interface TranscriptMessages {
    * an I/O failure then throws, including on an empty file. The cooperative mode also
    * returns a continuation when locating the end of one record would exceed the page budget.
    */
-  after(path: string, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
+  after(path: TranscriptSource, after: number, wantTurns?: number, requireReadable?: boolean | "cooperative"): TranscriptForwardPage;
   /** Ordered evidence after the delivery boundary. oversizedThrough resumes an unfinished
    * oversized line from a verified partial EOF in the same file. */
   replyEvidenceAfter?(path: string, after: number, wantRecords: number, oversizedThrough?: number): ReplyEvidencePage;
@@ -748,6 +749,8 @@ export type ControlSpec =
  * pane-backed whatever this slot says. See `docs/plans/agent-sdk-sessions/plan.md`.
  */
 export interface SdkSpec {
+  /** The session runtime lives entirely in its owning daemon and cannot survive that process. */
+  runsInDaemon?: true;
   /** The SDK accepts a caller-supplied identifier on the native user message. */
   clientMessageIds?: true;
   /**
@@ -901,7 +904,14 @@ export interface ResidentMcpLaunch {
   privateDir: string;
 }
 
+/** Identifies every child authorized by one supervisor launch, including replacements. */
+export interface SdkChildOwner {
+  driverInstance: string;
+  record(pid: number): () => void;
+}
+
 export interface SdkLaunchOptions {
+  childOwner?: SdkChildOwner;
   /** Launch-only. Never persist or project the resolved values. */
   namedEnvironment?: NamedAgentEnvironment;
   /** Profile-owned state, shared across runs and recreated on SDK restore. */
@@ -1035,6 +1045,8 @@ export interface SdkSessionHandle {
    * Missing/null is unknown, never absence. This is not a signal or eviction target.
    */
   readonly recoveryProcessId?: number | null;
+  /** Positive termination of the owned runtime. An ended event stream alone cannot supply this proof. */
+  readonly runtimeClosed?: Promise<void>;
   /** Structured lifecycle. The supervisor pumps this until it ends. */
   events: AsyncIterable<SdkEvent>;
   /**

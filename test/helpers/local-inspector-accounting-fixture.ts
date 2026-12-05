@@ -115,21 +115,26 @@ export async function capture(store: Store, submissionId: string, source: Source
   } });
 }
 
-/** What the repository MCP leaves behind: one audited query and, unless withheld, its seal. */
-export async function audit(launch: ProviderLaunch, { query = true, seal = true } = {}) {
+/** Write a fixture query journal and, unless withheld, its seal. */
+export async function audit(launch: ProviderLaunch, { query = true, seal = true, legacyCancellation = false } = {}) {
   const prefix = "REPOSITORY_MCP_DESCRIPTOR=";
   const descriptor = launch.mcp.args.find(arg => arg.startsWith(prefix))!.slice(prefix.length);
   const { auditPath } = JSON.parse(await readFile(descriptor, "utf8")) as { auditPath: string };
   const { request } = launch;
-  if (query) await appendFile(auditPath, JSON.stringify({
-    operationId: randomUUID(), operation: "glob", workloadId: request.workloadId, attemptId: request.attemptId,
-    snapshotDigest: request.artifact.digest, inputHash: "b".repeat(64), status: "ok", code: null,
-    bytes: 14, items: 1, durationMs: 1, truncated: false, handles: [],
-  }) + "\n");
+  const identity = {
+    workloadId: request.workloadId, attemptId: request.attemptId, snapshotDigest: request.artifact.digest,
+    inputHash: "b".repeat(64), durationMs: 1, truncated: false, handles: [],
+  };
+  const rows = [];
+  if (query) rows.push({ ...identity, operationId: randomUUID(), operation: "glob",
+    status: "ok", code: null, bytes: 14, items: 1 });
+  if (legacyCancellation) rows.push({ ...identity, operationId: randomUUID(), operation: "read",
+    status: "cancelled", code: "cancelled", bytes: 0, items: 0 });
+  for (const row of rows) await appendFile(auditPath, JSON.stringify(row) + "\n");
   if (!seal) return;
   const bytes = await readFile(auditPath);
   await writeFile(auditPath + ".seal", JSON.stringify({
-    workloadId: request.workloadId, attemptId: request.attemptId, count: query ? 1 : 0,
+    workloadId: request.workloadId, attemptId: request.attemptId, count: rows.length,
     sha256: createHash("sha256").update(bytes).digest("hex"),
   }));
 }
@@ -137,12 +142,15 @@ export async function audit(launch: ProviderLaunch, { query = true, seal = true 
 export type Source = ReturnType<typeof repository>;
 
 /** The real in-process executor over the captured artifact, with only the provider faked. */
-export function localExecutor(store: Store, codex: RepositoryProvider, providerBinary: () => Promise<string> = async () => "/fixture/codex") {
+export function localExecutor(
+  store: Store, codex: RepositoryProvider, providerBinary: () => Promise<string> = async () => "/fixture/codex",
+  mcp?: { bundle: string; gitBinary: string },
+) {
   return new LocalPersonaWorkloadExecutor({
     materializer: WorkflowRepositoryArtifactService.forRoot(store),
-    repositoryMcpBundle: "/fixture/repository-mcp.mjs",
+    repositoryMcpBundle: mcp?.bundle ?? "/fixture/repository-mcp.mjs",
     nodeBinary: process.execPath,
-    gitBinary: "/usr/bin/git",
+    gitBinary: mcp?.gitBinary ?? "/usr/bin/git",
     providerBinary,
     providerEnvironment: async () => ({}),
     providers: {

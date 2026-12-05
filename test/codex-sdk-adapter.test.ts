@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import {
@@ -174,7 +174,7 @@ function defaultReplies(overrides: Record<string, unknown> = {}) {
 
 /** Launch a session on a scripted server and start collecting its events. */
 async function launch(
-  server: FakeServer,
+  server: AppServerTransport,
   opts: Partial<Parameters<ReturnType<typeof codexSdkSpec>["launch"]>[0]> = {},
   connectArgs?: string[][],
 ): Promise<{ handle: LaunchedSdkSession; events: SdkEvent[]; drained: Promise<void> }> {
@@ -348,6 +348,9 @@ test("a Codex SDK launch with an explicit input allowlist preserves developer in
   );
   assert.match(String(start.developerInstructions), /use Mission Control's `request_input` MCP tool/);
   assert.match(String(start.developerInstructions), /approval of a plan, use `request_plan_decisions`/);
+  assert.match(String(start.developerInstructions), /Outside routine local command waits, use `report_blocker`/);
+  assert.match(String(start.developerInstructions), /Schedule the first check near the expected finish/);
+  assert.match(String(start.developerInstructions), /back off between checks/);
 });
 
 test("Codex SDK refuses launch and restore when the effective filter excludes a required input tool", async () => {
@@ -2114,6 +2117,37 @@ test("a secret question is refused explicitly instead of rendered as ordinary te
   await drained;
 });
 
+test("Codex frame EOF ends the session but closure evidence waits for child close", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-child-close-");
+  // Node runs cwd/app-server with the same argv as the production transport. Keep
+  // stdin open after closing stdout so the driver can observe EOF on a live process.
+  writeFileSync(join(cwd, "app-server"), `
+    const {createInterface} = require("node:readline");
+    const {writeSync, closeSync} = require("node:fs");
+    const replies = ${JSON.stringify(defaultReplies())};
+    createInterface({input: process.stdin}).on("line", line => {
+      const {id, method} = JSON.parse(line);
+      if (method === "fixture/end-frames") closeSync(1);
+      else if (id !== undefined) writeSync(1, JSON.stringify({jsonrpc: "2.0", id, result: replies[method]}) + "\\n");
+    });
+  `);
+  const transport = spawnAppServer(process.execPath, [], cwd, {});
+  t.after(() => transport.close());
+  const {handle, events, drained} = await launch(transport, {cwd, prompt: ""});
+  const proof = handle.runtimeClosed;
+  assert.ok(proof);
+  let closed = false;
+  void proof.then(() => { closed = true; });
+  transport.send({method: "fixture/end-frames"});
+  await drained;
+  assert.equal(events.at(-1)?.kind, "exited");
+  process.kill(transport.pid!, 0);
+  assert.equal(closed, false);
+  await transport.close();
+  await proof;
+  assert.equal(closed, true);
+});
+
 test("a subprocess spawn error rejects launch with its diagnostic", async () => {
   const missing = `${process.cwd()}/missing-codex-app-server-binary`;
   const spec = codexSdkSpec({
@@ -2141,6 +2175,31 @@ test("a subprocess spawn error rejects launch with its diagnostic", async () => 
       return true;
     },
   );
+});
+
+test("a tracked app-server reports the executable when its interpreter is missing", async () => {
+  const cwd = tempDir("codex-invalid-interpreter-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, "#!/missing-codex-interpreter\n", {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  await assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  await transport.runtimeClosed;
+});
+
+test("a rejected tracked launch reports its exit diagnostic when initialize loses the input pipe", {timeout: 10_000}, async t => {
+  const cwd = tempDir("codex-closed-input-");
+  const executable = join(cwd, "codex");
+  writeFileSync(executable, '#!/bin/sh\nexec 0<&-\n: > ready\nwhile [ ! -f finish ]; do sleep 0.01; done\nexit 127\n', {mode: 0o755});
+  const transport = spawnAppServer(executable, [], cwd, process.env, {driverInstance: "fixture", record: () => () => {}});
+  const finish = () => writeFileSync(join(cwd, "finish"), "");
+  t.after(async () => { finish(); await transport.close(); });
+  while (!existsSync(join(cwd, "ready"))) await settle();
+  const rejected = assert.rejects(() => launch(transport, {cwd}),
+    (error: Error) => error.message.includes(executable) && error.message.includes("interpreter not found"));
+  finish();
+  await rejected;
+  await transport.runtimeClosed;
 });
 
 test("JSONL framing preserves a UTF-8 code point split across chunks", async () => {

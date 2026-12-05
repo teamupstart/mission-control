@@ -30,8 +30,8 @@ import { RESUME_START_MS } from "./terminal/resume-lease.ts";
 import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import type {
   AdvisorChoice,
@@ -164,14 +164,15 @@ import {
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import {
   getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
-  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
+  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery, managedRemovalPendingAt,
 } from "./db.ts";
 import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
   PipelineEngineerLifecycle,
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
+import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
+import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
@@ -482,8 +483,8 @@ export class Dispatcher {
       if (owner) registry.refreshTaskProvisioning(owner.taskId);
     });
     this.legacy = deps.legacy ?? new LegacyTreehouseService();
-    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn) =>
-      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn));
+    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn, extensions) =>
+      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn, extensions));
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
@@ -1242,7 +1243,7 @@ export class Dispatcher {
         // the one its wrapper runs from. The agent is discovered, and announced, before this
         // function gets control back, and the registry installs the launch record when it
         // first sees the agent beneath THIS wrapper. Settled when the launch ends below.
-        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId, null, named?.missing, named?.unread);
+        expectedWorkUnit = expectTerminalLaunchWorkUnit(stateHome, workUnitId, null, named?.missing, named?.unread, extraDirs);
         // The real spawner owns cleanup even if the backend cannot confirm its outcome.
         if (!this.deps.spawn) pendingAgentStateHome = null;
         home = await spawnTerminal(label, wt.path, agentBin, agentArgs, {
@@ -3346,6 +3347,12 @@ export async function provisionWorktree(
   // mixing the two can hold a branch only for its Git fallback repos. The manifest reads the
   // provisioned branches rather than assuming a shared name.
   const branch = `harness/${slug}-${shortId}`;
+  // A managed return that may still be removing an earlier generation at this exact path owns
+  // it until that removal is settled; a new registration here could be mistaken for it. The
+  // intent records the canonical path this function returns, so compare that spelling too.
+  if (managedRemovalPendingAt(path) || managedRemovalPendingAt(join(realpathSync(WORKTREES_DIR), basename(path)))) {
+    throw new Error(`a managed checkout removal at ${path} is not settled yet; retry once Session history shows it returned or held`);
+  }
   const add = await run(
     "git",
     ["-C", repoRoot, "worktree", "add", path, "-b", branch, exactBase],
@@ -3365,10 +3372,11 @@ export async function provisionWorktree(
       const cause = err instanceof Error ? err.message : String(err);
       const cleanup = await teardownWorktree({
         repoRoot, worktreePath: real, branch, provider: "git", homeName: null,
-      }).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      }, undefined, undefined, manager).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
       throw new Error(cleanup ? `${cause} - and its worktree could not be removed: ${cleanup}` : cause);
     }
   }
+  manager?.reportCheckoutChange(real, "created");
   return { path: real, branch, provider: "git", leaseId: null, baseSha: exactBase };
 }
 
@@ -3468,8 +3476,8 @@ export async function teardownWorktree(
   /** Automatic lifecycle policy, checked before home cleanup and each destructive provider boundary. */
   beforeReturn?: (path: string) => Promise<string | null>,
   /**
-   * Automatic retention's two narrow extensions, supplied only by `reclaimForRetention` while
-   * orphaned-checkout reclaim is enabled. Every other caller keeps the rules above unchanged.
+   * Automatic retention supplies its orphaned-checkout proofs and any native return targets
+   * against which it archived local work.
    */
   extensions: TeardownExtensions = {},
 ): Promise<void> {
@@ -3540,7 +3548,7 @@ export async function teardownWorktree(
   const failures: string[] = [];
   const reclaimed: string[] = [];
   for (const tree of trees) {
-    await teardownOneWorktree(tree, legacy, manager, beforeReturn, extensions.unregistered).then(
+    await teardownOneWorktree(tree, legacy, manager, beforeReturn, extensions).then(
       () => {
         if (tree.worktreePath) reclaimed.push(tree.worktreePath);
       },
@@ -3557,6 +3565,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
+  retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
    * A disposable Git checkout Git no longer knows cannot be removed by `git worktree remove`.
    * Called after `beforeReturn` passes; `removed`/`absent` means the exact slot directory is
@@ -3670,15 +3680,15 @@ async function teardownOneWorktree(
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
   beforeReturn?: (path: string) => Promise<string | null>,
-  unregistered?: TeardownExtensions["unregistered"],
+  extensions: TeardownExtensions = {},
 ): Promise<void> {
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
   const blocked = await beforeReturn?.(worktreePath);
   if (blocked) throw new Error(blocked);
-  if (beforeReturn && unregistered && task.provider === "git" &&
-      (await unregistered(worktreePath)) !== "registered") return;
+  if (beforeReturn && extensions.unregistered && task.provider === "git" &&
+      (await extensions.unregistered(worktreePath)) !== "registered") return;
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");
@@ -3700,6 +3710,7 @@ async function teardownOneWorktree(
     }
     const released = await manager.release(lookup.lease, {
       ownerAuthorized: true,
+      retainedUnder: extensions.retainedUnder?.get(worktreePath),
       beforeReset: beforeReturn ? () => beforeReturn(worktreePath) : undefined,
     });
     if (released.outcome === "released" || released.outcome === "alreadyReleased") return;
@@ -3741,10 +3752,14 @@ async function teardownOneWorktree(
     const repo = await run("git", ["-C", task.repoRoot, "rev-parse", "--is-inside-work-tree"], {
       timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS,
     });
-    if (repo.code !== 0 || existsSync(task.worktreePath)) {
+    if (repo.code !== 0) {
       throw new Error(`git worktree remove failed: ${removed.stderr.trim() || `exit ${removed.code}`}`);
     }
   }
+  if (!(await pathAbsent(worktreePath))) {
+    throw new Error(`git worktree remove failed: ${removed.stderr.trim() || "checkout absence could not be verified"}`);
+  }
+  manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
   if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {

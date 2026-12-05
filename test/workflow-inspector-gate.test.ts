@@ -1867,6 +1867,28 @@ test("current-head findings prepare one frozen packet and zero findings complete
   await clean.manager.stop();
 });
 
+test("a clean Inspector head waits for fresh Persona evaluation after a late decision", async () => {
+  const seeded = await seed();
+  try {
+    assert.equal(seeded.store.getSubmission(seeded.ids.submission)?.status, "completed");
+    const recorded = seeded.manager.recordOperatorDecision(seeded.ids.run, {
+      requestId: "f2345678-1234-4234-8234-123456789abc", decision: "Evaluate the recovery exception before completing.",
+    });
+    assert.ok(recorded.ok);
+    updateInspectorPr(seeded.key, {
+      headSha: seeded.head, cleanReviewHeadSha: seeded.head, lastAttemptSha: seeded.head,
+      reviewPosture: "live", round: 1, lastReviewedAt: Date.now(),
+    }, Date.now());
+    signal(seeded, seeded.head);
+    await waitFor(() => seeded.store.getRun(seeded.ids.run)?.currentPhase === "operator_decision_refresh_required",
+      "the clean Inspector head completed a stale review");
+    assert.equal(seeded.store.getRun(seeded.ids.run)?.status, "waiting_for_session");
+    assert.ok(seeded.store.submissionRequiresOperatorDecisionRefresh(seeded.ids.run, seeded.ids.submission));
+  } finally {
+    await seeded.manager.stop();
+  }
+});
+
 test("every unresolved Inspector ledger status blocks completion, including older findings", async () => {
   for (const status of ["drafted", "posting", "open", "resolved"] as const) {
     const seeded = await seed();
@@ -4073,20 +4095,33 @@ for (const legacy of [false, true]) {
   });
 }
 
-for (const deliveryMode of ["preview", "live"] as const) {
-  test(`a parked full-workflow round carrying Inspector findings keeps its ${deliveryMode} resumption policy`, async () => {
+for (const [phase, deliveryMode, restored] of [
+  ["persona_feedback", "preview", false],
+  ["persona_feedback", "live", true],
+  ["capture_error", "live", false],
+  ["resumption_failed", "live", false],
+] as const) {
+  test(`a grant from ${phase} preserves Inspector findings and the ${deliveryMode} resumption policy`, async () => {
+    const { workflowInspectorGate } = await import("../src/shared/workflow-lifecycle.ts");
     const seeded = await spentFullWorkflowGate();
     const { manager, store, ids } = seeded;
     try {
-      const gate = store.getRun(ids.run)!.gateState;
-      const parked = store.setRunState(ids.run, "waiting_for_session", "persona_feedback", gate);
+      const gate = (run: NonNullable<ReturnType<typeof store.getRun>>) =>
+        workflowInspectorGate({ status: run.status, phase: run.currentPhase, gateState: run.gateState });
+      const before = gate(store.getRun(ids.run)!);
+      assert.equal(before?.prKey, seeded.key);
+      const parked = store.setRunState(ids.run, phase === "persona_feedback" ? "waiting_for_session" : "blocked",
+        phase, workflowJson(before));
       store.blockForRoundLimit(parked);
       store.updateBinding(ids.binding, { deliveryMode });
       const result = manager.grantRepairRounds(ids.run, { requestId: "parked", rounds: 2 });
       assert.ok(result.ok);
-      assert.equal(result.value.status, deliveryMode === "live" ? "waiting_for_session" : "blocked");
-      assert.equal(result.value.currentPhase, deliveryMode === "live" ? "persona_feedback" : "round_limit");
-      assert.equal(result.value.maxRepairRounds, 3);
+      const persisted = store.getRun(ids.run)!;
+      assert.equal(persisted.status, restored ? "waiting_for_session" : "blocked");
+      assert.equal(persisted.currentPhase, restored ? phase : "round_limit");
+      assert.equal(persisted.maxRepairRounds, 3);
+      if (!restored) assert.partialDeepStrictEqual(persisted.gateState, { parkedPhase: phase });
+      assert.deepEqual(gate(persisted), before);
     } finally { await manager.stop(); }
   });
 }

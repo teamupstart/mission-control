@@ -381,6 +381,14 @@ report path and, for a captured stall, the innermost function name. Both events 
 `src/server/telemetry/diagnostics.ts`. The stall event deduplicates on the boot and the stall's
 start, and a stall during a capture gap is not recovered.
 
+With telemetry enabled, each finished storage reconcile captures
+`mission.storage.reconciled` (version 1, daemon lifecycle). Its facts are
+`duration_ms`, absolute drift in basis points (`drift_bp`, capped at 10000 and
+null without a comparison), `units`, `units_kept`, `unit_walks`, `unit_walk_ms`,
+`watcher`, `trigger`, `outcome`, and the selected back-off step in hours
+(`interval_h`). The scheduler records that step as `nextIntervalHours` in
+reconcile history alongside the scheduled delay in `nextIntervalMs`.
+
 ### Workflow sources
 
 [Workflow telemetry](observability-workflows.md) documents Phase 4 ownership, counting,

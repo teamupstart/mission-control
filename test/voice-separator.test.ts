@@ -480,8 +480,8 @@ test("a completed separated capture is remembered past the recent history, and a
     assert.equal(await router.accept({ id: `noise-${i}`, text: "morning everyone", capturedAt: now, backend: "fluidaudio", words: [] }), true);
   }
   // Within the retry window the record answers the retry, and nothing is sent again.
-  now += 4 * 60_000;
-  advanceHost(4 * 60_000);
+  now += 6 * 60_000;
+  advanceHost(6 * 60_000);
   assert.equal(await router.accept(utterance), true);
   assert.deepEqual([cards.get("late:1")?.state, cards.get("late:2")?.state], ["cancelled", "cancelled"]);
   // Past it the record is gone, and the capture is refused instead of split again.
@@ -491,17 +491,36 @@ test("a completed separated capture is remembered past the recent history, and a
   assert.deepEqual([cards.get("late:1")?.state, cards.get("late:2")?.state], ["cancelled", "cancelled"]);
 });
 
+test("a Unix-only split routes at seven minutes and is refused one millisecond later", async t => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const { router, cards, delivered } = harness(t, { cancelWindow: false });
+  const capture: VoiceUtterance = { id: "unix-boundary", text: EXAMPLE, capturedAt: now - 420_000,
+    backend: "fluidaudio", words: timed(EXAMPLE) };
+  assert.equal(await router.accept({ ...capture, id: "unix-stale", capturedAt: capture.capturedAt - 1 }), false);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(cards.size, 0);
+  assert.deepEqual(delivered, []);
+
+  assert.equal(await router.accept(capture), true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(delivered.map(({ name, text }) => [name, text]), [
+    ["Steve", "check the build"],
+    ["Carol", "give me a report on the status of some project"],
+  ]);
+});
+
 test("a capture dated ahead of the daemon keeps its record through the expiry instant", async t => {
   const { router, cards, advanceHost, hostNow } = harness(t);
   await fill(router, 49);
-  // Dated the full tolerated skew ahead, so it is exactly five minutes old when its record expires.
+  // Dated the full tolerated skew ahead, so it is exactly seven minutes old when its record expires.
   const onset = hostNow() + 1_000_000;
   const timing = { startHostUs: onset, speechStartHostUs: onset };
   const utterance: VoiceUtterance = { id: "edge", text: EXAMPLE, capturedAt: Date.now(), backend: "fluidaudio", words: timed(EXAMPLE) };
   assert.equal(await router.accept(utterance, timing), false);
   assert.equal(router.cancel("filler-0"), true);
   assert.equal(router.cancel("edge:1"), true);
-  advanceHost(5 * 60_000 + 1000);
+  advanceHost(7 * 60_000 + 1000);
   // Not stale yet, and the record still says Steve's part routed: only Carol's part routes.
   assert.equal(await router.accept(utterance, timing), true);
   assert.equal(cards.get("edge:1")?.state, "cancelled");
@@ -518,7 +537,7 @@ test("a listener's retry past the window is refused even after a separator edit 
   assert.equal(await router.accept(utterance, timing), false);
   assert.equal(cards.get("edited:1")?.parts[0]?.text, "check the build");
   // The record expires on the host clock, a slot opens, and the word changes so the text no longer splits.
-  advanceHost(6 * 60_000);
+  advanceHost(8 * 60_000);
   assert.equal(router.cancel("filler-0"), true);
   state.separatorWord = "pineapple";
   assert.equal(await router.accept(utterance, timing), false);

@@ -1,3 +1,4 @@
+import { ENTERPRISE_PACKAGES_FLAG, type RecommendedPackageView } from "./enterprise-packages.ts";
 import { MACOS_TERMINAL_ID } from "./terminal.ts";
 import { z } from "zod";
 import {
@@ -6,6 +7,7 @@ import {
 } from "./environment-checks.ts";
 import type { PipelineProviderId } from "./pipeline.ts";
 import type { FeatureFlagId } from "./feature-flags.ts";
+import { FACTORY_DROID_PREVIEW_FLAG_ID } from "./feature-flag-registry.ts";
 import { VOICE_FLAG } from "./voice.ts";
 
 // External tooling Mission Control can explain, split from the daemon probes for the same
@@ -45,6 +47,8 @@ export const SETUP_DEPENDENCY_IDS = [
   "voice-model",
   "voice-microphone",
   MACOS_TERMINAL_ID,
+  "factory-droid-cli",
+  "factory-droid-key",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -81,6 +85,7 @@ export const SETUP_FAMILY_IDS = [
   "pipelines",
   "runtime",
   "voice",
+  "factory-droid",
 ] as const;
 
 export type SetupFamilyId = (typeof SETUP_FAMILY_IDS)[number];
@@ -142,6 +147,12 @@ export const SETUP_FAMILY_INFO: Record<SetupFamilyId, SetupFamilyInfo> = {
     label: "Voice",
     description: "What voice addressing needs before it can listen on this machine.",
     flag: VOICE_FLAG,
+  },
+  "factory-droid": {
+    id: "factory-droid",
+    label: "Factory Droid",
+    description: "Readiness preview only. Mission Control cannot dispatch Factory Droid sessions yet.",
+    flag: FACTORY_DROID_PREVIEW_FLAG_ID,
   },
 };
 
@@ -680,15 +691,32 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       label: "Terminal automation guide",
     },
   },
+  "factory-droid-cli": {
+    id: "factory-droid-cli",
+    label: "Factory Droid CLI",
+    family: "factory-droid",
+    requirement: "optional",
+    enables: "Checks whether the daemon can resolve an executable named droid, without launching it.",
+    remedy: { kind: "link", url: "https://docs.factory.com/droid-cli/quickstart", label: "Install Droid on the daemon host" },
+  },
+  "factory-droid-key": {
+    id: "factory-droid-key",
+    label: "Factory Droid API key",
+    family: "factory-droid",
+    requirement: "optional",
+    enables: "Checks key presence only. Create a private FACTORY_API_KEY file in the daemon's Mission Control state directory (mode 0600), then press Re-check.",
+    remedy: { kind: "link", url: "https://docs.factory.com/sdk/typescript", label: "Factory API key guide" },
+  },
 };
 
 /**
  * Every preview flag a Setup reading depends on: a family that follows one. A dashboard re-reads
  * Setup when any of these changes, so a row never reports a flag as it was before the switch.
  */
-export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>(
-  Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
-)];
+export const SETUP_FLAG_INPUTS: readonly FeatureFlagId[] = [...new Set<FeatureFlagId>([
+  ...Object.values(SETUP_FAMILY_INFO).flatMap((family) => (family.flag ? [family.flag] : [])),
+  ENTERPRISE_PACKAGES_FLAG,
+])];
 
 /**
  * The resolved state of `SETUP_FLAG_INPUTS` as one string, one character per flag.
@@ -699,7 +727,7 @@ export function setupFlagsKey(flagOn: (flag: FeatureFlagId) => boolean): string 
 
 /**
  * The flags a Setup reading is stamped with (`SetupChecksView.flagsKey`): `setupFlagsKey` while a
- * family that follows a flag is on, and nothing otherwise. Only then does any reading depend on
+ * gated family or the enterprise package preview is on, and nothing otherwise. Only then does any reading depend on
  * these flags, and with every such family off the response stays the one an install without
  * them gave. The dashboard computes the live stamp the same way and re-reads on a mismatch.
  */
@@ -708,7 +736,7 @@ export function setupReadingFlags(flagOn: (flag: FeatureFlagId) => boolean): str
     const flag = SETUP_FAMILY_INFO[family].flag;
     return flag !== undefined && flagOn(flag);
   });
-  return gated ? setupFlagsKey(flagOn) : undefined;
+  return gated || flagOn(ENTERPRISE_PACKAGES_FLAG) ? setupFlagsKey(flagOn) : undefined;
 }
 
 /**
@@ -772,6 +800,7 @@ export const DEFAULT_SETUP_BANNER_DISMISSAL: SetupBannerDismissal = {
 };
 
 export interface SetupRowView {
+  recommendations?: RecommendedPackageView[];
   rowId: SetupRowId;
   label: string;
   family: SetupFamilyId;
@@ -783,6 +812,7 @@ export interface SetupRowView {
 }
 
 export interface SetupChecksView {
+  packageCatalogError?: string;
   /** Absent on older daemons. Never infer a bundled runtime from the connected UI. */
   runtime?: SetupRuntimeView;
   /** Positive readiness from Setup's Pi CLI probe; consumers do not reconstruct it from rows. */
@@ -803,8 +833,8 @@ export interface SetupChecksView {
    */
   home: string;
   /**
-   * The flags this reading was taken under (`setupReadingFlags`): present only while a family
-   * that follows a flag (Voice) is on. The dashboard re-reads when the live stamp differs,
+   * The flags this reading was taken under (`setupReadingFlags`): present only while a gated family
+   * or the enterprise package preview is on. The dashboard re-reads when the live stamp differs,
    * including a switch made between this read and its first snapshot.
    */
   flagsKey?: string;

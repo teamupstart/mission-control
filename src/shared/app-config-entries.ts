@@ -167,6 +167,7 @@ const terminalsFields = {
 
 const worktreesFields = {
   taskRetentionDays: "setting",
+  recoveryDiffRetentionDays: "setting",
   enabled: "setting",
   maxSlots: "setting",
   repositories: "setting",
@@ -301,6 +302,8 @@ const uiFields = {
   residentCardNameStyles: "setting",
   keybindings: "setting",
   alerts: "setting",
+  inbox: "setting",
+  inboxCategoriesSeeded: "setting",
   richText: "setting",
   keybindingHints: "setting",
   guidedDispatch: "setting",
@@ -335,6 +338,7 @@ const voiceFields = {
   listeningMode: "setting",
   hotkey: "setting",
   autoMuteDuringCalls: "setting",
+  captureSeconds: "setting",
   endOfSpeechMs: "setting",
   separatorWord: "setting",
   showTranscript: "setting",
@@ -540,6 +544,8 @@ export const APP_CONFIG_ENTRIES = {
    * installation it would date a warning that never happened there.
    */
   storageAlerts: wholeEntry("storage.alerts", StorageAlertStateSchema, "operational", null),
+  /** Incomplete native slot observations on this machine, retried after restart. */
+  storagePoolSlotRetries: wholeEntry("storage.poolSlotRetries", z.array(z.string()), "operational", null),
   /**
    * General telemetry collection and export.
    *

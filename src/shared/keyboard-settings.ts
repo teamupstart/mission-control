@@ -1,5 +1,7 @@
 import { formatChord, parseChord } from "./keyboard-chords.ts";
 import { CARD_SHORTCUT_CHORDS } from "./card-shortcut-chords.ts";
+import { INBOX_TITLE_BAR_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 
 export type ActionId =
   | "fleet"
@@ -42,7 +44,8 @@ export type ActionId =
   | "requeue"
   | "residents"
   | "residentsDock"
-  | "sessionRail";
+  | "sessionRail"
+  | "inbox";
 
 export interface ActionDef {
   id: ActionId;
@@ -61,6 +64,11 @@ export interface ActionDef {
    * unsafe chord in the editor and on every read of the stored overrides.
    */
   firesWhileTyping?: boolean;
+  /**
+   * The feature flag that gates this action: while it is off, the key does nothing and the
+   * Keyboard panel and settings search leave the action out. Absent for every ungated action.
+   */
+  featureFlag?: FeatureFlagId;
 }
 
 // Order here is the order shown in the settings panel.
@@ -183,6 +191,18 @@ export const ACTIONS: readonly ActionDef[] = [
     description: "Show the actions for the focused item or text field.",
     defaultBinding: "shift+F10",
     group: "global",
+  },
+  {
+    // Bare `i` for Inbox, free everywhere: the web app has no xterm, and Electron's DevTools is
+    // Alt+Cmd+I. A toggle, like the Sitrep's chord, and gated by the `inbox-title-bar` preview,
+    // whose title-bar Inbox mark it opens. `e` keeps its contextual behaviour beside it.
+    id: "inbox",
+    label: "Open Inbox",
+    description:
+      "Open or close the Inbox. In a conversation it opens on that session's first pending item.",
+    defaultBinding: "i",
+    group: "global",
+    featureFlag: INBOX_TITLE_BAR_FLAG_ID,
   },
   {
     id: "review",

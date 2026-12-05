@@ -26,7 +26,7 @@ import {
   WORKFLOW_EXTERNAL_SOURCE_KINDS,
   WORKFLOW_LIMITS,
   WORKFLOW_PERSONA_MODEL_ENV,
-  WORKFLOW_PERSONA_MODEL_SPEC,
+  workflowPersonaModelSpec,
   WORKFLOW_TRIGGER_MODES,
   WORKFLOW_TRIGGER_SOURCES,
   normalizePersonaName,
@@ -379,10 +379,12 @@ test("the per-run node disable toggle names its nodes, its direction, and its re
   }));
 });
 
-test("Persona model role names the working environment variable and balanced fallback", () => {
+test("Persona model role names the working environment variable and runner-specific fallbacks", () => {
   assert.equal(WORKFLOW_PERSONA_MODEL_ENV, "WORKFLOW_PERSONA_MODEL");
-  assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.envVar, "MISSION_WORKFLOW_PERSONA_MODEL");
-  assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.fallback, "claude-sonnet-5");
-  assert.equal(WORKFLOW_PERSONA_MODEL_SPEC.label, "Workflow Persona");
-  assert.match(WORKFLOW_PERSONA_MODEL_SPEC.blurb, /individual Persona override wins/i);
+  const spec = workflowPersonaModelSpec("claude");
+  assert.equal(workflowPersonaModelSpec("codex").fallback, "gpt-6.2-sol");
+  assert.equal(spec.envVar, "MISSION_WORKFLOW_PERSONA_MODEL");
+  assert.equal(spec.fallback, "claude-sonnet-5-5");
+  assert.equal(spec.label, "Workflow Persona");
+  assert.match(spec.blurb, /individual Persona override wins/i);
 });

@@ -116,7 +116,25 @@ export class RepositoryOwnership {
     });
   }
   localLease(leaseId: string) {
-    return this.store.transact(db => db.prepare("SELECT group_pid FROM workflow_repository_local_owners WHERE lease_id=?").get(leaseId));
+    return this.store.transact(db => db.prepare("SELECT group_pid, lease_nonce, lease_cleanup_claimed, lease_deleted FROM workflow_repository_local_owners WHERE lease_id=?").get(leaseId));
+  }
+  outstandingLocalLeases() {
+    return this.store.transact(db => db.prepare(
+      "SELECT lease_id FROM workflow_repository_local_owners WHERE lease_id IS NOT NULL AND lease_deleted=0",
+    ).all().map(row => String(row.lease_id)));
+  }
+  claimLeaseCleanup(id: string, nonce: string) {
+    this.store.transact(db => {
+      // The provider records its group under the inverse condition before opening its launch gate.
+      if (!db.prepare(`UPDATE workflow_repository_local_owners SET lease_cleanup_claimed=1
+        WHERE lease_id=? AND lease_nonce=? AND group_pid IS NULL AND lease_deleted=0`).run(id, nonce).changes) unavailable();
+    });
+  }
+  confirmLeaseDeletion(id: string, nonce: string) {
+    this.store.transact(db => {
+      if (!db.prepare(`UPDATE workflow_repository_local_owners SET lease_deleted=1
+        WHERE lease_id=? AND lease_nonce=? AND group_pid IS NULL AND lease_cleanup_claimed=1`).run(id, nonce).changes) unavailable();
+    });
   }
   attach(submissionId: string, digest: string, manifest: Manifest, publish: () => DirectoryIdentity, prior: PriorPublication) {
     return this.store.transact((db) => {
@@ -220,7 +238,7 @@ export class RepositoryOwnership {
         SELECT 1 FROM workflow_repository_snapshot_claims WHERE digest=? AND state!='released'
       ) AND NOT EXISTS (
         SELECT 1 FROM workflow_repository_local_owners o JOIN workflow_repository_workloads w ON w.id=o.workload_id
-        WHERE w.digest=? AND o.lease_id IS NOT NULL
+        WHERE w.digest=? AND o.lease_id IS NOT NULL AND o.lease_deleted=0
       )`).get(digest, digest, digest)));
   }
   currentRemoval(digest: string) {
@@ -320,6 +338,20 @@ export class RepositoryOwnership {
       const ticket = removal.parse(row);
       if (files) this.recordRemovalFiles(ticket.id, files, true);
       return ticket;
+    });
+  }
+  /** An unclaimed publication without a recorded identity or removal journal has no
+   * evidence that tells deletion from displacement once its name is absent. Keep the row
+   * and its byte charge, and record the observation once so later sweeps stay quiet.
+   * Returns null when another owner or record can still settle the digest. */
+  recordMissingPublication(digest: string) {
+    return this.store.transact(db => {
+      if (!this.canRemove(digest)) return null;
+      if (db.prepare("SELECT 1 FROM workflow_repository_digest_removals WHERE digest=?").get(digest)) return null;
+      if (db.prepare("SELECT 1 FROM workflow_repository_manifest_objects WHERE digest=? AND (published_device IS NOT NULL OR published_inode IS NOT NULL)")
+        .get(digest)) return null;
+      return db.prepare(`UPDATE workflow_repository_artifacts SET cleanup_error='publication_missing', cleanup_attempted_at=?
+        WHERE digest=? AND state='cleanup_pending' AND cleanup_error IS NOT 'publication_missing'`).run(Date.now(), digest).changes > 0;
     });
   }
   quarantineBytes() {
@@ -452,8 +484,8 @@ export class RepositoryOwnership {
     });
   }
   finishLease(id: string) {
-    return this.store.transact(db => db.prepare(`UPDATE workflow_repository_local_owners SET lease_id=NULL, lease_nonce=NULL
-      WHERE lease_id=? AND group_pid IS NULL RETURNING (SELECT digest FROM workflow_repository_workloads WHERE id=workload_id) AS digest`).get(id)?.digest);
+    return this.store.transact(db => db.prepare(`SELECT digest FROM workflow_repository_workloads w JOIN workflow_repository_local_owners o ON o.workload_id=w.id
+      WHERE o.lease_id=? AND o.lease_deleted=1`).get(id)?.digest);
   }
   hasArtifact(digest: string) {
     return this.store.transact((db) =>

@@ -1,4 +1,4 @@
-import type { AgentType, SessionGoal, SessionIntentGuard } from "./types.ts";
+import type { ReviewItem, AgentType, SessionGoal, SessionIntentGuard } from "./types.ts";
 
 /**
  * Why an agent's sessions can never carry a Goal, or null when they can.
@@ -21,6 +21,12 @@ export const GOAL_UNSUPPORTED: Record<AgentType, string | null> = {
   // summarise - null, paired with that capability by `harness-transcript.test.ts`.
   pi: null,
 };
+
+/** The daemon's single decision for a delivered amendment. Authority is bound separately to the review id. */
+export const GOAL_AMENDMENT_DECISION = "confirm-relayed-goal-amendment";
+export function isGoalAmendmentReview(review: Pick<ReviewItem, "kind"> & Partial<Pick<ReviewItem, "decisions">>): boolean {
+  return review.kind === "input" && review.decisions?.[0]?.id === GOAL_AMENDMENT_DECISION;
+}
 
 /**
  * Longest goal a card will show.

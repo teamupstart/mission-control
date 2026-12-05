@@ -14,6 +14,7 @@ export const VOICE_SETTINGS_TABS = [
       "voice/hotkey",
       "voice/auto-mute",
       "voice/end-of-speech",
+      "voice/capture-duration",
       "voice/separator",
       "voice/cancel-window",
     ],

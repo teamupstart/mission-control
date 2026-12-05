@@ -30,6 +30,7 @@ import {
   InspectorFindingsResponseSchema,
   InspectorInspectionSchema,
   TRANSCRIPT_DEFAULT_TAIL_TURNS,
+  WorkflowOperatorAnswersSchema,
 } from "@shared/protocol.ts";
 import type { ForemanHealthSnapshot } from "@shared/foreman-health.ts";
 import type {
@@ -1242,6 +1243,12 @@ export class ForemanClient implements ForemanActions {
       throw new Error(`GET ${path} -> workflow evidence eligibility unavailable`);
     }
     return evidence;
+  }
+
+  async workflowInputDecisions(id: string) {
+    return WorkflowOperatorAnswersSchema.parse(
+      await get<unknown>(`/api/sessions/${enc(id)}/workflow-input-decisions`),
+    );
   }
 
   /**

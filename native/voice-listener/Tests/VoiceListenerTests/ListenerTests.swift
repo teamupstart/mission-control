@@ -515,6 +515,61 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(result.samples, voiced + quiet)
     }
 
+    func testUnsupportedDirectiveDurationThrowsFormatAndOmittedDurationUsesNegotiatedFallback() throws {
+        let unsupported = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[],"captureSeconds":301}"#
+        let directive = try JSONDecoder().decode(Directive.self, from: Data(unsupported.utf8))
+        let fallback = CaptureLimit(daemonProtocol: "4.2")
+        XCTAssertThrowsError(try directive.limit(fallback: fallback)) { error in
+            XCTAssertEqual(error as? CaptureError, .format)
+        }
+
+        let omitted = #"{"revision":"test","capture":true,"inputDevice":"system-default","roster":[]}"#
+        let olderDirective = try JSONDecoder().decode(Directive.self, from: Data(omitted.utf8))
+        XCTAssertEqual(try olderDirective.limit(fallback: fallback), fallback)
+        XCTAssertEqual(try olderDirective.limit(fallback: .legacy), .legacy)
+    }
+
+    func testConfiguredCaptureBoundaries() throws {
+        for seconds in [60, 120, 300] {
+            let limit = try XCTUnwrap(CaptureLimit(configuredSeconds: seconds))
+            let voice = Array(repeating: Float(0.2), count: seconds * 16_000)
+            let end = Int64(voice.count) * Segment.sampleNs
+            let quiet = Array(repeating: Float.zero, count: 80_000)
+            for held in [false, true] {
+                var drops: [SpeechDrop] = []
+                var gate = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(gate.feed(voice, active: true, endNs: end))
+                let captured = held ? gate.finish(at: end / 1_000_000)
+                    : gate.feed(quiet, active: false, endNs: end + 5_000_000_000)
+                XCTAssertEqual(captured?.samples.count, voice.count + (held ? 0 : quiet.count))
+                XCTAssertEqual(captured?.samples.prefix(voice.count), voice[...])
+                XCTAssertTrue(drops.isEmpty)
+
+                var overflow = SpeechGate(held: held, endOfSpeechMs: 5000, limit: limit) { _, reason in drops.append(reason) }
+                XCTAssertNil(overflow.feed(voice, active: true, endNs: end))
+                XCTAssertEqual(overflow.preview?.samples.count, voice.count)
+                XCTAssertTrue(drops.isEmpty)
+                XCTAssertNil(overflow.feed([0.3], active: true, endNs: end + Segment.sampleNs))
+                XCTAssertNil(overflow.preview)
+                // Held capture settles the discard once key-up confirms that the excess sample belongs to the hold.
+                XCTAssertEqual(drops, held ? [] : [.captureLimit])
+                XCTAssertNil(overflow.finish(at: end / 1_000_000 + 1))
+                XCTAssertEqual(drops, [.captureLimit])
+            }
+        }
+    }
+
+    func testHeldPauseDoesNotRenewTheMessageLimit() {
+        var dropped: [SpeechDrop] = []
+        var gate = SpeechGate(held: true, endOfSpeechMs: 800, limit: .fiveMinutes) { _, reason in dropped.append(reason) }
+        let speech = Array(repeating: Float(0.2), count: 320)
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 20_000_000))
+        XCTAssertNotNil(gate.feed(Array(repeating: 0, count: 12_800), active: false, endNs: 820_000_000))
+        XCTAssertNil(gate.feed(speech, active: true, endNs: 300_020_000_000))
+        XCTAssertNil(gate.finish(at: 300_020))
+        XCTAssertEqual(dropped, [.captureLimit])
+    }
+
     func testLegacyCaptureCountsLeadAndClosingSilenceTowardsThirtySeconds() {
         let quiet = Array(repeating: Float.zero, count: 320)
         var drops: [SpeechDrop] = []

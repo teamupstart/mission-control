@@ -6,10 +6,9 @@ import { LLM_RUNNER_IDS, isLlmRunnerId, resolveLlmRunner } from "@shared/llm.ts"
 import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
-import { providerModelDefault } from "@shared/model.ts";
 import {
   WORKFLOW_PERSONA_MODEL_ENV,
-  WORKFLOW_PERSONA_MODEL_SPEC,
+  workflowPersonaModelSpec,
   nodeExecutionOverride,
   normalizePersonaName,
   personaDescriptionFromDocument,
@@ -76,14 +75,7 @@ function resolvePersonaModel(
   model: string | null | undefined,
   envModel: string | null | undefined,
 ): ResolvedModel {
-  return resolveModelChoice(
-    {
-      ...WORKFLOW_PERSONA_MODEL_SPEC,
-      fallback: providerModelDefault(runner, "balanced"),
-    },
-    model,
-    envModel,
-  );
+  return resolveModelChoice(workflowPersonaModelSpec(runner), model, envModel);
 }
 
 /**

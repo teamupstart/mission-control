@@ -3,12 +3,12 @@ import { afterEach, beforeEach, type TestContext } from "node:test";
 import type { OpenCardsReport } from "../../src/shared/voice-answers.ts";
 import { app, registry, reviews } from "./voice-http.ts";
 
-export function mockCaptureClock(t: TestContext): number {
+export function mockCaptureClock(t: TestContext, skewMs?: number): number {
   const now = Date.now();
-  const elapsed = performance.now();
+  const elapsed = skewMs === undefined ? performance.now() : now - performance.timeOrigin + skewMs;
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
   t.mock.method(performance, "now", () => elapsed + (Date.now() - now));
-  // The two samples above are separate real reads, so the mocked pair freezes whatever pause
+  // By default these samples are separate real reads, so the mocked pair freezes whatever pause
   // fell between them into its wall-to-monotonic skew. A pause of 2ms or more (a loaded CI
   // runner) differs from the skew `beforeEach` sampled on the real clocks by more than the
   // router's 1ms step tolerance, and the router correctly refuses captures across what looks

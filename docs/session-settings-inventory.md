@@ -57,6 +57,7 @@ follow the dashboard's feature and build gates.
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
 | `voice-listening-mode` | 3 | Protected | Switching between automatic and held microphone capture changes when the workstation listens. |
+| `voice-capture-duration` | 3 | Read/write | `voice.captureSeconds` sets the macOS message duration limit. |
 | `voice-end-of-speech` | 3 | Read/write | `voice.endOfSpeechMs` updates automatic capture timing. |
 | `voice-separator` | 3 | Read/write | `voice.separatorWord` sets the standalone word that splits an Always-on capture into separate messages. |
 | `voice-cancel-window` | 3 | Read/write | `voice.cancelWindow.enabled` and `voice.cancelWindow.seconds` update delivery timing. |
@@ -64,7 +65,7 @@ follow the dashboard's feature and build gates.
 | `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` preview flag is on. `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. Sample playback and the model download are operator actions. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
-| `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
+| `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
 | `legacy-worktree-drain` | 3 | Operational | Legacy worktree manager drains directories and preserves active work |
 | `repository-index-directories` | 3 | Read/write | `repoIndex.directories` is a versioned replacement through the index owner. A launch environment override takes precedence. |
@@ -79,6 +80,13 @@ follow the dashboard's feature and build gates.
 | `standing-instructions-repositories` | 3 | Protected | Standing-instructions owner, repository-scoped launch instructions and removal |
 | `reports-guidance` | 2 | Protected | Free-form report guidance supplies tool instructions to future sessions across repositories. Edit it in Settings > Reports. |
 | `reports-muted` | 3 | Protected | ReportManager's per-author mute and unmute routes require the operator. |
+| `inbox-sessionControl` | 2 | Read/write | UI config `inbox.categories.sessionControl`, offered while the `inbox-title-bar` flag is on |
+| `inbox-parkedMenus` | 2 | Read/write | UI config `inbox.categories.parkedMenus`, offered while the `inbox-title-bar` flag is on |
+| `inbox-ensembleGates` | 2 | Read/write | UI config `inbox.categories.ensembleGates`, offered while the `inbox-title-bar` flag is on |
+| `inbox-pipelines` | 2 | Read/write | UI config `inbox.categories.pipelines`, offered while the `inbox-title-bar` flag is on |
+| `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
+| `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
+| `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
 | `cost-track` | 3 | Protected | Cost owner `enabled` affects external export and user-local Claude settings |
 | `cost-interval` | 3 | Read/write | `cost.exportIntervalMs` reconciles the Claude settings file through the cost owner. |
 | `cost-view` | 2 | Read/write | Cost config `view` |
@@ -143,7 +151,7 @@ follow the dashboard's feature and build gates.
 | Inspector | 2 | Read/write and operational | `maxCommentsPerRound` is a preference. Per-PR review, posting and resolution are actions. |
 | Local Inspector | 3 | Protected | Manage `localReview` in Inspector settings while the Local Inspector preview is enabled. |
 | Foreman automation | 2 | Protected | `wrapup`, `trackReviewFeedback`, `trackCiFailures`, `keepShipTasksMoving`, `autoBacklog` and `backlogRespectOpenPrs` can enable unattended actions. |
-| Repository worktree overrides | 3 | Read/write and protected | Per-repository enabled and slot limits are writable for registered pools and existing overrides. Resetting an entire override can remove setup argv and dependency claims, which are operator-controlled. |
+| Repository worktree overrides | 3 | Read/write and protected | `worktrees.preservePaths` is protected because the operator chooses which ignored files checks can see. Edit preserved dependency paths under Settings > Worktrees for each pool. Per-repository enabled and slot limits are writable for registered pools and existing overrides. Resetting an entire override can remove setup argv and dependency claims, which are operator-controlled. |
 | Shipping | 3 | Read/write and protected | **Auto-complete tasks** (`shipping.closeSessionAfterMerge`) controls whether to close idle assigned sessions after their merged tasks complete. CodeRabbit follow-up and merge grants require the operator. |
 | Task shaping | 3 | Protected and operational | Per-shaper code, environment references, service and timeout policy, imports, selection, enablement and dry runs determine what executes at dispatch. |
 | Voice | 3 | Read/write and protected | The built-in recognition backend and speech voice are writable, subject to the launch override and available voice catalog. Microphone arming, hotkey registration, external decision provider, key management, model installation and audition remain operator controls. |

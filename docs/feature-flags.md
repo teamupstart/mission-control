@@ -24,6 +24,38 @@ controls and skips the stage when a saved workflow reaches it. It is an
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
 
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+## Factory Droid readiness preview
+
+On **Settings > Feature flags**, turn on **Factory Droid preview** (`factory-droid-preview`),
+then open **Settings > Setup > Factory Droid**. The flag is off by default; neither Enable all
+nor Alpha updates turns it on. Turning it off hides the family without a restart. Dispatch,
+models, and background jobs are unchanged, even when the flag is on.
+
+- **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
+  the Mission Control daemon. Setup checks `~/.local/bin/droid` and then searches the daemon's
+  PATH. Set [`MISSION_DROID_BIN`](configuration.md#configuration) in the daemon environment
+  to select a different executable. Setup shows the resolved path and its source.
+- **API key:** On the daemon host, use your secret manager or a private editor to put only the
+  Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
+  directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user
+  must own it, with mode `0600`; symbolic links are not accepted. Do not add it to Agent
+  environment, shell profiles, settings JSON or command arguments. For remote installs, use
+  the remote daemon's account and state directory, not those of the machine with the browser.
+
+Press **Re-check** after changing the prerequisites. Setup resolves the executable without
+running it and checks only for a readable key, not whether Factory accepts it. No SDK load,
+Droid process, or Factory network request happens from Setup. Remove the key file to clear the
+reading, and revoke the key at Factory if it was exposed.
+
+The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
+It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
+Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
+with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
+MCP child credential inheritance require separate validation before dispatch.
+
 ## Operator controls
 
 Open **Settings > Feature flags**, directly after Setup. Preview features appear in one
@@ -236,6 +268,9 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
@@ -264,6 +299,7 @@ the tabs, and the list and pane stacking below 800 px.
 `e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
+`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` preview: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
 in every open window.
 `e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in
@@ -286,3 +322,87 @@ review dispatch. If the preview is off when a queued or retried read-enabled rev
 dispatched, the run blocks before that reviewer can access the checkout. Published grants
 and audit history remain readable. Publish a new workflow version after granting or
 removing read access. [Workflow instructions](workflows.md#give-a-persona-read-access-to-the-submitted-checkout)
+
+**Managed session completion** (`managed-session-completion`) preserves eligible work
+episodes across unexpected exits. The Board's Session history offers Resume or Complete.
+The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
+The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
+History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
+Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
+review the updated confirmation and submit it again. End without shipping leaves unresolved dependencies waiting. A stop or resume whose
+outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
+Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
+session later gains a task, its attached checkouts still pass through the provider admission check.
+Production checkout providers lack guarded recovery admission because none can prove write
+exclusion on ordinary storage, so tasks with owned checkouts retain their existing completion and
+retention behavior.
+When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
+diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
+changes, or expired. **Restore** recreates the saved commits, staged changes and working files
+in a separate checkout. Each checkout also shows its return: returned to its provider, or held
+with the precise reason and a **Retry return** action. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) and
+[guarded return](worktrees-and-checks.md#guarded-return-of-ended-managed-checkouts). Already
+enrolled episodes keep their return obligations, and those obligations keep being processed, after
+the preview is disabled.
+
+When discovery reports a recorded runtime PID as a zombie, the process has exited.
+History can verify its departure while its parent still has to reap it. A verified host reboot also
+proves a tracked SDK child has exited, even if its saved record lacked a start time and another
+process now occupies that PID. If a task-bound
+terminal was enrolled with a PID but no start time, a complete process inventory that
+no longer contains that PID also allows Resume or shutdown. A live process at the
+recorded PID keeps recovery pending when the original start time is unknown.
+
+After a daemon crash, a surviving Claude or Codex SDK child keeps history Resume and
+shutdown pending until the child exits. For an older session with no recorded child identity
+or close receipt, Resume and Retry shutdown check the host process inventory. The daemon
+can confirm departure on the same boot while unrelated services keep running. On macOS it
+checks the kernel's original parent identity. On Linux it checks possible adoptive parents
+and direct systemd service launches. For an orphan under PID 1, recovery requires independent launch evidence even when its POSIX session differs. It can use a retained kernel syscall audit record in the local
+system journal. The record must identify that same process lifetime under PID 1 while the
+former daemon was still writing SDK state. A recorded launch by another SDK driver can also
+identify an unrelated process. An incomplete inventory or a survivor whose origin is
+still ambiguous keeps the episode pending. A verified host reboot also proves departure.
+
+When a complete inventory finds a possible child, history reports its PID and observed
+start time. If the service owner identifies the process as theirs and independent launch
+records are unavailable, they can wait until the new daemon has finished startup and the next wall-clock second has begun, start a replacement, check that the replacement is serving, and retire the old
+process. Retry **Resume** or **Retry shutdown** in history. A fresh, complete inventory
+must verify that every ambiguous older lifetime has exited. The replacement can keep
+serving throughout verification. The service owner controls the rollover.
+
+### Recovering with a Linux launcher's fork record
+
+An administrator can identify a surviving service that shares the former daemon's POSIX
+session when its launcher has exited and PID 1 has adopted the survivor. For a survivor adopted by a subreaper, use the service rollover described above. Use an independent launch
+record that identifies the child's PID and kernel birth and the PID that actually forked
+it. A current process listing shows the adoptive parent and cannot establish the fork.
+The service can stay running throughout recovery.
+
+After checking the launcher's record, the administrator can publish a root-owned regular
+file at `/run/mission-control-fork-origins/<child-pid>.json`. Create the root-owned
+directory with mode 0755 and publish the readable file by rename with mode 0644.
+Use the PID namespace in which the daemon reads the process table. For example, a
+launcher that recorded child 4122, parent 4107 and kernel start tick 812340 would supply:
+
+```json
+{"pid":4122,"parentPid":4107,"namespace":"pid:[4026531836]","birth":"b363fd5e-a892-460e-ad7b-c23e9dd3dd93/812340","source":"jobs supervisor launch event 337"}
+```
+
+`birth` combines the kernel boot ID and field 22 of the child's procfs stat record.
+`namespace` is the link value of `/proc/self/ns/pid` from the observation.
+`parentPid` is the original launcher's own `getpid()` at fork, in its own PID namespace,
+which the daemon can compare with the PID the retired lock holder recorded for itself.
+`source` identifies the administrator-verified fork evidence.
+Retry **Resume** or **Retry shutdown** in history. The daemon
+rechecks the live birth and every other possible child. When no independent evidence
+identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

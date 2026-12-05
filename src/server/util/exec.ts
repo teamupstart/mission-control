@@ -160,6 +160,8 @@ export function stubRun(partial: Pick<RunResult, "stdout" | "stderr" | "code">):
 }
 
 interface RunOptions {
+  signal?: AbortSignal;
+  killSignal?: NodeJS.Signals;
   timeoutMs?: number;
   cwd?: string;
   env?: NodeJS.ProcessEnv;
@@ -230,6 +232,8 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
         args,
         {
           timeout: timeoutMs,
+          signal: opts.signal,
+          killSignal: opts.killSignal,
           maxBuffer: opts.maxBuffer ?? 8 * 1024 * 1024,
           windowsHide: true,
           cwd: opts.cwd,
@@ -265,12 +269,11 @@ export async function prepareRun(bin: string, args: string[], opts: RunOptions =
           // `killed: false` and a `signal`, and would otherwise read as an ordinary
           // refusal. Every death-by-signal is the same conclusion - the command never
           // reported its own exit, so we do not know whether it did its work.
-          const e = err as { killed?: unknown; signal?: unknown } | null;
+          const e = err as { code?: unknown; killed?: unknown; signal?: unknown } | null;
           const outcomeUnknown =
-            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string");
-          // Node sets `killed` only for a kill it sent itself, and without an overflow the
-          // one kill it sends is the timeout's.
-          const timedOut = outcomeUnknown && e?.killed === true;
+            !overflowed && !!err && (e?.killed === true || typeof e?.signal === "string" || (childPid !== null && e?.code === "ABORT_ERR"));
+          // Node can kill the child for an overflow, an abort, or the timeout.
+          const timedOut = outcomeUnknown && e?.killed === true && !opts.signal?.aborted;
           // Checked only after an ENOENT refusal, so the hot path pays no extra stat and the
           // answer describes the directory at the moment the spawn actually failed.
           const missingCwd =

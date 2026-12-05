@@ -1,3 +1,4 @@
+import { reserveWorktreeUse } from "../worktrees/use-reservation.ts";
 import { openTerminalEnvironmentHandoff } from "./environment-handoff.ts";
 import type { PreparedResume } from "../harness/resume.ts";
 import { TerminalLaunchError } from "./launch-error.ts";
@@ -13,10 +14,13 @@ import {
 const startingLeases = new Set<string>();
 
 /** A managed launch has no second argv, cwd or state-home input to disagree with preparation. */
-export interface ManagedResumeLaunch {
+export type ManagedResumeLaunch = {
   name: string;
   prepared: PreparedResume;
-}
+} & (
+  | { mode: "guarded-episode"; authorizeSubmission: () => boolean }
+  | { mode?: "session"; authorizeSubmission?: never }
+);
 
 export interface ResumeLaunchResult<T> {
   outcome: "launched" | "refused" | "unknown";
@@ -55,11 +59,22 @@ export async function launchPreparedResume<T>(
       handoff = await openTerminalEnvironmentHandoff(prepared, named, startedAt + RESUME_START_MS);
       writeResumeEnvironmentSocket(prepared.lease, handoff.path);
     }
+    // The backend now reserves only its disposable cwd. Keep the agent's actual
+    // checkout and grants reserved across submission as well.
+    const guarded = input.mode === "guarded-episode";
+    using checkout = guarded
+      ? reserveWorktreeUse([prepared.cwd, ...(prepared.extraDirs ?? [])]) : null;
+    if (guarded && !checkout) throw new Error("Automatic cleanup currently owns this checkout");
+    if (guarded && !input.authorizeSubmission()) throw new Error("Episode launch was cancelled");
     attempted = true;
     expected = expectTerminalLaunchWorkUnit(
-      prepared.stateHome, prepared.workUnitId, prepared.conversationKey, named?.missing, named?.unread,
+      prepared.stateHome, prepared.workUnitId, prepared.conversationKey, named?.missing, named?.unread, prepared.extraDirs,
     );
-    const result = await launch({ name: input.name, cwd: prepared.cwd,
+    // Episode launch helpers receive only the disposable home and guarded command.
+    // A delayed backend cannot open a returned checkout after this lease is fenced.
+    // The guard opens the recorded agent cwd only after winning the lease.
+    const cwd = guarded ? prepared.lease.home : prepared.cwd;
+    const result = await launch({ name: input.name, cwd,
       argv: handoff ? handoff.authorize(prepared.wrappedArgv) : prepared.wrappedArgv, stateHome: prepared.stateHome });
     if (result.outcome === "launched") settleTerminalLaunchWorkUnit(expected, "succeeded");
     if (result.outcome === "refused") {

@@ -166,8 +166,11 @@ test("operator desktop clicks grant and revoke a controller; real MCP messages a
         action: "answer", response: "biome", selections: [{ decisionId: decision.id, selected: [biome.id] }],
       } })).isError).toBe(false);
       await expect(dashboard.getByText(`session ${controller.id} answered`, { exact: true }).first()).toBeVisible();
-      // The blocked tool call returns the controller's choice to the target agent.
-      await expect(dashboard.getByText(`request_input answered: Delegated response from session ${controller.id}: biome`, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
+      // `request_input` files the question and returns at once (`asyncInputReceipt`); the
+      // controller's choice then reaches the target agent as the answer message.
+      await expect(dashboard.getByText(`request_input answered: Filed, not answered: your question is in the operator's Mission Control inbox (review ${asked!.id})`, { exact: false }).first()).toBeVisible();
+      await expect(dashboard.getByText(`Mission Control answer to question ${asked!.id}`, { exact: false }).first()).toBeVisible({ timeout: 15_000 });
+      await expect(dashboard.getByText(`Delegated response from session ${controller.id}: biome`, { exact: true }).first()).toBeVisible({ timeout: 15_000 });
       await expect(dashboard.getByLabel("Chosen: biome").first()).toBeVisible();
 
       // The review channel also carries a free-text answer to a review the target did not ask itself.

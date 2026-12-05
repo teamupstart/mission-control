@@ -29,6 +29,7 @@ import {
   type RepositoryProvider,
   type RepositoryProviderLaunch,
 } from "../src/server/workflows/persona-workload/providers.ts";
+import { WORKFLOW_COMMAND_TIMEOUT_MAX_MS } from "../src/shared/workflow.ts";
 import { tempDirAsync } from "./temp-root.mjs";
 
 function request(
@@ -66,6 +67,26 @@ function request(
     requiredCapability: "repository_evidence_v1",
   });
 }
+test("Persona repository attempts retain their 15-minute ceiling", () => {
+  const persona = request();
+  assert.equal(persona.budgets.attemptMs, 900_000);
+  assert.equal(PersonaWorkloadRequestSchema.safeParse({
+    ...persona, budgets: { ...persona.budgets, attemptMs: 900_001 },
+  }).success, false);
+});
+
+test("Inspector attempt budget accepts the Command maximum and rejects one millisecond above it", () => {
+  const base = request();
+  const inspector = { ...base, persona: undefined, accounting: { ...base.accounting, purpose: "inspector_review" } };
+  const validate = (attemptMs: number) => PersonaWorkloadRequestSchema.safeParse({
+    ...inspector, budgets: { ...base.budgets, attemptMs },
+  });
+  assert.ok(validate(WORKFLOW_COMMAND_TIMEOUT_MAX_MS).success);
+  const above = validate(WORKFLOW_COMMAND_TIMEOUT_MAX_MS + 1);
+  assert.ok(!above.success);
+  assert.deepEqual(above.error.issues.map(issue => [issue.path, issue.code]), [[["budgets", "attemptMs"], "too_big"]]);
+});
+
 test("only the second repository Persona call can append 12,000 UTF-8 bytes of citation guidance", () => {
   const first = request();
   const base = "x".repeat(PERSONA_WORKLOAD_PROMPT_CHARS);

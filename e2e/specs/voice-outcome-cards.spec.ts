@@ -8,6 +8,17 @@ import { say, voiceToken } from "../fixtures/voice.ts";
 import { expectContentClearsBorder } from "../fixtures/modal-inset.ts";
 import type { Session } from "../../src/shared/types.ts";
 
+test("Sidekick goes straight to the running session sharing the stopped resident's name", async ({ dashboard: page, daemon }) => {
+  await setupCards(page, daemon);
+  await runningAgent(page, daemon, "Sidekick");
+  await say(daemon, "Sidekick, check the receipt");
+  const card = page.getByRole("status").filter({ hasText: "check the receipt" });
+  await expect(card.getByRole("button", { name: "Send now" })).toBeVisible();
+  await captureCard(card, "sidekick-shared-name");
+  await card.getByRole("button", { name: "Send now" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Sent to Sidekick" })).toBeVisible();
+});
+
 test("resolve roster rows by click and speech, cancel a split and identify a mention", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   for (const name of ["Steve", "Will"]) await runningAgent(page, daemon, name);

@@ -21,6 +21,7 @@ import { PlanReviewInputSchema, TaskPlanInputsSchema, PlanIdentitySchema } from 
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthSupports } from "@shared/daemon-protocol.ts";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -153,6 +154,7 @@ async function postReview(input: {
   decisions?: unknown;
   managedPlan?: unknown;
   snoozable?: boolean;
+  workflowDecisionEligible?: boolean;
   /** This child can hand back a receipt instead of long-polling. `request_input` and `request_plan_decisions` say so. */
   asyncCapable?: boolean;
   meanwhile?: string;
@@ -169,6 +171,7 @@ async function postReview(input: {
     decisions: input.decisions,
     managedPlan: input.managedPlan,
     ...(input.snoozable ? { snoozable: true } : {}),
+    ...(input.workflowDecisionEligible !== undefined ? { workflowDecisionEligible: input.workflowDecisionEligible } : {}),
     ...(input.asyncCapable ? { asyncCapable: true, convertible: true } : {}),
     ...(input.meanwhile ? { meanwhile: input.meanwhile } : {}),
     ...(input.revises ? { revises: input.revises } : {}),
@@ -350,13 +353,24 @@ server.registerTool("list_workflow_runs", {
   }
 });
 
+// Reserve room in the client's stdio buffer for the JSON-RPC envelope and newline.
+const WORKFLOW_RUN_MCP_RESULT_MAX_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - 64 * 1024;
+
 server.registerTool("get_workflow_run", {
-  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action.",
+  description: "Inspect your own workflow run, including its binding, submissions, deliveries and recovery actions. Reading another session's run requires a read-only inspection or session-control grant. Returns IDs needed by trigger_workflow_action. If the detail is too large for MCP, inspect the run in the Mission Control dashboard.",
   inputSchema: GetWorkflowRunSchema,
 }, async ({ runId }) => {
   try {
     const res = await http("/mcp/workflows/read", "POST", { runId }, true);
-    return textResult(await res.text(), !res.ok);
+    const text = await res.text();
+    const result = textResult(text, !res.ok);
+    // Embedding the HTTP JSON as MCP text escapes it again. Measure the serialized result.
+    if (text.length <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES
+      && Buffer.byteLength(JSON.stringify(result)) <= WORKFLOW_RUN_MCP_RESULT_MAX_BYTES) return result;
+    return textResult(JSON.stringify({
+      code: "workflow_run_detail_too_large",
+      error: "Workflow run detail is too large for MCP. Open this run in the Mission Control dashboard to inspect its details and recovery actions.",
+    }), true);
   } catch (error) {
     return textResult(String(error), true);
   }
@@ -435,7 +449,7 @@ server.registerTool(
   "control_session",
   {
     title: "Steer another session on the operator's behalf",
-    description: "Requires an explicit per-session controller grant. Read the target with read_sessions first. Supports messages, interruption, approval/form answers, review decisions, queued input and work queue management, rename, model, effort, permission mode, and blockers: flag_blocker_reply marks a likely answer without clearing the blocker or messaging the session, and clear_blocker clears it. Pass the blocker id from read_sessions as blockerId on both blocker actions so a replaced blocker is refused. complete does what the operator's Complete button does: it records the target's current task as done with your outcome (default \"completed\") and closes the target session; only use it once the target's work is verifiably finished. satisfyDependents releases tasks declared to wait on it without a merge, so set it only when that work is already in place on the default branch. A scout whose report is not archived is refused with the problems; confirmIncompleteScout closes it anyway, so retry with it only when losing that report is acceptable. clear_awaiting ends a session's declared wait on a background process; its awaiting id from read_sessions is required as awaitingId, so a wait declared since is refused, and prefer leaving an in-deadline wait alone, since the session resumes on its own. Never clear a blocker without evidence its resumeWhen condition is met; prefer flag_blocker_reply then message. Review ids must belong to the target. Queue approval requires the item revision returned by read_sessions; reread changed proposals before approving. Permissions and lifecycle checks still apply. Cannot enable control, alter global configuration, reset worktrees or kill sessions other than by complete. An action already accepted may finish after revocation. Check returned delivery state before retrying a message.",
+    description: "Requires an explicit per-session controller grant. Read the target with read_sessions first. Use propose_goal_amendment with the relayed instruction as text and an exact edit (replaces, replacement) to the resolved goal returned by read_sessions to deliver it and request operator confirmation for a change to the target task Goal. A message alone never amends the Goal. Supports messages, interruption, approval/form answers, review decisions, queued input and work queue management, rename, model, effort, permission mode, and blockers: flag_blocker_reply marks a likely answer without clearing the blocker or messaging the session, and clear_blocker clears it. Pass the blocker id from read_sessions as blockerId on both blocker actions so a replaced blocker is refused. complete does what the operator's Complete button does: it records the target's current task as done with your outcome (default \"completed\") and closes the target session; only use it once the target's work is verifiably finished. satisfyDependents releases tasks declared to wait on it without a merge, so set it only when that work is already in place on the default branch. A scout whose report is not archived is refused with the problems; confirmIncompleteScout closes it anyway, so retry with it only when losing that report is acceptable. clear_awaiting ends a session's declared wait on a background process; its awaiting id from read_sessions is required as awaitingId, so a wait declared since is refused, and prefer leaving an in-deadline wait alone, since the session resumes on its own. Never clear a blocker without evidence its resumeWhen condition is met; prefer flag_blocker_reply then message. Review ids must belong to the target. Queue approval requires the item revision returned by read_sessions; reread changed proposals before approving. Permissions and lifecycle checks still apply. Cannot enable control, alter global configuration, reset worktrees or kill sessions other than by complete. An action already accepted may finish after revocation. Check returned delivery state before retrying a message.",
     inputSchema: SessionControlRequestSchema.shape,
   },
   async (args) => {
@@ -900,6 +914,11 @@ function taskReadResult(task: McpTaskSnapshot, includeIntent: boolean) {
     outcomeUrl: task.outcomeUrl,
     prUrl: task.prUrl,
     repoPrs: task.repoPrs,
+    // Further same-repository pull requests the task's own session opened beside prUrl (a
+    // stack it split its change into). Absent when it opened one per repository.
+    ...(task.stackedPrs ? { stackedPrs: task.stackedPrs } : {}),
+    ...(task.stackOwnershipConflicts ? { stackOwnershipConflicts: task.stackOwnershipConflicts } : {}),
+    ...(task.stackDecisionPrs ? { stackDecisionPrs: task.stackDecisionPrs } : {}),
     outcome: task.outcome,
     error: task.error,
     createdAt: task.createdAt,
@@ -955,6 +974,13 @@ server.registerTool(
     description: "Read-only: get a task's full saved configuration, including intent and plan inputs, by taskId in any status. " +
       "Includes linked sessionId, prUrl, per-repository repoPrs, and shaping {state, sessionId, summary, skills?, afterWork?} " +
       "when task shaping added context to the launch that session received. " +
+      "stackedPrs, when present, lists further same-repository pull requests the task's own session created beside prUrl, " +
+      "each with state, holdsCompletion and awaitingDecision: a merge does not complete the task, close its session or release dependents while any holds. " +
+      "awaitingDecision marks one opened from a branch not built on the task's own branch: whether it belongs to the task is the operator's call, and Mark done resolves it. " +
+      "stackOwnershipConflicts, when present, names a stack base another task also tracks as its own (otherTaskIds): the task waits " +
+      "for an operator's decision, and Mark done resolves it. " +
+      "stackDecisionPrs, when present, lists every still-open pull request of the task's stacks opened from a branch not built on the task's own, prUrl included: " +
+      "whether it belongs to the task is the operator's call until it merges or closes, and Mark done resolves it. " +
       "Uses the same daemon-token access as update_task, without a Control other sessions opt-in. " +
       "Never launches, modifies or reorders work and does not read session-private state. " +
       TASK_REFERENCE_RULE,
@@ -1210,7 +1236,7 @@ server.registerTool(
       // filed and the receipt is the whole result - nothing long-polls, so nothing can time out.
       const created = await postReview({
         kind: ask.kind, title: ask.title, body: ask.body, decisions: ask.decisions,
-        snoozable: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
+        snoozable: true, workflowDecisionEligible: true, asyncCapable: true, ...(meanwhile?.trim() ? { meanwhile } : {}),
       });
       if (created.wait === "message") return textResult(created.receipt);
       const review = await waitForResolution(created.id, extra, true);

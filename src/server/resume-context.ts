@@ -11,13 +11,14 @@ export function resumeContext(
   task: Task | null,
   evidence: boolean,
   ensembleMember: boolean,
+  managedLaunch = false,
 ): ResumeContext {
   const tools = new Set<MissionMcpTool>(task ? kindMissionMcpRequirement(task, null, evidence)?.tools : []);
   if (evidence) tools.add("submit_workflow_evidence");
   if (ensembleMember) tools.add("submit_ensemble_result");
   const extraDirs = task ? [task.worktreePath, ...task.extraRepos.map((repo) => repo.worktreePath)]
     .filter((path): path is string => Boolean(path && path !== session.cwd)) : [];
-  const managed = session.runtime === "sdk" || task !== null || evidence || ensembleMember;
+  const managed = managedLaunch || session.runtime === "sdk" || task !== null || evidence || ensembleMember;
   const resident = task?.kind === "resident";
   return { managed, resolveNamedEnvironment: managed ? (launchHome) => terminalLaunchEnvironment(launchHome, resident) : undefined,
     requiredTools: [...tools], extraDirs: [...new Set(extraDirs)],

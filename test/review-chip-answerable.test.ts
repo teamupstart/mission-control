@@ -44,14 +44,16 @@ test("the inbox's review input is pending reviews narrowed to sessions that stil
 
 test("the fold is handed that one list, and the count and the click are both the fold", () => {
   // The narrowed list reaches the topbar through `foldAttention`, so the seam to pin is that
-  // call: hand it `pendingReviews` and every unanswerable question is back, in the figure and
-  // in the list under it at the same time.
-  const fold = app.slice(app.indexOf("foldAttention({"));
+  // call's input: hand it `pendingReviews` and every unanswerable question is back, in the figure
+  // and in the list under it at the same time. The input is its own memo, `attentionInput`, so
+  // the `need you` tooltip can fold the same input again with every category on.
+  const input = app.slice(app.indexOf("const attentionInput = useMemo"));
   assert.match(
-    fold.slice(0, fold.indexOf("}),")),
+    input.slice(0, input.indexOf("    [\n")),
     /reviews: answerableReviews/,
     "the fold must be handed the narrowed list, not `pendingReviews`",
   );
+  assert.match(app, /: foldAttention\(attentionInput\)/, "the inbox fold must be the fold of that one input");
 
   // The segment now lives inside `FleetPulse` and takes ONE `inbox` prop, so the four readings
   // that used to be spelled out side by side (gate, plural, sentence, figure) cannot drift from
@@ -68,7 +70,8 @@ test("the fold is handed that one list, and the count and the click are both the
   const relay = topbar.slice(topbar.indexOf("<FleetPulse"));
   assert.match(
     relay.slice(0, relay.indexOf("/>")),
-    /inbox=\{props\.inbox\}/,
+    // Under the `inbox-title-bar` preview the Inbox mark draws the total and the pulse none.
+    /inbox=\{props\.inboxMark \? 0 : props\.inbox\}/,
     "the pulse must be handed the bar's own total, untouched",
   );
 

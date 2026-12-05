@@ -216,6 +216,35 @@ test("a property chip opens its control, and the override it takes survives a sa
   await expect.poll(() => hash(dashboard)).toBe("#/library");
 });
 
+test("the editable model control offers the shipped default for each selected provider", async ({
+  dashboard,
+  daemon,
+}) => {
+  const personaId = await seedPersona(daemon);
+  // Exercise ModelField's shipped fallback while the server defaults are unavailable.
+  // A resolved model from the daemon would mask the wrong provider's fallback.
+  await dashboard.route("**/api/personas/defaults", route => route.fulfill({ status: 503 }));
+  await dashboard.goto(`${daemon.baseURL}/#/library/personas/${personaId}`);
+  // The dashboard fixture already loaded defaults on the Fleet page. Start a fresh editor.
+  await dashboard.reload();
+  for (const [provider, expected, capture] of [
+    ["codex", "Default - gpt-6.2-sol", "06-codex-shipped-default"],
+    ["claude", "Default - claude-sonnet-5-5", "07-claude-shipped-default"],
+  ] as const) {
+    await chip(dashboard, "provider").click();
+    await dashboard.getByRole("combobox", { name: "Provider override" }).selectOption(provider);
+    await dashboard.keyboard.press("Escape");
+    await chip(dashboard, "model").click();
+
+    const model = dashboard.getByRole("group", { name: "Model override" }).getByRole("combobox");
+    await expect(model).toBeEnabled();
+    await expect(model).toHaveValue("");
+    await expect(model.locator("option:checked")).toHaveText(expected);
+    await shoot(dashboard, capture);
+    await dashboard.keyboard.press("Escape");
+  }
+});
+
 test("a built-in promotes Duplicate and offers no Save at all", async ({ dashboard, daemon }) => {
   const personaId = await seedPersona(daemon);
   const personas = await api<SeededPersona[]>(daemon, "/api/personas");
@@ -244,6 +273,7 @@ test("a built-in promotes Duplicate and offers no Save at all", async ({ dashboa
   const duplicate = dashboard.getByRole("button", { name: "Duplicate to edit" });
   await expect(duplicate).toBeVisible();
   await expect(nameField(dashboard)).toHaveAttribute("readonly", "");
+  await expect(chip(dashboard, "model")).toContainText("claude-sonnet-5-5");
   await shoot(dashboard, "05-builtin-promotes-duplicate");
 
   // And it does what it says: an editable copy, which is the only path from a built-in to a

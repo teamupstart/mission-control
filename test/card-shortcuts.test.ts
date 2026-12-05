@@ -236,7 +236,7 @@ test("a rail row prints its slot on the state line, beside the state word", () =
     shortcutChord: cardShortcutChord("3"),
   }));
 
-  const line = /<span class="rail-state-line">([\s\S]*?)<\/span><span class="rail-meta">/
+  const line = /<span class="rail-state-line">([\s\S]*?<span class="rail-state">idle<\/span>)<\/span>/
     .exec(row)?.[1];
   assert.ok(line, "the rail row no longer draws a state line");
   assert.match(line, /^<kbd class="kb-hint" aria-hidden="true">⌘3<\/kbd>/, "the keycap is not first on the state line");

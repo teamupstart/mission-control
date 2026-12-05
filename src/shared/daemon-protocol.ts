@@ -23,6 +23,12 @@ export const DAEMON_PROTOCOL_CAPABILITIES = {
   /** The pane's Workflows and Residents tabs and chat. Listed with `homeDispatch`, so only while `headless-mode` is on. */
   homeDispatchPaneExtras: "home-dispatch-pane-extras-v1",
   trayReportCounts: "tray-report-counts-v1",
+  /**
+   * The daemon understands `MissionReport.counts.inbox`, the Inbox figures it computes. Listed
+   * whatever the `inbox-title-bar` flag says: the flag decides whether `inbox` is present, and
+   * the capability tells a daemon that omits it on purpose from one too old to send it.
+   */
+  inboxFigures: "inbox-figures",
 } as const;
 
 export type DaemonProtocolCapability =

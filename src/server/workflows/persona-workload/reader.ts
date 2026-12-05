@@ -97,13 +97,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
         "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
       )
         throw new Refusal("budget_exhausted");
-      if (signal.aborted)
-        throw new Refusal(
-          signal.reason instanceof DOMException &&
-          signal.reason.name === "TimeoutError"
-            ? "timeout"
-            : "cancelled",
-        );
+      signal.throwIfAborted();
       throw new Refusal("unavailable");
     }
   };
@@ -619,10 +613,11 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
     calls++;
     let inputHash = hash(null);
     let readLayer: "worktree" | "index" | undefined;
+    let cancellationScope: RepositoryQueryAuditMetadata["cancellationScope"];
     const handles: RepositoryEvidenceHandle[] = [];
     try {
-      if (options.signal.aborted || callSignal?.aborted)
-        throw new Refusal("cancelled");
+      options.signal.throwIfAborted();
+      callSignal?.throwIfAborted();
       if (
         Date.now() - started >= budgets.attemptMs ||
         bytesServed + 2048 > budgets.attemptBytes
@@ -718,11 +713,13 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
             Date.now() - started >= budgets.attemptMs ||
             (scan.index === scanIndex && scan.position === offset))
           throw error;
-        // Only a call timeout is resumable. Repository errors and cancellations fail closed.
-        if (error !== timeout.reason && !(error instanceof Refusal && error.code === "timeout"))
-          throw error;
+        // Only a scan stopped by its query timer can return a partial page.
+        if (error !== timeout.reason) throw error;
         result.limit = "time";
       }
+      // The iterator can finish without yielding another item after an abort.
+      options.signal.throwIfAborted();
+      callSignal?.throwIfAborted();
       if (result.limit) {
         if (result.limit !== "time" && !result.items.length) throw new Refusal("budget_exhausted");
         result.truncated = true;
@@ -753,11 +750,15 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       }
       bytesServed += result.bytes;
     } catch (error) {
+      // Workload shutdown takes precedence. A call's abort reason can itself be
+      // a TimeoutError, so classify by signal before interpreting the error.
+      if (options.signal.aborted) cancellationScope = "workload";
+      else if (callSignal?.aborted && error === callSignal.reason) cancellationScope = "call";
       const code =
-        error instanceof Refusal
-          ? error.code
-          : options.signal.aborted || callSignal?.aborted
-            ? "cancelled"
+        cancellationScope
+          ? "cancelled"
+          : error instanceof Refusal
+            ? error.code
             : error instanceof DOMException && error.name === "TimeoutError"
               ? "timeout"
               : "unavailable";
@@ -795,6 +796,7 @@ export function createRepositoryReader(options: RepositoryReaderOptions) {
       inputHash,
       status: result.status,
       code: result.code,
+      ...(cancellationScope === undefined ? {} : { cancellationScope }),
       bytes: result.bytes,
       items: result.itemCount,
       durationMs: Date.now() - begin,

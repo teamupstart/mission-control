@@ -1,11 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { seedGitRepo } from "./helpers/git-fixture.ts";
 import { FIXTURE_RUN_INTENT } from "./helpers/workflow-run-intent.ts";
-import type { WorkflowContextSnapshot, WorkflowEvidenceImage } from "../src/shared/workflow.ts";
+import type { WorkflowContextSnapshot, WorkflowEvidenceImage, WorkflowEvidenceTextArtifact } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const home = tempDir("mission-workflow-carry-forward-");
@@ -15,6 +17,7 @@ const { openDb, upgradeDatabaseToCurrentSchema } = await import("../src/server/d
 const { WorkflowStore, workflowJson } = await import("../src/server/workflows/store.ts");
 const { BUILTIN_WORKFLOWS } = await import("../src/server/workflows/builtin-workflows.ts");
 const {
+  stageAgentWorkflowEvidence,
   captureSubmissionImages,
   captureSubmissionTextArtifacts,
   inheritSubmissionEvidence,
@@ -23,6 +26,9 @@ const {
 } = await import("../src/server/workflows/images.ts");
 const { workflowRepositoryFingerprint, reconcileWorkflowCriterionMappings } = await import("../src/server/workflows/context.ts");
 const { evaluateWorkflowEvidenceReadiness, WORKFLOW_EVIDENCE_COVERAGE_LIMITS } = await import("../src/shared/workflow.ts");
+const { frozenPersonaCitations } = await import("../src/server/workflows/persona-citations.ts");
+const { ModelReplyMiss } = await import("../src/server/llm/structured.ts");
+const { parsePersonaVerdictReply } = await import("../src/server/workflows/verdict.ts");
 const { buildPersonaPrompt } = await import("../src/server/workflows/prompt.ts");
 const { WorkflowContextSnapshotSchema } = await import("../src/shared/protocol.ts");
 
@@ -121,6 +127,526 @@ function logWrite(input: {
     sha256: sha(Buffer.from(input.body, "utf8")),
   };
 }
+
+function citationVerdict(manifest: WorkflowEvidenceTextArtifact[], cited: WorkflowEvidenceTextArtifact[]) {
+  const reply = JSON.stringify({ verdict: "pass", summary: "Verified", confidence: 1,
+    approvalDetails: { reason: "Checked the output", evidence: cited.map(item => ({
+      kind: "artifact", path: item.id, quote: item.content.trim(),
+    })) } });
+  return parsePersonaVerdictReply(reply, frozenPersonaCitations({ artifacts: manifest }));
+}
+
+test("a repair rejects oversized and invalid UTF-8 replacements and keeps unavailable log evidence", async (t) => {
+  const { WORKFLOW_TEXT_EVIDENCE_LIMITS } = await import("../src/shared/workflow.ts");
+  const checkout = realpathSync(tempDir("mission-invalid-log-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const logs = ["oversized", "invalid", "gone"].map(name => {
+    const body = "ok";
+    const locator = name + ".log";
+    writeFileSync(join(checkout, locator), body);
+    return logWrite({ id: runId + name, clientItemId: name, root: checkout, locator, caption: name, body });
+  });
+  store.stageWorkflowEvidence(noteKey, logs, 1);
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 2 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 2 },
+  );
+  const original = await captureSubmissionTextArtifacts(store, submission.id, 3);
+  assert.equal(original.length, 3);
+  writeFileSync(join(checkout, "oversized.log"), Buffer.alloc(WORKFLOW_TEXT_EVIDENCE_LIMITS.maxBytesPerArtifact + 1, "x"));
+  writeFileSync(join(checkout, "invalid.log"), Buffer.from([0xff, 0xff]));
+  rmSync(join(checkout, "gone.log"));
+  const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 4 });
+  await inheritSubmissionEvidence(store, repair, 5);
+  const manifest = store.listSubmissionTextArtifacts(repair.id);
+  assert.deepEqual(manifest.map(item => item.displayName), ["gone.log"]);
+  for (const item of original) {
+    assert.equal(citationVerdict(manifest, [item]) instanceof ModelReplyMiss, item.displayName !== "gone.log", item.displayName);
+  }
+});
+
+test("automatic report citations distinguish repositories, survive linked worktrees and preserve a legacy citation", async (t) => {
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const root = realpathSync(tempDir("mission-report-scope-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const one = join(root, "one");
+  const two = join(root, "two");
+  const linked = join(root, "linked");
+  for (const repo of [one, two]) seedGitRepo(repo, { files: { "README": "scope fixture" } });
+  execFileSync("git", ["-C", one, "worktree", "add", "--quiet", "--detach", linked]);
+  const path = "docs/reports/result/proof.log";
+  const { store, binding, runId } = fixture(one);
+  async function capture(checkout: string) {
+    mkdirSync(join(checkout, "docs/reports/result"), { recursive: true });
+    writeFileSync(join(checkout, "docs/reports/result/report.html"), "<!doctype html><title>Report</title>");
+    writeFileSync(join(checkout, path), "passed");
+    const { artifacts } = await captureWorkflowPublication(checkout);
+    const manifest = await captureSubmissionTextArtifacts(store, checkout, 1, artifacts);
+    const log = manifest.find(item => item.displayName === path);
+    assert.ok(log);
+    return { artifacts, manifest, log };
+  }
+  const first = await capture(one);
+  const other = await capture(two);
+  const worktree = await capture(linked);
+  assert.equal(first.log.sha256, other.log.sha256);
+  assert.notEqual(first.log.id, other.log.id);
+  assert.ok(citationVerdict(other.manifest, [first.log]) instanceof ModelReplyMiss);
+  assert.ok(!(citationVerdict(worktree.manifest, [first.log]) instanceof ModelReplyMiss));
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 2 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 2 },
+  );
+  const old = first.artifacts.map(item => ({ ...item, id: "local-report-" + sha(item.displayName) }));
+  const legacy = await captureSubmissionTextArtifacts(store, submission.id, 3, old);
+  assert.notEqual(legacy.find(item => item.displayName === path)!.id, first.log.id);
+  await t.test("same-submission recapture of unchanged legacy reports preserves the frozen manifest and citations", async () => {
+    const { artifacts } = await captureWorkflowPublication(one);
+    assert.deepEqual(artifacts.map(item => [item.displayName, item.sha256]), old.map(item => [item.displayName, item.sha256]));
+    const stored = store.listInheritableSubmissionEvidence(submission.id);
+    assert.deepEqual(stored.map(row => row.stagingId), old.map(item => item.id));
+    for (const [index, item] of artifacts.entries()) assert.notEqual(item.id, old[index]!.id);
+
+    const recaptured = await captureSubmissionTextArtifacts(store, submission.id, 4, artifacts);
+    assert.deepEqual(recaptured, legacy);
+    assert.deepEqual(store.listInheritableSubmissionEvidence(submission.id), stored);
+    const manifest = store.listSubmissionTextArtifacts(submission.id);
+    assert.deepEqual(manifest, legacy);
+    const verdict = citationVerdict(manifest, legacy);
+    assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+    assert.deepEqual(verdict.approvalDetails.evidence,
+      legacy.map(item => ({ kind: "artifact", path: item.id, quote: item.content })));
+  });
+  const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 4 });
+  const restaged = await captureSubmissionTextArtifacts(store, repair.id, 5, worktree.artifacts);
+  assert.ok(!(citationVerdict(restaged, legacy) instanceof ModelReplyMiss));
+  assert.deepEqual(store.listSubmissionTextArtifacts(submission.id), legacy);
+});
+
+test("text citations resolve against each repair manifest while the same outputs are retained", async (t) => {
+  const checkout = realpathSync(tempDir("mission-carry-citations-"));
+  t.after(() => rmSync(checkout, { recursive: true, force: true }));
+  const { store, noteKey, binding, runId } = fixture(checkout);
+  const outputs = ["node", "chromium"].map(tool => {
+    const locator = tool + ".log";
+    const body = tool + " tests passed\n";
+    writeFileSync(join(checkout, locator), body);
+    return logWrite({ id: tool, clientItemId: tool, root: checkout, locator, caption: tool, body });
+  });
+  store.stageWorkflowEvidence(noteKey, outputs, 2);
+  const initial = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 3 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 },
+  );
+  const original = await captureSubmissionTextArtifacts(store, initial.submission.id, 3);
+  assert.equal(original.length, 2);
+  async function repair(round: number) {
+    const id = runId + "-" + round;
+    const { submission } = store.createRepairSubmission({ id, runId, round, triggerSource: "manual",
+      triggerKey: id, context: {}, evidence: {}, now: round + 3 });
+    await captureSubmissionTextArtifacts(store, id, round + 3);
+    await inheritSubmissionEvidence(store, submission, round + 3);
+    const manifest = store.listSubmissionTextArtifacts(id);
+    const ids = new Set(manifest.map(item => item.id));
+    assert.deepEqual(new Set(store.submissionFrozenEvidenceIdentities(id).map(item => item.evidenceId)), ids);
+    return manifest;
+  }
+
+  for (const round of [2, 3, 4]) {
+    if (round === 4) store.stageWorkflowEvidence(noteKey, outputs, 7);
+    const manifest = await repair(round);
+    const verdict = citationVerdict(manifest, original);
+    assert.deepEqual(manifest.map(item => [item.id, item.content]), original.map(item => [item.id, item.content]));
+    assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+    assert.deepEqual(verdict.approvalDetails.evidence.map(ref => ref.kind === "artifact" && ref.path), original.map(item => item.id));
+  }
+
+  // Both sources drift. Only the replacement Chromium output is registered.
+  for (const output of outputs) writeFileSync(join(checkout, output.displayName), "failed\n");
+  store.stageWorkflowEvidence(noteKey, [logWrite({ id: "replacement", clientItemId: "replacement",
+    root: checkout, locator: "chromium.log", caption: "chromium", body: "failed\n" })], 8);
+  const manifest = await repair(5);
+  assert.deepEqual(manifest.map(item => item.displayName), ["chromium.log"]);
+  for (const stale of original) {
+    assert.ok(citationVerdict(manifest, [stale]) instanceof ModelReplyMiss, stale.displayName);
+  }
+  assert.ok(!(citationVerdict(manifest, manifest) instanceof ModelReplyMiss));
+});
+
+function upgradeLegacyTextManifests(db: DatabaseSync, version: 95 | 97 | 99 = 95) {
+  // These schemas exposed each frozen row's primary key in its manifest.
+  db.exec(`DROP INDEX idx_workflow_submission_text_citation;
+    ALTER TABLE workflow_submission_text_artifacts DROP COLUMN citation_id;
+    PRAGMA user_version = ${version}`);
+  upgradeDatabaseToCurrentSchema(db);
+}
+
+for (const version of [null, 95, 97, 99] as const) {
+  test(`${version ? "v" + version + " legacy" : "new"} command output citations resolve after inheritance and explicit restaging`, async (t) => {
+    const db = new DatabaseSync(":memory:");
+    t.after(() => db.close());
+    upgradeDatabaseToCurrentSchema(db);
+    const { store, noteKey, binding, runId } = fixture(home, new WorkflowStore(db));
+    const stageOutputs = (now: number) => stageAgentWorkflowEvidence({
+      store, noteKey, images: [], fallbackRoot: home, now,
+      task: { repoRoot: home, worktreePath: home, baseSha: null, extraRepos: [] },
+      commandOutputs: ["node", "chromium"].map(tool => ({
+        kind: "command", clientItemId: tool, command: "npm run " + tool, exitCode: 0,
+        output: tool + " tests passed", caption: tool, repositoryScope: "repo-01",
+      })),
+    });
+    await stageOutputs(2);
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 3 },
+      { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 3 },
+    );
+    await captureSubmissionTextArtifacts(store, submission.id, 3);
+
+    if (version) {
+      // Each command's caption is its registered client item ID in this fixture.
+      const legacyRows = db.prepare(
+        "SELECT id, caption FROM workflow_submission_text_artifacts WHERE submission_id = ? ORDER BY ordinal",
+      ).all(submission.id);
+      upgradeLegacyTextManifests(db, version);
+      const persisted = db.prepare("SELECT citation_id FROM workflow_submission_text_artifacts WHERE submission_id = ? ORDER BY ordinal").all(submission.id);
+      assert.deepEqual(persisted.map(row => row.citation_id), legacyRows.map(row => row.id));
+      assert.deepEqual(store.listSubmissionTextArtifacts(submission.id).map(item => item.id), legacyRows.map(row => row.id));
+      assert.deepEqual(store.submissionFrozenEvidenceIdentities(submission.id), legacyRows.map(row => ({
+        clientItemId: row.caption, evidenceId: row.id, repositoryScope: "repo-01",
+      })));
+    }
+    const original = store.listSubmissionTextArtifacts(submission.id);
+    assert.equal(original.length, 2);
+    for (const round of [2, 3, 4]) {
+      const now = round + 2;
+      const id = runId + "-" + round;
+      if (round === 3) await stageOutputs(now);
+      const child = store.createRepairSubmission({ id, runId, round, triggerSource: "manual", triggerKey: id,
+        context: {}, evidence: {}, now });
+      const captured = await captureSubmissionTextArtifacts(store, id, now);
+      assert.equal(captured.length, round === 3 ? 2 : 0);
+      await inheritSubmissionEvidence(store, child.submission, now);
+      const manifest = store.listSubmissionTextArtifacts(id);
+      assert.deepEqual(manifest.map(item => [item.id, item.content]), original.map(item => [item.id, item.content]));
+      assert.deepEqual(store.submissionFrozenEvidenceIdentities(id).map(item => item.evidenceId), manifest.map(item => item.id));
+      assert.ok(!(citationVerdict(manifest, original) instanceof ModelReplyMiss));
+      const mixed = [
+        { ...manifest[0]!, content: "", availability: "pruned" as const, prunedAt: now },
+        manifest[1]!,
+      ];
+      assert.ok(citationVerdict(mixed, [original[0]!]) instanceof ModelReplyMiss, "pruned citation is rejected");
+      const retained = citationVerdict(mixed, [original[1]!]);
+      assert.ok(!(retained instanceof ModelReplyMiss) && retained.verdict === "pass", "retained citation resolves");
+      assert.deepEqual(retained.approvalDetails.evidence, [
+        { kind: "artifact", path: original[1]!.id, quote: original[1]!.content.trim() },
+      ]);
+    }
+  });
+}
+
+for (const [schema, boundary] of [
+  ["current", "different staging identity"],
+  ["legacy", "different staging identity"],
+  ["legacy", "pruned source"],
+  ["legacy", "matching row only in an older submission"],
+  ["legacy", "matching row only in an earlier segment"],
+] as const) {
+  test(`${schema} citation is rejected after recapturing equal bytes with a ${boundary}`, async (t) => {
+    const db = new DatabaseSync(":memory:");
+    const checkout = realpathSync(tempDir("mission-legacy-citation-"));
+    t.after(() => db.close());
+    t.after(() => rmSync(checkout, { recursive: true, force: true }));
+    upgradeDatabaseToCurrentSchema(db);
+    const { store, noteKey, binding, runId } = fixture(checkout, new WorkflowStore(db));
+    const body = "tests passed\n";
+    const stage = (key: string, now: number) => {
+      const locator = key + ".log";
+      writeFileSync(join(checkout, locator), body);
+      store.stageWorkflowEvidence(noteKey, [logWrite({
+        id: key, clientItemId: key, root: checkout, locator, caption: "Test result", body,
+      })], now);
+    };
+    stage("original", 1);
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 2 },
+      { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 2 },
+    );
+    await captureSubmissionTextArtifacts(store, submission.id, 2);
+    if (schema === "legacy") upgradeLegacyTextManifests(db);
+    const original = store.listSubmissionTextArtifacts(submission.id);
+    assert.equal(original.length, 1);
+
+    const repair = (round: number, now = 2 * round) => store.createRepairSubmission({
+      id: runId + "-" + round, runId, round, triggerSource: "manual", triggerKey: runId + "-" + round,
+      context: {}, evidence: {}, now,
+    }).submission;
+    let source = submission;
+    if (boundary === "pruned source") {
+      db.prepare(`UPDATE workflow_submission_text_artifacts SET availability = 'pruned', content = '', pruned_at = 3
+        WHERE submission_id = ?`).run(submission.id);
+      stage("original", 3);
+    } else if (boundary === "matching row only in an earlier segment") {
+      const { action, attemptId } = reserveAction(store, submission.id, "session_turn");
+      assert.deepEqual([action.round, action.segment], [submission.round, submission.segment + 1]);
+      await captureSubmissionTextArtifacts(store, action.id, 5);
+      await inheritSubmissionEvidence(store, action, 5);
+      assert.ok(store.completeSessionActionContinuation({ attemptId, submissionId: action.id, receipts: [], now: 6 }));
+      store.setSubmissionState(action.id, "completed", 6);
+      assert.deepEqual(store.listSubmissionTextArtifacts(action.id), []);
+      assert.deepEqual(store.listSubmissionTextArtifacts(submission.id), original);
+      source = action;
+      stage("original", 7);
+    } else {
+      // Drift keeps the original file out of the next manifest while its frozen row stays retained.
+      writeFileSync(join(checkout, "original.log"), "tests failed\n");
+      if (boundary === "different staging identity") {
+        stage("replacement", 3);
+      } else {
+        source = repair(2);
+        await captureSubmissionTextArtifacts(store, source.id, 4);
+        await inheritSubmissionEvidence(store, source, 4);
+        assert.deepEqual(store.listSubmissionTextArtifacts(source.id), []);
+        assert.equal(store.listSubmissionTextArtifacts(submission.id)[0]!.availability, "retained");
+        stage("original", 5);
+      }
+    }
+    const child = repair(source.round + 1, 8);
+    assert.equal(store.evidenceInheritanceSource(child)?.source.id, source.id);
+    const captured = await captureSubmissionTextArtifacts(store, child.id, child.createdAt);
+    assert.equal(captured.length, 1);
+    if (boundary === "different staging identity") {
+      assert.deepEqual(store.listReservedWorkflowEvidence(submission.id).map(item => item.id), ["original"]);
+      assert.deepEqual(store.listReservedWorkflowEvidence(child.id).map(item => item.id), ["replacement"]);
+    }
+    await inheritSubmissionEvidence(store, child, child.createdAt);
+    const manifest = store.listSubmissionTextArtifacts(child.id);
+    assert.deepEqual(manifest, captured);
+    assert.equal(manifest[0]!.sha256, original[0]!.sha256);
+    assert.notEqual(manifest[0]!.id, original[0]!.id);
+    assert.ok(citationVerdict(manifest, original) instanceof ModelReplyMiss);
+    assert.ok(!(citationVerdict(manifest, captured) instanceof ModelReplyMiss));
+  });
+}
+
+for (const change of ["changed bytes", "a renamed path"] as const) {
+  test(`recapturing an untracked report with ${change} requires a fresh submission and preserves its frozen citation`, async (t) => {
+    const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+    const root = realpathSync(tempDir("mission-report-recapture-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    seedGitRepo(root, { files: { "README.md": "Report fixture\n" } });
+    const path = "docs/reports/result/report.html";
+    mkdirSync(join(root, "docs/reports/result"), { recursive: true });
+    const original = "<!doctype html><title>Run A</title>";
+    writeFileSync(join(root, path), original);
+    const { store, runId, binding } = fixture(root);
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
+      { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
+    );
+    const before = await captureWorkflowPublication(root);
+    assert.equal(before.artifacts.length, 1);
+    const frozen = await captureSubmissionTextArtifacts(store, submission.id, 2, before.artifacts);
+    assert.equal(frozen.length, 1);
+    assert.equal(frozen[0]!.content, original);
+
+    const renamedPath = "docs/reports/renamed/report.html";
+    if (change === "a renamed path") {
+      mkdirSync(join(root, "docs/reports/renamed"), { recursive: true });
+      renameSync(join(root, path), join(root, renamedPath));
+    } else {
+      writeFileSync(join(root, path), "<!doctype html><title>Run B</title>");
+    }
+    const after = await captureWorkflowPublication(root);
+    assert.equal(after.publication.treeOid, before.publication.treeOid);
+    assert.equal(after.artifacts.length, 1);
+    const fresh = after.artifacts[0]!;
+    assert.equal(fresh.bytes, frozen[0]!.bytes);
+    if (change === "a renamed path") {
+      assert.equal(fresh.displayName, renamedPath);
+      assert.notEqual(fresh.id, before.artifacts[0]!.id);
+      assert.equal(fresh.content, original);
+      assert.equal(fresh.sha256, frozen[0]!.sha256);
+    } else {
+      assert.equal(fresh.displayName, path);
+      assert.equal(fresh.id, before.artifacts[0]!.id);
+      assert.notEqual(fresh.sha256, frozen[0]!.sha256);
+    }
+    await assert.rejects(captureSubmissionTextArtifacts(store, submission.id, 3, after.artifacts),
+      { code: "artifact_changed", message: /Start a fresh submission/ });
+
+    const manifest = store.listSubmissionTextArtifacts(submission.id);
+    assert.deepEqual(manifest, frozen);
+    const verdict = citationVerdict(manifest, frozen);
+    assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+    assert.deepEqual(verdict.approvalDetails.evidence, [{ kind: "artifact", path: frozen[0]!.id, quote: original }]);
+  });
+}
+
+test("a repair rejects the old citation after an auto-captured report is edited and committed", async (t) => {
+  const { captureWorkflowPublication } = await import("../src/server/workflows/publication.ts");
+  const root = realpathSync(tempDir("mission-report-repair-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  seedGitRepo(root, { files: { "README.md": "Report fixture\n" } });
+  const path = "docs/reports/result/report.html";
+  mkdirSync(join(root, "docs/reports/result"), { recursive: true });
+  writeFileSync(join(root, path), "<!doctype html><title>Result</title><p>First result</p>");
+  const unchangedPath = "docs/reports/control/report.html";
+  mkdirSync(join(root, "docs/reports/control"), { recursive: true });
+  writeFileSync(join(root, unchangedPath), "<!doctype html><title>Control</title><p>Unchanged</p>");
+  const { store, runId, binding } = fixture(root);
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
+  );
+  const before = await captureWorkflowPublication(root);
+  const original = await captureSubmissionTextArtifacts(store, submission.id, 1, before.artifacts);
+  assert.deepEqual(original.map(item => item.displayName).sort(), [unchangedPath, path]);
+  const stale = original.find(item => item.displayName === path)!;
+  const unchanged = original.find(item => item.displayName === unchangedPath)!;
+  assert.ok(!(citationVerdict(original, original) instanceof ModelReplyMiss));
+
+  const replacement = "<!doctype html><title>Result</title><p>Updated result</p>";
+  writeFileSync(join(root, path), replacement);
+  execFileSync("git", ["-C", root, "add", "-f", "--", path]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "Publish updated result"]);
+  const after = await captureWorkflowPublication(root);
+  assert.equal(execFileSync("git", ["-C", root, "show", after.publication.treeOid + ":" + path], { encoding: "utf8" }), replacement);
+  assert.deepEqual(after.artifacts.map(item => item.displayName), [unchangedPath]);
+  await assert.rejects(captureSubmissionTextArtifacts(store, submission.id, 2, after.artifacts),
+    /Start a fresh submission/, "an interrupted capture cannot pair the new publication with old frozen rows");
+  const { submission: repair } = store.createRepairSubmission({ id: runId + "-2", runId, round: 2,
+    triggerSource: "manual", triggerKey: runId + "-2", context: {}, evidence: {}, now: 2 });
+  await captureSubmissionTextArtifacts(store, repair.id, 2, after.artifacts);
+  await inheritSubmissionEvidence(store, repair, 2);
+  const manifest = store.listSubmissionTextArtifacts(repair.id);
+  assert.ok(citationVerdict(manifest, [stale]) instanceof ModelReplyMiss);
+  assert.ok(!(citationVerdict(manifest, [unchanged]) instanceof ModelReplyMiss));
+  assert.deepEqual(manifest.map(item => item.id), [unchanged.id]);
+  assert.deepEqual(store.listSubmissionTextArtifacts(submission.id), original);
+});
+
+function captureLocalResult(store: InstanceType<typeof WorkflowStore>, submissionId: string, content: string) {
+  return captureSubmissionTextArtifacts(store, submissionId, 2, [{
+    id: "same-local-artifact", ordinal: 0, displayName: "result.txt", caption: "Result", repositoryScope: "repo-01",
+    mimeType: "text/plain", bytes: Buffer.byteLength(content), sha256: sha(content), content,
+    availability: "retained", prunedAt: null, createdAt: 1,
+  }]);
+}
+
+test("fresh registered command captures generate the same citation without a matching source row", async () => {
+  const { store, noteKey, binding, runId } = fixture(home);
+  async function captureCommand(suffix: string, now: number) {
+    await stageAgentWorkflowEvidence({
+      store, noteKey, images: [], fallbackRoot: home, now,
+      task: { repoRoot: home, worktreePath: home, baseSha: null, extraRepos: [] },
+      commandOutputs: [{ kind: "command", clientItemId: "node", command: "npm test", exitCode: 0,
+        output: "tests passed", caption: "Node results", repositoryScope: "repo-01" }],
+    });
+    const id = runId + suffix;
+    const { submission } = store.createInitialSubmission(
+      { id, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: id, now },
+      { id: id + "-1", triggerSource: "manual", triggerKey: id, context: {}, evidence: {}, now },
+    );
+    assert.equal(store.evidenceInheritanceSource(submission), null);
+    const reserved = store.listReservedWorkflowEvidence(submission.id);
+    assert.equal(reserved.length, 1);
+    assert.equal(reserved[0]!.sourceKind, "command");
+    await captureSubmissionTextArtifacts(store, submission.id, now);
+    const manifest = store.listSubmissionTextArtifacts(submission.id);
+    assert.equal(manifest.length, 1);
+    store.setSubmissionState(submission.id, "completed", now);
+    store.setRunState(id, "completed", "complete", null, now);
+    return { stagingId: reserved[0]!.id, manifest };
+  }
+  const first = await captureCommand("-first", 2);
+  const second = await captureCommand("-second", 3);
+  assert.equal(second.stagingId, first.stagingId);
+  assert.equal(second.manifest[0]!.sha256, first.manifest[0]!.sha256);
+  assert.equal(second.manifest[0]!.id, first.manifest[0]!.id);
+  const verdict = citationVerdict(second.manifest, first.manifest);
+  assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+  assert.deepEqual(verdict.approvalDetails.evidence, [
+    { kind: "artifact", path: first.manifest[0]!.id, quote: first.manifest[0]!.content.trim() },
+  ]);
+});
+
+test("fresh local captures generate the same citation without a matching source row", async () => {
+  async function captureInitialManifest() {
+    const { store, binding, runId } = fixture(home);
+    const { submission } = store.createInitialSubmission(
+      { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
+      { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
+    );
+    assert.equal(store.evidenceInheritanceSource(submission), null);
+    await captureLocalResult(store, submission.id, "passed");
+    return store.listSubmissionTextArtifacts(submission.id);
+  }
+  const first = await captureInitialManifest();
+  const second = await captureInitialManifest();
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 1);
+  assert.equal(second[0]!.id, first[0]!.id);
+  const verdict = citationVerdict(second, first);
+  assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+  assert.deepEqual(verdict.approvalDetails.evidence, [{ kind: "artifact", path: first[0]!.id, quote: "passed" }]);
+});
+
+test("local artifact recapture preserves the original citation for identical bytes and rejects it for changed bytes", async () => {
+  const { store, binding, runId } = fixture(home);
+  const { submission } = store.createInitialSubmission(
+    { id: runId, binding, intent: FIXTURE_RUN_INTENT, triggerSource: "manual", triggerKey: runId, now: 1 },
+    { id: runId + "-1", triggerSource: "manual", triggerKey: runId, context: {}, evidence: {}, now: 1 },
+  );
+  const original = await captureLocalResult(store, submission.id, "passed");
+  const child = store.createRepairSubmission({ id: runId + "-2", runId, round: 2, triggerSource: "manual",
+    triggerKey: runId + "-2", context: {}, evidence: {}, now: 2 });
+  const unchanged = await captureLocalResult(store, child.submission.id, "passed");
+  assert.equal(unchanged[0]!.id, original[0]!.id);
+  const verdict = citationVerdict(unchanged, original);
+  assert.ok(!(verdict instanceof ModelReplyMiss) && verdict.verdict === "pass");
+  assert.deepEqual(verdict.approvalDetails.evidence, [{ kind: "artifact", path: original[0]!.id, quote: "passed" }]);
+
+  const next = store.createRepairSubmission({ id: runId + "-3", runId, round: 3, triggerSource: "manual",
+    triggerKey: runId + "-3", context: {}, evidence: {}, now: 3 });
+  const replacement = await captureLocalResult(store, next.submission.id, "failed");
+  assert.notEqual(original[0]!.id, replacement[0]!.id);
+  assert.ok(citationVerdict(replacement, original) instanceof ModelReplyMiss);
+  assert.ok(!(citationVerdict(replacement, replacement) instanceof ModelReplyMiss));
+});
+
+test("a legacy row key and explicit citation cannot collide in the same submission", (t) => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  upgradeDatabaseToCurrentSchema(db);
+  const store = new WorkflowStore(db);
+  const submissionId = "citation-collision";
+  store.finalizeSubmissionTextArtifacts(submissionId, ["first", "second"].map((name, ordinal) => ({
+    stagingId: name, ordinal, displayName: name, caption: name, repositoryScope: "repo-01",
+    mimeType: "text/plain", bytes: name.length, sha256: sha(name), content: name, createdAt: 1,
+  })));
+  // The interim citation schema kept legacy IDs implicit and stored explicit IDs on new captures.
+  db.exec(`DROP INDEX idx_workflow_submission_text_citation;
+    ALTER TABLE workflow_submission_text_artifacts DROP COLUMN citation_id;
+    ALTER TABLE workflow_submission_text_artifacts ADD COLUMN citation_id TEXT;
+    UPDATE workflow_submission_text_artifacts SET citation_id = 'second' WHERE ordinal = 1;
+    CREATE UNIQUE INDEX idx_workflow_submission_text_citation
+      ON workflow_submission_text_artifacts(submission_id, COALESCE(citation_id, id));
+    PRAGMA user_version = 96;`);
+  const firstKey = db.prepare("SELECT id FROM workflow_submission_text_artifacts WHERE ordinal = 0").get()!.id;
+  upgradeDatabaseToCurrentSchema(db);
+  const original = store.listSubmissionTextArtifacts(submissionId);
+  assert.deepEqual(original.map(item => item.id), [firstKey, "second"]);
+  upgradeDatabaseToCurrentSchema(db);
+  assert.deepEqual(store.listSubmissionTextArtifacts(submissionId), original);
+  const collide = db.prepare("UPDATE workflow_submission_text_artifacts SET citation_id = ? WHERE submission_id = ? AND ordinal = 1");
+  assert.throws(() => collide.run(null, submissionId), /NOT NULL constraint failed: workflow_submission_text_artifacts.citation_id/);
+  assert.throws(() => collide.run(original[0]!.id, submissionId), /UNIQUE constraint failed/);
+  assert.deepEqual(store.listSubmissionTextArtifacts(submissionId), original);
+  assert.ok(!(citationVerdict(original, original) instanceof ModelReplyMiss));
+});
 
 test("a preflight refinement carries its parent's evidence, including a source the agent has since deleted", async () => {
   const checkout = realpathSync(tempDir("mission-carry-preflight-"));
@@ -1495,7 +2021,7 @@ test("a half-written carry mark is refused rather than read as fresh evidence", 
   );
   assert.throws(
     () => parseWorkflowSubmissionTextArtifactRow({
-      id: "txt_x", submission_id: "s1", staging_id: "g1", ordinal: 0,
+      id: "txt_x", citation_id: "txt_citation", submission_id: "s1", staging_id: "g1", ordinal: 0,
       display_name: "run.log", caption: "The focused run", repository_scope: "all",
       mime_type: "text/plain", bytes: 4, sha256: sha(Buffer.from("abcd")),
       content: "abcd", availability: "retained", pruned_at: null,

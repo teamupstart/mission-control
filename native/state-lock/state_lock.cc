@@ -11,6 +11,8 @@
 #include <poll.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/inotify.h>
+#include <sys/ioctl.h>
 #elif defined(__APPLE__)
 #include <sys/event.h>
 #endif
@@ -21,11 +23,17 @@
 
 #if defined(__APPLE__)
 #include <signal.h>
+#include <libproc.h>
+#include <sys/clonefile.h>
 #include <sys/sysctl.h>
 #endif
 
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <mutex>
+#include <map>
+#include <set>
 #include <new>
 #include <string>
 #include <vector>
@@ -95,6 +103,36 @@ napi_value VoiceProcessBirth(napi_env env, napi_callback_info info) {
 #endif
 }
 
+// XNU's PROC_PIDUNIQIDENTIFIERINFO includes the immutable original parent
+// pidversion (bsd/sys/proc_info_private.h). Older kernels leave it zero.
+napi_value HasOriginalParent(napi_env env, napi_callback_info info) {
+  bool matches = false;
+#if defined(__APPLE__)
+  struct UniqueInfo {
+    uint8_t executable_uuid[16];
+    uint64_t unique_id, parent_unique_id;
+    int32_t version, original_parent_version;
+    uint64_t reserved[2];
+  } child{}, parent{};
+  static_assert(sizeof(UniqueInfo) == 56);
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t pid, ppid;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, args[0], &pid) != napi_ok || pid <= 0 ||
+      napi_get_value_int32(env, args[1], &ppid) != napi_ok || ppid <= 0)
+    return ThrowTypeError(env, "Expected child and parent PIDs");
+  constexpr int unique_identity = 17;
+  matches = proc_pidinfo(pid, unique_identity, 0, &child, sizeof(child)) == sizeof(child) &&
+      proc_pidinfo(ppid, unique_identity, 0, &parent, sizeof(parent)) == sizeof(parent) &&
+      child.original_parent_version != 0 && child.original_parent_version == parent.version &&
+      child.parent_unique_id == parent.unique_id;
+#endif
+  napi_value result;
+  napi_get_boolean(env, matches, &result);
+  return result;
+}
+
 // A capture-only listener locks one byte for its private lease. The daemon obtains
 // the owner's PID from the kernel and pins that process before handing out capture.
 napi_value CaptureProcessLock(napi_env env, napi_callback_info info) {
@@ -153,6 +191,71 @@ napi_value CaptureProcessExited(napi_env env, napi_callback_info info) {
     return ThrowTypeError(env, "Expected process watch descriptor");
   struct pollfd pfd = {fd, POLLIN, 0};
   napi_get_boolean(env, poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLIN), &result);
+  return result;
+}
+
+// Watch the held directory itself. Writes to its children (e.g. packed-refs)
+// must stay quiet. A temporary move or ownership change invalidates the sample.
+napi_value WatchDirectoryIdentity(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory descriptor");
+#if defined(__APPLE__)
+  const int watch = kqueue();
+  struct kevent change;
+  EV_SET(&change, fd, EVFILT_VNODE, EV_ADD | EV_ONESHOT, NOTE_RENAME | NOTE_DELETE | NOTE_REVOKE | NOTE_ATTRIB, 0, nullptr);
+  const bool armed = watch >= 0 && fcntl(watch, F_SETFD, FD_CLOEXEC) == 0 &&
+      kevent(watch, &change, 1, nullptr, 0, nullptr) == 0;
+#else
+  const int watch = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+  const auto path = "/proc/self/fd/" + std::to_string(fd);
+  const bool armed = watch >= 0 && inotify_add_watch(watch, path.c_str(), IN_ONLYDIR | IN_MOVE_SELF | IN_DELETE_SELF | IN_ATTRIB) >= 0;
+#endif
+  if (!armed || napi_create_int32(env, watch, &result) != napi_ok) {
+    const std::string message = std::strerror(errno);
+    if (watch >= 0) close(watch);
+    return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot watch directory identity: " + message);
+  }
+  return result;
+}
+
+napi_value DirectoryWatchChanged(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value arg, result;
+  int32_t fd;
+  if (napi_get_cb_info(env, info, &argc, &arg, nullptr, nullptr) != napi_ok || argc != 1 ||
+      napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0)
+    return ThrowTypeError(env, "Expected directory watch descriptor");
+#if defined(__linux__)
+  // IN_ATTRIB also reports named children, including a ref lockfile Git chmods.
+  // Inspect the queue at this boundary. A stream of later child events must not
+  // keep the sampler draining forever. Self events and queue overflow have no name.
+  int pending;
+  if (ioctl(fd, FIONREAD, &pending) < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  bool changed = false;
+  alignas(struct inotify_event) char buffer[4096];
+  while (pending > 0 && !changed) {
+    const ssize_t count = read(fd, buffer, sizeof(buffer));
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) return ThrowSystemError(env, "EDIRECTORYWATCH", "Cannot read queued directory events");
+    for (ssize_t offset = 0; offset < count;) {
+      const auto* event = reinterpret_cast<const struct inotify_event*>(buffer + offset);
+      if (!event->len) { changed = true; break; }
+      offset += sizeof(*event) + event->len;
+    }
+    pending -= count;
+  }
+#else
+  struct pollfd pfd = {fd, POLLIN, 0};
+  int ready;
+  do { ready = poll(&pfd, 1, 0); } while (ready < 0 && errno == EINTR);
+  if (ready < 0) return ThrowSystemError(env, "EDIRECTORYWATCH", std::strerror(errno));
+  const bool changed = ready != 0;
+#endif
+  napi_get_boolean(env, changed, &result);
   return result;
 }
 
@@ -229,6 +332,11 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
         std::string("could not acquire state ownership: ") + std::strerror(lock_errno));
   }
 
+  // Read the predecessor after flock succeeds, before replacing its metadata.
+  struct stat previous_stat{};
+  const bool has_previous_stat = fstat(fd, &previous_stat) == 0;
+  char previous_owner[4097];
+  const auto previous_size = pread(fd, previous_owner, sizeof(previous_owner), 0);
   if (ftruncate(fd, 0) != 0 || lseek(fd, 0, SEEK_SET) < 0 || !WriteAll(fd, owner) || fsync(fd) != 0) {
     const int write_errno = errno;
     close(fd);
@@ -251,14 +359,33 @@ napi_value AcquireStateLock(napi_env env, napi_callback_info info) {
     FinalizeStateLock(env, handle, nullptr);
     return ThrowSystemError(env, "ELOCKHANDLE", "could not create state ownership handle");
   }
+  if (previous_size > 0 && static_cast<size_t>(previous_size) < sizeof(previous_owner)) {
+    napi_value previous;
+    if (has_previous_stat) {
+#if defined(__APPLE__)
+      const auto modified = previous_stat.st_mtimespec;
+#else
+      const auto modified = previous_stat.st_mtim;
+#endif
+      // Round up: the predecessor is known to own the lock by this instant.
+      const double acquired_by = modified.tv_sec * 1000.0 + (modified.tv_nsec + 999999) / 1000000;
+      napi_value time;
+      if (napi_create_double(env, acquired_by, &time) == napi_ok)
+        napi_set_named_property(env, wrapped, "previousWrittenAt", time);
+    }
+    if (napi_create_string_utf8(env, previous_owner, previous_size, &previous) == napi_ok)
+      napi_set_named_property(env, wrapped, "previousOwner", previous);
+  }
   return wrapped;
 }
 
 napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
-  size_t argc = 1;
-  napi_value argv[1];
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 1) {
-    return ThrowTypeError(env, "release requires one state ownership handle");
+  size_t argc = 2;
+  napi_value argv[2];
+  std::string released;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+      (argc == 2 && !ReadString(env, argv[1], &released))) {
+    return ThrowTypeError(env, "release requires a state ownership handle and optional handoff metadata");
   }
 
   bool tagged = false;
@@ -271,7 +398,9 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   if (!handle->active) return Undefined(env);
 
-  if (ftruncate(handle->fd, 0) != 0 || fsync(handle->fd) != 0) {
+  if (ftruncate(handle->fd, 0) != 0 ||
+      (!released.empty() && (lseek(handle->fd, 0, SEEK_SET) < 0 || !WriteAll(handle->fd, released))) ||
+      fsync(handle->fd) != 0) {
     return ThrowSystemError(
         env,
         "ELOCKRELEASE",
@@ -285,6 +414,34 @@ napi_value ReleaseStateLock(napi_env env, napi_callback_info info) {
   }
   handle->active = false;
   return Undefined(env);
+}
+
+#include "checkout_watch.h"
+
+// libuv can report ENOSYS for COPYFILE_FICLONE_FORCE on APFS. Select the
+// source by its held descriptor so a pathname swap cannot supply this byte view.
+napi_value CloneFileView(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  int32_t fd;
+  std::string destination;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_value_int32(env, argv[0], &fd) != napi_ok || fd < 0 ||
+      !ReadString(env, argv[1], &destination) || destination.find('\0') != std::string::npos) {
+    return ThrowTypeError(env, "cloneFileView requires a file descriptor and a destination");
+  }
+  bool cloned = false;
+#if defined(__APPLE__)
+  int result;
+  do { result = fclonefileat(fd, AT_FDCWD, destination.c_str(), 0); } while (result < 0 && errno == EINTR);
+  if (result < 0 && errno != ENOTSUP && errno != EXDEV && errno != ENOSYS && errno != ENOTTY && errno != EINVAL) {
+    return ThrowSystemError(env, "ECLONE", std::string("could not clone transcript: ") + std::strerror(errno));
+  }
+  cloned = result == 0;
+#endif
+  napi_value value;
+  napi_get_boolean(env, cloned, &value);
+  return value;
 }
 
 // Node's link() follows symlinks on Darwin. linkat with flags=0 preserves the
@@ -317,6 +474,20 @@ napi_value LinkSymlinkNoReplace(napi_env env, napi_callback_info info) {
 
 // Both operations preserve the destination: exchange retains it at source, and
 // exclusive rename refuses an occupied destination, including an empty directory.
+int RenameEntriesAt(int from, const std::string& source, int to, const std::string& destination, bool exchange) {
+  int result;
+  do {
+#ifdef __APPLE__
+    result = renameatx_np(from, source.c_str(), to, destination.c_str(),
+                         exchange ? RENAME_SWAP : RENAME_EXCL);
+#else
+    result = renameat2(from, source.c_str(), to, destination.c_str(),
+                       exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
+#endif
+  } while (result != 0 && errno == EINTR);
+  return result;
+}
+
 napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
   size_t argc = 2;
   napi_value argv[2];
@@ -327,16 +498,7 @@ napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
       source.find('\0') != std::string::npos || destination.find('\0') != std::string::npos) {
     return ThrowTypeError(env, "rename requires two filesystem paths");
   }
-  int result;
-  do {
-#ifdef __APPLE__
-    result = renameatx_np(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(),
-                         exchange ? RENAME_SWAP : RENAME_EXCL);
-#else
-    result = renameat2(AT_FDCWD, source.c_str(), AT_FDCWD, destination.c_str(),
-                       exchange ? RENAME_EXCHANGE : RENAME_NOREPLACE);
-#endif
-  } while (result != 0 && errno == EINTR);
+  const int result = RenameEntriesAt(AT_FDCWD, source, AT_FDCWD, destination, exchange);
   if (result != 0) {
     const int error = errno;
     return ThrowSystemError(env, error == EEXIST ? "EEXIST" : error == ENOENT ? "ENOENT" : "ERENAME",
@@ -347,6 +509,75 @@ napi_value RenamePaths(napi_env env, napi_callback_info info, bool exchange) {
 
 napi_value ExchangePaths(napi_env env, napi_callback_info info) { return RenamePaths(env, info, true); }
 napi_value RenameNoReplace(napi_env env, napi_callback_info info) { return RenamePaths(env, info, false); }
+
+struct FilesystemWork {
+  std::string result;
+  virtual ~FilesystemWork() = default;
+  virtual void resolve(napi_env env) {
+    napi_value value = Undefined(env);
+    if (!result.empty()) napi_create_string_utf8(env, result.data(), result.size(), &value);
+    napi_resolve_deferred(env, deferred, value);
+  }
+  int error = 0;
+  napi_async_work work = nullptr;
+  napi_deferred deferred = nullptr;
+};
+
+struct ExclusiveRenameWork : FilesystemWork {
+  std::string source, destination;
+};
+
+void ExclusiveRenameExecute(napi_env, void* data) {
+  auto* move = static_cast<ExclusiveRenameWork*>(data);
+  if (RenameEntriesAt(AT_FDCWD, move->source, AT_FDCWD, move->destination, false) != 0) move->error = errno;
+}
+
+void FilesystemComplete(napi_env env, napi_status status, void* data) {
+  auto* move = static_cast<FilesystemWork*>(data);
+  if (status == napi_ok && !move->error) {
+    move->resolve(env);
+  } else {
+    const char* reason = move->error ? std::strerror(move->error) : "filesystem worker failed";
+    // libuv does not name ESTALE on every supported platform.
+    const char* code = move->error == ESTALE ? "ESTALE" :
+        move->error ? uv_err_name(uv_translate_sys_error(move->error)) : "EASYNC";
+    napi_value message, error, error_code;
+    napi_create_string_utf8(env, reason, NAPI_AUTO_LENGTH, &message);
+    napi_create_string_utf8(env, code, NAPI_AUTO_LENGTH, &error_code);
+    napi_create_error(env, error_code, message, &error);
+    napi_reject_deferred(env, move->deferred, error);
+  }
+  napi_delete_async_work(env, move->work);
+  delete move;
+}
+
+napi_value ScheduleFilesystemWork(napi_env env, const char* name, FilesystemWork* move, napi_async_execute_callback execute) {
+  napi_value promise, resource;
+  if (napi_create_promise(env, &move->deferred, &promise) != napi_ok ||
+      napi_create_string_utf8(env, name, NAPI_AUTO_LENGTH, &resource) != napi_ok ||
+      napi_create_async_work(env, nullptr, resource, execute, FilesystemComplete,
+                             move, &move->work) != napi_ok || napi_queue_async_work(env, move->work) != napi_ok) {
+    if (move->work) napi_delete_async_work(env, move->work);
+    delete move;
+    return ThrowSystemError(env, "EASYNC", "could not schedule filesystem operation");
+  }
+  return promise;
+}
+
+napi_value RenameNoReplaceAsync(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2];
+  std::string source, destination;
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 2 ||
+      !ReadString(env, argv[0], &source) || !ReadString(env, argv[1], &destination) ||
+      source.find('\0') != std::string::npos || destination.find('\0') != std::string::npos)
+    return ThrowTypeError(env, "exclusive rename requires two filesystem paths");
+  auto* move = new (std::nothrow) ExclusiveRenameWork{};
+  if (!move) return ThrowSystemError(env, "ENOMEM", "could not allocate exclusive rename");
+  move->source = source;
+  move->destination = destination;
+  return ScheduleFilesystemWork(env, "exclusive rename", move, ExclusiveRenameExecute);
+}
 
 // Plan filesystem operations resolve one component at a time from held directory
 // descriptors. Never accept a path here: even an intermediate symlink would defeat
@@ -745,10 +976,10 @@ void ReadDirectoryComplete(napi_env env, napi_status status, void* data) {
 }
 
 napi_value QueueDirectoryListing(napi_env env, int parent, int limit, int timeout_ms, bool regular_files_only,
-                                 const std::string& prefix = {}) {
+                                 const std::string& prefix = {}, bool strict = false) {
   const int held = fcntl(parent, F_DUPFD_CLOEXEC, 0);
   if (held < 0) return PlanIoError(env);
-  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, false, regular_files_only, 0, {}, prefix};
+  auto* work = new (std::nothrow) ReadDirectoryWork{held, limit, timeout_ms, strict, regular_files_only, 0, {}, prefix};
   if (!work) { close(held); return ThrowSystemError(env, "ENOMEM", "could not allocate directory listing"); }
   napi_value promise, resource;
   if (napi_create_promise(env, &work->deferred, &promise) != napi_ok ||
@@ -763,16 +994,18 @@ napi_value QueueDirectoryListing(napi_env env, int parent, int limit, int timeou
 }
 
 napi_value ReadPlanDirectoryEntries(napi_env env, napi_callback_info info) {
-  size_t argc = 3;
-  napi_value argv[3];
+  size_t argc = 4;
+  napi_value argv[4];
+  bool strict = false;
   int32_t parent, limit, timeout_ms;
-  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc != 3 ||
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || (argc != 3 && argc != 4) ||
+      (argc == 4 && napi_get_value_bool(env, argv[3], &strict) != napi_ok) ||
       napi_get_value_int32(env, argv[0], &parent) != napi_ok || parent < 0 ||
       napi_get_value_int32(env, argv[1], &limit) != napi_ok || limit <= 0 ||
       napi_get_value_int32(env, argv[2], &timeout_ms) != napi_ok || timeout_ms <= 0) {
     return ThrowTypeError(env, "readPlanDirectoryEntries requires a directory descriptor, entry limit and time budget");
   }
-  return QueueDirectoryListing(env, parent, limit, timeout_ms, false);
+  return QueueDirectoryListing(env, parent, limit, timeout_ms, false, {}, strict);
 }
 
 // Strict checkout scans run on a dedicated JS worker using synchronous I/O.
@@ -927,6 +1160,8 @@ void RemoveDirectoryExecute(napi_env, void* data) {
   close(work->parent);
   work->parent = -1;
 }
+
+#include "cleanup_receipt.h"
 
 void RemoveDirectoryComplete(napi_env env, napi_status status, void* data) {
   auto* work = static_cast<RemoveDirectoryWork*>(data);
@@ -1164,15 +1399,33 @@ napi_value HostTimeUs(napi_env env, napi_callback_info) {
 
 NAPI_MODULE_INIT() {
   napi_property_descriptor properties[] = {
+      {"hasOriginalParent", nullptr, HasOriginalParent, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"voiceProcessBirth", nullptr, VoiceProcessBirth, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"captureProcessLock", nullptr, CaptureProcessLock, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"captureProcessExited", nullptr, CaptureProcessExited, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"hostTimeUs", nullptr, HostTimeUs, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"acquire", nullptr, AcquireStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"release", nullptr, ReleaseStateLock, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"openCheckoutWatch", nullptr, OpenCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchCheckoutPath", nullptr, WatchCheckoutPath, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"checkoutWatchRevision", nullptr, CheckoutWatchRevision, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"closeCheckoutWatch", nullptr, CloseCheckoutWatch, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"cloneFileView", nullptr, CloneFileView, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"linkSymlinkNoReplace", nullptr, LinkSymlinkNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"exchangePaths", nullptr, ExchangePaths, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"renameNoReplace", nullptr, RenameNoReplace, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"readPublicationIntent", nullptr, ReadPublicationIntent, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"openPublicationFile", nullptr, OpenPublicationFile, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"moveStagedPublicationAsync", nullptr, MoveStagedPublicationAsync, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"checkCleanupAccess", nullptr, CheckCleanupAccess, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"bindCleanupJournal", nullptr, BindCleanupJournal, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"sealCleanupInventory", nullptr, SealCleanupInventory, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"removeCleanupPayload", nullptr, RemoveCleanupPayload, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"prepareCleanupReceipt", nullptr, PrepareCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"finalizeCleanupReceipt", nullptr, FinishCleanupReceipt, nullptr, nullptr, nullptr, napi_default_method, nullptr},
+      {"renameNoReplaceAsync", nullptr, RenameNoReplaceAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"watchDirectoryIdentity", nullptr, WatchDirectoryIdentity, nullptr, nullptr, nullptr, napi_default, nullptr},
+      {"directoryWatchChanged", nullptr, DirectoryWatchChanged, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"readRepositoryLink", nullptr, ReadRepositoryLink, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanEntry", nullptr, OpenPlanEntry, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"openPlanDirectory", nullptr, OpenPlanDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},

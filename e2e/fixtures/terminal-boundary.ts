@@ -2,7 +2,7 @@ import { LAUNCH_PID_FILE } from "../../src/server/terminal/launch-process.ts";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { spawn } from "node:child_process";
-import type { Proc } from "../../src/server/discovery/processes.ts";
+import type { Proc, ReadOptions } from "../../src/server/discovery/processes.ts";
 import { listProcessesSnapshot as actualProcessSnapshot } from "../../src/server/discovery/processes.ts";
 import type { TerminalDeps } from "../../src/server/terminal/registry.ts";
 import type { TerminalExec } from "../../src/server/terminal/exec.ts";
@@ -48,10 +48,10 @@ export async function listProcesses(): Promise<Proc[]> {
   ];
 }
 
-export async function listProcessesSnapshot() {
+export async function listProcessesSnapshot(run?: Parameters<typeof actualProcessSnapshot>[0], options?: ReadOptions) {
   // Only terminal discovery is synthetic. The SDK fake is a real subprocess, and
   // handoff must record its actual lifetime before stop, just as the shipped daemon does.
-  const actual = await actualProcessSnapshot();
+  const actual = await actualProcessSnapshot(run, options);
   const terminal = await listProcesses();
   const scripted = new Set(terminal.map((p) => p.pid));
   return { ...actual, processes: [...actual.processes.filter((p) => !scripted.has(p.pid)), ...terminal],
@@ -96,6 +96,8 @@ export function ghosttyEmulator(exec?: TerminalExec): ReturnType<typeof nativeGh
       };
       if (process.env.MC_E2E_RESUME_TOOLS === "1") {
         // Only OS launch I/O is replaced. Execute the production wrapper and MCP child.
+        const launchRecord = join(dirname(spec.argv[1]!), "launch.json");
+        if (existsSync(launchRecord)) state.cwd = JSON.parse(readFileSync(launchRecord, "utf8")).cwd;
         const child = spawn(spec.argv[0]!, spec.argv.slice(1), {
           cwd: spec.cwd, stdio: "ignore", detached: true,
           env: { ...process.env, TMUX_PANE: "", WEZTERM_PANE: "", ITERM_SESSION_ID: "" },

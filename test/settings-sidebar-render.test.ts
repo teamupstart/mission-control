@@ -1,3 +1,4 @@
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -21,7 +22,14 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * Every preview on, so a category behind a flag is proved reachable like any other. The flag-off
  * rail is pinned by its own tests below.
  */
-const FLAGS_ON: FeatureFlagsConfig = { enableAll: true, overrides: {} };
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
+const FLAGS_ON: FeatureFlagsConfig = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const FLAGS_OFF: FeatureFlagsConfig = { enableAll: false, overrides: {} };
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(FLAGS_ON);
 

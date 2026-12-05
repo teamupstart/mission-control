@@ -319,7 +319,7 @@ test("the transcript retries a typed request marker with Voice addressing off an
   }
 });
 
-test("direct answers follow explicit scope and addressed intent, and signed finals hide the native receipt", async ({ dashboard: page, daemon }) => {
+test("the conversation composer uses typed spoken requests and direct answers follow scope and addressed intent", async ({ dashboard: page, daemon }) => {
   test.setTimeout(150_000);
   await enableVoice(daemon);
   await page.goto(daemon.baseURL + "/#/settings/feature-flags");
@@ -353,13 +353,12 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await page.goto(daemon.baseURL + "/#/fleet");
     await page.getByRole("navigation", { name: "Sessions" }).getByRole("button", { name: /Finch/ }).first().click();
     const box = page.getByPlaceholder(/^Reply to this session/);
-    const choice = page.getByRole("checkbox", { name: "Answer aloud", exact: true });
-    await expect(choice).toBeEnabled({ timeout: 30_000 });
-    await choice.check();
-    await box.fill("What is the fixture build status?");
-    await capture(page.locator(".transcript-compose").filter({ has: choice }), "one-send-choice");
+    const composer = page.locator(".transcript-compose").filter({ has: box });
+    await expect(composer.getByRole("button", { name: "Send", exact: true })).toBeEnabled({ timeout: 30_000 });
+    await expect(composer.getByRole("checkbox", { name: /^Answer aloud/ })).toHaveCount(0);
+    await box.fill("Answer aloud: what is the fixture build status?");
+    await capture(composer, "conversation-composer");
     await box.press("Enter");
-    await expect(choice).not.toBeChecked();
     const writtenAnswer = page.getByRole("article").filter({ has: page.getByText("The build passed.", { exact: true }) });
     await expect(writtenAnswer).toBeVisible();
     await expect(writtenAnswer).not.toContainText("[mission-control:final receipt=");
@@ -418,7 +417,7 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     } finally { await other.close(); }
     await expect(page.getByText("The second build passed.", { exact: true }).first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(() => heard(speaker.lastAudio)).toEqual({ voice: identity.voiceId, text: "The second build passed." });
-    await capture(page.locator(".transcript").filter({ has: choice }).first(), "direct-answer-conversation");
+    await capture(page.locator(".transcript").filter({ has: box }).first(), "direct-answer-conversation");
     const pasted = "Answer aloud: this line is copied from a transcript.";
     await page.context().grantPermissions(["clipboard-write"], { origin: daemon.baseURL });
     await page.evaluate(value => navigator.clipboard.writeText(value), pasted);
@@ -448,8 +447,7 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     try {
       await shortcut.set(true);
       await expect.poll(async () => (await state()).mode).toBe("push-to-talk");
-      await choice.check();
-      await box.fill("Report the fixture build status while I hold the talk key.");
+      await box.fill("Answer aloud: report the fixture build status while I hold the talk key.");
       const accepted = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
       await box.press("Enter");
       const { pendingTurn } = await (await accepted).json();
@@ -489,15 +487,6 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     await box.press("Enter");
     await edit.click();
     await expect(box).toHaveValue(command);
-    await expect(choice).not.toBeChecked();
-    await box.fill("Check the queued build.");
-    await choice.check();
-    await box.press("Enter");
-    await edit.click();
-    await expect(box).toHaveValue("Check the queued build.");
-    await expect(choice).toBeChecked();
-    await capture(page.locator(".transcript-compose").filter({ has: choice }), "recalled-one-send-choice");
-    await choice.uncheck();
     await box.fill("Did CI pass? Answer aloud.");
     const image = await page.evaluateHandle(() => {
       const png = atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
@@ -515,18 +504,37 @@ test("direct answers follow explicit scope and addressed intent, and signed fina
     expect(attachmentSend.answerAloud).toBeUndefined();
     await edit.click();
     await expect(box).toHaveValue(attachmentSend.text);
-    await expect(choice).not.toBeChecked();
-    await box.fill(attachmentSend.text.replace("Did CI pass?", "Did the CI build pass?"));
+    const correctedText = attachmentSend.text.replace("Did CI pass?", "Did the CI build pass?");
+    await box.fill(correctedText);
     const correction = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     expect((await correction).request().postDataJSON().answerCommand).toBe(true);
     await edit.click();
-    await box.fill(attachmentSend.text.replace(" Answer aloud.", ""));
+    await expect(box).toHaveValue(correctedText);
+    await box.fill(correctedText.replace(" Answer aloud.", ""));
     const edited = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
     await box.press("Enter");
     const editedTurn = (await (await edited).json()).pendingTurn;
     expect(editedTurn.answerChoice).toBeUndefined();
     expect(editedTurn.answerCommand).toBeUndefined();
+
+    await test.step("Resending a recalled legacy reply drops its checked spoken-answer choice", async () => {
+      await expect(box).toHaveValue("");
+      const text = "Check the legacy queued build.";
+      const { pendingTurn } = await api<{ pendingTurn: { answerChoice?: boolean } }>(
+        daemon, "/api/sessions/" + encodeURIComponent(agent.id) + "/inject",
+        { text, buffer: true, answerAloud: true },
+      );
+      expect(pendingTurn.answerChoice).toBe(true);
+      const legacyRow = page.locator(".pending-turn").filter({ has: page.getByText(text, { exact: true }) });
+      await legacyRow.getByRole("button", { name: "Edit", exact: true }).click();
+      await expect(box).toHaveValue(text);
+      const resent = page.waitForResponse(response => response.ok() && response.url().endsWith("/inject"));
+      await box.press("Enter");
+      const payload = (await resent).request().postDataJSON();
+      expect(payload.text).toBe(text);
+      expect(payload).not.toHaveProperty("answerAloud");
+    });
 
     // The console hands its Send shortcut to the transcript. Mount the real fallback
     // without that owner, just as the ActionBar voice-indicator spec does.

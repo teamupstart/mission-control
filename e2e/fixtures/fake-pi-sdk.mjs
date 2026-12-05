@@ -338,6 +338,7 @@ class FakeRuntime {
   }
 
   async dispose() {
+    if (existsSync(join(required("MISSION_HOME"), "hold-pi-disposal"))) throw new Error("Fixture disposal held");
     this.disposed = true;
     await this.session.probeBridge?.emit("session_shutdown", { reason: "quit" });
     record("dispose", { sessionId: this.session.sessionId });

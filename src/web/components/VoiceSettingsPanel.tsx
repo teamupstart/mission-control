@@ -7,6 +7,7 @@ import { VoiceIndicatorSettings } from "./VoiceIndicators.tsx";
 import { RecentlyHeard } from "./RecentlyHeard.tsx";
 import {
   VOICE_CANCEL_WINDOW_SECONDS,
+  VOICE_CAPTURE_SECONDS,
   VOICE_END_OF_SPEECH_MS,
   TRANSCRIPT_WORD_LIMIT,
   VOICE_CONFIG_DEFAULTS,
@@ -646,6 +647,24 @@ export function VoiceSettingsPanel({
         </div>
       </div>
       <SeparatorWordRow state={state} dedicated={dedicated} roster={voice?.roster} />
+      <div className="kb-row" data-anchor="voice/capture-duration">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="voice-capture-duration">Maximum message duration</label>
+          <span className="kb-row-desc">Applies to Always-on and Push-to-talk with an updated macOS FluidAudio listener. Changing this limit restarts capture.</span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="If your speech exceeds this limit, the listener discards the whole message.">
+            <select className="settings-select" id="voice-capture-duration" disabled={!config}
+              value={config?.captureSeconds ?? VOICE_CONFIG_DEFAULTS.captureSeconds}
+              onChange={event => {
+                const seconds = VOICE_CAPTURE_SECONDS.find(value => value === Number(event.target.value));
+                if (seconds !== undefined) void update({ captureSeconds: seconds });
+              }}>
+              {VOICE_CAPTURE_SECONDS.map(seconds => <option key={seconds} value={seconds}>{seconds / 60} min</option>)}
+            </select>
+          </Tooltip>
+        </div>
+      </div>
       <div className="kb-row" data-anchor="voice/cancel-window">
         <div className="kb-row-text">
           <span className="kb-row-label">Cancel window</span>

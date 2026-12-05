@@ -164,6 +164,15 @@ function normalized(text: string): string {
   return normalizeSpokenName(text).replace(BOUNDARY_PUNCTUATION, "").trim();
 }
 
+/** An identical spoken name can identify its sole running owner. Sound-alikes stay distinct. */
+function preferRunning(candidates: SpokenName[]): SpokenName[] {
+  if (candidates.length < 2) return candidates;
+  const name = normalizeSpokenName(candidates[0]!.name);
+  if (!candidates.every(candidate => normalizeSpokenName(candidate.name) === name)) return candidates;
+  const running = candidates.filter(candidate => candidate.state === "running");
+  return running.length === 1 ? running : candidates;
+}
+
 function barePhrase(text: string): string {
   return normalizeSpokenName(text).replace(/[\p{Sentence_Terminal}…]+$/u, "").trimEnd();
 }
@@ -359,7 +368,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
         return keysSoundAlike(heardKey, nameKey);
       }).map(({ target }) => target);
       if (matches.length) {
-        candidates = matches;
+        candidates = preferRunning(matches);
         count = length;
         match = kind;
         if (kind === "exact") break;
@@ -398,7 +407,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
       const heard = laterNames[length - 1];
       // A quote around the name alone can mark an address. Words inside a quoted sentence belong to the message.
       if (quote && quote.start < nameOffset && heard !== quote.name) continue;
-      const matches = names.filter(({ name }) => name === heard);
+      const matches = names.filter(({ name }) => name === heard).map(({ target }) => target);
       if (!matches.length) continue;
       const preceding = text.slice(offset, at.index);
       const wrappers = preceding.match(/(?:^|[,\s])([\p{Ps}\p{Pi}"'\s]+)$/u)?.[1] ?? "";
@@ -428,9 +437,9 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
         break;
       }
       const commands = [addressedCommand(head, wrappersClosed), addressedCommand(second.body, second.wrappersClosed)];
-      for (const other of matches) {
-        splits.push({ target: other.target, at: nameOffset, head, tail, ...(commands.some(Boolean) && { commands }) });
-        splitCandidates.add(other.target);
+      for (const other of preferRunning(matches)) {
+        splits.push({ target: other, at: nameOffset, head, tail, ...(commands.some(Boolean) && { commands }) });
+        splitCandidates.add(other);
       }
     }
     // For example, both Release and Release Captain may start at this word.
@@ -523,7 +532,7 @@ function recoverPrefix(utterance: VoiceUtterance, roster: readonly SpokenName[])
     const heard = namesStartingAt(text, token, tokens[i + 1]);
     for (let length = heard.length; length > 0; length--) {
       const targets = names.filter(({ name }) => name === heard[length - 1]).map(({ target }) => target);
-      if (targets.length) return { targets, last: tokens[i + length - 1]! };
+      if (targets.length) return { targets: preferRunning(targets), last: tokens[i + length - 1]! };
     }
     return null;
   };

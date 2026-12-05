@@ -735,7 +735,9 @@ export async function removeOrphanedTaskCheckout(
   try {
     await lstat(aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "removed";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return "removed";
+    }
   }
   return restore("orphaned checkout removal could not be verified");
 }

@@ -6,6 +6,7 @@
 // same words, so no two readers can disagree about what an open question is or what the agent
 // was told about it.
 
+import { isGoalAmendmentReview } from "./goal.ts";
 import { reviewToolResult } from "./review-item.ts";
 import type { ReviewItem, ReviewKind, Session } from "./types.ts";
 
@@ -126,15 +127,15 @@ export function isOutstandingReview(review: Pick<ReviewItem, "status">): boolean
  * merge completes the task anyway.
  *
  * Both completion rules share this one scope: every outstanding `request_input` question,
- * pending or snoozed, in either wait mode, and every outstanding filed plan form (`isFiledGate`).
+ * pending or snoozed, in either wait mode, and every outstanding filed plan form (`isFiledGate`) or Goal amendment.
  * A call-mode plan form is never covered: its agent is inside the call, and the call ends with
  * the form.
  */
 export function questionHoldsCompletion(
-  review: Pick<ReviewItem, "kind" | "snoozable" | "status" | "waitMode">,
+  review: Pick<ReviewItem, "kind" | "snoozable" | "status" | "waitMode"> & Partial<Pick<ReviewItem, "decisions">>,
 ): boolean {
   if (!isOutstandingReview(review)) return false;
-  return isFiledGate(review) || isRequestInputQuestion(review);
+  return isFiledGate(review) || isRequestInputQuestion(review) || isGoalAmendmentReview(review);
 }
 
 /** `Session.openQuestions`, read as zero from a snapshot that predates it. */

@@ -307,7 +307,12 @@ test("resetting, replacing the Persona, and a second occurrence each behave inde
   const others = (await api<Array<{ id: string; name: string }>>(daemon, "/api/personas"))
     .filter((candidate) => candidate.name !== intent);
   expect(others.length, "the built-in catalog should offer another reviewer").toBeGreaterThan(0);
-  await rail.getByLabel("Persona").selectOption(others[0]!.id);
+  // The rail swaps from the workflow's own properties to the node's after the click. Those
+  // properties also mention Persona in their labels, and selectOption refuses an ambiguous
+  // locator at once instead of waiting, so wait for the node's own Persona chooser.
+  const persona = rail.getByRole("combobox", { name: "Persona", exact: true });
+  await expect(persona).toBeVisible();
+  await persona.selectOption(others[0]!.id);
   await expect(rail.getByRole("combobox", { name: /^Model routing for / })).toHaveValue("inherit");
   await expect
     .poll(async () => (await draftNodes(daemon, workflowId))

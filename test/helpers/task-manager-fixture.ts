@@ -23,6 +23,7 @@ afterEach(async () => {
 export class TaskManager extends ProductionTaskManager {
   constructor(...args: ConstructorParameters<typeof ProductionTaskManager>) {
     args[5] = {
+      processLaunchOrigins: async () => new Map(),
       occupancy: async (paths) => new Map(paths.map((path) => [path, {
         status: "unknown" as const,
         reason: "unit fixture has no host occupancy evidence",

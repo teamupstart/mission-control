@@ -1,3 +1,4 @@
+import { directoryIdentity, type DirectoryGrant } from "./directory-grant.ts";
 import { createConnection } from "node:net";
 import type { TerminalEnvironmentPatch } from "./environment-handoff.ts";
 import { spawn, spawnSync } from "node:child_process";
@@ -43,7 +44,7 @@ async function main(): Promise<number> {
     throw new Error("resume lease unavailable, expired, or already claimed");
   }
   const input = JSON.parse(readFileSync(join(lease.home, "launch.json"), "utf8")) as {
-    argv: string[]; env: Record<string, string>; cwd: string;
+    argv: string[]; env: Record<string, string>; cwd: string; directoryGrants?: DirectoryGrant[];
   };
   const executable = input.argv[0];
   if (!executable || !isAbsolute(executable) || !isAbsolute(input.cwd)) throw new Error("invalid prepared resume command");
@@ -64,6 +65,12 @@ async function main(): Promise<number> {
     if (socketPath && !await applyEnvironmentPatch(socketPath, env)) {
       // We own the claim and have not spawned an agent or any agent descendants.
       completeResumeLease(lease, process.pid, startMs);
+      return 1;
+    }
+    if (input.directoryGrants && (!input.directoryGrants.some(grant => grant.path === input.cwd) ||
+        input.directoryGrants.some(grant => !grant.identity || directoryIdentity(grant.path) !== grant.identity))) {
+      completeResumeLease(lease, process.pid, startMs);
+      console.error("Original resume directory grant is unavailable");
       return 1;
     }
     delete env.ELECTRON_RUN_AS_NODE;

@@ -143,6 +143,21 @@ test("a test that never redirected the state dir cannot open the real db", () =>
   );
 });
 
+test("database creation is reported only on the first open of a new state home", () => {
+  const result = runChild(`
+    process.env.MISSION_HOME = ${JSON.stringify(join(home, "first-storage-start"))};
+    const {openDb, closeDb, databaseCreatedOnOpen} = await import("./src/server/db.ts");
+    openDb();
+    const first = databaseCreatedOnOpen();
+    closeDb();
+    openDb();
+    console.log(JSON.stringify([first, databaseCreatedOnOpen()]));
+    closeDb();
+  `, {}, {bootstrap: true});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout.trim().split("\n").at(-1)!), [true, false]);
+});
+
 test("an override set the documented way opens exactly where it points", () => {
   // The documented way is INSIDE the file, at the top, above the imports - which is after
   // the preload has run. That distinction now carries weight: a home arriving through the

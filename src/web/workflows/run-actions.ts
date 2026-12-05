@@ -427,40 +427,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     };
   }
 
-  if (primary === "grant-rounds") {
-    const rounds = recovery.grantRounds;
-    const spentCondition = spentInspectorGateCondition(detail);
-    const adoptCleanHead = spentCondition?.kind === "clean_exact_head";
-    const label = adoptCleanHead
-      ? "Adopt clean Inspector head"
-      : rounds === 1 ? "Grant one more round" : `Grant ${rounds} more rounds`;
-    return {
-      id: "grant-rounds",
-      kind: "grant-rounds",
-      label,
-      tooltip: adoptCleanHead
-        ? "Resume the audited Inspector-only path so the daemon can revalidate and adopt this exact head"
-        : "Raise this run's repair budget so the review can continue",
-      path: runPath(detail, "grant-rounds"),
-      body: { rounds },
-      confirm: {
-        title: adoptCleanHead
-          ? "Adopt the clean Inspector head"
-          : rounds === 1 ? "Grant one more repair round" : `Grant ${rounds} more repair rounds`,
-        body: adoptCleanHead
-          ? `Current Inspector reports ${shortHead(spentCondition.headSha)} as the exact open head, reviewed live with no open findings. This grants ${rounds === 1 ? "one repair round" : `${rounds} repair rounds`} through the existing audited path; the browser does not pass the gate. The daemon revalidates the head, creates the immutable Inspector-only submission, and only then may complete the workflow.`
-          : "This run used every repair round its budget allowed, so it stopped and will"
-            + " not restart on its own - and while it is stopped its pull request cannot merge."
-            + ` Granting ${rounds === 1 ? "one" : rounds} more lets the review carry on from`
-            + " where it left off.",
-        confirmLabel: adoptCleanHead ? "Adopt clean head" : "Grant the rounds",
-        confirmHint: adoptCleanHead
-          ? "Raises this run's budget and reuses the audited Inspector evaluator"
-          : "Raises this run's budget only",
-        danger: false,
-      },
-    };
-  }
+  if (primary === "grant-rounds") return grantRoundsMove(detail, recovery.grantRounds);
 
   // Everything below is a resubmission, so the manager's own refusals decide first. Where it
   // refuses, the move is `null` and `runNoMoveReason` turns the refusal into the sentence.
@@ -525,7 +492,9 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
           + ` It reuses exactly ${reusedImageCount} image${reusedImageCount === 1 ? "" : "s"};`
           + " no new image evidence can be added to this replay.",
         confirmLabel: preview ? "Preview unchanged" : "Submit unchanged",
-        confirmHint: "Starts a new round against the existing evidence snapshot",
+        confirmHint: availability.requestId
+          ? "Reviews this snapshot in the same round"
+          : "Starts a new round against the existing evidence snapshot",
       },
     };
   }
@@ -534,6 +503,66 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
     const _unsupported: never = primary;
     return null;
   }
+  if (availability.captureSubmissionId || availability.requestId) {
+    return {
+      id: "retry-repository-capture", kind: "resubmit", label: "Retry repository capture",
+      tooltip: "Capture the checkout again using this round’s reserved evidence",
+      path: runPath(detail, "resubmit"),
+      body: {
+        ...(availability.captureSubmissionId ? { captureSubmissionId: availability.captureSubmissionId } : {}),
+        ...(availability.requestId ? { requestId: availability.requestId } : {}),
+      },
+      confirm: null,
+    };
+  }
+  return freshRoundMove(detail, availability.resuming);
+}
+
+export function captureAlternativeMove(detail: WorkflowRunDetail): RunNextMove | null {
+  const recovery = detail.summary.recovery;
+  if (recovery?.primary !== "resubmit" || !recovery.operations.includes("resubmit") || !recovery.resubmit?.captureSubmissionId) return null;
+  if (recovery.operations.includes("grant-rounds")) return grantRoundsMove(detail, recovery.grantRounds);
+  return recovery.resubmit.freshRoundAvailable ? freshRoundMove(detail, recovery.resubmit.resuming) : null;
+}
+
+function grantRoundsMove(detail: WorkflowRunDetail, rounds: number): RunNextMove {
+  const spentCondition = spentInspectorGateCondition(detail);
+  const adoptCleanHead = spentCondition?.kind === "clean_exact_head";
+  const label = adoptCleanHead
+    ? "Adopt clean Inspector head"
+    : rounds === 1 ? "Grant one more round" : `Grant ${rounds} more rounds`;
+  return {
+    id: "grant-rounds",
+    kind: "grant-rounds",
+    label,
+    tooltip: adoptCleanHead
+      ? "Resume the audited Inspector-only path so the daemon can revalidate and adopt this exact head"
+      : "Raise this run's repair budget so the review can continue",
+    path: runPath(detail, "grant-rounds"),
+    body: { rounds },
+    confirm: {
+      title: adoptCleanHead
+        ? "Adopt the clean Inspector head"
+        : rounds === 1 ? "Grant one more repair round" : `Grant ${rounds} more repair rounds`,
+      body: adoptCleanHead
+        ? `Current Inspector reports ${shortHead(spentCondition.headSha)} as the exact open head, reviewed live with no open findings. This grants ${rounds === 1 ? "one repair round" : `${rounds} repair rounds`} through the existing audited path; the browser does not pass the gate. The daemon revalidates the head, creates the immutable Inspector-only submission, and only then may complete the workflow.`
+        : detail.summary.recovery?.resubmit?.captureSubmissionId
+          ? "Granting rounds lets you start a fresh capture with new evidence. You can still retry the current capture with its reserved evidence."
+        : "This run used every repair round its budget allowed, so it stopped and will"
+          + " not restart on its own - and while it is stopped its pull request cannot merge."
+          + ` Granting ${rounds === 1 ? "one" : rounds} more lets the review carry on from`
+          + " where it left off.",
+      confirmLabel: adoptCleanHead ? "Adopt clean head" : "Grant the rounds",
+      confirmHint: adoptCleanHead
+        ? "Raises this run's budget and reuses the audited Inspector evaluator"
+        : "Raises this run's budget only",
+      danger: false,
+    },
+  };
+}
+
+function freshRoundMove(detail: WorkflowRunDetail, resuming: boolean): RunNextMove {
+  const preview = detail.binding.deliveryMode !== "live";
   const nextRound = detail.summary.round + 1;
   const needsFreshReview = detail.inspectorGate?.state.waitReason === "reviewed_tree_changed";
   return {
@@ -560,7 +589,7 @@ export function runNextMove(detail: WorkflowRunDetail): RunNextMove | null {
       title: needsFreshReview ? "Review pushed head" : preview ? "Preview fresh evidence" : `Start repair round ${nextRound}`,
       body: "This re-reads the bound session, takes a fresh immutable evidence submission,"
         + " and runs every reviewer again from the top - including the ones that passed."
-        + (availability.resuming
+        + (resuming
           ? " The run is stopped, so this is what restarts it, and it spends one repair round."
           : " It spends one repair round.")
         + (needsFreshReview

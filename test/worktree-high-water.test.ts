@@ -60,6 +60,8 @@ const store = new WorktreeStore(db);
 
 test("migration retires existing ordinals and allocation advances the durable high-water mark", () => {
   assert.equal(store.pool("pool")?.ordinalHighWater, 7);
+  assert.equal(store.pool("pool")?.setupHistoryKnown, false);
+  assert.equal(store.slot("slot-7")?.returnCleanupIgnored, null);
   assert.equal(store.removePruned("slot-7", 3), true);
 
   const next = store.reserveNew({

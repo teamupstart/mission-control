@@ -26,6 +26,7 @@ export async function startPi(
     .then((handle) => { initialized = true; return handle; });
   // Always observe rejection, including one that occurs after launch yielded to a question.
   void ready.catch((error: unknown) => {
+    if (abort.signal.aborted && driver) return; // The stop attempt owns disposal and the exit event.
     ui.close();
     out.emit({ kind: "exited", reason: classifyPiFailure(error, null).message, resumable: false });
     out.end();
@@ -38,6 +39,7 @@ export async function startPi(
   };
   const handle: LaunchedSdkSession = {
     acceptedPromptFingerprint: ready.then(session => session.acceptedPromptFingerprint, () => null),
+    get runtimeClosed() { return driver?.runtimeClosed; },
     get recoveryProcessId() { return driver?.recoveryProcessId ?? null; },
     events: out,
     send: async (turn: SdkTurn) => requireReady().send(turn),
@@ -54,9 +56,10 @@ export async function startPi(
     stop: () => stopping ??= (async () => {
       abort.abort();
       ui.close();
+      if (!driver) await ready.catch(() => null);
       await driver?.stop();
       await ready.catch(() => null);
-    })(),
+    })().catch(error => { stopping = undefined; throw error; }),
   };
   await Promise.race([ready, question]);
   return handle;

@@ -147,6 +147,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "storage.alerts",
       // Settings > Storage's size limit, free-space floor and idle-cache budget.
       "storage.limits",
+      "storage.poolSlotRetries",
       "taskSources",
       // Telemetry consent and the installation pseudonym. Both are `operational` with NO backup
       // domain: restoring either from another installation, or from before a withdrawal, could
@@ -215,6 +216,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.foremanLease.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.backlogPlan.classification.valueClass, "derived");
@@ -241,6 +244,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
     listeningMode: "setting",
     hotkey: "setting",
     autoMuteDuringCalls: "setting",
+    captureSeconds: "setting",
     endOfSpeechMs: "setting",
     separatorWord: "setting",
     showTranscript: "setting",
@@ -293,7 +297,9 @@ test("mixed config snapshots include settings and exclude derived or operational
 
 test("generated Settings controls inherit backup coverage in their generators", () => {
   for (const action of ACTIONS) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
+    // Every action's control, a preview's included: its backup coverage is a fact about the
+    // control, and an opt-in flag that `enableAll` leaves off must not hide it from this check.
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {

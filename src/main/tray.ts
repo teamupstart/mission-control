@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { hotkeySpeechJob } from "./voice-hotkey-tap.ts";
 import { voiceTray, type TrayVoiceState } from "./voice-tray.ts";
 import { startTrayCounts, type TrayCounts } from "./tray-counts.ts";
+import { applyDesktopCounts, clearDesktopCounts, countsChanged, type DesktopCountsSurfaces } from "./desktop-counts.ts";
 
 export interface TrayHandlers {
   setMuted: (muted: boolean) => Promise<boolean>;
@@ -72,10 +73,6 @@ function trayImage(iconPath: string): Electron.NativeImage {
   return nativeImage.createEmpty();
 }
 
-function summary(c: TrayCounts | null): string {
-  return c ? `${c.needsYou} need you · ${c.working} working · ${c.idle} idle` : "Session counts unavailable · Update daemon";
-}
-
 async function requestMute(handlers: TrayHandlers, muted: boolean): Promise<void> {
   if (muteConfirmation || presentation?.nextMuted !== muted) return;
   // The POST can succeed before the state event arrives. Keep both click paths
@@ -94,16 +91,23 @@ async function requestMute(handlers: TrayHandlers, muted: boolean): Promise<void
   }
 }
 
+/** The tray's own count surfaces, and the dock badge on macOS (`app.dock` is absent elsewhere). */
+function countSurfaces(target: Tray): DesktopCountsSurfaces {
+  const dock = app.dock;
+  return {
+    setTitle: (title) => target.setTitle(title),
+    setToolTip: (tooltip) => target.setToolTip(tooltip),
+    ...(dock ? { setDockBadge: (badge: string) => dock.setBadge(badge) } : {}),
+  };
+}
+
 function render(handlers: TrayHandlers): void {
   if (!tray) return;
-  const c = last;
-  tray.setToolTip(`Mission Control - ${summary(c)}`);
-  // A short title next to the icon draws the eye when something needs you.
-  tray.setTitle(c && c.needsYou > 0 ? ` ${c.needsYou}` : "");
+  const { summary } = applyDesktopCounts(last, countSurfaces(tray));
 
   const template: MenuItemConstructorOptions[] = [
     { label: `Mission Control`, enabled: false },
-    { label: summary(c), enabled: false },
+    { label: summary, enabled: false },
     { type: "separator" },
     { label: "Open Dashboard", click: () => handlers.onOpen() },
     { label: "Check for Updates…", click: () => handlers.onCheckForUpdates() },
@@ -146,7 +150,8 @@ export function createTray(iconPath: string, voiceImageDir: string, handlers: Tr
   });
   render(handlers);
   stopCounts = startTrayCounts(BASE_URL, counts => {
-    const changed = last?.needsYou !== counts?.needsYou || last?.working !== counts?.working || last?.idle !== counts?.idle;
+    // The Inbox figure or its held state alone re-renders too (`countsChanged`).
+    const changed = countsChanged(last, counts);
     last = counts;
     if (changed) render(handlers);
   });
@@ -156,6 +161,8 @@ export function createTray(iconPath: string, voiceImageDir: string, handlers: Tr
 export function destroyTray(): void {
   stopCounts?.();
   stopCounts = undefined;
+  // On quit: the dock badge must not outlive the counts it showed.
+  if (tray) clearDesktopCounts(countSurfaces(tray));
   menu = null;
   clearTimeout(muteConfirmation);
   muteConfirmation = undefined;

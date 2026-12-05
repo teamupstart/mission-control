@@ -57,9 +57,11 @@ function renderPanel(over: {
 
 // ---- the trigger ----
 
-test("off: the segment reads live, is a dialog trigger, and carries a stateful name", () => {
+test("off: the segment says `live · awake off` in words, is a dialog trigger, and carries a stateful name", () => {
+  // Issue #1732: a bare `live` beside the green dot read as "Keep awake is on".
   const html = renderTrigger(true, mkStatus());
-  assert.match(html, />live</);
+  assert.match(html, />live<span class="pulse-link-off"> · awake off<\/span></);
+  assert.match(html, /Keep awake is off/);
   assert.match(html, /aria-haspopup="dialog"/);
   assert.match(html, /aria-expanded="false"/);
   assert.match(html, /aria-label="Keep awake - off"/);
@@ -69,6 +71,7 @@ test("off: the segment reads live, is a dialog trigger, and carries a stateful n
 test("on: the label is `live · awake` - the word carries the mode, not the color", () => {
   const html = renderTrigger(true, mkStatus({ state: "on", since: 1 }));
   assert.match(html, />live · awake</);
+  assert.match(html, /Keep awake is on/);
   assert.match(html, /is-awake(?!-)/);
   assert.match(html, /aria-label="Keep awake - on"/);
 });
@@ -98,6 +101,11 @@ test("disconnected: reconnecting takes precedence over any awake claim", () => {
   assert.doesNotMatch(html, />live · awake</);
   assert.doesNotMatch(html, /is-awake/);
   assert.match(html, /aria-label="Keep awake - Mission Control is reconnecting"/);
+});
+
+test("unknown and unsupported states keep the bare `live`: there is no settled mode to name", () => {
+  assert.match(renderTrigger(true, null), />live</);
+  assert.match(renderTrigger(true, mkStatus({ supported: false })), />live</);
 });
 
 test("the trigger name covers the unknown and unavailable states too", () => {

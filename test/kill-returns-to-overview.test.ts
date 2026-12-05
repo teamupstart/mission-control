@@ -70,7 +70,8 @@ test("App wires both dialogs back to the one detail-closing callback", () => {
     const start = app.indexOf(`<${modal}`);
     assert.ok(start >= 0, `App does not render ${modal}`);
     const block = app.slice(start, app.indexOf("/>", start));
-    assert.match(block, new RegExp(`${prop}=\\{\\(\\) => onKilled\\(`), `${modal}: ${block}`);
+    const callback = block.match(new RegExp(`${prop}=\\{\\(\\) => ([^}]+)`))?.[1];
+    assert.match(callback ?? "", /\bonKilled\(/, `${modal}: ${block}`);
   }
 });
 

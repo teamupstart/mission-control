@@ -23,7 +23,9 @@ import { ConversationTimestamp } from "./ConversationTimestamp.tsx";
 import { ReviewDeliveryNote, type ReviewCardDelivery } from "./ReviewAnswer.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useAgentName } from "../lib/agent-names.ts";
-import { AgentName } from "./AgentName.tsx";
+import { AgentName, InboxActionButton } from "./AgentName.tsx";
+import type { SnoozedStuckRow } from "@shared/inbox/index.ts";
+import { STUCK_RULE_LABELS } from "../lib/stall-actions.ts";
 
 /** An alarm clock: the mark every "Remind me later" surface wears. */
 export function ClockGlyph(): React.JSX.Element {
@@ -310,6 +312,57 @@ export function SnoozedInboxRow({ review, session }: { review: ReviewItem; sessi
       {review.snooze && (
         <p className="inbox-line">Meanwhile: {lowerFirst(snoozeMeanwhileLabel(review, review.snooze))}</p>
       )}
+      {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
+    </section>
+  );
+}
+
+/**
+ * A Stuck row set aside with Remind me later, on the inbox's Snoozed tab, under the
+ * `inbox-title-bar` preview: who, under which rule, when it comes back, and **Show now**. Show now
+ * clears the snooze through the daemon's sweep path, so the row returns the way an expired one
+ * does: the change event, then the refetch.
+ */
+export function SnoozedStuckInboxRow({
+  row,
+  onShowNow,
+}: {
+  row: SnoozedStuckRow;
+  /** Absent draws no Show now. Resolves to why the daemon refused, or null. */
+  onShowNow?: (itemId: string) => Promise<string | null>;
+}): React.JSX.Element {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const name = useAgentName(row.session);
+  const rule = STUCK_RULE_LABELS[row.stall.kind];
+  const showNow = onShowNow && (() => {
+    setBusy(true);
+    setErr(null);
+    void onShowNow(row.id).then((error) => {
+      setBusy(false);
+      setErr(error);
+    });
+  });
+  return (
+    <section className="inbox-item inbox-snoozed" aria-label={`Snoozed: ${row.session.name || "(unnamed)"} is stuck`}>
+      <div className="inbox-head">
+        <AgentDot agent={row.session.agent} />
+        <AgentName view={name} />
+        <span className="inbox-meta">{rule}</span>
+        <span className="inbox-spacer" />
+        <SnoozeWhen until={row.until} />
+        {showNow && (
+          <InboxActionButton
+            action="show-now"
+            name={name.name}
+            className="btn"
+            tooltip="Bring this stuck row back now, ahead of its reminder"
+            disabled={busy}
+            onClick={showNow}
+          />
+        )}
+      </div>
+      <p className="inbox-line">{row.stall.reason}</p>
       {err && <p className="inbox-line inbox-error" role="alert">{err}</p>}
     </section>
   );

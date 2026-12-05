@@ -129,6 +129,10 @@ export const INBOX_ACTIONS = [
   // The Reports heading's Mark all read. It names no agent, and voice routes speech only by an
   // agent's name or "reply", so it is reached by a click alone.
   { id: "mark-all-read", label: "Mark all read", spoken: null, clickOnly: "section-wide" },
+  // A Stuck row's Remind me later, under the `inbox-title-bar` preview: it only sets the row
+  // aside until a chosen time, and Show now on the Snoozed tab brings it back early.
+  { id: "remind-later", label: "Remind me later", spoken: null, clickOnly: "dismissal" },
+  { id: "show-now", label: "Show now", spoken: null, clickOnly: "dismissal" },
 ] as const satisfies readonly InboxActionSpec[];
 
 export type InboxActionId = (typeof INBOX_ACTIONS)[number]["id"];

@@ -1,4 +1,6 @@
 import { AnswerAloud, useAnswerAvailability } from "./AnswerAloud.tsx";
+import { sessionEndActions } from "../lib/session-end-actions.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Session } from "@shared/types.ts";
@@ -202,7 +204,9 @@ export function ActionBar({
   const retro = retroOffer(session, workflowRun);
 
   // Written once so every control tells the same story about the click.
-  const completeLabel = session.task
+  const preview = useFeatureFlag("managed-session-completion");
+  const { enrolled, showComplete, task: completionTask } = sessionEndActions(session, preview);
+  const completeLabel = enrolled ? "Complete this managed session" : session.task
     ? `Record an outcome for "${session.task.title}" and close this session (${formatChord(bindings.complete)})`
     : "This session has no Mission Control task to complete";
   const killLabel = killsMux
@@ -353,12 +357,12 @@ export function ActionBar({
   // owns its own Escape, so the chord and the button reach the identical flow.
   function requestComplete() {
     closeComposer();
-    onComplete?.();
+    if (showComplete) onComplete?.();
   }
 
   function requestKill() {
     closeComposer();
-    onKill?.();
+    if (!enrolled) onKill?.();
   }
 
   function requestRequeue() {
@@ -617,18 +621,19 @@ export function ActionBar({
               </button>
             </Tooltip>
           )}
-          {onComplete && (
+          {session.managedEpisode?.refusal && <span>{session.managedEpisode.refusal}</span>}
+          {onComplete && showComplete && (
             <Tooltip label={completeLabel}>
               <button
                 className="act act-complete"
                 onClick={requestComplete}
-                disabled={!session.task}
+                disabled={!completionTask && !enrolled}
               >
                 <Keycap action="complete" /> complete
               </button>
             </Tooltip>
           )}
-          {onKill && (
+          {onKill && !enrolled && (
             <Tooltip label={killLabel}>
               <button className="act act-danger" onClick={requestKill}>
                 <Keycap action="kill" /> kill

@@ -18,6 +18,7 @@ import { harnessFor, resumeArgvFor } from "./index.ts";
 
 export interface ResumeContext {
   managed: boolean;
+  directoryGrants?: readonly import("../terminal/directory-grant.ts").DirectoryGrant[];
   resolveNamedEnvironment?: (launchHome: string) => Promise<NamedAgentEnvironment | undefined>;
   requiredTools: readonly MissionMcpTool[];
   extraDirs: readonly string[];
@@ -46,6 +47,7 @@ export interface PreparedResume extends Pick<ResumeContext, "resolveNamedEnviron
   cwd: string;
   argv: string[];
   wrappedArgv: string[];
+  extraDirs?: readonly string[];
   stateHome: string;
   lease: ResumeLease;
   requiredTools: readonly MissionMcpTool[];
@@ -146,12 +148,12 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;
-    writeResumeRecord(join(lease.home, "launch.json"), { argv, env, cwd: session.cwd });
+    writeResumeRecord(join(lease.home, "launch.json"), { argv, env, cwd: session.cwd, directoryGrants: context.directoryGrants });
     const wrapper = join(lease.home, LAUNCH_SCRIPT_FILE);
     // This tiny shell holds no config or credential. The guard claims before reading either.
     const command = resumeGuardArgv(runtime.command, guard, lease);
     writeFileSync(wrapper, `#!/bin/sh\n${runtime.env.ELECTRON_RUN_AS_NODE ? "export ELECTRON_RUN_AS_NODE=1\n" : ""}exec ${shellCommand(command)}\n`, { mode: 0o700 });
-    return { cwd: session.cwd, argv, wrappedArgv: [FIXED_OS_EXECUTABLES.sh, wrapper],
+    return { cwd: session.cwd, argv, extraDirs: context.extraDirs, wrappedArgv: [FIXED_OS_EXECUTABLES.sh, wrapper],
       resolveNamedEnvironment: context.resolveNamedEnvironment, stateHome: lease.home,
       lease, descriptor, requiredTools, instrumented, workUnitId, conversationKey: session.agentSessionId, dispose,
       beginLaunch: (startedAt) => { beginResumeLaunch(lease, startedAt); preparing.delete(lease.id); } };

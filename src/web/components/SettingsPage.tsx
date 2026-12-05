@@ -3,6 +3,7 @@ import type { FeatureFlagsSettings } from "../useFeatureFlagsSettings.ts";
 import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { TaskShapingPanel } from "./TaskShapingPanel.tsx";
 import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
+import { InboxSettingsPanel } from "./InboxSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
@@ -666,6 +667,8 @@ export function SettingsPage({
         return <TaskShapingPanel state={shapingSettings} signIns={shapingSignIns} />;
       case "reports":
         return <ReportsSettingsPanel mutes={reportMutes} />;
+      case "inbox":
+        return <InboxSettingsPanel />;
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":

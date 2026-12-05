@@ -312,6 +312,15 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
   assert.equal(store.getRun("run")?.currentPhase, "persona_feedback");
 });
 
+/** Restore a stored row for an already pinned historical review manifest. */
+function seedPinnedTextArtifact(store: InstanceType<typeof WorkflowStore>, submissionId: string,
+  { id, ...artifact }: NonNullable<WorkflowContextSnapshot["evidence"]["artifacts"]>[number]) {
+  const stagingId = "stage-" + id;
+  store.finalizeSubmissionTextArtifacts(submissionId, [{ ...artifact, stagingId }]);
+  openDb().prepare("UPDATE workflow_submission_text_artifacts SET citation_id = ? WHERE submission_id = ? AND staging_id = ?")
+    .run(id, submissionId, stagingId);
+}
+
 function retainedTestImage(store: InstanceType<typeof WorkflowStore>, submissionId: string, imageId: string) {
   const png = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -2894,61 +2903,82 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
   });
 }
 
-test("explicit rechecks supersede older passes when judge reuse is reenabled", async () => {
-  const id = "judge-pass-recheck";
-  const store = seedSubmission(id, disableGraph());
-  const calls = { claude: 0, codex: 0 };
-  let skipPassedJudges = true;
-  const options = {
-    concurrency: 3,
-    workflowPolicy: () => checkPolicy({ skipPassedJudges }),
-    resolveExecution: passingExecution,
-    runnerFor: (runner: LlmRunnerId): LlmRunner => ({
-      ...passingRunner(runner),
-      async run() {
-        const count = ++calls[runner as keyof typeof calls];
-        const pass = runner === "claude" ? count !== 2 : count === 4;
-        return JSON.stringify(pass
-          ? { verdict: "pass", summary: "Approved", approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
-          : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+for (const cause of ["policy change", "late operator answer"]) {
+  test(`a ${cause} rechecks prior passes and the new verdict supersedes them`, async () => {
+    const id = `judge-pass-recheck-${cause.replaceAll(" ", "-")}`;
+    const lateAnswer = cause === "late operator answer";
+    const lastRound = lateAnswer ? 5 : 4;
+    const decisions = [
+      {
+        reviewId: "hand-back", answeredAt: 22, question: "How should old remnants be handled?",
+        answer: "Manual recovery is sufficient for old remnants. Keep automatic recovery for new leases.",
       },
-    }),
-  };
-  let latestPassId = "";
-  for (const round of [1, 2, 3, 4]) {
-    skipPassedJudges = round !== 2;
-    const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
-    if (round > 1) {
-      store.createRepairSubmission({
-        id: submissionId, runId: `run-${id}`, round,
-        triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
-        context: {}, evidence: {}, now: 20 + round,
-      });
-      store.updateSubmissionCapture(submissionId, {
-        context: workflowJson(context), evidence: workflowJson(context.evidence),
-        fingerprint: `changed-evidence-${round}`, status: "running",
-      }, 30 + round);
-    }
-    // Reopening the engine must retain the superseding verdict as well as earned passes.
-    const engine = new WorkflowEngine(store, () => {}, options);
-    try {
-      engine.start();
-      engine.activateSubmission(submissionId);
-      await waitFor(() => store.getRun(`run-${id}`)?.status ===
-        (round === 4 ? "completed" : "waiting_for_session"));
-      const attempt = store.latestAttemptForNode(submissionId, "p1")!;
-      assert.equal(attempt.runner, round === 4 ? null : "claude", `round ${round}`);
-      if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
-      if (round === 3) latestPassId = attempt.id;
-      if (round === 4) {
-        assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+      {
+        reviewId: "hand-back-followup", answeredAt: 24, question: "What must automatic recovery prove?",
+        answer: "Require an identity match before reclaiming the lease.",
+      },
+    ];
+    const store = seedSubmission(id, disableGraph());
+    const calls = { claude: 0, codex: 0 };
+    let skipPassedJudges = true;
+    const options = {
+      concurrency: 3,
+      workflowPolicy: () => checkPolicy({ skipPassedJudges }),
+      resolveExecution: passingExecution,
+      runnerFor: (runner: LlmRunnerId): LlmRunner => ({
+        ...passingRunner(runner),
+        async run() {
+          const count = ++calls[runner as keyof typeof calls];
+          const pass = runner === "claude" ? count !== 2 : count === lastRound;
+          return JSON.stringify(pass
+            ? { verdict: "pass", summary: `Approved on call ${count}`, approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
+            : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+        },
+      }),
+    };
+    let latestPassId = "";
+    for (let round = 1; round <= lastRound; round++) {
+      skipPassedJudges = cause !== "policy change" || round !== 2;
+      const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
+      if (round > 1) {
+        store.createRepairSubmission({
+          id: submissionId, runId: `run-${id}`, round,
+          triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
+          context: {}, evidence: {}, now: 20 + round,
+        });
+        const operatorAnswers = lateAnswer ? decisions.slice(0, round >= 4 ? 2 : 1) : undefined;
+        store.updateSubmissionCapture(submissionId, {
+          context: workflowJson({ ...context, ...(operatorAnswers ? { operatorAnswers } : {}) }), evidence: workflowJson(context.evidence),
+          fingerprint: `changed-evidence-${round}`, status: "running",
+        }, 30 + round);
       }
-    } finally {
-      await engine.stop();
+      // Reopening the engine must retain the superseding verdict as well as earned passes.
+      const engine = new WorkflowEngine(store, () => {}, options);
+      try {
+        engine.start();
+        engine.activateSubmission(submissionId);
+        await waitFor(() => store.getRun(`run-${id}`)?.status ===
+          (round === lastRound ? "completed" : "waiting_for_session"));
+        const attempt = store.latestAttemptForNode(submissionId, "p1")!;
+        assert.equal(attempt.runner, round === lastRound ? null : "claude", `round ${round}`);
+        if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
+        if (round >= 3 && round < lastRound) {
+          latestPassId = attempt.id;
+          assert.partialDeepStrictEqual(attempt.verdict, { verdict: "pass", summary: `Approved on call ${round}` });
+          const pass = store.listReceipts(submissionId).find(receipt => receipt.edgeId === "p1-pass");
+          assert.equal(pass?.sourceAttemptId, attempt.id);
+          assert.partialDeepStrictEqual(pass?.payload, { verdict: { summary: `Approved on call ${round}` } });
+        }
+        if (round === lastRound) {
+          assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+        }
+      } finally {
+        await engine.stop();
+      }
     }
-  }
-  assert.deepEqual(calls, { claude: 3, codex: 4 });
-});
+    assert.deepEqual(calls, { claude: lastRound - 1, codex: lastRound });
+  });
+}
 
 for (const change of ["added", "edited", "removed", "recreated"] as const) {
   test(`directive changes invalidate a prior judge pass: ${change}`, async () => {
@@ -3120,8 +3150,7 @@ test(`restart retains Persona input and ${scenario ?? "transport"} correction wi
   }
   const changedCapture = (scenario === "parse" || missing) && priorCalls === 1;
   if (changedCapture) later.evidence.artifacts = artifacts.map(item => ({ ...item, id: "txt_later" }));
-  if (changedCapture && !missing) store.finalizeSubmissionTextArtifacts(`submission-${id}`,
-    artifacts.map(item => ({ ...item, stagingId: `stage-${id}` })));
+  if (changedCapture && !missing) seedPinnedTextArtifact(store, submissionId, artifacts[0]!);
   const input = personaReviewInput(store.getSubmission(`submission-${id}`)!, store.getWorkflowVersionById(`version-${id}`)!);
   if (missingImage) {
     assert.deepEqual(input.citationManifest?.images, ["img_missing_storage"]);
@@ -3217,7 +3246,7 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
 
   const { images } = retainedTestImage(store, submissionId, "img_after_pin");
   const artifacts = store.finalizeSubmissionTextArtifacts(submissionId, [{
-    id: "txt_after_pin", stagingId: "stage-after-pin", ordinal: 0, displayName: "later.txt", caption: "Later output",
+    stagingId: "stage-after-pin", ordinal: 0, displayName: "later.txt", caption: "Later output",
     repositoryScope: "repo-01", mimeType: "text/plain", bytes: 2, content: "ok",
     sha256: createHash("sha256").update("ok").digest("hex"), createdAt: 7,
   }]);
@@ -3230,7 +3259,7 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
     deliveredImages.push((options?.images ?? []).map(image => image.id));
     return JSON.stringify({ verdict: "pass", summary: "Reviewed", confidence: 1, approvalDetails: {
       reason: "Observed", evidence: [{ kind: "image", path: "img_after_pin", quote: "Pixels" },
-        { kind: "artifact", path: "txt_after_pin", quote: "ok" }],
+        { kind: "artifact", path: artifacts[0]!.id, quote: "ok" }],
     } });
   });
   const engine = providerRetryEngine(store, runner, Date.now);
@@ -3238,13 +3267,14 @@ test("restart with an empty pinned manifest rejects later image and artifact IDs
   try { await waitFor(() => ["completed", "blocked"].includes(store.getRun(`run-${id}`)?.status ?? "")); }
   finally { await engine.stop(); }
   assert.equal(prompts.length, 1);
-  assert.doesNotMatch(prompts[0]!, /"citationLabel"\s*:|img_after_pin|txt_after_pin/);
+  assert.doesNotMatch(prompts[0]!, /"citationLabel"\s*:|img_after_pin/);
+  assert.ok(!prompts[0]!.includes(artifacts[0]!.id));
   assert.deepEqual(deliveredImages, [[]]);
   assert.equal(store.personaOperationCalls(input.operationId), 2);
   assert.equal(store.getRun(`run-${id}`)?.status, "blocked");
   const attempt = store.latestAttemptForNode(submissionId, "p")!;
   assert.match(attempt.error ?? "", /Invalid image citation "img_after_pin"\. Allowed image labels: \(none\)/);
-  assert.match(attempt.error ?? "", /Invalid artifact citation "txt_after_pin"\. Allowed artifact labels: \(none\)/);
+  assert.ok(attempt.error?.includes(`Invalid artifact citation "${artifacts[0]!.id}". Allowed artifact labels: (none)`));
   assert.equal(attempt.verdict, null);
 });
 
@@ -3595,7 +3625,7 @@ for (const legacy of [true, false]) test(`a ${legacy ? "legacy" : "pinned"} repo
     interruptPersonaReview(store, id, reviewer.persona, input, 0, null);
     const pinned = snapshot.evidence.artifacts?.[0];
     assert.ok(pinned);
-    store.finalizeSubmissionTextArtifacts(submissionId, [{ ...pinned, stagingId: "stage-" + id }]);
+    seedPinnedTextArtifact(store, submissionId, pinned);
     const later = { ...snapshot, evidence: { ...snapshot.evidence, artifacts: [{ ...pinned, id: "txt_later_capture" }] } };
     store.updateSubmissionCapture(submissionId, { context: workflowJson(later), evidence: workflowJson(later.evidence) }, 5);
   }
@@ -5669,7 +5699,7 @@ test("repository review verifies executor capability, the live grant at material
   // that owns no event-loop handles and never settles its promises.
   const keepAlive = setTimeout(() => {}, 15_000);
   t.after(() => clearTimeout(keepAlive));
-  const scenarios = ["unsupported", "cancel acknowledged", "conflict", "gap", "failed query", "revoked before materialization", "equal replay", "revoked during cleanup", "unresponsive", "unreturned", "returned before start", "returned after terminal", "stale"] as const;
+  const scenarios = ["unsupported", "cancel acknowledged", "conflict", "gap", "failed query", "Persona call cancellation", "revoked before materialization", "equal replay", "revoked during cleanup", "unresponsive", "unreturned", "returned before start", "returned after terminal", "stale"] as const;
   // The permission decision must hold even when the supervisor's watchdog has never fired.
   t.mock.timers.enable({ apis: ["setInterval"] });
   for (const [index, scenario] of scenarios.entries()) {
@@ -5748,10 +5778,20 @@ test("repository review verifies executor capability, the live grant at material
             bytes: 0, items: 0, durationMs: 1, truncated: false, handles: [],
           },
         };
+        let sequence = 3;
+        if (scenario === "Persona call cancellation") {
+          const audit = { workloadId: request.workloadId, attemptId, operation: "glob" as const,
+            snapshotDigest: request.artifact.digest, inputHash: "1".repeat(64), durationMs: 1, truncated: false, handles: [] };
+          yield { ...envelope, type: "repository_query", eventId: randomUUID(), sequence: ++sequence,
+            audit: { ...audit, operationId: randomUUID(), status: "ok", code: null, bytes: 14, items: 1 } };
+          yield { ...envelope, type: "repository_query", eventId: randomUUID(), sequence: ++sequence,
+            audit: { ...audit, operationId: randomUUID(), status: "cancelled", code: "cancelled",
+              cancellationScope: "call", bytes: 0, items: 0 } };
+        }
         if (scenario === "stale") store.cancelRun(runId, "operator cancelled", Date.now());
         // "unreturned" claims a completed verdict without ever reporting the provider's return.
-        if (scenario !== "unreturned") yield { ...envelope, type: "persona_returned", eventId: randomUUID(), sequence: 4 };
-        yield { ...envelope, type: "terminal", eventId: randomUUID(), sequence: scenario === "unreturned" ? 4 : 5, capability: REPOSITORY_EVIDENCE_CAPABILITY,
+        if (scenario !== "unreturned") yield { ...envelope, type: "persona_returned", eventId: randomUUID(), sequence: ++sequence };
+        yield { ...envelope, type: "terminal", eventId: randomUUID(), sequence: ++sequence, capability: REPOSITORY_EVIDENCE_CAPABILITY,
           result: { status: "completed", usage: {}, result: { kind: "persona_verdict", verdict: {
             verdict: "pass", approvalDetails: { reason: "Verified", evidence: [] }, summary: "Verified", confidence: 1,
           } } } };
@@ -5794,8 +5834,10 @@ test("repository review verifies executor capability, the live grant at material
       unreturned: /no verified repository execution/i,
       "returned before start": /returned before it started/i,
       "returned after terminal": /sequence mismatch/i,
+      "Persona call cancellation": /Repository query failed: cancelled/,
     }[scenario]);
-    if (scenario === "unreturned" || scenario === "returned before start" || scenario === "returned after terminal") {
+    if (scenario === "unreturned" || scenario === "returned before start" || scenario === "returned after terminal" ||
+        scenario === "Persona call cancellation") {
       assert.equal(openDb().prepare("SELECT state FROM workflow_repository_workloads WHERE id=?").get(callId)?.state, "failed");
       assert.equal(openDb().prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind IN ('terminal','persona_returned')").get(callId), undefined);
     }
@@ -5814,9 +5856,13 @@ test("repository review verifies executor capability, the live grant at material
       ? [] : [{ workloadId: callId, generation: 1 }], scenario);
     const rows = openDb().prepare("SELECT sequence FROM workflow_repository_events WHERE workload_id=? ORDER BY sequence").all(callId);
     assert.deepEqual(rows.map(row => row.sequence), {
-      unsupported: [], "cancel acknowledged": [1], conflict: [1], gap: [1], "failed query": [1, 2, 3, 4], "revoked before materialization": [1],
+      unsupported: [], "cancel acknowledged": [1], conflict: [1], gap: [1], "failed query": [1, 2, 3, 4],
+      "Persona call cancellation": [1, 2, 3, 4, 5], "revoked before materialization": [1],
       unresponsive: [1], stale: [1, 2, 3], "equal replay": [1, 2, 3, 4, 5], "revoked during cleanup": [1, 2, 3, 4, 5], unreturned: [1, 2, 3], "returned before start": [1, 2], "returned after terminal": [1, 2, 3],
     }[scenario]);
+    if (scenario === "Persona call cancellation") {
+      t.diagnostic("Persona review rejected a call-scoped cancellation after a usable query and recorded no verdict.");
+    }
   }
 });
 
@@ -5952,6 +5998,13 @@ for (const { id, description, query, severity } of [
               } };
             };
             if (request.submissionId.endsWith("-unrelated")) {
+              // The cancelled worktree read cannot resolve the off-diff finding.
+              yield { ...event(), type: "repository_query", audit: {
+                operationId: randomUUID(), workloadId: request.workloadId, attemptId: request.attemptId,
+                snapshotDigest: request.artifact.digest, operation: "read", readLayer: "worktree", inputHash: "b".repeat(64),
+                status: "cancelled", code: "cancelled", cancellationScope: "call",
+                bytes: 0, items: 0, durationMs: 1, truncated: false, handles: [],
+              } };
               yield read("notes.txt", "worktree");
               yield read("unrelated-removed.txt", "worktree", true);
               yield read(finding.path, "index");

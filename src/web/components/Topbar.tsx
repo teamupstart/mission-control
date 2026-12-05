@@ -25,6 +25,8 @@ import { LostTasksControl } from "./LostTasksControl.tsx";
 import { Keycap } from "./Keycap.tsx";
 import { SpendChip } from "./SpendChip.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { InboxMark } from "./InboxMark.tsx";
+import type { InboxMarkFigures } from "../lib/inbox-title-bar.ts";
 
 /**
  * The topbar, as one component with everything it draws handed in.
@@ -76,6 +78,22 @@ export interface TopbarProps {
    * not "nothing dismissed", so this is what keeps the pulse from implying all clear.
    */
   inboxUnavailable?: boolean;
+  /**
+   * The `inbox-title-bar` preview's Inbox mark. Present only while the flag is on: the mark is
+   * then the bar's last control, and the pulse drops its `to answer`, `snoozed`, `to read` and
+   * `inbox unavailable` segments, whose figures and held state the mark carries. Absent, the bar
+   * is exactly what it was.
+   */
+  inboxMark?: {
+    figures: InboxMarkFigures;
+    /** The dismissals cannot be read, so the inbox is held: the ring draws a dashed track. */
+    held: boolean;
+  };
+  /**
+   * The `need you` segment's tooltip under the preview, which says what it counts and why a
+   * Needs you session adds nothing to the badge. Absent, the segment keeps today's wording.
+   */
+  needYouTip?: string;
   /**
    * Open launch failures, counted by group - the failed tiles and notices waiting on the
    * operator. Optional so the Display preview, which has no fleet behind it, draws none.
@@ -215,10 +233,12 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         sessions={isTopbarItemShown(layout, "sessions") ? props.sessions : null}
         attention={isTopbarItemShown(layout, "needYou") ? props.attention : 0}
         working={isTopbarItemShown(layout, "working") ? props.working : 0}
-        inbox={props.inbox}
-        snoozed={props.snoozed ?? 0}
-        toRead={props.toRead ?? 0}
-        inboxUnavailable={props.inboxUnavailable ?? false}
+        // Under the preview the Inbox mark carries these, so the pulse draws none of them.
+        inbox={props.inboxMark ? 0 : props.inbox}
+        snoozed={props.inboxMark ? 0 : props.snoozed ?? 0}
+        toRead={props.inboxMark ? 0 : props.toRead ?? 0}
+        inboxUnavailable={props.inboxMark ? false : props.inboxUnavailable ?? false}
+        {...(props.needYouTip !== undefined ? { needYouTip: props.needYouTip } : {})}
         onOpenInbox={props.onOpenInbox}
         didNotStart={props.didNotStart ?? 0}
         onShowDidNotStart={props.onShowDidNotStart ?? (() => {})}
@@ -361,6 +381,15 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
             />
           )}
         </div>
+        {/* The bar's last control, after the tools group, so it anchors the right edge. */}
+        {props.inboxMark && (
+          <InboxMark
+            figures={props.inboxMark.figures}
+            held={props.inboxMark.held}
+            chord={formatChord(bindings.inbox)}
+            onOpen={props.onOpenInbox}
+          />
+        )}
       </div>
     </>
   );
@@ -443,6 +472,7 @@ function FleetPulse({
   snoozed,
   toRead,
   inboxUnavailable,
+  needYouTip,
   onOpenInbox,
   didNotStart,
   onShowDidNotStart,
@@ -478,6 +508,8 @@ function FleetPulse({
   toRead: number;
   /** See `TopbarProps.inboxUnavailable`. */
   inboxUnavailable: boolean;
+  /** See `TopbarProps.needYouTip`. */
+  needYouTip?: string;
   onOpenInbox: () => void;
   /**
    * Dispatches that never started, by group. Like `to answer`, not an optional item: it renders
@@ -509,7 +541,7 @@ function FleetPulse({
           n={attention}
           label="need you"
           tone="attention"
-          tip={`${attention} session${attention === 1 ? " is" : "s are"} waiting on you`}
+          tip={needYouTip ?? `${attention} session${attention === 1 ? " is" : "s are"} waiting on you`}
         />
       )}
       {working > 0 && (

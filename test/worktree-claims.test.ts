@@ -101,7 +101,7 @@ function runs(path: string, name: string): Array<Record<string, string | null>> 
   return readFileSync(file, "utf8").trim().split("\n").map((line) => JSON.parse(line));
 }
 
-/** A repository whose `deps/` is ignored, so step output never dirties the tree. */
+/** A repository whose claim install writes into the ignored `deps/` directory. */
 function repository(prefix: string): { origin: string; clone: string; sha: string } {
   const { origin, clone } = mkOriginAndClone(prefix);
   writeFileSync(join(origin, ".gitignore"), "deps/\n");
@@ -125,7 +125,7 @@ function advance(fixture: { origin: string; clone: string }, file: string, conte
 function manager(claim: WorktreeClaim | null, deps: Partial<WorktreeManagerDeps> = {}): WorktreeManager {
   return new WorktreeManager(db, {
     occupancy: emptyOccupancy,
-    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim }),
+    resolvePolicy: () => ({ enabled: true, maxSlots: 1, setupArgv: null, claim, preservePaths: ["deps"] }),
     claimEnvironment: async (names) =>
       buildClaimEnvironment({ names, daemonEnv: DAEMON_ENV, daemonToken: DAEMON_TOKEN, loginShell: {} }),
     ...deps,

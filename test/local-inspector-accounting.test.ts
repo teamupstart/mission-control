@@ -15,8 +15,13 @@ import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { build } from "esbuild";
+import { RepositoryResultSchema, type RepositoryResult } from "../src/shared/repository-access.ts";
 import { DEFAULT_WORKFLOW_POLICY } from "../src/shared/workflow.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -62,6 +67,7 @@ async function harness(t: TestContext, id: string, provider: Provider, options: 
   executor?: Executor;
   /** Hand the real executor a return sink that throws instead of the supervisor's. */
   failingSink?: boolean;
+  mcp?: Parameters<typeof localExecutor>[3];
 } = {}) {
   const runId = `run-${id}`, submissionId = `submission-${id}`;
   const source = repository(t);
@@ -79,7 +85,7 @@ async function harness(t: TestContext, id: string, provider: Provider, options: 
   }, async () => {
     binaryCalls++;
     return options.providerBinary ? options.providerBinary(binaryCalls) : "/fixture/codex";
-  });
+  }, options.mcp);
   const engineOptions: ConstructorParameters<typeof WorkflowEngine>[2] = {
     workflowPolicy: () => ({ ...DEFAULT_WORKFLOW_POLICY, checksEnabled: true, repoAllowlist: access.granted ? [source.repo] : [] }),
     repositoryExecutor: options.executor ?? (options.failingSink ? withFailingSink(executor) : executor),
@@ -140,6 +146,145 @@ async function waitFor(check: () => boolean, timeoutMs = 3_000): Promise<void> {
 function report(label: string, value: Record<string, unknown>) {
   console.log(JSON.stringify({ case: label, ...value }));
 }
+
+for (const mode of ["replacement", "missing-proof", "workload-abort", "expired-budget"] as const) {
+  test(`Local Inspector MCP cancellation: ${mode}`, { timeout: 30_000 }, async t => {
+    const root = tempDir("mission-local-inspector-mcp-");
+    const bundle = join(root, "repository-mcp.mjs");
+    const replacementClock = join(root, "replacement-clock");
+    const replacementTimer = join(root, "replacement-timer");
+    const remainingAtReplacement = mode === "replacement" ? 1 : 0;
+    // Freeze time in the MCP child, then advance relative to its actual dispatched budget.
+    // Inspector uses the Command's remaining time, not the generic repository default.
+    // Hold the last millisecond open so real Git I/O can demonstrate admitted evidence.
+    // The daemon's deadline, shutdown timer, and the initial query timer stay real.
+    const clock = mode === "replacement" || mode === "expired-budget" ? `
+      import { existsSync as fixtureExists, appendFileSync as recordTimer, readFileSync as readFixture } from "node:fs";
+      const fixtureLaunch = JSON.parse(readFixture(process.env.REPOSITORY_MCP_DESCRIPTOR, "utf8"));
+      const fixtureElapsed = fixtureLaunch.budgets.attemptMs - ${remainingAtReplacement};
+      const fixtureStart = Date.now();
+      const replacementStarted = () => fixtureExists(${JSON.stringify(replacementClock)});
+      Date.now = () => fixtureStart + (replacementStarted() ? fixtureElapsed : 0);
+      const realTimeout = AbortSignal.timeout;
+      AbortSignal.timeout = ms => {
+        if (!replacementStarted()) return realTimeout(ms);
+        recordTimer(${JSON.stringify(replacementTimer)}, String(ms) + "\\n");
+        return ms === 1 ? new AbortController().signal : realTimeout(ms);
+      };
+    ` : "";
+    await build({ entryPoints: ["src/repository-mcp/server.ts"], bundle: true, platform: "node", format: "esm",
+      banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' + clock },
+      outfile: bundle });
+    const gitBinary = join(root, "pausing-git");
+    const started = gitBinary + ".started";
+    // Pause exactly one blob read. The marker means cancellation hits a live call,
+    // and the next read runs through the real Git object reader.
+    await writeFile(gitBinary, [
+      "#!/bin/sh", 'case " $* " in',
+      '  *" cat-file blob "*) if [ ! -e "$0.started" ]; then touch "$0.started"; exec sleep 20; fi;;',
+      "esac", 'exec git "$@"',
+    ].join("\n"), { mode: 0o700 });
+    let expiredReplacement: RepositoryResult | undefined;
+    const priorEvidence = mode === "workload-abort" || mode === "expired-budget";
+    const h = await harness(t, `mcp-${mode}`, async launch => {
+      const transport = new StdioClientTransport(launch.mcp);
+      const client = new Client({ name: "local-inspector-fixture", version: "1" });
+      const query = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
+        const reply = await client.callTool({ name, arguments: args }, undefined, { signal, timeout: 10_000 });
+        const content = reply.content as { type: string; text?: string }[];
+        assert.equal(content[0]?.type, "text");
+        return RepositoryResultSchema.parse(JSON.parse(content[0]!.text!));
+      };
+      try {
+        await client.connect(transport);
+        if (priorEvidence) assert.equal((await query("glob", {})).itemCount, 1);
+        const call = new AbortController();
+        const pending = query("read", { path: "submitted.txt" }, call.signal);
+        const cancelled = assert.rejects(pending, mode === "workload-abort" ? /closed/i : /fixture cancelled one call/);
+        await waitFor(() => existsSync(started));
+        if (mode === "workload-abort") await client.close();
+        else call.abort(new Error("fixture cancelled one call"));
+        await cancelled;
+        if (mode !== "workload-abort") {
+          // Observe the cancelled audit before advancing the clock or closing stdin.
+          await waitFor(() => Boolean(h.store.repositoryQueries(h.runId, 0, 10)?.items.some(row => row.audit.status === "cancelled")));
+        }
+        if (mode === "expired-budget") {
+          await writeFile(replacementClock, "");
+          expiredReplacement = await query("read", { path: "submitted.txt" });
+        }
+        if (mode === "replacement") {
+          await writeFile(replacementClock, "");
+          const replacement = await query("read", { path: "submitted.txt" });
+          assert.equal(replacement.status, "ok");
+          assert.equal(replacement.items[0]?.text, "submitted");
+          assert.ok(replacement.items[0]?.evidenceHandleId);
+        }
+      } finally {
+        await client.close();
+      }
+      return { verdict: clean, usage };
+    }, { mcp: { bundle, gitBinary } });
+    h.start();
+    await h.blocked(); // A pass reaches the second gate, which is blocked by the allowance of one.
+    const rows = h.store.repositoryQueries(h.runId, 0, 10)!.items.map(row => row.audit);
+    const first = h.latest();
+    assert.equal(first?.attempt, 1);
+    assert.equal(h.providerCalls, 1);
+    if (mode === "replacement") {
+      assert.equal(await readFile(replacementTimer, "utf8"), "1\n", "replacement timer uses only the remaining millisecond");
+      assert.equal(first?.state, "completed", first?.error ?? undefined);
+      assert.match(h.latest("inspect-again")?.error ?? "", /allowance is exhausted/);
+      assert.deepEqual(rows.map(row => row.status), ["cancelled", "ok"]);
+      assert.equal(rows[1]?.handles.length, 1);
+    } else {
+      assert.equal(first?.state, "error");
+      assert.match(first?.error ?? "", {
+        "missing-proof": /verified repository query/,
+        "workload-abort": /Repository query failed: cancelled/,
+        "expired-budget": /Repository query failed: budget_exhausted/,
+      }[mode]);
+      assert.equal(h.latest("inspect-again"), null);
+      assert.deepEqual(rows.map(row => row.status), {
+        "missing-proof": ["cancelled"],
+        "workload-abort": ["ok", "cancelled"],
+        "expired-budget": ["ok", "cancelled", "failed"],
+      }[mode]);
+    }
+    if (mode === "expired-budget") {
+      assert.equal(expiredReplacement?.code, "budget_exhausted");
+      assert.deepEqual(expiredReplacement?.items, []);
+      assert.equal(rows[2]?.code, "budget_exhausted");
+      assert.deepEqual(rows[2]?.handles, []);
+    }
+    const cancelled = rows.find(row => row.status === "cancelled");
+    assert.ok(cancelled);
+    assert.equal(cancelled.cancellationScope, mode === "workload-abort" ? "workload" : "call");
+    assert.equal(cancelled.items, 0);
+    assert.equal(cancelled.bytes, 0);
+    assert.deepEqual(cancelled.handles, []);
+    assert.ok(rows.every(row => row.workloadId === cancelled.workloadId && row.attemptId === first?.id));
+    report(mode, { attempt: first?.state, providerCalls: h.providerCalls,
+      replacementRemainingMs: clock ? remainingAtReplacement : undefined, audit: rows.map(row => ({
+      status: row.status, scope: row.cancellationScope, handles: row.handles.length,
+    })) });
+  });
+}
+
+test("Local Inspector rejects an unscoped cancellation even after a usable query", { timeout: 30_000 }, async t => {
+  const h = await harness(t, "legacy-cancellation", async launch => {
+    await audit(launch, { legacyCancellation: true });
+    return { verdict: clean, usage };
+  });
+  h.start();
+  await h.blocked();
+  const rows = h.store.repositoryQueries(h.runId, 0, 10)!.items.map(row => row.audit);
+  assert.deepEqual(rows.map(row => row.status), ["ok", "cancelled"]);
+  assert.equal(rows[1]?.cancellationScope, undefined);
+  assert.equal(h.latest()?.state, "error");
+  assert.match(h.latest()?.error ?? "", /Repository query failed: cancelled/);
+  assert.equal(h.latest("inspect-again"), null);
+});
 
 for (const scenario of [
   {

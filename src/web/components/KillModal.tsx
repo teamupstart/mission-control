@@ -1,3 +1,5 @@
+import { useFeatureFlag } from "../useFeatureFlag.ts";
+import { sessionEndActions } from "../lib/session-end-actions.ts";
 import { useState } from "react";
 import type { Session } from "@shared/types.ts";
 import { muxHandle } from "@shared/pane.ts";
@@ -36,10 +38,10 @@ export function KillModal({
 
   // Only a verified sole-pane home can be closed along with the agent.
   const killsMux = muxHandle(session);
-  const task = session.task;
+  const { task, showKill } = sessionEndActions(session, useFeatureFlag("managed-session-completion"));
 
   async function confirm(): Promise<void> {
-    if (busy) return;
+    if (busy || !showKill) return;
     setBusy(true);
     setError(null);
     const r = await api.kill(session.id);
@@ -136,7 +138,7 @@ export function KillModal({
             </Tooltip>
           )}
           <Tooltip label="Terminate this agent now">
-            <button type="submit" className="btn btn-danger" autoFocus disabled={busy}>
+            <button type="submit" className="btn btn-danger" autoFocus disabled={busy || !showKill}>
               {busy ? "Killing…" : "Kill"}
             </button>
           </Tooltip>

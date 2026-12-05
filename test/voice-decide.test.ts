@@ -707,6 +707,18 @@ test("identical spoken names at the start or a possible split show the candidate
   router.reset();
 });
 
+test("phonetic namesakes retain the who question with zero or two running entries", async t => {
+  for (const state of ["not-running", "running"] as const) {
+    const alice = { ...name("Alice"), state };
+    const roster = [alice, { ...alice, key: "another-alice" }];
+    const { router, cards, asked, say } = routerRig(() => answered(null), roster);
+    t.after(() => router.reset());
+    await say("Alice’s, check the build");
+    assert.deepEqual(asked.map(batch => batch.map(q => q.kind)), [["who"]]);
+    assert.equal(cards.at(-1)?.state, "unsure");
+  }
+});
+
 test("a doubtful first name asks who, and the answer is the target", async () => {
   const roster = ["Steve", "Stevie"].map((n) => name(n, "codex"));
   const cards: VoiceCard[] = [];

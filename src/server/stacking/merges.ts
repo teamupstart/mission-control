@@ -12,7 +12,7 @@ import { correctStackBase } from "./lineage.ts";
 // merge the child into that finished branch on GitHub - and the poller, which reads only state
 // and merge time, then recorded that merge as the task's outcome. Both halves live here:
 //
-//  - `landing`: a stacked pull request's merge completes work only when it reached the
+//  - `directLanding`: a stacked pull request's merge completes work only when it reached the
 //    repository's default branch. Read through the stacking seam (one small GraphQL call that
 //    names both the base and the default branch) and remembered, because a merged pull
 //    request's base can never change again.
@@ -33,10 +33,11 @@ export interface StackedPrLookup {
    * a stacked task's primary repository. `taskId` names the task when the caller knows it.
    */
   isStackedTaskPr(url: string, taskId: string | null): boolean;
+  carriedStackLanding(url: string): { completionHold: string | null } | null;
 }
 
 export class StackMergeWatch {
-  /** Settled verdicts by lowercased URL. Only `landed` and `stray` are final. */
+  /** The child's direct merge target is immutable. A parent landing can supersede it. */
   private readonly verdicts = new Map<string, Exclude<MergeLanding, "unknown">>();
   /** `child key \0 parent url` pairs already retargeted from a merge observation. */
   private readonly retargeted = new Set<string>();
@@ -46,7 +47,7 @@ export class StackMergeWatch {
    * not be read, or does not report the pull request merged yet) holds the merge for this tick
    * exactly as a merge with no reported instant is held: the next poll asks again.
    */
-  async landing(url: string, cwd: string | null, github: StackGitHub): Promise<MergeLanding> {
+  private async directLanding(url: string, cwd: string | null, github: StackGitHub): Promise<MergeLanding> {
     const key = url.toLowerCase();
     const known = this.verdicts.get(key);
     if (known) return known;
@@ -77,7 +78,9 @@ export class StackMergeWatch {
    */
   async held(url: string, cwd: string | null, taskId: string | null, lookup: StackedPrLookup, github: StackGitHub): Promise<Exclude<MergeLanding, "landed"> | null> {
     if (!lookup.isStackedTaskPr(url, taskId)) return null;
-    const landing = await this.landing(url, cwd, github);
+    const carried = lookup.carriedStackLanding(url);
+    if (carried) return carried.completionHold ? "stray" : null;
+    const landing = await this.directLanding(url, cwd, github);
     return landing === "landed" ? null : landing;
   }
 

@@ -8,7 +8,7 @@ import type { ResolvedModel } from "@shared/model-choice.ts";
 import type { LlmProviderView, ThinkingLevel } from "@shared/types.ts";
 import {
   WORKFLOW_LIMITS,
-  WORKFLOW_PERSONA_MODEL_SPEC,
+  workflowPersonaModelSpec,
   normalizePersonaName,
   personaEffortLevels,
 } from "@shared/workflow.ts";
@@ -334,7 +334,7 @@ export function PersonaModelControl({
       <ModelField
         id={id}
         anchor={null}
-        spec={WORKFLOW_PERSONA_MODEL_SPEC}
+        spec={workflowPersonaModelSpec(runner)}
         value={value}
         resolved={resolved}
         runner={runner}

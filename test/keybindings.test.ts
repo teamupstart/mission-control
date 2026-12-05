@@ -357,6 +357,8 @@ test("file actions own Shift+F, Shift+O, and l and every default round-trips fro
     chordFromEvent(key("g", { ctrl: true })),
     // `[`, fold the session rail. Uncased, so it is spelled as typed with no shift token.
     chordFromEvent(key("[")),
+    // `i`, open or close the Inbox (the `inbox-title-bar` preview).
+    chordFromEvent(key("i")),
   ]);
   for (const a of ACTIONS) assert.ok(producible.has(a.defaultBinding), `${a.id} unreachable`);
 });
@@ -550,6 +552,27 @@ test("settings search is a global action defaulting to ⌘K, and it rebinds and 
   resetBinding("settingsSearch");
   assert.equal(stored().settingsSearch, undefined);
   assert.equal(sent().settingsSearch, undefined);
+});
+
+test("inbox is a global toggle defaulting to i, gated by the inbox-title-bar flag, and it rebinds and resets", () => {
+  const inbox = ACTIONS.find((a) => a.id === "inbox");
+  assert.ok(inbox, "inbox missing from the customizable registry");
+  assert.equal(inbox.group, "global");
+  assert.equal(inbox.label, "Open Inbox");
+  assert.equal(inbox.defaultBinding, "i");
+  assert.equal(inbox.featureFlag, "inbox-title-bar");
+  assert.equal(chordFromEvent(key("i")), "i");
+  // `e` keeps its contextual behaviour beside it.
+  assert.equal(ACTIONS.find((a) => a.id === "review")?.defaultBinding, "e");
+  // The only gated action: no other shortcut changes with the flag.
+  assert.deepEqual(ACTIONS.filter((a) => a.featureFlag).map((a) => a.id), ["inbox"]);
+
+  setBinding("inbox", "shift+i");
+  assert.equal(stored().inbox, "shift+i");
+  assert.equal(sent().inbox, "shift+i");
+  resetBinding("inbox");
+  assert.equal(stored().inbox, undefined);
+  assert.equal(sent().inbox, undefined);
 });
 
 // ---- the override store ----

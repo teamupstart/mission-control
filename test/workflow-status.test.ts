@@ -207,13 +207,12 @@ test("artifact reconciliation leaves unused storage absent and reports failures 
   registry.applyDiscovery([]);
   try {
     manager.start();
-    await new Promise<void>(resolve => setImmediate(resolve));
+    await t.waitFor(() => assert.ok(errors.mock.calls.some(call =>
+      call.arguments[0] === "[workflow] event=repository_reconcile_failed error=artifact_unavailable")));
     const status = manager.status();
     assert.equal(status.lastRetentionError, null);
     assert.equal(status.lastRetentionCompacted, 1);
     assert.equal(status.lastRetentionDeleted, 1);
-    assert.ok(errors.mock.calls.some(call =>
-      call.arguments[0] === "[workflow] event=repository_reconcile_failed error=artifact_unavailable"));
   } finally {
     await manager.stop();
     rmSync(root);

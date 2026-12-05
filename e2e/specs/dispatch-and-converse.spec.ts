@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import type { Locator, Page } from "@playwright/test";
 
@@ -1411,4 +1412,49 @@ test("a managed launch shows only the human task request, and the agent still ge
   const launchTurn = served.messages.find((m) => m.role === "user");
   expect(launchTurn?.text).toContain(PLATFORM_ONLY_LAUNCH_LINE);
   expect(launchTurn?.text).toContain(HUMAN_REQUEST);
+});
+
+test("a shaped managed launch shows the request, then a task context card that holds no launch contract", async ({
+  dashboard,
+  daemon,
+}) => {
+  // Task shaping on, with the suite's fake shaper answering two guidance entries.
+  const shaper = fileURLToPath(new URL("../fixtures/fake-shaper.mjs", import.meta.url));
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: "task-shaping", enabled: true }, "PUT");
+  await api(daemon, "/api/shaping", {
+    kind: "upsert",
+    shaper: { id: "acme-guidance", label: "Acme guidance", stage: "select", transport: { type: "command", command: process.execPath, args: [shaper, "ok"] } },
+  }, "PUT");
+  await api(daemon, "/api/shaping", { kind: "enable", id: "acme-guidance", enabled: true }, "PUT");
+  await dispatch(dashboard, daemon, { task: HUMAN_REQUEST });
+
+  const row = dashboard.getByRole("navigation", { name: "Sessions" }).locator("button.rail-row").first();
+  await expect(row).toHaveClass(/tone-idle/, { timeout: 60_000 });
+  await row.click();
+  const detail = dashboard.locator(".console-detail");
+  await expect(detail.locator(".turn").getByText(`Mock reply to: ${HUMAN_REQUEST}`)).toBeVisible();
+  const yours = detail.locator('.transcript-log article[aria-label="you"]');
+  await expect(yours).toHaveCount(1);
+
+  // The bubble is still exactly the request. The card under it is the section, and only the
+  // section: the contract composed around the request stays out of both.
+  await expect(yours.locator(".turn-text")).toHaveText(HUMAN_REQUEST);
+  const card = yours.getByRole("group", { name: "Task context" });
+  await expect(card.locator("summary")).toHaveText(/^Task context added by Mission Control · 2 entries · /, { timeout: 30_000 });
+  await card.locator("summary").click();
+  const text = card.getByRole("region", { name: "Task context as delivered" });
+  await expect(text).toContainText("### Acme guidance: Idempotent charges");
+  await expect(text).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+  await expect(yours).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+
+  // The terminal rendering draws the same card under the same command line.
+  const terminalView = detail.getByRole("button", { name: "Conversation view" });
+  await terminalView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Terminal" }).click();
+  await expect(detail.getByRole("region", { name: "Conversation terminal" })).toBeVisible();
+  await expect(yours.locator(".pty-command")).toHaveText(HUMAN_REQUEST);
+  await expect(yours.getByRole("group", { name: "Task context" })).toBeVisible();
+  await expect(yours).not.toContainText(PLATFORM_ONLY_LAUNCH_LINE);
+  await terminalView.click();
+  await dashboard.getByRole("menuitemradio", { name: "Chat" }).click();
 });

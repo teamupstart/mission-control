@@ -27,8 +27,8 @@ function paneAgent(wholeTurns = true) {
       } };
     },
     process: {
-      argv: ["node", "pane-agent.mjs", "http://fixture", "token", "%1", "/repo", "/transcripts"],
-      env: wholeTurns ? { PANE_AGENT_TURNS: "turns.jsonl" } : {},
+      argv: ["node", "pane-agent.mjs", "http://fixture", "token", "/repo", "/transcripts"],
+      env: { TMUX_PANE: "%1", ...(wholeTurns ? { PANE_AGENT_TURNS: "turns.jsonl" } : {}) },
       stdin,
       stdout: { write: (text: string) => {
         if (text === `${ESC}[2J${ESC}[H`) screen = "";

@@ -498,6 +498,7 @@ test("workflow evidence rows preserve old image defaults and validate text artif
 
   const artifact = {
     id: "artifact",
+    citation_id: "published-artifact",
     submission_id: "submission",
     staging_id: "stage-text",
     ordinal: 0,

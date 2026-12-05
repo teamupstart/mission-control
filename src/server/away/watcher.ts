@@ -99,6 +99,22 @@ export interface AwayDeps {
    * from then on. Until then they live and die with the digest, which is only in memory.
    */
   reportsDigestClaimed?: () => void;
+  /**
+   * Told after a pass whose stalls differ from the last pass's, in which sessions stall, under
+   * which rule, or with which facts (`stallsSignature`). The Inbox figures fold the stalls into
+   * Stuck rows, and no registry event carries a stall, so this is how a new or cleared stall
+   * reaches the tray.
+   */
+  stallsChanged?: () => void;
+}
+
+/**
+ * What the Inbox figures read from the stalls: which sessions stall, under which rule, and the
+ * fingerprint their dismissal keys on. Not `forMs`, nor `reason`, whose sentence carries the
+ * minutes, so a stall that only ages never re-announces itself.
+ */
+function stallsSignature(stalls: readonly Stall[]): string {
+  return stalls.map((s) => `${s.sessionId}:${s.kind}:${s.fingerprint}:${s.since}`).join("|");
 }
 
 export interface AwayWatcher {
@@ -146,6 +162,8 @@ export function startAwayWatcher(
   /** The previous scope, to diff against. Null until the first tick seeds it. */
   let prev: AlertScope | null = null;
   let stalls: Stall[] = [];
+  /** `stallsSignature` of the last pass's stalls, so only a change is announced. */
+  let stallsSeen = "";
   let buffer: AwayBuffer | null = null;
   /** A closed window waiting to be read as a digest. See takePending. */
   let pending: AwayBuffer | null = null;
@@ -227,6 +245,15 @@ export function startAwayWatcher(
         stalls = detectStalls(snap.sessions, workflowRuns, unpushed, t, stallThresholds(cfg));
       } else {
         stalls = [];
+      }
+      const signature = stallsSignature(stalls);
+      if (signature !== stallsSeen) {
+        stallsSeen = signature;
+        try {
+          deps.stallsChanged?.();
+        } catch (err) {
+          console.error("[away] announcing changed stalls failed:", err);
+        }
       }
 
       const scope: AlertScope = {

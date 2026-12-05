@@ -1,3 +1,4 @@
+import { managedEndDisposition, type ManagedEpisodeView } from "@shared/types.ts";
 import { markReportRead, type ReportItem } from "@shared/reports.ts";
 import type { SpeakerSummary } from "@shared/voice-announcements.ts";
 import type { InboxMessageKind } from "@shared/inbox.ts";
@@ -122,6 +123,8 @@ import type {
   WorktreesConfigPatch,
   AttentionDismissal,
   AttentionDismissalWrite,
+  AttentionSnooze,
+  SnoozeAttentionItem,
   InspectorFindingsResponse,
   ReportGuidanceView,
 } from "@shared/protocol.ts";
@@ -2148,6 +2151,17 @@ export const api = {
   /** End a session's declared wait. `awaitingId` refuses a wait the session re-declared since. */
   clearAwaiting: (id: string, awaitingId: string) =>
     post(`/api/sessions/${encodeURIComponent(id)}/awaiting/clear`, { awaitingId }),
+  managedHistory: () => fetchJson<import("@shared/types.ts").ManagedEpisodeView[]>("/api/managed-episodes"),
+  endEpisode: (episode: ManagedEpisodeView) => post(`/api/managed-episodes/${encodeURIComponent(episode.id)}/end`, {
+    expectedSessionId: episode.sessionId, expectedTaskId: episode.taskId, expectedDisposition: managedEndDisposition(episode)
+  }),
+  resumeEpisode: (id: string, backend: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/resume`, {backend,payload:"agent"}),
+  /** Retry the guarded return of an ended episode's held checkouts; every guard is rechecked. */
+  retryEpisodeReturn: (id: string) => post(`/api/managed-episodes/${encodeURIComponent(id)}/return`, {}),
+  /** Restore a recovery diff to a separate checkout. The daemon replays and verifies before handoff. */
+  restoreRecoveryItem: (itemId: string, destination: string) =>
+    post<ActionResult & { restore?: import("@shared/types.ts").RecoveryRestoreView; baseOid?: string }>(
+      `/api/recovery-items/${encodeURIComponent(itemId)}/restore`, { destination }),
   kill: (id: string) => post(`/api/sessions/${encodeURIComponent(id)}/kill`),
   /** Pause one session: freeze it now, or once its current turn ends. */
   pauseSession: (id: string, mode: SessionPauseMode = "now") =>
@@ -2337,8 +2351,11 @@ export const api = {
     selections?: PlanDecisionAnswer[] | null,
     approveFutureBundles = false,
     voiceSubmitId?: string,
+    workflowDecisionRequestId?: string,
+    goalAmendmentClick?: string,
   ) =>
-    post(`/api/reviews/${encodeURIComponent(id)}/resolve`, { action, response, selections, approveFutureBundles, voiceSubmitId }),
+    post<ActionResult & { code?: string }>(`/api/reviews/${encodeURIComponent(id)}/resolve`,
+      { action, response, selections, approveFutureBundles, voiceSubmitId, workflowDecisionRequestId, goalAmendmentClick }),
   /**
    * "Remind me later" on a `request_input` question: park it for `delay` and release the agent
    * with what to do meanwhile. The daemon adds the delay to its own clock.
@@ -2487,6 +2504,15 @@ export const api = {
       accepted?: { itemId: string; revision: number }[];
       superseded?: string[];
     }>(`/api/attention/dismissals`, { items }),
+  // Stuck rows set aside with Remind me later (`src/server/attention-snoozes.ts`), under the
+  // `inbox-title-bar` preview. Null from the read means "not known", never "nothing snoozed".
+  listAttentionSnoozes: () =>
+    fetchJsonWithSignal<{ snoozes: AttentionSnooze[] }>("/api/attention/snoozes"),
+  // The daemon sets the return time from its own clock and the chosen preset.
+  snoozeAttentionItem: (snooze: SnoozeAttentionItem) =>
+    post<ActionResult & { snooze?: AttentionSnooze }>(`/api/attention/snoozes`, snooze),
+  // Show now: brings the row back before its time, through the sweep's own clear path.
+  clearAttentionSnooze: (itemId: string) => del(`/api/attention/snoozes/${encodeURIComponent(itemId)}`),
   reportLaunchFailure: (taskId: string, repoRoot: string) =>
     post<ActionResult & { task?: Task; existing?: boolean }>(`/api/launch-failures/report`, { taskId, repoRoot }),
   retryLaunchFailure: (taskId: string) =>

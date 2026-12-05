@@ -33,3 +33,8 @@ test("ensemble effort uses the background job unless the pinned Persona supplied
   });
   assert.equal(resolveEvaluatorExecution({ ...persona, effort: "max", model: "gpt-5.6-test" }, pins, deps).effort, undefined);
 });
+
+test("a Claude runner-only Persona pin keeps the ensemble balanced model", () => {
+  const execution = resolveEvaluatorExecution({ ...persona, runner: "claude", model: null }, pins, deps);
+  assert.equal(execution.modelId, "claude-sonnet-5");
+});

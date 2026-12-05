@@ -241,7 +241,7 @@ const RESIDENTS_ENTRY: TourEntry = {
   title: RESIDENTS_TITLE,
   preview: {
     summary:
-      "Meet Agent Shepherd, the resident that ships with Mission Control, and the sidebar "
+      "Meet Agent Shepherd, one of the residents that ship with Mission Control, and the sidebar "
       + "where long-running agents live.",
     outcomes: [
       "See what the built-in Agent Shepherd does for you",

@@ -1,4 +1,4 @@
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -203,5 +203,139 @@ test("Foreman structured review routes through the SDK transport with tools disa
     }
   } finally {
     restore();
+  }
+});
+
+function completionVerifier(t: TestContext) {
+  const intent = "Verify the push-to-talk change on the latest revision.";
+  const request = "Wait for both CI and Inspector before finishing.";
+  const retry = "Retrying CI on 42d8389e0.";
+  const ci = "CI green on ac61e0fe1.";
+  const inspector = "Inspector clean on ac61e0fe1.";
+  let received = "";
+  // Stand in for the tool-less verifier at the transport boundary. Only the
+  // current head's two results satisfy the fixture's operator request.
+  t.after(configureClaudeRunnerTransport(() => "sdk", {
+    executable: async () => "/fake/bin/claude",
+    env: () => ({}),
+    query: async ({ prompt }) => {
+      assert.ok(typeof prompt === "string");
+      received = prompt;
+      const complete = received.includes(ci) && received.includes(inspector);
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield {
+            type: "result", subtype: "success", is_error: false, session_id: "verify",
+            structured_output: { complete, summary: complete ? "Verified." : "Current-head result missing." },
+          };
+        },
+      };
+    },
+  }));
+  async function verify(transcript: Parameters<typeof verifyItem>[0]["transcript"]) {
+    received = "";
+    const result = await verifyItem({
+      session: { name: "push-to-talk", cwd: "/repo", gitBranch: "feature" },
+      intent, round: 1, diff: "", diffTruncated: false, diffMayIncludeOtherWork: false,
+      transcript,
+      transcriptTruncated: false, standards: [], standardsTruncated: false,
+      instructions: "", priorGaps: [],
+    }, "claude-opus-5", "claude");
+    assert.equal(result.kind, "verdict", result.kind === "failed" ? result.reason : undefined);
+    assert.ok(received.includes(intent));
+    const body = received.match(/## What the agent did \(transcript since this item was delivered; truncated for length\)\n([\s\S]*?)\n\n----- END UNTRUSTED EVIDENCE/)?.[1];
+    assert.ok(body, "the truncated transcript remains inside the evidence fence");
+    assert.ok(body.length <= 60_000, "the transcript including its omission marker fits the budget");
+    return { body, verdict: result.verdict };
+  }
+  return { intent, request, retry, ci, inspector, verify };
+}
+
+test("long completion transcripts deliver the task and current-head results to the verifier", async (t) => {
+  const { formatTranscript } = await import("../src/server/foreman/prompt.ts");
+  const { planPromptedWrapup } = await import("../src/server/foreman/prompted-wrapup.ts");
+  const { intent, request, retry, ci, inspector, verify } = completionVerifier(t);
+  type Message = Parameters<typeof verifyItem>[0]["transcript"][number];
+  const turn = (text: string, tools: Message["tools"] = []): Message => ({ id: "", ts: 0, role: "assistant", text, tools });
+  const user = (text: string): Message => ({ ...turn(text), role: "user" });
+  const check = (input: string) => ({ name: "check", input });
+  const fullCI = "Source: " + ".".repeat(850) + ci + ".".repeat(850);
+  const fullReview = "Review record: " + ".".repeat(1_100) + inspector;
+  const poll = (i: number) => ({ name: "poll", input: JSON.stringify({ status: "running", cursor: String(i).padEnd(1_800, "x") }) });
+  const traffic = Array.from({ length: 48 }, (_, i) => turn("Checking progress.", [poll(i)]));
+  const pollBurst = turn("Polling.", Array.from({ length: 4_000 }, () => ({ name: "read_poll_status" })));
+  const wait = turn("Waiting for Inspector.");
+  const clarification = "Verify the signed release build on Apple silicon.";
+  const longRequest = user(request.padEnd(36_000, ".") + clarification);
+  const review = turn(inspector);
+  const lateCI = "Working. ".padEnd(6_500, ".") + ci + " More progress.".padEnd(6_500, ".");
+  const ciInput = turn("", [check(fullCI)]);
+  const reviewInput = turn("", [check(fullReview)]);
+  const oldRuns = Array.from({ length: 40 }, (_, i) => check(("CI failed on 42d8389e0, run " + i).padEnd(1_800, ".")));
+  const requirements = Array.from({ length: 23 }, (_, i) => user(("Release requirement " + i).padEnd(1_790, ".")));
+  const ordinary = [user(request), turn(retry)];
+  const delegated = traffic.map((message, i): Message => ({
+    ...user(message.tools[0]!.input!),
+    ...(i % 2 ? { origin: "session" } : { originUnresolved: true }),
+  }));
+  const cases: { name: string; messages: Message[]; kept?: string[]; missing?: "ci" | "inspector" }[] = [
+    {
+      name: "latest final reply supersedes an obsolete retry",
+      messages: [...ordinary, ...traffic, turn(ci + " " + inspector)],
+    },
+    {
+      name: "current CI and Inspector in separate turns with intervening progress",
+      messages: [...ordinary, ...traffic, ciInput, wait, ...traffic.slice(0, 9), review],
+      kept: [fullCI],
+    },
+    {
+      name: "late prose CI and Inspector before 4,000 polls survive beside a neutral final reply",
+      messages: [...ordinary, ...traffic, turn(lateCI), review, pollBurst, turn("Finished the work.")],
+      kept: ["Finished the work."],
+    },
+    {
+      name: "a clarification beyond the ordinary opening excerpt is preserved",
+      messages: [longRequest, turn(retry), ...traffic, ciInput, reviewInput],
+      kept: [clarification, fullCI, fullReview],
+    },
+    {
+      name: "opening instructions and newest complete calls fit beside obsolete reports",
+      messages: [...ordinary, ...requirements, user(clarification), ...traffic, turn("", [...oldRuns, check(fullCI)]), reviewInput],
+      kept: [...requirements.map(m => m.text), clarification, fullCI, fullReview],
+    },
+    {
+      name: "prose CI between progress and an operator clarification survives",
+      messages: [...ordinary, ...traffic.slice(0, 13), turn(ci), ...traffic.slice(13, 26), user(clarification), ...traffic, review],
+      kept: [clarification],
+    },
+    {
+      name: "delegated and unattributed updates leave room for the operator's clarification",
+      messages: [...ordinary, ...delegated, user(clarification), ciInput, reviewInput],
+      kept: [clarification, fullCI, fullReview],
+    },
+    {
+      name: "obsolete green CI and current pending CI still hold completion",
+      messages: [...ordinary, turn("CI green on 42d8389e0."), turn("", [check("CI pending on ac61e0fe1.")]), ...traffic, review],
+      kept: ["CI pending on ac61e0fe1."], missing: "ci",
+    },
+    {
+      name: "genuinely missing Inspector holds even with green current CI",
+      messages: [...ordinary, ...traffic, ciInput], kept: [fullCI], missing: "inspector",
+    },
+  ];
+  for (const { name, messages, kept = [], missing } of cases) {
+    await t.test(name, async () => {
+      assert.ok(formatTranscript(messages).length > 60_000);
+      const { body, verdict } = await verify(messages.map((m, i) => ({ ...m, id: String(i), ts: i })));
+      for (const text of [request, retry, ...kept]) assert.ok(body.includes(text), "expected original source excerpt");
+      assert.ok(body.includes("omitted"), "the prompt discloses omissions inside the evidence fence");
+      assert.equal(body.includes(ci), missing !== "ci", "current-head CI");
+      assert.equal(body.includes(inspector), missing !== "inspector", "current-head Inspector");
+      const plan = planPromptedWrapup(intent, verdict, {
+        triggers: ["prompted"], wrapup: "ask", settleMs: 0,
+        skipScoutWrapup: true, skipReviewArtifactWrapup: true,
+      }, true);
+      assert.equal(plan.kind, missing ? "hold" : "ask-wrapup");
+    });
   }
 });

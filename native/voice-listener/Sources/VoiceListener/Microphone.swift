@@ -119,6 +119,7 @@ struct SpeechGate {
     private var quiet = 0
     private var startNs: Int64 = 0
     private var capturedAt: Int64 = 0
+    private var holdDeadlineNs: Int64?
     private var firstVoicedSample = 0
     // Voiced samples in the open phrase. Every phrase boundary starts it again from zero.
     private var voicedSamples = 0
@@ -135,6 +136,14 @@ struct SpeechGate {
         self.endOfSpeechMs = endOfSpeechMs
     }
 
+    // A new phrase in the same physical hold shares the deadline of its first onset.
+    fileprivate func nextPhrase(discarding: Bool = false) -> SpeechGate {
+        var next = SpeechGate(held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: onSegmentDropped)
+        next.holdDeadlineNs = holdDeadlineNs
+        next.discarding = discarding
+        return next
+    }
+
     mutating func updateEndOfSpeechMs(_ duration: Int) -> Segment? {
         endOfSpeechMs = duration
         guard quiet >= silenceSamples else { return nil }
@@ -143,7 +152,7 @@ struct SpeechGate {
         let excess = quiet - silenceSamples
         let nextLead = Array(lead.suffix(excess))
         defer {
-            self = SpeechGate(held: held, endOfSpeechMs: duration, limit: limit, onSegmentDropped: onSegmentDropped)
+            self = nextPhrase()
             lead = nextLead
         }
         guard !discarding else { return nil }
@@ -158,14 +167,13 @@ struct SpeechGate {
         overflowPrefix != nil || !samples.isEmpty || (!discarding && pending.contains { abs($0) > Self.activityFloor })
     }
 
-    mutating func interrupt(unfinished: Bool = false) {
-        let interruptedSpeech = unfinished || discarding || !samples.isEmpty
+    mutating func interrupt() {
+        let interruptedSpeech = discarding || !samples.isEmpty
         if !samples.isEmpty { onSegmentDropped(segment(samples).speechStartHostUs, .interrupted) }
         if let prefix = overflowPrefix {
             onSegmentDropped(prefix.speechStartHostUs, .captureLimit)
         }
-        self = SpeechGate(held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: onSegmentDropped)
-        discarding = interruptedSpeech
+        self = nextPhrase(discarding: interruptedSpeech)
     }
 
     private func segment(_ pcm: [Float]) -> Segment {
@@ -206,11 +214,30 @@ struct SpeechGate {
             startNs = endNs - Int64(lead.count + frame.count) * Segment.sampleNs
             capturedAt = toUnixMs(startNs)
             firstVoicedSample = lead.count + (frame.firstIndex { abs($0) > Self.activityFloor } ?? frame.count)
+            if held, limit.spansHold, holdDeadlineNs == nil {
+                holdDeadlineNs = startNs + Int64(firstVoicedSample + limit.samples) * Segment.sampleNs
+            }
             onSpeechStart((startNs + Int64(firstVoicedSample) * Segment.sampleNs) / 1000)
             samples = lead
             voicedSamples = 0
         }
         if active { lead.removeAll(keepingCapacity: true) }
+        // Legacy daemons reserve a pending action for only 35 seconds. Count the
+        // whole buffer and settle at 30 seconds, including lead-in and closing silence.
+        let capacity = holdDeadlineNs.map { max(0, Int(($0 - startNs) / Segment.sampleNs)) }
+            ?? (limit.samples + (limit != .legacy ? firstVoicedSample : 0))
+        // VAD labels a whole frame. At the duration boundary, speech in its in-budget
+        // prefix must not make a quiet suffix count as speech beyond the limit.
+        let room = max(0, capacity - samples.count)
+        if limit != .legacy, active, !discarding, room < frame.count,
+           !frame.dropFirst(room).contains(where: { abs($0) > Self.activityFloor }) {
+            if room > 0 {
+                samples.append(contentsOf: frame.prefix(room))
+                voicedSamples += room
+                quiet = 0
+            }
+            return feed(Array(frame.dropFirst(room)), active: false, endNs: endNs, toUnixMs: toUnixMs, onSpeechStart: onSpeechStart)
+        }
         // Keep only enough trailing quiet to reach the configured silence boundary.
         let count = active ? frame.count : min(frame.count, silenceSamples - quiet)
         quiet = active ? 0 : quiet + count
@@ -220,17 +247,14 @@ struct SpeechGate {
             lead = Array(lead.suffix(frame.count - count))
         }
 
-        // Legacy daemons reserve a pending action for only 35 seconds. Count the
-        // whole buffer and settle at 30 seconds, including lead-in and closing silence.
-        let capacity = limit.samples + (limit == .oneMinute ? firstVoicedSample : 0)
-        if !discarding && ((limit == .oneMinute && !active) || count <= capacity - samples.count) {
+        if !discarding && ((limit != .legacy && !active) || count <= capacity - samples.count) {
             samples.append(contentsOf: frame.prefix(count))
             if active { voicedSamples += count }
             if ended {
                 defer { samples.removeAll(); voicedSamples = 0 }
                 return segment(samples)
             }
-            if limit == .oneMinute || samples.count < capacity { return nil }
+            if limit != .legacy || samples.count < capacity { return nil }
         }
         // Drop the entire unfinished instruction. Its tail must never start another segment.
         if !discarding {
@@ -257,9 +281,13 @@ final class SpeechSegmenter {
     private var pendingStart: (ns: Int64, clock: CaptureClock)?
     private var gate: SpeechGate
 
-    init(held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
-         onSegmentDropped: @escaping SegmentDropped = { _, _ in }) throws {
-        gate = SpeechGate(held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: onSegmentDropped)
+    convenience init(held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
+                     onSegmentDropped: @escaping SegmentDropped = { _, _ in }) throws {
+        try self.init(gate: SpeechGate(held: held, endOfSpeechMs: endOfSpeechMs, limit: limit, onSegmentDropped: onSegmentDropped))
+    }
+
+    private init(gate: SpeechGate) throws {
+        self.gate = gate
         guard let detector = fvad_new() else { throw CaptureError.format }
         guard fvad_set_sample_rate(detector, 16_000) == 0, fvad_set_mode(detector, 2) == 0 else {
             fvad_free(detector)
@@ -271,15 +299,15 @@ final class SpeechSegmenter {
     deinit { fvad_free(detector) }
 
     var preview: Segment? { gate.preview }
-    var endOfSpeechMs: Int { gate.endOfSpeechMs }
+    func afterInterruptedPhrase() throws -> SpeechSegmenter { try SpeechSegmenter(gate: gate.nextPhrase(discarding: true)) }
     func updateEndOfSpeechMs(_ duration: Int) -> Segment? { gate.updateEndOfSpeechMs(duration) }
 
     var canRecover: Bool { gate.canRecover(with: pending) }
 
-    func interrupt(unfinished: Bool = false) {
+    func interrupt() {
         pending.removeAll()
         pendingStart = nil
-        gate.interrupt(unfinished: unfinished)
+        gate.interrupt()
     }
 
     func finish(at release: Int64) -> Segment? {
@@ -340,8 +368,6 @@ final class InputSegmenter {
     var preview: Segment? { segmenter.preview }
     private var segmenter: SpeechSegmenter
     private let held: Bool
-    private let limit: CaptureLimit
-    private let onSegmentDropped: SegmentDropped
     func updateEndOfSpeechMs(_ duration: Int) -> Segment? { segmenter.updateEndOfSpeechMs(duration) }
 
     // Each held interruption starts a discard through 800 ms of silence. At most three
@@ -385,12 +411,11 @@ final class InputSegmenter {
     private func interrupt() {
         converter.reset()
         converterDelay = 0
-        if held, let end = deliveredThrough, segmenter.canRecover, let next = try? SpeechSegmenter(held: true, endOfSpeechMs: segmenter.endOfSpeechMs, limit: limit, onSegmentDropped: onSegmentDropped) {
+        if held, let end = deliveredThrough, segmenter.canRecover, let next = try? segmenter.afterInterruptedPhrase() {
             // Keep the original detector and its partial frame so late key-up
             // classifies only the samples actually inside the hold.
             if interrupted.count == 3 { interrupted.removeFirst().speech.interrupt() }
             interrupted.append((segmenter, end, .now + .seconds(2)))
-            next.interrupt(unfinished: true)
             segmenter = next
         } else {
             segmenter.interrupt()
@@ -404,8 +429,6 @@ final class InputSegmenter {
     init(source: AVAudioFormat, held: Bool = false, endOfSpeechMs: Int = Directive.defaultEndOfSpeechMs, limit: CaptureLimit = .oneMinute,
          onSegmentDropped: @escaping SegmentDropped = { _, _ in }) throws {
         self.held = held
-        self.limit = limit
-        self.onSegmentDropped = onSegmentDropped
         guard source.sampleRate > 0, source.channelCount > 0,
               let mono = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1),
               let converter = AVAudioConverter(from: source, to: mono) else { throw CaptureError.format }
@@ -605,7 +628,7 @@ final class Microphone {
         self.onSpeechStart = onSpeechStart
         self.onSegmentDropped = onSegmentDropped
         self.onQueueFull = onQueueFull
-        heldSpeech = held ? HeldSpeech() : nil
+        heldSpeech = held ? HeldSpeech(limit: max(120 * 16_000, limit.samples + 16_000 * 2)) : nil
         (segments, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingOldest(2))
         try Self.selectInput(selection, from: devices) { device in
             var object = device

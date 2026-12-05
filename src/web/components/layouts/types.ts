@@ -1,3 +1,4 @@
+import type { SessionAsks } from "@shared/inbox/index.ts";
 import type { IdleRailSections } from "../../lib/idle-rail-sections.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { ReportItem } from "@shared/reports.ts";
@@ -46,6 +47,7 @@ export interface SessionViewProps {
   idleRailSections?: IdleRailSections;
   /** Driverless startup rows. Board-only, inert, and excluded from every session total. */
   restoringSessions?: RestoringSession[];
+  managedHistory?: React.ReactNode;
   /**
    * Every known task, unfiltered. Lookups only: resolving a drop's title, and the
    * dependency/ordering reads (`nextUpTaskId`, `backlogIndex`) that are wrong unless
@@ -124,8 +126,18 @@ export interface SessionViewProps {
    * opens the resident's conversation through `onOpenResident`.
    */
   residentVisitors?: ReadonlySet<string>;
+  /**
+   * The asks each session holds (`inboxFigures`' per-session shares), under the `inbox-title-bar`
+   * preview only: the Board's Needs you header draws one dot per ask its sessions hold. Absent,
+   * the header is what it was.
+   */
+  askShares?: ReadonlyMap<string, SessionAsks> | null;
   onOpenResident?: (sessionId: string) => void;
-  onOpenReviews: (id: string) => void;
+  /**
+   * Answer a session's asks: its review modal, or under the `inbox-title-bar` preview the Inbox
+   * opened on that session, on the question `reviewId` names when an Answer passes one.
+   */
+  onOpenReviews: (id: string, reviewId?: string) => void;
   /** One-shot request to reveal a session's integrated Diff tab, optionally at one fix. */
   diffTabRequest: { sessionId: string; commit: string | null; nonce: number } | null;
   onOpenFiles: (id: string) => void;

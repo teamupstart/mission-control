@@ -1,10 +1,17 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { McpListTasks, McpTaskSnapshot } from "@shared/protocol.ts";
+import type { McpListTasks, McpTaskSnapshot, McpTaskStackedPr } from "@shared/protocol.ts";
 import type { Task } from "@shared/types.ts";
 import { taskRepoPrSummaries, taskRepoRefs } from "@shared/task-repos.ts";
 import { taskAfterWorkForReads, taskShapingForReads } from "./shaping/reads.ts";
-import { listTasks, primaryRepoPrForTask } from "./db.ts";
+import {
+  listTasks,
+  primaryRepoPrForTask,
+  siblingPrIsUnresolved,
+  stackOwnershipConflictsForTask,
+  stackDecisionPrsForTask,
+  workEpisodeSiblingPrsForTask,
+} from "./db.ts";
 
 const CursorSchema = z.object({
   version: z.literal(1),
@@ -28,12 +35,29 @@ export function taskReadSnapshot(task: Task): McpTaskSnapshot {
   // omit that session-private feedback while preserving the durable PR projection.
   const shown = taskShapingForReads(task);
   const afterWork = taskAfterWorkForReads(shown);
+  const stackedPrs = stackedPrsForRead(task.id);
+  const stackDecisionPrs = stackDecisionPrsForTask(task.id);
+  const stackOwnershipConflicts = stackOwnershipConflictsForTask(task.id)
+    .map((conflict) => ({ prUrl: conflict.prUrl, otherTaskIds: conflict.otherTaskIds }));
   return {
     ...shown,
     ...(afterWork ? { shapingAfterWork: afterWork } : {}),
     prUrl,
     repoPrs: taskRepoPrSummaries(task, { ...primary, prUrl }, () => null),
+    ...(stackedPrs.length > 0 ? { stackedPrs } : {}),
+    ...(stackOwnershipConflicts.length > 0 ? { stackOwnershipConflicts } : {}),
+    ...(stackDecisionPrs.length > 0 ? { stackDecisionPrs } : {}),
   };
+}
+
+/** The same-session stacked pull requests recorded for a task, with what each one holds. */
+function stackedPrsForRead(taskId: string): McpTaskStackedPr[] {
+  return workEpisodeSiblingPrsForTask(taskId).map((row) => ({
+    prUrl: row.prUrl,
+    state: row.mergedAt !== null ? "merged" : row.closedAt !== null ? "closed" : row.resolvedAt !== null ? "resolved" : "open",
+    holdsCompletion: siblingPrIsUnresolved(row),
+    awaitingDecision: row.needsDecision && siblingPrIsUnresolved(row),
+  }));
 }
 
 /** Reads durable rows, including completed tasks no longer in the Registry. */

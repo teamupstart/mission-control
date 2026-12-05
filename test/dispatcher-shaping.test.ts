@@ -287,6 +287,10 @@ test("with the flag off, and with no shaper, turn one and argv are byte-identica
     const none = await terminalDispatch({ agent, repo, taskId: `none-${agent}`, intent });
     assertRunning(none.task);
     assert.equal(none.prompt, (await unshapedExpectation(none.task, intent)) + guidance);
+    if (agent === "codex") {
+      assert.match(none.prompt, /Schedule the first check near the expected finish/);
+      assert.match(none.prompt, /back off between checks/);
+    }
     // Normalized for what every launch mints afresh: Pi's session id, the disposable state
     // home and the per-worktree credential path.
     const argvOf = (run: Run) => run.argv.map((arg) => (arg === run.argv[run.argv.indexOf("--session-id") + 1] ? "<id>" : arg)

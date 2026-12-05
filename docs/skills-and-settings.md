@@ -320,7 +320,7 @@ these stays in this browser, and which of them acts publicly under your account.
 | Group | Reach | Categories |
 |-------|-------|-----------|
 | **This screen** | This browser | **Display** (layout, the Line's density, conversation rendering, message formatting, board card, top bar; its **Skin** picker reaches this machine, see below), **Keyboard**, **Dispatch** |
-| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Standing instructions**, **Reports**, **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
+| **Sessions** | This machine | **Setup** (`This installation`, including the **Repositories** family), **Feature flags**, **Harnesses**, **Tasks**, **Task shaping** (preview, while its flag is on), **Worktrees**, **Skills** (`Writes ~/`), **Standing instructions**, **Reports**, **Inbox** (preview, while its flag is on), **Cost** (`Writes ~/`), **Telemetry**, **Storage**, **Restore** (reads and writes the owner-only state library) |
 | **Background work** | This machine | **Foreman**, **Workflows**, **Task sources**, **Conductor** (temporarily unavailable), **Models** |
 | **Leaves the machine** | Acts on GitHub | **GitHub Inspector**, **Shipping**, **Trust** |
 
@@ -374,6 +374,13 @@ agent whose reports are muted, with **Unmute**. A saved guidance reaches session
 afterwards. The guidance is the `reports` backup domain; muted agents are not backed up, since a
 snapshot restored onto another installation would name agents that never ran there. See
 [When reports get chatty](attention-and-alerts.md#when-reports-get-chatty).
+
+**Inbox** (`#/settings/inbox`) sits after Reports and exists only while the `inbox-title-bar`
+preview is on. Under **Inbox categories** it has one checkbox per kind of inbox row, every one on
+by default, and each is searchable from the palette. A category that is off leaves the inbox list,
+its tabs and its counts without resolving anything. Its Reports checkbox starts from the alert
+popover's old **Agent reports are listed in the inbox** switch. The categories are part of the
+`ui` backup domain. See [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview).
 
 Display's **Appearance** panel holds the **Skin** picker, a row of preview tiles for Default
 (today's dark look), the light **Daylight** and **Paper** skins, and the dark **Blueprint**

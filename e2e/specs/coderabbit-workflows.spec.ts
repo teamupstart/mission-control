@@ -362,10 +362,14 @@ test("the new No-Mistakes stage uses YAML defaults without tuning",async({dashbo
  const worklistTab = dashboard.getByRole("tab", { name: /^Review worklist/ });
  await worklistTab.click();
  await expect(worklistTab).toHaveAttribute("aria-selected", "true");
+ // A stage selection from Evidence must also open its detail in the worklist.
+ await dashboard.getByRole("tab", { name: /^Evidence/ }).click();
+ await expect(dashboard.getByRole("tabpanel", { name: /^Evidence/ })).toBeVisible();
  const pipeline = dashboard.getByRole("group", { name: "Workflow run pipeline" });
  await pipeline.getByRole("button", { name: /^Command · coderabbit .*Skipped/ }).click();
+ await expect(worklistTab).toHaveAttribute("aria-selected", "true");
  const warning = "Neither root .coderabbit.yaml nor .coderabbit.config.ts exists";
- const summary = dashboard.getByRole("region", { name: "Review worklist" }).locator(".wf-run-summary");
+ const summary = dashboard.getByRole("region", { name: "Review worklist" }).getByRole("status").filter({hasText: warning});
  await expect(summary).toContainText(warning);
  await summary.scrollIntoViewIfNeeded();
  await shot(dashboard, "no-mistakes-yaml-gate");

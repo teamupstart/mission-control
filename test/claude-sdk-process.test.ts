@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { ChildProcess } from "node:child_process";
 import { join } from "node:path";
 import { claudeSdkSpec } from "../src/server/harness/claude/sdk.ts";
-import { defaultClaudeSdkDeps } from "../src/server/harness/claude/sdk-deps.ts";
+import { defaultClaudeSdkDeps, startClaudeQuery } from "../src/server/harness/claude/sdk-deps.ts";
 import { tempDir } from "./temp-root.mjs";
 
 test("the real Claude SDK transport exposes its child lifetime and still drains on stop", { timeout: 15_000 }, async (t) => {
@@ -51,4 +52,131 @@ lines.on("close", () => { writeFileSync("drained", "stdin closed"); process.exit
   for await (const event of handle.events) if (event.kind === "exited") break;
   assert.equal(readFileSync(join(root, "drained"), "utf8"), "stdin closed");
   assert.throws(() => process.kill(childPid, 0), { code: "ESRCH" });
+});
+
+test("failed Claude query construction stops its child and waits for close before rejecting", { timeout: 10_000 }, async t => {
+  const root = tempDir("mission-sdk-construction-");
+  const failure = new Error("construction failed after spawn");
+  let stopRequests = 0;
+  let releaseChild!: () => void;
+  let rejectedBeforeClose = false;
+  const abortController = new AbortController();
+  t.after(() => abortController.abort());
+  const start = startClaudeQuery({
+    prompt: (async function* () {})(),
+    options: {cwd: root, pathToClaudeCodeExecutable: process.execPath, env: {}, abortController,
+      canUseTool: async () => ({behavior: "deny", message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false}
+  }, ({options}) => {
+    const child = options!.spawnClaudeCodeProcess!({command: process.execPath,
+      args: ["-e", "process.stdin.resume()"], cwd: root, env: {}, signal: abortController.signal});
+    // Delay the effect of the stop request until the assertion below. Closing stdin
+    // then lets the real child exit and Node deliver its real close event.
+    t.mock.method(child, "kill", () => { stopRequests++; return true; });
+    releaseChild = () => child.stdin.end();
+    t.after(releaseChild);
+    throw failure;
+  });
+  const rejected = assert.rejects(start, error => { rejectedBeforeClose = true; return error === failure; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stopRequests, 1);
+  assert.equal(rejectedBeforeClose, false);
+  releaseChild();
+  await rejected;
+});
+
+test("failed Claude construction force-stops a child that ignores SIGTERM and preserves the error after close", {timeout: 15000}, async t => {
+  const cwd = tempDir("claude-stubborn-child-");
+  const failure = new Error("vendor refused startup");
+  const abortController = new AbortController();
+  let closed = false;
+  const start = startClaudeQuery({
+    prompt: (async function* () {})(),
+    options: {cwd, pathToClaudeCodeExecutable: process.execPath, env: {}, abortController,
+      canUseTool: async () => ({behavior: "deny", message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false}
+  }, ({options}) => {
+    const child = options!.spawnClaudeCodeProcess!({command: process.execPath,
+      args: ["-e", `const fs = require("node:fs");
+        process.on("SIGTERM", () => fs.writeFileSync("term", "received"));
+        process.stdin.resume();
+        fs.writeFileSync("ready", "ready");`], cwd, env: {}, signal: abortController.signal});
+    assert.ok(child instanceof ChildProcess);
+    t.after(() => { if (!closed) child.kill("SIGKILL"); });
+    child.once("close", () => { closed = true; });
+    // The constructor throws synchronously. Wait for the real child to install
+    // its signal handler before allowing the production cleanup to send SIGTERM.
+    const deadline = Date.now() + 5000;
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    while (!existsSync(join(cwd, "ready")) && Date.now() < deadline) Atomics.wait(sleeper, 0, 0, 10);
+    assert.ok(existsSync(join(cwd, "ready")));
+    child.once("exit", (_code, signal) => assert.equal(signal, "SIGKILL"));
+    throw failure;
+  });
+  await assert.rejects(start, error => error === failure);
+  assert.equal(closed, true);
+  assert.equal(readFileSync(join(cwd, "term"), "utf8"), "received");
+});
+
+test("a failed Claude constructor returns its original error after child exit while a helper holds the output pipes", {timeout: 12_000}, async t => {
+  const cwd = tempDir("claude-inherited-output-");
+  const ready = join(cwd, "helper-pid");
+  const failure = new Error("constructor failed with an inherited pipe");
+  const abortController = new AbortController();
+  let closed = false;
+  const start = startClaudeQuery({
+    prompt: (async function* () {})(),
+    options: {cwd, pathToClaudeCodeExecutable: process.execPath, env: {}, abortController,
+      canUseTool: async () => ({behavior: "deny", message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false}
+  }, ({options}) => {
+    const child = options!.spawnClaudeCodeProcess!({command: process.execPath,
+      args: ["-e", `require("node:child_process").spawn(process.execPath, ["-e",
+        'require("node:fs").writeFileSync("helper-pid.tmp", String(process.pid)); require("node:fs").renameSync("helper-pid.tmp","helper-pid"); setInterval(() => {}, 1000)'],
+        {stdio: ["ignore", "inherit", "inherit"]});`], cwd, env: {}, signal: abortController.signal});
+    assert.ok(child instanceof ChildProcess);
+    child.once("close", () => { closed = true; });
+    t.after(() => {
+      if (!closed) child.kill("SIGKILL");
+      if (existsSync(ready)) {
+        const pid = Number(readFileSync(ready, "utf8"));
+        assert.ok(Number.isSafeInteger(pid) && pid > 1);
+        process.kill(pid, "SIGKILL");
+      }
+    });
+    const deadline = Date.now() + 5000;
+    const sleeper = new Int32Array(new SharedArrayBuffer(4));
+    while (!existsSync(ready) && Date.now() < deadline) Atomics.wait(sleeper, 0, 0, 10);
+    assert.ok(existsSync(ready));
+    throw failure;
+  });
+  await assert.rejects(start, error => error === failure);
+  assert.equal(closed, true, "the owned child closed before rejection");
+  process.kill(Number(readFileSync(ready, "utf8")), 0);
+});
+
+test("failed construction times out with closure still pending when the OS has not confirmed either stop", {timeout: 12_000}, async t => {
+  const cwd = tempDir("claude-unconfirmed-stop-");
+  const failure = new Error("unconfirmed constructor failure");
+  const abortController = new AbortController();
+  const signals: unknown[] = [];
+  let closed = false;
+  let closure!: Promise<void>;
+  let release!: () => void;
+  const start = startClaudeQuery({
+    prompt: (async function* () {})(),
+    onFailedStartClosure: proof => { closure = proof.then(() => { closed = true; }); },
+    options: {cwd, pathToClaudeCodeExecutable: process.execPath, env: {}, abortController,
+      canUseTool: async () => ({behavior: "deny", message: "fixture"}), settingSources: [], hooks: {}, includePartialMessages: false}
+  }, ({options}) => {
+    const child = options!.spawnClaudeCodeProcess!({command: process.execPath, args: ["-e", "process.stdin.resume()"],
+      cwd, env: {}, signal: abortController.signal});
+    t.mock.method(child, "kill", (signal: unknown) => { signals.push(signal); return false; });
+    release = () => child.stdin.end();
+    t.after(release);
+    throw failure;
+  });
+  await assert.rejects(start, error => error === failure);
+  assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  assert.equal(closed, false);
+  release();
+  await closure;
+  assert.equal(closed, true);
 });

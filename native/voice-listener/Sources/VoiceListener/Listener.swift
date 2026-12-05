@@ -9,9 +9,25 @@ private let hasHoldPipe = ProcessInfo.processInfo.environment["MISSION_VOICE_HOL
 enum SpeechDrop { case interrupted, queueFull, captureLimit }
 typealias SegmentDropped = (Int64, SpeechDrop) -> Void
 
-enum CaptureLimit: Int {
-    case legacy = 30, oneMinute = 60
-    var samples: Int { rawValue * 16_000 }
+struct CaptureLimit: Equatable {
+    let seconds: Int
+    let spansHold: Bool
+    static let legacy = Self(seconds: 30, spansHold: false)
+    static let oneMinute = Self(seconds: 60, spansHold: false)
+    static let twoMinutes = Self(seconds: 120, spansHold: true)
+    static let fiveMinutes = Self(seconds: 300, spansHold: true)
+
+    private init(seconds: Int, spansHold: Bool) {
+        self.seconds = seconds
+        self.spansHold = spansHold
+    }
+
+    init?(configuredSeconds: Int) {
+        guard [60, 120, 300].contains(configuredSeconds) else { return nil }
+        self.init(seconds: configuredSeconds, spansHold: true)
+    }
+
+    var samples: Int { seconds * 16_000 }
 
     init(daemonProtocol: String?) {
         let version = daemonProtocol?.components(separatedBy: ".") ?? []
@@ -22,6 +38,7 @@ enum CaptureLimit: Int {
 struct LocalHoldGrant: Decodable, Equatable {
     let session: String
     let grant: String
+    var holdLimitMs: Int32?
 }
 
 struct HoldEdge: Codable {
@@ -35,9 +52,16 @@ struct HoldEdge: Codable {
 struct Directive: Decodable {
     var localHold: LocalHoldGrant?
     static let defaultEndOfSpeechMs = 2000
+    func limit(fallback: CaptureLimit) throws -> CaptureLimit {
+        guard let captureSeconds else { return fallback }
+        guard let limit = CaptureLimit(configuredSeconds: captureSeconds) else { throw CaptureError.format }
+        return limit
+    }
+
     let revision: String
     let captureRevision: String?
     let capture: Bool
+    var captureSeconds: Int?
     let endOfSpeechMs: Int?
     let inputDevice: String
     let speak: Speak?
@@ -53,6 +77,7 @@ struct Directive: Decodable {
 struct Hello: Encodable {
     var speech: SpeechHello?
     let version = hasHoldPipe ? "4.3" : "4.2"
+    let configurableCapture = true
     let reportsSpeechOnset = true
     let reconcilesDirectOnsets: Bool? = hasHoldPipe ? true : nil
     let backend = "fluidaudio"
@@ -632,11 +657,14 @@ protocol SegmentTranscriber {
             return
         }
         guard edge.session == grant.session else { return }
+        // Match the host watchdog, including a host that predates configurable capture.
+        let maxHoldUs = Int64(grant.holdLimitMs ?? 120_000) * 1000
+        guard maxHoldUs > 0 else { return }
         let revision = "\(grant.grant):\(edge.press)"
         switch edge.action {
         case .start:
             let now = hostTimeUs()
-            guard edge.press >= 0, edge.press <= now, now - edge.press < 120_000_000,
+            guard edge.press >= 0, edge.press <= now, now - edge.press < maxHoldUs,
                   edge.press > latestPress, let recognizer, !playback.busy,
                   microphonePermission() == "granted" else { return }
             // Free the previous tap immediately. Its buffered audio still decodes in release order.
@@ -652,7 +680,7 @@ protocol SegmentTranscriber {
                 return
             }
             deadline = Task {
-                try? await Task.sleep(for: .microseconds(120_000_000 - (now - edge.press)))
+                try? await Task.sleep(for: .microseconds(maxHoldUs - (now - edge.press)))
                 guard !Task.isCancelled, current?.revision == revision else { return }
                 current?.cancel()
                 current = nil
@@ -662,7 +690,7 @@ protocol SegmentTranscriber {
             deadline?.cancel()
             current = nil
             guard edge.action == .release, let end = edge.release, end > edge.press,
-                  end - edge.press < 120_000_000 else { batch.cancel(); return }
+                  end - edge.press < maxHoldUs else { batch.cancel(); return }
             latestPress = end
             batch.localReleaseUs = end
             if draining.count >= 8 { draining.removeFirst().cancel() }
@@ -798,11 +826,11 @@ protocol SegmentTranscriber {
         // Push-to-talk previews are never held: a hold shows its words as before.
         batch.firstPreviewVoicedMs = held ? nil : next.firstPreviewVoicedMs
         current = batch
-        let limit = captureLimit
+        let limit = try next.limit(fallback: captureLimit)
         let microphone = try openInput(next.inputDevice, held, duration, limit, { [daemon] onset in
             daemon.startSpeech(onset, revision: captureRevision, direct: direct)
         }, { [daemon] onset, reason in
-            daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: limit == .oneMinute && reason == .captureLimit)
+            daemon.settleSpeech(onset, revision: captureRevision, exceededLimit: limit != .legacy && reason == .captureLimit)
         }, { [weak self] stopped in
             guard let self, self.current?.mic === stopped else { return }
             self.current?.cancel()

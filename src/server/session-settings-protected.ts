@@ -51,5 +51,6 @@ export const protectedSettings = [
   operatorSetting("foreman.mode", "foreman-tier", "Grants live action delivery.", "Foreman action mode"),
   operatorSetting("foreman.autoApproveAccess", "foreman-tier", "Allows automated approval of access prompts.", "Foreman access approvals"),
   operatorSetting("shipping.codeRabbitAutoResolve", "yolo", "Controls automatic external review follow-up.", "CodeRabbit follow-up"),
+  operatorSetting("worktrees.preservePaths", "worktree-policy", "Preserved roots determine which ignored files stay in unattended checks.", "Preserved dependency paths"),
   operatorSetting("worktrees.repositorySetup", "worktree-policy", "Setup commands and dependency claims can run executable code.", "Repository worktree setup"),
 ];

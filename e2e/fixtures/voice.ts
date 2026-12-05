@@ -190,6 +190,22 @@ async function postUtterance(daemon: VoiceDaemon, utterance: VoiceUtterance): Pr
   }
 }
 
+/** Submit a short, released local hold under the grant already served to the fixture listener. */
+export async function submitDirectHold(daemon: VoiceDaemon, grant: string, text: string) {
+  const press = voiceHostTimeUs();
+  const capturedAt = Date.now();
+  await delay(100);
+  const release = voiceHostTimeUs();
+  const response = await fetch(daemon.baseURL + "/voice/utterances?revision=" + grant + ":" + press, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId,
+      "x-voice-capture-start-host-us": String(press), "x-voice-speech-start-host-us": String(press),
+      "x-voice-local-release-us": String(release), "x-voice-capture-end-host-ms": String(Math.floor(release / 1000)) },
+    body: JSON.stringify({ id: crypto.randomUUID(), text, capturedAt, backend: "fluidaudio", words: [] }),
+  });
+  if (!(await response.json()).accepted) throw new Error("Direct hold refused");
+}
+
 /** End detection and transcription may finish after the countdown on any card surface. */
 export async function startSpeech(daemon: VoiceDaemon) {
   const headers = { "content-type": "application/json", "x-harness-token": voiceToken(daemon), [VOICE_LISTENER_ID_HEADER]: listenerId };

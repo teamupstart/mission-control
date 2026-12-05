@@ -88,6 +88,7 @@ export function SessionTile({
   selected = false,
   onOpen,
   onOpenQueue,
+  onOpenAsks,
   onComplete,
   onCursorTo,
   registerEl,
@@ -125,6 +126,12 @@ export function SessionTile({
   selected?: boolean;
   onOpen: () => void;
   onOpenQueue?: () => void;
+  /**
+   * Open what this session is asking, from its ask flags (`review`, `N questions open`). The
+   * caller decides where: the Inbox on the session's first pending item under the
+   * `inbox-title-bar` preview, the session's review queue without it. Absent, the flags are labels.
+   */
+  onOpenAsks?: () => void;
   onComplete?: () => void;
   /** Make this tile the board's cursor without opening it. See `onSurfaceClick` below. */
   onCursorTo?: () => void;
@@ -686,12 +693,12 @@ export function SessionTile({
             {session.note.disposition === "escalated" ? "◆ decision" : "✎ draft"}
           </span>
         )}
-        {session.pendingReviews > 0 && <span className="tile-flag tf-review">review</span>}
+        {session.pendingReviews > 0 && <AskTileFlag className="tf-review" label="review" onOpenAsks={onOpenAsks} />}
         {/* Message-mode questions: listed while the agent keeps working, in the
             working blue rather than amber. Once the agent stops on them the tile's tone turns
             amber through `stateDisplay`, and the flag stays to say what it is waiting on. */}
         {openQuestionCount(session) > 0 && (
-          <span className="tile-flag tf-question">{openQuestionsLabel(openQuestionCount(session))}</span>
+          <AskTileFlag className="tf-question" label={openQuestionsLabel(openQuestionCount(session))} onOpenAsks={onOpenAsks} />
         )}
         {!queueInFactSheet && session.queue && session.queue.openCount > 0 && (
           <span className="tile-flag tf-queue">{session.queue.openCount} queued</span>
@@ -801,5 +808,36 @@ export function SessionTile({
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * One of the tile's ask flags. With `onOpenAsks` it is a button that opens what the session is
+ * asking; it stops the click there, as the PR flag does, so the tile behind it does not also open
+ * the session. Without it, the same flag as a plain label.
+ */
+function AskTileFlag({
+  className,
+  label,
+  onOpenAsks,
+}: {
+  className: string;
+  label: string;
+  onOpenAsks: (() => void) | undefined;
+}): React.JSX.Element {
+  if (!onOpenAsks) return <span className={`tile-flag ${className}`}>{label}</span>;
+  return (
+    <Tooltip label="Answer what this session is asking">
+      <button
+        type="button"
+        className={`tile-flag tile-flag-link tile-flag-button ${className}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenAsks();
+        }}
+      >
+        {label}
+      </button>
+    </Tooltip>
   );
 }

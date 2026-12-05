@@ -30,10 +30,11 @@ export function personaCitations(
   images: Iterable<string> = [],
   artifacts: Iterable<string> = [],
   deliveredImageIds?: ReadonlySet<string>,
+  retainedArtifactIds?: ReadonlySet<string>,
 ) {
   return {
     image: indexCitations(images, "I", deliveredImageIds),
-    artifact: indexCitations(artifacts, "A"),
+    artifact: indexCitations(artifacts, "A", retainedArtifactIds),
   };
 }
 
@@ -47,11 +48,12 @@ export function canonicalOnlyCitations(citations: PersonaCitations): PersonaCita
   return { artifact: canonicalOnly(citations.artifact), image: canonicalOnly(citations.image) };
 }
 
-export function frozenPersonaCitations(evidence: WorkflowContextSnapshot["evidence"], deliveredImages?: ReadonlySet<string>) {
+export function frozenPersonaCitations(evidence: Pick<WorkflowContextSnapshot["evidence"], "images" | "artifacts">, deliveredImages?: ReadonlySet<string>) {
   return personaCitations(
     evidence.images?.map(image => image.id),
     evidence.artifacts?.map(artifact => artifact.id),
     deliveredImages,
+    new Set(evidence.artifacts?.filter(item => item.availability === "retained").map(item => item.id)),
   );
 }
 

@@ -747,6 +747,72 @@ test("same-repository cleanups are serialized while disjoint ones progress", asy
   assert.equal(w.state.teardowns.length, 4);
 });
 
+test("a managed return through the production queue entry waits for a task cleanup on the same repository", async () => {
+  const { recoveryRepo, endedEpisode } = await import("./helpers/recovery-fixture.ts");
+  const { ManagedReturnCoordinator } = await import("../src/server/recovery/return.ts");
+  const { realpathSync, symlinkSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  // Two real repositories, each with an ended managed episode awaiting return.
+  const shared = recoveryRepo(uid("queue-shared"));
+  const disjoint = recoveryRepo(uid("queue-disjoint"));
+  // The task cleanup names the repository by its symlink-resolved spelling; the managed
+  // obligation keeps the spelling it was recorded with. Both must land on one repository key.
+  // The managed spelling goes through a symlink made here, so the two spellings differ on every
+  // platform, not only where the temp directory itself is reached through one (macOS).
+  const linked = join(tempDir("queue-shared-link-"), "shared");
+  symlinkSync(shared.root, linked);
+  const sharedRepo = join(linked, "repo");
+  const sharedCheckout = join(linked, "slot");
+  assert.notEqual(realpathSync(sharedRepo), sharedRepo, "the managed spelling goes through a symlink");
+  assert.equal(realpathSync(sharedRepo), realpathSync(shared.repo));
+  const cleanupId = uid("queue-cleanup");
+  const events: string[] = [];
+  let releaseCleanup!: () => void;
+  const cleanupMayFinish = new Promise<void>((r) => { releaseCleanup = r; });
+  const w = world({
+    tasks: [baseTask({ id: cleanupId, status: "done", dispatchedAt: 1,
+      repoRoot: realpathSync(shared.repo), worktreePath: `${realpathSync(shared.root)}/pool/0` })],
+    teardown: async (task) => {
+      if (task.id !== cleanupId) return;
+      events.push("cleanup:start");
+      await cleanupMayFinish;
+      events.push("cleanup:end");
+    },
+  });
+  // A failed assertion must not leave the cleanup blocked: the fixture's afterEach drains the queue.
+  try {
+  await ageToDue(w);
+  const pass = w.observer.runPass();
+  for (let i = 0; i < 500 && !events.includes("cleanup:start"); i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(events, ["cleanup:start"]);
+  // Episodes end after the task manager's startup reconciliation, as they would in a running daemon.
+  const blocked = endedEpisode(sharedRepo, sharedCheckout);
+  const free = endedEpisode(disjoint.repo, disjoint.checkout);
+
+  // Wired exactly as the daemon wires it in src/server/index.ts.
+  const returns = new ManagedReturnCoordinator({
+    evidence: { evidenceForReturn: (episodeId: string) => { events.push(`return:${episodeId}`); return { ok: false, refusal: "pending" }; } } as never,
+    enqueue: (key, repoRoots, run) => w.tasks.enqueueManagedReturn(key, repoRoots, run),
+    mode: () => "configured",
+    occupancy: async () => null,
+  });
+  const tick = returns.tick();
+  for (let i = 0; i < 500 && !events.includes(`return:${free.episodeId}`); i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.ok(events.includes(`return:${free.episodeId}`), "a return on a disjoint repository progresses");
+  assert.ok(!events.includes(`return:${blocked.episodeId}`), "the same-repository return has not started");
+
+  releaseCleanup();
+  await pass;
+  await tick;
+  const end = events.indexOf("cleanup:end");
+  const started = events.indexOf(`return:${blocked.episodeId}`);
+  assert.ok(end >= 0 && started > end, `the return starts only after the task cleanup finishes: ${JSON.stringify(events)}`);
+  assert.equal(events.filter((e) => e === `return:${blocked.episodeId}`).length, 1);
+  } finally {
+    releaseCleanup();
+  }
+});
+
 test("an attached-only survivor is still observed, still due, and still reclaimable", async () => {
   const id = uid("attached-only");
   const w = world({

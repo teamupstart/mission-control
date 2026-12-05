@@ -5,6 +5,7 @@ import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
 import { getInspectorConfig, inspectorExecution } from "../inspector/config.ts";
 import { resolveReviewComparison } from "./review-comparison.ts";
+import { workingTreeStatusDigest } from "./repository-probe-evidence.ts";
 import type { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { RepositoryReview } from "./repository-review.ts";
 import type { PersonaWorkloadExecutor } from "./persona-workload/contracts.ts";
@@ -16,6 +17,7 @@ import { resolveCodeRabbitComparison } from "./coderabbit.ts";
 import { defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
+import { operatorAnswersDigest } from "./operator-answers.ts";
 import {
   PersonaVerdictSchema,
   WorkflowCheckEvidenceSchema,
@@ -40,6 +42,7 @@ import type {
   WorkflowCheckEvidence,
   WorkflowCheckSlot,
   WorkflowCommandView,
+  WorkflowContextSnapshot,
   WorkflowPolicy,
 } from "@shared/workflow.ts";
 import type { WorkflowVerdictNode } from "@shared/workflow.ts";
@@ -179,6 +182,8 @@ export interface WorkflowEngineOptions {
    * choice.
    */
   resolveExecution?: (persona: Extract<PublishedWorkflowNode, { kind: "persona" }>["persona"]) => PersonaExecutionView;
+  /** A reason to require fresh capture, or null when the captured decisions are still current. */
+  operatorDecisionHold?: (run: WorkflowRun, submission: WorkflowSubmission) => string | null;
   /** Called after the wait boundary is durable and before any later graph work can advance. */
   onSubmissionWaiting?: (submissionId: string) => void;
   /**
@@ -509,6 +514,7 @@ export class WorkflowEngine {
   private readonly onSubmissionActivated:
     NonNullable<WorkflowEngineOptions["onSubmissionActivated"]>;
   private readonly onSubmissionSucceeded: NonNullable<WorkflowEngineOptions["onSubmissionSucceeded"]>;
+  private readonly operatorDecisionHold: NonNullable<WorkflowEngineOptions["operatorDecisionHold"]>;
   private readonly checkLimit: CheckScheduler;
   private readonly checkDeps: NonNullable<WorkflowEngineOptions["checkDeps"]>;
   private readonly unresolvedCheckLease: NonNullable<WorkflowEngineOptions["unresolvedCheckLease"]>;
@@ -550,6 +556,7 @@ export class WorkflowEngine {
     this.onSessionActionWaiting = options.onSessionActionWaiting ?? (() => {});
     this.onSubmissionActivated = options.onSubmissionActivated ?? (() => {});
     this.onSubmissionSucceeded = options.onSubmissionSucceeded ?? (() => false);
+    this.operatorDecisionHold = options.operatorDecisionHold ?? (() => null);
     this.checkLimit = options.checkSchedule
       ?? createCheckScheduler(options.checkConcurrency ?? DEFAULT_CHECK_CONCURRENCY);
     this.checkDeps = options.checkDeps ?? (() => ({}));
@@ -648,11 +655,13 @@ export class WorkflowEngine {
       || submission.refinementReason === "evidence_recovery"
       || submission.refinementReason === "evidence_capture_repair";
     let changed = true;
+    let checkedPersonaDecisions = false;
     while (changed) {
       changed = false;
       const latestSubmission = this.store.getSubmission(submission.id);
       const run = this.store.getRun(submission.runId);
       if (!latestSubmission || !run || latestSubmission.status !== "running" || run.status !== "running") return;
+      if (this.settleOperatorDecisionHold(submission)) return;
 
       if (seedSession) {
         let sessionAttempt = this.store.latestAttemptForNode(submission.id, sessionNode.id);
@@ -686,6 +695,13 @@ export class WorkflowEngine {
         const completed = this.store.latestAttemptForNode(submission.id, verdictNode.id);
         const parsed = PersonaVerdictSchema.safeParse(completed?.verdict);
         if (!completed || completed.state !== "completed" || !parsed.success) continue;
+        // A recorded Persona verdict can outlive its decision history. Check before
+        // consuming its receipts, including on recovery. Check results retain their
+        // normal failure routes when no Persona has evaluated this submission yet.
+        if (!checkedPersonaDecisions && isPersona(verdictNode)) {
+          if (this.holdForOperatorDecisions(run, latestSubmission)) return;
+          checkedPersonaDecisions = true;
+        }
         const verdict: PersonaVerdict = parsed.data;
         const packet = jsonValue({
           outcome: verdict.verdict,
@@ -1049,7 +1065,14 @@ export class WorkflowEngine {
         const checkLimitHeld = target?.kind === "check" && !skipCheckLimit;
         // The held check slot goes to the attempt, which gives it up while a dependency claim
         // runs and takes one again before its Command spawns.
-        const run = (slot?: CheckSlot) => this.runAttempt(attempt, checkLimitHeld, slot);
+        const run = async (slot?: CheckSlot) => {
+          try {
+            await this.runAttempt(attempt, checkLimitHeld, slot);
+          } finally {
+            // Retry and infrastructure results can settle an attempt without advancing the graph.
+            if (resolved) this.settleOperatorDecisionHold(resolved.submission);
+          }
+        };
         // A Command whose per-run allowance is already spent needs no execution capacity:
         // `runCheck` records budget_spent without calling the executor. Starting that attempt
         // directly prevents a repair round from sitting behind unrelated builds merely to be
@@ -1135,6 +1158,9 @@ export class WorkflowEngine {
     const resolved = this.resolveAttempt(initial);
     if (!resolved) return;
     const { submission, run, version, node } = resolved;
+    if (run.status !== "running" || submission.status !== "running") return;
+    if (this.settleOperatorDecisionHold(submission)) return;
+    if (isPersona(node) && this.holdForOperatorDecisions(run, submission)) return;
     // The operator disabled this node for this run: auto-pass instead of running it.
     // Checked HERE, at claim time, rather than at attempt creation, so ONE synthesis site
     // covers both halves of the promise - a node disabled before a round starts and a node
@@ -1153,6 +1179,7 @@ export class WorkflowEngine {
       return;
     }
     if (!isPersona(node)) return;
+    const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
     if (this.workflowPolicy().skipPassedJudges && !node.recheckAfterRepair) {
       const prior = this.store.priorPassedJudge(run.id, node.id, submission.round);
       const parsed = PersonaVerdictSchema.safeParse(prior?.verdict);
@@ -1165,16 +1192,20 @@ export class WorkflowEngine {
         && directive?.feedback === previous?.feedback
         && directive?.createdAt === previous?.createdAt
         && directive?.updatedAt === previous?.updatedAt;
-      if (prior && parsed.success && parsed.data.verdict === "pass" && sameDirective) {
+      if (prior && parsed.success && parsed.data.verdict === "pass" && sameDirective && context.success) {
         const source = this.store.getSubmission(prior.submissionId)!;
-        const reason = `${node.persona.name} passed in Round ${source.round}. That pass still stands, so this judge was not re-run.`;
-        this.runSkippedAttempt(initial, submission, run, version, node, {
-          verdict: "pass",
-          summary: reason,
-          approvalDetails: { reason, evidence: [] },
-          confidence: parsed.data.confidence,
-        }, prior);
-        return;
+        const sourceContext = WorkflowContextSnapshotSchema.safeParse(source.context);
+        if (sourceContext.success && operatorAnswersDigest(sourceContext.data.operatorAnswers)
+            === operatorAnswersDigest(context.data.operatorAnswers)) {
+          const reason = `${node.persona.name} passed in Round ${source.round}. That pass still stands, so this judge was not re-run.`;
+          this.runSkippedAttempt(initial, submission, run, version, node, {
+            verdict: "pass",
+            summary: reason,
+            approvalDetails: { reason, evidence: [] },
+            confidence: parsed.data.confidence,
+          }, prior);
+          return;
+        }
       }
     }
     // ONE resolution, read before the claim and reused for the claim record, the runner
@@ -1206,7 +1237,6 @@ export class WorkflowEngine {
         effort: effortUnsupported,
       });
     }
-    const context = WorkflowContextSnapshotSchema.safeParse(submission.context);
     if (!context.success) {
       this.handleInfrastructureFailure(claimed, run.id, "The persisted workflow context is invalid");
       return;
@@ -1645,6 +1675,26 @@ export class WorkflowEngine {
     this.onRunChanged(run.id);
   }
 
+  private holdForOperatorDecisions(run: WorkflowRun, submission: WorkflowSubmission): boolean {
+    const error = this.operatorDecisionHold(run, submission);
+    if (error === null) return false;
+    this.parkForOperatorDecisions(submission, error);
+    return true;
+  }
+
+  private settleOperatorDecisionHold(submission: WorkflowSubmission): boolean {
+    const error = this.store.operatorDecisionRefreshReason(submission.runId, submission.id);
+    if (error === null) return false;
+    this.parkForOperatorDecisions(submission, error);
+    return true;
+  }
+
+  private parkForOperatorDecisions(submission: WorkflowSubmission, error: string): void {
+    const hold = this.store.holdSubmissionForOperatorDecisions(submission.runId, submission.id, error, this.now());
+    if (hold === "parked") this.onSubmissionWaiting(submission.id);
+    if (hold) this.onRunChanged(submission.runId);
+  }
+
   /**
    * Record a disabled node or a previously passed judge without running anything.
    *
@@ -1976,6 +2026,14 @@ export class WorkflowEngine {
     }
 
     const { outcome: checkOutcome } = result;
+    if (checkOutcome.status === "budget_spent") {
+      const failedRound = this.failedCheckOnDecisionResubmission(run, submission, node, context.data);
+      if (failedRound !== null) {
+        this.handleCheckActionRequired(claimed, run.id,
+          `The ${node.slot} check failed on this checkout in round ${failedRound}. Its run allowance is exhausted. Raise the allowance to verify this checkout again.`);
+        return;
+      }
+    }
     const verdict = checkVerdict(checkOutcome, run.id, claimed.id);
     if (!verdict) {
       this.handleInfrastructureFailure(
@@ -2023,6 +2081,41 @@ export class WorkflowEngine {
     }, this.now());
     this.advanceStructure(submission, version);
     this.onRunChanged(run.id);
+  }
+
+  /** A decision-only resubmission still owes a successful Check on the same work. */
+  private failedCheckOnDecisionResubmission(
+    run: WorkflowRun,
+    submission: WorkflowSubmission,
+    node: Extract<PublishedWorkflowNode, { kind: "check" }>,
+    context: WorkflowContextSnapshot,
+  ): number | null {
+    const { evidence } = context;
+    const publicationTree = workflowPublicationTree(evidence);
+    const statusDigest = workingTreeStatusDigest(evidence.workingTreeStatus);
+    const attempts = this.store.listCheckAttemptsWithExecutionClaim(run.id, node.id, node.slot, run.checkBudgetEpochRound ?? 0);
+    for (const attempt of attempts) {
+      if (attempt.state !== "completed") continue;
+      const previous = this.store.getSubmission(attempt.submissionId);
+      if (!previous || previous.prHeadSha !== submission.prHeadSha) continue;
+      const captured = WorkflowContextSnapshotSchema.safeParse(previous.context);
+      if (!captured.success) continue;
+      const earlier = captured.data.evidence;
+      // Recapturing dirty work can mint a new synthetic review commit for the same checkout.
+      if (earlier.headSha !== evidence.headSha
+          || earlier.diffFingerprint !== evidence.diffFingerprint
+          || earlier.contentTreeOid !== evidence.contentTreeOid
+          || workflowPublicationTree(earlier) !== publicationTree
+          || workingTreeStatusDigest(earlier.workingTreeStatus) !== statusDigest) continue;
+
+      // Stop at the latest matching execution, even when it passed.
+      const result = WorkflowCheckOutcomeSchema.safeParse(attempt.output);
+      if (result.data?.status !== "failed") return null;
+      const decisionsChanged = operatorAnswersDigest(captured.data.operatorAnswers) !== operatorAnswersDigest(context.operatorAnswers);
+      return decisionsChanged || this.store.submissionRequiresOperatorDecisionRefresh(run.id, previous.id)
+        ? previous.round : null;
+    }
+    return null;
   }
 
   private previousLocalInspectorReview(runId: string, nodeId: string, currentAttemptId: string) {

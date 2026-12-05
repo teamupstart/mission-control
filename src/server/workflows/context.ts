@@ -2,6 +2,7 @@ import { workingTreeStatusDigest, type RepositoryProbeEvidence } from "./reposit
 import { RepositoryCaptureChanged } from "./repository-artifact/format.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { captureCodeRabbitConfig, CODERABBIT_YAML } from "./coderabbit-config.ts";
+import { operatorAnswersDigest } from "./operator-answers.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
@@ -49,6 +50,8 @@ import { injectionFingerprint } from "../injections.ts";
 import { clipUtf8Bytes } from "../util/utf8.ts";
 import { loadResolvedWorkflowReviews } from "../db.ts";
 import { sessionMessages, transcriptFor } from "../harness/index.ts";
+import type { TranscriptSource } from "../util/file-tail.ts";
+import { prepareInitialTranscriptCut, readFrozenTranscriptPrefix, transcriptFileIdentity, type TranscriptHandoff } from "../transcript-boundary.ts";
 import { attributeTranscript } from "../transcript-attribution.ts";
 import { changedPaths } from "../inspector/diff-lines.ts";
 import { getLlmConfig, llmJobModel, llmRunnerChoice } from "../llm/config.ts";
@@ -164,6 +167,10 @@ export interface WorkflowCaptureRead {
     headSha: string | null;
     transcriptPath: string | null;
     transcriptSize: number | null;
+    transcriptSeal?: WorkflowContextSnapshot["evidence"]["transcriptSeal"];
+    checkout?: string | null;
+    localArtifactFingerprint?: string;
+    reservedTextBudget?: readonly { bytes: number }[];
     repositoryFingerprint: string;
     /** Recheck the snapshot scope selected by the run's pinned graph. */
     captureCodeRabbit?: boolean;
@@ -536,12 +543,13 @@ export function attributeWorkflowContextTranscript(
 
 /** An old offset has no filename. Verify the harness's native conversation file still
  * exists and predates confirmation before interpreting any bytes at that offset. */
-function legacyConversationFileBirth(session: Session, path: string): number | null {
+function legacyConversationFileBirth(session: Session, path: string, source: TranscriptSource): number | null {
   const { agentSessionId, cwd } = session;
   if (!agentSessionId || !cwd) return null;
   try {
     const nativePath = transcriptFor(session)?.locateByConversation?.({ ...session, agentSessionId, cwd });
-    return nativePath === path ? statSync(path).birthtimeMs || null : null;
+    if (nativePath !== path) return null;
+    return (typeof source === "string" ? statSync(path).birthtimeMs : source.birthtimeMs) || null;
   } catch {
     return null;
   }
@@ -551,6 +559,7 @@ function deliveredWorkflowTurnIdentities(
   session: Session,
   located: NonNullable<ReturnType<typeof sessionMessages>>,
   deliveries: readonly DeliveredWorkflowTranscriptAnchor[],
+  bytesPath: TranscriptSource = located.path,
 ): WorkflowTranscriptTurnIdentity[] {
   const identities: WorkflowTranscriptTurnIdentity[] = [];
   let legacyFileBirth: number | null | undefined;
@@ -560,21 +569,24 @@ function deliveredWorkflowTurnIdentities(
     if (delivery.transcriptPath === undefined) {
       if (!delivery.legacySend || delivery.turn) continue;
       if (legacyFileBirth === undefined) {
-        legacyFileBirth = legacyConversationFileBirth(session, located.path);
+        legacyFileBirth = legacyConversationFileBirth(session, located.path, bytesPath);
       }
       if (!legacyFileBirth || Math.floor(legacyFileBirth) > delivery.legacySend.end) continue;
     }
     const payloadFingerprint = injectionFingerprint(delivery.payload);
     if (delivery.turn) {
-      if (delivery.turn.fileId && located.read.snapshot?.(located.path)?.fileId !== delivery.turn.fileId) continue;
+      if (delivery.turn.fileId) {
+        const identity = typeof bytesPath === "string" ? located.read.snapshot?.(located.path)?.fileId : bytesPath.fileId;
+        if (identity !== delivery.turn.fileId) continue;
+      }
       identities.push({ ...delivery.turn, payloadFingerprint });
       continue;
     }
     if (delivery.transcriptAnchor === null) continue;
     // Before native turn receipts, verified writes recorded a starting or ending byte offset.
     const page = delivery.beforeSend
-      ? located.read.after(located.path, delivery.transcriptAnchor, 12)
-      : located.read.before(located.path, delivery.transcriptAnchor, 12);
+      ? located.read.after(bytesPath, delivery.transcriptAnchor, 12)
+      : located.read.before(bytesPath, delivery.transcriptAnchor, 12);
     const matches = page.messages.filter(message =>
       message.role === "user" && injectionFingerprint(message.text) === payloadFingerprint);
     // An old end offset alone cannot tell a packet from a verbatim human repeat before it.
@@ -987,38 +999,90 @@ interface RepositoryCaptureSeam<T, C extends { readonly boundary: string }> {
   stillCurrent(candidate: C): Promise<boolean>;
   discard(candidate: C): Promise<void>;
 }
+export class CaptureInputChanged extends Error {}
+
+const verifyPrefix = Symbol("transcript revision requires a prefix check");
+
+type BoundaryCheck<T> = (captured: T) => Promise<boolean | string>;
+export interface CaptureCheckoutGuard {
+  revision: string;
+  needsComparison(): boolean;
+  changed(): boolean;
+  check(): Promise<string | false> | false;
+  close(): void;
+}
+interface CaptureChecks<T> {
+  guardCheckout(captured: T): Promise<CaptureCheckoutGuard | undefined>;
+  confirmCut(captured: T, guard?: CaptureCheckoutGuard): Promise<string | false>;
+  transcriptChanged(captured: T): Promise<string | false>;
+  rejected(changedInput: string): void;
+  /** Runs synchronously after the final await, immediately before accepting a candidate. */
+  finalChange(captured: T): string | false | typeof verifyPrefix;
+}
+
 export function captureStableWorkflowContext<T>(read: () => Promise<T>,
-  boundaryChanged: (captured: T) => Promise<boolean>): Promise<T | null>;
+  boundaryChanged: BoundaryCheck<T>, seam?: undefined, checks?: CaptureChecks<T>): Promise<T | null>;
 export function captureStableWorkflowContext<T, C extends { readonly boundary: string }>(read: () => Promise<T>,
-  boundaryChanged: (captured: T) => Promise<boolean>, seam: RepositoryCaptureSeam<T, C>):
+  boundaryChanged: BoundaryCheck<T>, seam: RepositoryCaptureSeam<T, C>, checks?: CaptureChecks<T>):
   Promise<{ captured: T; candidate: C } | null>;
 export async function captureStableWorkflowContext<T, C extends { readonly boundary: string }>(
   read: () => Promise<T>,
-  boundaryChanged: (captured: T) => Promise<boolean>,
+  boundaryChanged: BoundaryCheck<T>,
   seam?: RepositoryCaptureSeam<T, C>,
+  checks?: CaptureChecks<T>,
 ) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    if (!seam) {
-      const captured = await read();
-      if (!(await boundaryChanged(captured))) return captured;
-      continue;
-    }
-
     try {
-      const before = await seam.sampleBoundary();
+      const before = seam && await seam.sampleBoundary();
       const captured = await read();
-      const candidate = await seam.prepare(captured);
+      const candidate = seam && await seam.prepare(captured);
       let accepted = false;
+      let guard: CaptureCheckoutGuard | undefined;
       try {
-        accepted = candidate.boundary === before
-          && !(await boundaryChanged(captured))
-          && await seam.stillCurrent(candidate);
-        if (accepted) return { captured, candidate };
+        guard = await checks?.guardCheckout(captured);
+        let change = (candidate && candidate.boundary !== before && "checkout boundary before sealing")
+          || await boundaryChanged(captured)
+          || (seam && await checks?.transcriptChanged(captured))
+          || (seam && candidate && !await seam.stillCurrent(candidate) && "sealed checkout boundary")
+          || await guard?.check()
+          || checks?.finalChange(captured);
+        if (change === verifyPrefix && checks) {
+          change = await checks.transcriptChanged(captured);
+          if (!change) {
+            // Sandwich the material checkout comparison and any terminal prefix read
+            // between checkout revisions. An active transcript need never have a quiet EOF.
+            change = (seam && candidate
+              ? await seam.sampleBoundary() !== candidate.boundary && "sealed checkout boundary"
+              : await boundaryChanged(captured)) || await guard?.check() || checks.finalChange(captured);
+            if (change === verifyPrefix) {
+              change = await checks.transcriptChanged(captured)
+                || await checks.confirmCut(captured, guard);
+            }
+          }
+        }
+        // Each check records the directory revision before Git lists the files.
+        // A notification during the late comparison gets one confirming scan.
+        for (let scan = 0; !change && checks && guard?.needsComparison(); scan++) {
+          if (scan === 2) {
+            change = guard.changed() ? "checkout revision during transcript verification" : "unverifiable checkout file inventory";
+            break;
+          }
+          change = await guard.check() || checks.finalChange(captured);
+          if (change === verifyPrefix) change = await checks.confirmCut(captured, guard);
+        }
+        if (!change) {
+          accepted = true;
+          return candidate ? { captured, candidate } : captured;
+        }
+        checks?.rejected(typeof change === "string" ? change : "context boundary");
       } finally {
-        if (!accepted) await discardWorkflowCandidate(seam, candidate);
+        guard?.close();
+        if (!accepted && seam && candidate) await discardWorkflowCandidate(seam, candidate);
       }
     } catch (error) {
-      if (!(error instanceof RepositoryCaptureChanged)) throw error;
+      if (error instanceof CaptureInputChanged) checks?.rejected(error.message);
+      else if (error instanceof RepositoryCaptureChanged) checks?.rejected("repository inputs during sealing");
+      else throw error;
     }
   }
   return null;
@@ -1115,16 +1179,24 @@ async function readRepositoryEvidence(
   statusTruncated: boolean;
   statusFingerprint: string;
   standards: ReturnType<typeof readStandards>;
-  contentTreeOid: string;
+  contentTreeOid: string | null;
   publication: WorkflowContextSnapshot["evidence"]["publication"];
   artifacts: NonNullable<WorkflowContextSnapshot["evidence"]["artifacts"]>;
   reviewCommit: string | null;
   repositoryFingerprint: string;
   coderabbit: ReturnType<typeof captureCodeRabbitConfig> | undefined;
 }> {
+  if (cwd === null) {
+    if (reviewSnapshot || captureCodeRabbit) throw new Error("Could not capture repository content tree without a checkout");
+    return {
+      diff: await computeSessionDiff(null), allStatus: [], status: [], statusTruncated: false,
+      statusFingerprint: sha(""), standards: readStandards(null, []), contentTreeOid: null,
+      publication: undefined, artifacts: [], reviewCommit: null,
+      repositoryFingerprint: sha("no checkout"), coderabbit: undefined,
+    };
+  }
   const work = await readRepositoryWorkEvidence(cwd, stackBase);
   const { diff, statusFingerprint } = work;
-  if (!cwd) throw new Error("Could not capture repository content tree without a checkout");
   const { contentTreeOid, headOid, publication, artifacts } = await captureWorkflowPublication(
     cwd, reservedTextEvidence, { objectStorage: reviewSnapshot ? "repository" : "temporary" },
   );
@@ -1176,6 +1248,7 @@ function sourceFingerprintFields(
       rationale: item.rationale,
       source: item.source,
     })),
+    ...(context.operatorAnswers?.length ? { operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers) } : {}),
     headSha: context.evidence.headSha,
     contentTreeOid: context.evidence.contentTreeOid ?? null,
     publication: context.evidence.publication ?? null,
@@ -1299,11 +1372,12 @@ function contextTranscriptFor(
   located: ReturnType<typeof sessionMessages>,
   transcriptMessages: TranscriptMessage[],
   deliveredWorkflowAnchors: readonly DeliveredWorkflowTranscriptAnchor[],
+  bytesPath?: TranscriptSource,
 ): TranscriptMessage[] {
   const attributed = attributeWorkflowContextTranscript(
     session.id,
     transcriptMessages,
-    located ? deliveredWorkflowTurnIdentities(session, located, deliveredWorkflowAnchors) : [],
+    located ? deliveredWorkflowTurnIdentities(session, located, deliveredWorkflowAnchors, bytesPath) : [],
   );
   const nativeReceipts = new Map<string, string>();
   for (const delivery of deliveredWorkflowAnchors) {
@@ -1438,6 +1512,52 @@ export function withWorkflowSteering(
   return candidate;
 }
 
+export type WorkflowTranscriptPrefix = Pick<WorkflowContextSnapshot["evidence"], "transcriptAnchor" | "transcriptSeal"> & {
+  path?: string | null;
+  initialFailure?: string;
+};
+
+/** Freeze the byte range before parsing either end of the window. A retry keeps that cut. */
+async function freezeTranscriptPrefix(
+  session: Session, located: ReturnType<typeof sessionMessages>,
+  deliveries: readonly DeliveredWorkflowTranscriptAnchor[], frozenTranscript?: WorkflowTranscriptPrefix,
+  pin?: (cut: WorkflowTranscriptPrefix) => void,
+) {
+  if (frozenTranscript?.initialFailure) throw new CaptureInputChanged(frozenTranscript.initialFailure);
+  let pinned = frozenTranscript?.transcriptSeal;
+  if (frozenTranscript && ((frozenTranscript.transcriptAnchor !== null) !== Boolean(located)
+    || (frozenTranscript.path !== undefined && frozenTranscript.path !== (located?.path ?? null)))) {
+    throw new CaptureInputChanged("transcript path");
+  }
+  if (!located) {
+    const cut = { path: null, transcriptAnchor: null, transcriptSeal: null };
+    pin?.(cut);
+    return { ...cut, transcriptWindow: { messages: [], truncated: false, headCount: 0 } };
+  }
+  let transcriptAnchor = frozenTranscript?.transcriptAnchor;
+  if (!pinned || transcriptAnchor == null) {
+    const initial = await prepareInitialTranscriptCut(located.path, transcriptAnchor ?? undefined);
+    if ("changed" in initial) {
+      pin?.({ path: located.path, transcriptAnchor: transcriptAnchor ?? null, initialFailure: initial.changed });
+      throw new CaptureInputChanged(initial.changed);
+    }
+    transcriptAnchor = initial.offset;
+    pinned = { file: transcriptFileIdentity(located.path, initial.fileId), prefix: initial.proof };
+    pin?.({ path: located.path, transcriptAnchor, transcriptSeal: pinned });
+  }
+  const snapshot = located.read.snapshot?.(located.path);
+  if (!snapshot?.fileId) throw new CaptureInputChanged("unverifiable transcript file");
+  if (pinned.file !== transcriptFileIdentity(located.path, snapshot.fileId)) throw new CaptureInputChanged("transcript file identity");
+  if (snapshot.size < transcriptAnchor) throw new CaptureInputChanged("transcript truncation");
+  const frozen = await readFrozenTranscriptPrefix(located.path, transcriptAnchor, snapshot.fileId, copy => {
+    const window = located.read.window(copy, 12, 68, transcriptAnchor);
+    return { ...window, messages: contextTranscriptFor(session, located, window.messages, deliveries, copy) };
+  });
+  if ("changed" in frozen) throw new CaptureInputChanged(frozen.changed);
+  if (pinned.prefix !== frozen.proof) throw new CaptureInputChanged("transcript prefix contents");
+  return { transcriptAnchor, transcriptSeal: pinned, transcriptWindow: frozen.value };
+}
+
 /**
  * Read one bounded raw snapshot and its capture boundary. The manager re-reads that boundary
  * and retries once before persisting the raw evidence and starting compaction.
@@ -1460,6 +1580,10 @@ export async function readWorkflowContextRaw(
   graph?: PublishedWorkflowGraph,
   /** The submission's frozen text reservation, before any local report exemptions. */
   reservedTextEvidence: Parameters<typeof captureWorkflowPublication>[1] = [],
+  /** A second seal or a resumed checkpoint reads the original conversation cut. */
+  frozenTranscript?: WorkflowTranscriptPrefix,
+  pinTranscript?: (cut: WorkflowTranscriptPrefix) => void,
+  pinRepository?: (inputs: RepositoryInputs) => void,
 ): Promise<WorkflowRawCaptureRead> {
   const session = binding.sessionId ? registry.getSession(binding.sessionId) : undefined;
   if (!session || !compatibleSession(binding, session)) {
@@ -1471,39 +1595,26 @@ export async function readWorkflowContextRaw(
   // review different repositories of the same conversation, and the conversation is one.
   const checkout = workflowCheckoutPath(binding, session);
   const captureCodeRabbit = graph?.nodes.some(node => node.kind === "check" && node.slot === "coderabbit") ?? false;
+  const noteKey = noteKeyFor(session);
+  const readRepository = async () => readRepositoryEvidence(
+    checkout, captureCodeRabbit, graph?.nodes.some(node => node.kind === "check") ?? false,
+    await reviewDiffBase(registry, binding, session), reservedTextEvidence,
+  );
+  // Without an artifact's pre-seal sample, the repository evidence itself opens the
+  // guard. The manager compares it again after the transcript and on the next attempt.
+  let initialRepository: Awaited<ReturnType<typeof readRepository>> | undefined;
+  if (pinRepository) {
+    initialRepository = await readRepository();
+    pinRepository(repositoryInputs(initialRepository));
+  }
   const located = sessionMessages(session);
-  const transcriptAnchor = located?.read.size(located.path) ?? null;
-  const transcriptWindow = located?.read.window(located.path, 12, 68) ?? {
-    messages: [],
-    truncated: false,
-    headCount: 0,
-  };
-  const contextTranscript = contextTranscriptFor(
-    session,
-    located,
-    transcriptWindow.messages,
-    deliveredWorkflowAnchors,
+  const { transcriptAnchor, transcriptSeal, transcriptWindow } = await freezeTranscriptPrefix(
+    session, located, deliveredWorkflowAnchors, frozenTranscript, pinTranscript,
   );
-  const {
-    diff,
-    allStatus,
-    status,
-    statusTruncated,
-    statusFingerprint,
-    standards,
-    contentTreeOid,
-    publication,
-    artifacts,
-    reviewCommit,
-    repositoryFingerprint,
-    coderabbit,
-  } = await readRepositoryEvidence(
-    checkout,
-    captureCodeRabbit,
-    graph?.nodes.some(node => node.kind === "check") ?? false,
-    await reviewDiffBase(registry, binding, session),
-    reservedTextEvidence,
-  );
+  const contextTranscript = transcriptWindow.messages;
+  const repository = initialRepository ?? await readRepository();
+  const { diff, allStatus, status, statusTruncated, statusFingerprint, standards,
+    contentTreeOid, publication, artifacts, reviewCommit, coderabbit } = repository;
   // The frozen ask wins outright where the run has one. The transcript, diff, standards and
   // evidence beside it stay live per-submission reads - only intent is frozen, because only
   // intent is the thing the review is judged AGAINST rather than a fact about the work.
@@ -1542,7 +1653,7 @@ export async function readWorkflowContextRaw(
       ...(coderabbit ? { coderabbit } : {}),
       headSha: diff.headSha,
       contentTreeOid,
-      publication,
+      ...(publication ? { publication } : {}),
       artifacts,
       reviewCommit,
       diffFingerprint: sha(JSON.stringify({ patch: diff.patch, statusFingerprint })),
@@ -1553,6 +1664,7 @@ export async function readWorkflowContextRaw(
       workingTreeStatusTruncated: statusTruncated,
       transcript,
       transcriptAnchor,
+      transcriptSeal,
       transcriptTruncated:
         transcriptWindow.truncated
         || boundedTranscript.truncated,
@@ -1568,12 +1680,14 @@ export async function readWorkflowContextRaw(
     context,
     ...(checkout ? { repositoryCapture: { checkout, sourceBase: diff.baseSha ?? diff.headSha } } : {}),
     boundary: {
-      noteKey: noteKeyFor(session),
+      noteKey,
+      checkout,
+      ...repositoryInputs(repository),
+      reservedTextBudget: reservedTextEvidence.map(({ bytes }) => ({ bytes })),
       sessionId: session.id,
-      headSha: diff.headSha,
       transcriptPath: located?.path ?? null,
-      transcriptSize: located?.read.size(located.path) ?? null,
-      repositoryFingerprint,
+      transcriptSize: transcriptAnchor,
+      transcriptSeal,
       captureCodeRabbit,
     },
   };
@@ -1828,22 +1942,138 @@ export async function readWorkflowRepositoryId(cwd: string | null): Promise<stri
   }
 }
 
+export function captureSessionBoundaryChanged(
+  binding: WorkflowBinding | null,
+  session: Session | undefined,
+  boundary: Pick<WorkflowCaptureRead["boundary"], "sessionId" | "noteKey" | "checkout">,
+): string | false {
+  if (!binding) return "session binding";
+  if (!session || binding.sessionId !== boundary.sessionId || session.id !== boundary.sessionId) return "session identity";
+  if (binding.noteKey !== boundary.noteKey || noteKeyFor(session) !== boundary.noteKey) return "session ownership";
+  if (boundary.checkout !== undefined && workflowCheckoutPath(binding, session) !== boundary.checkout) return "checkout path";
+  return false;
+}
+
+export type RepositoryInputs = Pick<WorkflowCaptureRead["boundary"], "headSha" | "repositoryFingerprint" | "localArtifactFingerprint">;
+
+function repositoryInputs(repository: Awaited<ReturnType<typeof readRepositoryEvidence>>): RepositoryInputs {
+  return {
+    localArtifactFingerprint: sha(JSON.stringify(repository.publication?.localArtifacts ?? [])),
+    headSha: repository.diff.headSha,
+    repositoryFingerprint: repository.repositoryFingerprint,
+  };
+}
+
+export function changedRepositoryInput(original: RepositoryInputs, current: RepositoryInputs): string | false {
+  if (original.localArtifactFingerprint !== current.localArtifactFingerprint) return "local report evidence";
+  if (original.headSha !== current.headSha) return "repository HEAD";
+  if (original.repositoryFingerprint !== current.repositoryFingerprint) return "repository evidence fingerprint";
+  return false;
+}
+
+export async function captureRepositoryBoundaryChanged(
+  registry: Registry,
+  binding: WorkflowBinding,
+  boundary: WorkflowCaptureRead["boundary"],
+): Promise<false | string> {
+  const session = binding.sessionId ? registry.getSession(binding.sessionId) : undefined;
+  if (!session) return "session identity";
+  const sessionChange = captureSessionBoundaryChanged(binding, session, boundary);
+  if (sessionChange) return sessionChange;
+  if (boundary.checkout === undefined) return "checkout path";
+  const repository = await readRepositoryEvidence(
+    boundary.checkout,
+    boundary.captureCodeRabbit,
+    false,
+    await reviewDiffBase(registry, binding, session),
+    boundary.reservedTextBudget,
+  );
+  return changedRepositoryInput(boundary, repositoryInputs(repository));
+}
+
+/** Observe the named file without promoting a later EOF to the frozen cut. */
+function observeTranscriptFile(session: Session, boundary: WorkflowCaptureRead["boundary"]) {
+  const located = sessionMessages(session);
+  if ((located?.path ?? null) !== boundary.transcriptPath) return { changed: "transcript path" } as const;
+  if (!located) return { version: null };
+  const snapshot = located.read.snapshot?.(located.path);
+  if (!snapshot?.fileId) return { changed: "unverifiable transcript file" } as const;
+  if (transcriptFileIdentity(located.path, snapshot.fileId) !== boundary.transcriptSeal?.file) return { changed: "transcript file identity" } as const;
+  const offset = boundary.transcriptSize;
+  if (offset === null || !boundary.transcriptSeal) return { changed: "transcript prefix proof" } as const;
+  if (snapshot.size < offset) return { changed: "transcript truncation" } as const;
+  return { version: snapshot.version, observedSize: snapshot.size };
+}
+
+export function captureTranscriptFileChanged(session: Session, boundary: WorkflowCaptureRead["boundary"], verifiedVersion: string | null): false | string | typeof verifyPrefix {
+  const live = observeTranscriptFile(session, boundary);
+  if (live.changed) return live.changed;
+  return live.version === null || live.version === verifiedVersion ? false : verifyPrefix;
+}
+
+/** Only observe ownership and file metadata on the daemon. The checkout worker
+ * compares the fixed bytes under its guard before certifying this handoff. */
+export function selectTranscriptHandoff(session: Session, boundary: WorkflowCaptureRead["boundary"]): TranscriptHandoff {
+  const live = observeTranscriptFile(session, boundary);
+  if (live.changed) return { changed: live.changed };
+  return live.version ? { version: live.version, observedSize: live.observedSize } : { changed: "transcript path" };
+}
+
+/** Observe the current owner and file at the point of admission. A different
+ * growing revision must still supply its own proof of the fixed bytes. */
+export function terminalCaptureObservation(binding: WorkflowBinding | null, session: Session | undefined,
+  boundary: WorkflowCaptureRead["boundary"], previous?: { version: string; observedSize: number }): TranscriptHandoff {
+  const change = captureSessionBoundaryChanged(binding, session, boundary);
+  if (change || !session) return { changed: change || "session identity" };
+  const live = selectTranscriptHandoff(session, boundary);
+  if ("changed" in live) return live;
+  if (previous && live.version !== previous.version && (live.observedSize ?? 0) <= previous.observedSize) {
+    return { changed: "transcript revision after handoff" };
+  }
+  return live;
+}
+
+/** Return the file revision proved before the final repository comparison. */
+export async function verifyCaptureTranscript(
+  registry: Registry,
+  boundary: WorkflowCaptureRead["boundary"],
+): Promise<{ version: string | null } | { changed: string }> {
+  const session = registry.getSession(boundary.sessionId);
+  if (!session) return { changed: "session identity" };
+  const located = sessionMessages(session);
+  if ((located?.path ?? null) !== boundary.transcriptPath) return { changed: "transcript path" };
+  if (located) {
+    const offset = boundary.transcriptSize;
+    if (offset === null || !boundary.transcriptSeal) return { changed: "transcript prefix proof" };
+    const current = await located.read.prepareHandoffBoundaries?.(located.path, [offset], false);
+    if (!current?.fileId) {
+      // A whole-file revision may be impossible to name while the writer is appending.
+      // Take an independent fixed byte view. Delivery receipts keep their stricter
+      // revision contract, and this capture must still confirm its material cut.
+      const snapshot = located.read.snapshot?.(located.path);
+      if (!snapshot?.fileId) return { changed: "unverifiable transcript prefix" };
+      if (transcriptFileIdentity(located.path, snapshot.fileId) !== boundary.transcriptSeal.file) return { changed: "transcript file identity" };
+      const observed = await readFrozenTranscriptPrefix(located.path, offset, snapshot.fileId, () => undefined);
+      if ("changed" in observed) return { changed: observed.changed ?? "unverifiable transcript prefix" };
+      if (observed.proof !== boundary.transcriptSeal.prefix) return { changed: "transcript prefix contents" };
+      return { version: snapshot.version };
+    }
+    if (transcriptFileIdentity(located.path, current.fileId) !== boundary.transcriptSeal.file) return { changed: "transcript file identity" };
+    if (current.size !== undefined && current.size < offset) return { changed: "transcript truncation" };
+    if (current.proofs.get(offset)?.proof !== boundary.transcriptSeal.prefix) return { changed: "transcript prefix contents" };
+    return { version: current.version };
+  }
+  return { version: null };
+}
+
 export async function captureBoundaryChanged(
   registry: Registry,
   binding: WorkflowBinding,
   boundary: WorkflowCaptureRead["boundary"],
-): Promise<boolean> {
-  const session = binding.sessionId ? registry.getSession(binding.sessionId) : undefined;
-  if (!session || session.id !== boundary.sessionId || noteKeyFor(session) !== boundary.noteKey) return true;
-  const located = sessionMessages(session);
-  const size = located?.read.size(located.path) ?? null;
-  if ((located?.path ?? null) !== boundary.transcriptPath || size !== boundary.transcriptSize) return true;
-  const repository = await readRepositoryEvidence(
-    workflowCheckoutPath(binding, session),
-    boundary.captureCodeRabbit,
-    false,
-    await reviewDiffBase(registry, binding, session),
-  );
-  return repository.diff.headSha !== boundary.headSha
-    || repository.repositoryFingerprint !== boundary.repositoryFingerprint;
+): Promise<boolean | string> {
+  const session = registry.getSession(boundary.sessionId);
+  const ownership = captureSessionBoundaryChanged(binding, session, boundary);
+  if (ownership) return ownership;
+  const transcript = await verifyCaptureTranscript(registry, boundary);
+  return "changed" in transcript ? transcript.changed : captureRepositoryBoundaryChanged(registry, binding, boundary);
 }

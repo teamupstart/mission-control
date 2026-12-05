@@ -33,7 +33,7 @@ const { telemetryHealth } = await import("../src/server/telemetry/health.ts");
 const { runRetentionPass } = await import("../src/server/telemetry/retention.ts");
 const { credentialSurvivesRedirect, safeEndpointLabel, signalUrl, validateEndpoint } =
   await import("../src/server/telemetry/endpoint.ts");
-const { DAEMON_STARTED_EVENT } = await import("../src/shared/telemetry-catalog.ts");
+const { DAEMON_STARTED_EVENT, STORAGE_RECONCILED_EVENT } = await import("../src/shared/telemetry-catalog.ts");
 const { TELEMETRY_LIMITS } = await import("../src/shared/telemetry.ts");
 const { TELEMETRY_SHUTDOWN_BUDGET_MS } = await import("../src/server/telemetry/service.ts");
 
@@ -1283,6 +1283,26 @@ test("two probes in the same millisecond are both recorded, not deduplicated int
     .prepare(`SELECT COUNT(*) AS n FROM telemetry_journal WHERE name = 'mission.telemetry.probe.finished'`)
     .get() as { n: number };
   assert.equal(journal.n, 2, "both results are on the record");
+});
+
+test("only a failed storage reconcile exports an error span", () => {
+  enableUser();
+  for (const outcome of ["complete", "partial", "failed"] as const) {
+    const result = captureTelemetry({event: STORAGE_RECONCILED_EVENT,
+      source: {kind: "mission.daemon", id: outcome, revision: 1}, now: 1000,
+      facts: {duration_ms: 20, drift_bp: null, units: 1, units_kept: 0, unit_walks: 0, unit_walk_ms: 0,
+        watcher: "off", trigger: "manual", outcome, interval_h: 6}});
+    assert.equal(result.kind, "accepted");
+  }
+  runProjectionPass(2000);
+  const rows = openDb().prepare("SELECT payload_json FROM telemetry_batches WHERE profile='user' AND signal='traces'").all();
+  const statuses = new Map<string, string>();
+  for (const row of rows) {
+    for (const span of JSON.parse(String(row.payload_json)).spans) {
+      if (span.name === STORAGE_RECONCILED_EVENT.name) statuses.set(span.attributes["mission.outcome"], span.status);
+    }
+  }
+  assert.deepEqual(Object.fromEntries(statuses), {complete: "unset", partial: "unset", failed: "error"});
 });
 
 test("a failed probe exports a span Tempo can see is an error", async () => {

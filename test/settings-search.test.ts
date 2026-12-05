@@ -1,3 +1,4 @@
+import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
@@ -36,7 +37,14 @@ import type { ShapingSettings } from "../src/web/useShapingSettings.ts";
  * each control's panel renders its anchor, and a panel withheld by its flag would pass for the
  * wrong reason. Availability under each flag is pinned below and in the sidebar render test.
  */
-const FLAGS_ON = { enableAll: true, overrides: {} };
+// `enableAll` leaves opt-in previews off, so each is named here too: a category behind one is
+// swept like any other.
+const FLAGS_ON = {
+  enableAll: true,
+  overrides: Object.fromEntries(
+    (FEATURE_FLAGS as readonly { id: string; optIn?: boolean }[]).filter((flag) => flag.optIn).map((flag) => [flag.id, true]),
+  ),
+};
 const FLAGS_OFF = { enableAll: false, overrides: {} };
 const SETTINGS_CONTROLS = settingsControls(FLAGS_ON);
 const VISIBLE_SETTINGS_CATEGORIES = visibleSettingsCategories(FLAGS_ON);

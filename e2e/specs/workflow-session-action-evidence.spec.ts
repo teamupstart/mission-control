@@ -109,6 +109,8 @@ test("capture the authoring and run surfaces", async ({ dashboard, daemon }) => 
   // Left resolved, so the frames that follow are not photographed through a stale banner.
   await dashboard.getByRole("button", { name: "Reload latest" }).click();
   await expect(dashboard.locator(".wf-state.conflict")).toHaveCount(0);
+  await expect(dashboard.locator(".wf-state.dirty")).toHaveCount(0);
+  await expect(dashboard.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
 
   const workflow = await api<{ workflow: { id: string } }>(daemon, "/api/workflows", {
     name: "Ship it",
@@ -134,7 +136,18 @@ test("capture the authoring and run surfaces", async ({ dashboard, daemon }) => 
 
   // 2. The pipeline, at both ends of a strip too wide for one screen: the action stage among
   //    its neighbours, and the fixed GitHub Inspector footer past End.
-  await dashboard.goto(`${daemon.baseURL}/#/workflows`);
+  //
+  //    The editor reads clean the moment Reload latest lands, but the page's leave guard
+  //    learns that one effect later. A hash change inside that window is held by the
+  //    "Leave with unsaved changes" dialog over a draft that has nothing left to lose, so the
+  //    move is retried after Cancel until the guard lets it through. Cancel discards nothing,
+  //    and a guard that stayed stuck would still fail here, at the retry deadline.
+  await expect(async () => {
+    const leave = dashboard.getByRole("dialog", { name: "Leave with unsaved changes" });
+    if (await leave.isVisible()) await leave.getByRole("button", { name: "Cancel" }).click();
+    await dashboard.goto(`${daemon.baseURL}/#/workflows`);
+    await expect(dashboard.getByRole("button", { name: /Ship it/ })).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 20_000 });
   await dashboard.getByRole("button", { name: /Ship it/ }).click();
   await expect(dashboard.locator(".wf-pipeline-strip")).toBeVisible();
   await shoot(dashboard, "02-pipeline-action-stage");
@@ -352,18 +365,21 @@ test("capture a completed continuation", async ({ dashboard, daemon }) => {
 
   // 10. The current No-Mistakes Review, scrolled to where its stage order lives.
   //
-  //     Code Risk Reviewer, Code Quality Judge and Code Design Reviewer share stage 3. Test
-  //     Evidence Auditor, Documentation Steward and Slop Filter share stage 4, followed by Pull
-  //     Request and End, and the current version (18 onward) closes on GitHub Inspector's fixed
-  //     completion footer after End: the run is not complete until Inspector has reviewed the
-  //     verified pull request. `code-design-reviewer.spec.ts` owns stage 3's membership; this
+  //     Seven stages, drawn as the strip labels them: Stage 1 runs the typecheck, test and lint
+  //     commands, Stage 2 the CodeRabbit command, and Stage 3 Intent Conformance Judge beside
+  //     Test Coverage Judge. Code Risk Reviewer, Code Quality Judge and Code Design Reviewer
+  //     share Stage 4. Test Evidence Auditor, Documentation Steward and Slop Filter share
+  //     Stage 5. The Local Inspector command runs alone next (version 23 onward), then Pull
+  //     Request and End, and the current version closes on GitHub Inspector's fixed completion
+  //     footer after End: the run is not complete until Inspector has reviewed the verified
+  //     pull request. `no-mistakes-review-stages.spec.ts` owns each stage's membership; this
   //     step is here for the stage ORDER and the overflow measurement around it.
   await dashboard.goto(`${daemon.baseURL}/#/workflows`);
   await dashboard.getByRole("button", { name: /No-Mistakes Review/ }).click();
   const shipped = dashboard.locator(".wf-pipeline-strip");
   await expect(shipped).toBeVisible();
   const stages = shipped.locator("section.wf-pipeline-stage");
-  await expect(stages).toHaveCount(6);
+  await expect(stages).toHaveCount(7);
   const codeReview = stages.nth(3);
   const evidenceAndDocs = stages.nth(4);
   await expect(codeReview.locator(".wf-pipeline-stage-name")).toHaveText("Stage 4");
@@ -378,6 +394,9 @@ test("capture a completed continuation", async ({ dashboard, daemon }) => {
     "Documentation Steward",
     "Slop Filter",
   ]);
+  const localInspector = stages.nth(5);
+  await expect(localInspector.locator(".wf-pipeline-stage-name")).toHaveText("Command · Local Inspector");
+  await expect(stages.nth(6).locator(".wf-pipeline-stage-name")).toHaveText("Pull Request");
   const pullRequest = shipped.locator("li.wf-pipeline-reviewer")
     .filter({ hasText: "Pull Request" });
   const end = shipped.locator(".wf-pipeline-terminus").filter({ hasText: "Complete" });
@@ -397,37 +416,45 @@ test("capture a completed continuation", async ({ dashboard, daemon }) => {
     const stripRect = strip.getBoundingClientRect();
     return itemRect.left >= stripRect.left && itemRect.right <= stripRect.right;
   });
-  await shoot(dashboard, "10a-no-mistakes-code-review-stage-3", {
+  /** Scroll the strip so `stage` opens at its left edge. */
+  const scrollToStage = async (stage: typeof codeReview): Promise<void> => stage.evaluate((element) => {
+    const strip = element.closest(".wf-pipeline-strip");
+    if (!(strip instanceof HTMLElement)) throw new Error("Stage left its pipeline strip");
+    strip.scrollLeft += element.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+  });
+  await shoot(dashboard, "10a-no-mistakes-code-review-stage-4", {
     beforeEach: async () => {
-      await codeReview.evaluate((element) => {
-        const strip = element.closest(".wf-pipeline-strip");
-        if (!(strip instanceof HTMLElement)) throw new Error("Stage 3 left its pipeline strip");
-        strip.scrollLeft += element.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-      });
+      await scrollToStage(codeReview);
       if ((dashboard.viewportSize()?.width ?? 0) > 900) {
         expect(await entirelyInsideStrip(codeReview)).toBe(true);
         expect(await entirelyInsideStrip(evidenceAndDocs)).toBe(true);
       }
     },
   });
-  await shoot(dashboard, "10b-no-mistakes-stage-4-before-pull-request", {
+  await shoot(dashboard, "10b-no-mistakes-stage-5-before-local-inspector", {
     beforeEach: async () => {
-      await evidenceAndDocs.evaluate((element) => {
-        const strip = element.closest(".wf-pipeline-strip");
-        if (!(strip instanceof HTMLElement)) throw new Error("Stage 4 left its pipeline strip");
-        strip.scrollLeft += element.getBoundingClientRect().left - strip.getBoundingClientRect().left;
-      });
+      await scrollToStage(evidenceAndDocs);
       if ((dashboard.viewportSize()?.width ?? 0) > 900) {
         // The PAIR this frame is named for, and only the pair.
         //
         // `end` used to be asserted here too, and the claim became arithmetically
         // impossible when the shipped pipeline grew: at 1440 the strip is 818px wide
-        // between the workflow rail and the settings panel, while Stage 4 opens at 1402
-        // and the Complete terminus closes at 2306. Three consecutive items spanning
-        // 904px do not fit in 818px at ANY scroll position, so no product change could
-        // satisfy it and the failure said nothing about the strip. The reachability it
-        // was reaching for is asserted below, where it can be true.
+        // between the workflow rail and the settings panel, and three consecutive items
+        // spanning more than that do not fit at ANY scroll position, so no product change
+        // could satisfy it and the failure said nothing about the strip. Version 23 put the
+        // Local Inspector between Stage 5 and Pull Request, so the stage that follows
+        // Stage 5 is now the Local Inspector, and Pull Request is paired with it below.
+        // The reachability of the tail is asserted after both frames, where it can be true.
         expect(await entirelyInsideStrip(evidenceAndDocs)).toBe(true);
+        expect(await entirelyInsideStrip(localInspector)).toBe(true);
+      }
+    },
+  });
+  await shoot(dashboard, "10c-no-mistakes-local-inspector-before-pull-request", {
+    beforeEach: async () => {
+      await scrollToStage(localInspector);
+      if ((dashboard.viewportSize()?.width ?? 0) > 900) {
+        expect(await entirelyInsideStrip(localInspector)).toBe(true);
         expect(await entirelyInsideStrip(pullRequest)).toBe(true);
       }
     },

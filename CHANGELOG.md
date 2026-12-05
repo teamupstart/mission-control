@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.6.0](https://github.com/teamupstart/mission-control/compare/v2.5.0...v2.6.0) (2026-12-05)
+
+
+### Features
+
+* **board:** draw Session history cards as Board tiles ([#2019](https://github.com/teamupstart/mission-control/issues/2019)) ([52fc5a4](https://github.com/teamupstart/mission-control/commit/52fc5a4bdfb9b72832c471091d4c865562ae4067))
+* **voice:** keep a local text log of what voice heard ([#2021](https://github.com/teamupstart/mission-control/issues/2021)) ([8e2c1a7](https://github.com/teamupstart/mission-control/commit/8e2c1a71e3b6adb07fb247e193159d27b620e11c))
+
+
+### Bug Fixes
+
+* **voice:** find a call sign within the first five words ([#2022](https://github.com/teamupstart/mission-control/issues/2022)) ([e900ad8](https://github.com/teamupstart/mission-control/commit/e900ad862704d888834d002ce103cf892b11c722))
+
 ## [2.5.0](https://github.com/teamupstart/mission-control/compare/v2.4.0...v2.5.0) (2026-12-05)
 
 

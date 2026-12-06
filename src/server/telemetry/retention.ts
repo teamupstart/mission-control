@@ -97,6 +97,7 @@ export interface RetentionPassResult {
   /** Incomplete retained PR observations swept past the late-outcome horizon. */
   expiredPrObservations: number;
   underPressure: boolean;
+  pressureReliefPending: boolean;
 }
 
 export function runRetentionPass(now = Date.now()): RetentionPassResult {
@@ -114,6 +115,7 @@ export function runRetentionPass(now = Date.now()): RetentionPassResult {
       prunedDeliveries: 0,
       expiredPrObservations: 0,
       underPressure: false,
+      pressureReliefPending: false,
     };
 
     const payloadCutoff = now - TELEMETRY_LIMITS.payloadRetentionMs;
@@ -154,6 +156,7 @@ export function runRetentionPass(now = Date.now()): RetentionPassResult {
     if (overPressure(d)) {
       result.underPressure = true;
       const relieved = relievePressure(d, now, consumedThrough, () => overPressure(d));
+      result.pressureReliefPending = relieved.pressureReliefPending;
       result.expiredBatches += relieved.expiredBatches;
       result.prunedPayloads += relieved.prunedPayloads;
     }
@@ -357,7 +360,7 @@ export function relievePressure(
   now: number,
   consumedThrough: number | null,
   stillOver: () => boolean,
-): { expiredBatches: number; prunedPayloads: number } {
+): { expiredBatches: number; prunedPayloads: number; pressureReliefPending: boolean } {
   let expiredBatches = 0;
   let prunedPayloads = 0;
 
@@ -387,14 +390,23 @@ export function relievePressure(
 
   // Then already-projected journal payloads, in small chunks for the same reason.
   if (consumedThrough !== null) {
-    while (stillOver()) {
+    while (prunedPayloads < BATCH_LIMIT && stillOver()) {
       const pruned = pruneJournalPayloads(d, now, consumedThrough, now, PRESSURE_CHUNK);
       if (pruned === 0) break;
       prunedPayloads += pruned;
     }
   }
 
-  return { expiredBatches, prunedPayloads };
+  const hitLimit = prunedPayloads >= BATCH_LIMIT || expiredBatches >= BATCH_LIMIT;
+  return { expiredBatches, prunedPayloads, pressureReliefPending: hitLimit && stillOver() };
+}
+
+/** Resume only capacity shedding after yielding the writer to other daemon work. */
+export function continuePressureRelief(now = Date.now()): boolean {
+  return telemetryTransaction((d) => {
+    if (!overPressure(d)) return false;
+    return relievePressure(d, now, lowestConsumedSeq(d), () => overPressure(d)).pressureReliefPending;
+  });
 }
 
 /**

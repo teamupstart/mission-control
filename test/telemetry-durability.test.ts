@@ -1399,3 +1399,109 @@ test("a stored identity missing its epoch is not used", () => {
   assert.equal(identity.epoch, 1, "a fresh, valid identity replaces the unusable one");
   assert.match(identity.installationId, /^[0-9a-f]{24}$/);
 });
+
+test("retention seeks to eligible journal and delivery rows even when nothing has expired", async (t) => {
+  const { pruneJournalRows, pruneJournalPayloads, releaseTerminalBatchPayloads, pruneTerminalDeliveries } =
+    await import("../src/server/telemetry/store.ts");
+  const d = openDb();
+  const prepare = t.mock.method(d, "prepare");
+  pruneJournalRows(d, 100, 500);
+  pruneJournalPayloads(d, 100, 50, 200, 500);
+  releaseTerminalBatchPayloads(d, 100, 500);
+  pruneTerminalDeliveries(d, 100, 500);
+  prepare.mock.restore();
+
+  const indexes = [
+    "telemetry_journal_row_age",
+    "telemetry_journal_payload_age",
+    "telemetry_terminal_payload_age",
+    "telemetry_terminal_row_age",
+  ];
+  assert.equal(prepare.mock.calls.length, indexes.length);
+  for (const [i, call] of prepare.mock.calls.entries()) {
+    const [sql] = call.arguments;
+    const details = d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join("\n");
+    assert.match(details, new RegExp(`SEARCH .* USING .*INDEX ${indexes[i]} .*<`));
+    assert.doesNotMatch(details, /USE TEMP B-TREE FOR ORDER BY/);
+  }
+});
+
+test("sustained pressure leaves work for the next pass and preserves unread journal rows", async () => {
+  const { relievePressure } = await import("../src/server/telemetry/retention.ts");
+  const { telemetryTransaction } = await import("../src/server/telemetry/store.ts");
+  enableLocalOnly();
+  for (let i = 0; i < 502; i++) capture(`backlog-${i}`, 1_000 + i);
+  const last = Number(openDb().prepare("SELECT MAX(seq) AS seq FROM telemetry_journal").get()!.seq);
+  const pass = () => telemetryTransaction(d => relievePressure(d, 9_000, last - 1, () => true));
+  assert.equal(pass().prunedPayloads, 500);
+  assert.equal(pass().prunedPayloads, 1);
+  assert.equal(pass().prunedPayloads, 0);
+  assert.equal(openDb().prepare("SELECT seq FROM telemetry_journal WHERE payload_pruned_at IS NULL").get()?.seq, last);
+});
+
+test("the scheduled retention timer drains an expired delivery backlog across ticks", async (t) => {
+  const { startTelemetry, TELEMETRY_RETENTION_MS } = await import("../src/server/telemetry/service.ts");
+  enableLocalOnly();
+  const d = openDb();
+  d.exec(`WITH RECURSIVE batches(id) AS (
+    VALUES(1) UNION ALL SELECT id + 1 FROM batches WHERE id < 501
+  ) INSERT INTO telemetry_delivery (batch_id, profile, signal, state, next_attempt_at, updated_at)
+    SELECT 'settled-' || id, 'user', 'logs', 'accepted', 0, 1 FROM batches`);
+  const remaining = () => d.prepare("SELECT COUNT(*) AS n FROM telemetry_delivery WHERE updated_at = 1").get()!.n;
+
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const service = startTelemetry({}, { cycleMs: 3 * TELEMETRY_RETENTION_MS });
+  try {
+    t.mock.timers.tick(TELEMETRY_RETENTION_MS - 1);
+    assert.equal(remaining(), 501);
+    t.mock.timers.tick(1);
+    assert.equal(remaining(), 1);
+    assert.equal(capture("between-retention-ticks", Date.now()).kind, "accepted");
+    t.mock.timers.tick(TELEMETRY_RETENTION_MS);
+    assert.equal(remaining(), 0);
+  } finally {
+    await service.stop();
+  }
+});
+
+test("sustained capacity pressure yields between batches and restores capture before the next sweep", async (t) => {
+  const { startTelemetry, TELEMETRY_RETENTION_MS } = await import("../src/server/telemetry/service.ts");
+  const { usedBytes, resetUsedBytesCache } = await import("../src/server/telemetry/store.ts");
+  enableLocalOnly();
+  const d = openDb();
+  const observed = Date.now() - 1_000;
+  for (let i = 0; i < 1_501; i++) {
+    assert.equal(capture(`pressure-${i}`, observed).kind, "accepted");
+  }
+  d.exec(`UPDATE telemetry_projection_state
+    SET consumed_seq = (SELECT MAX(seq) - 1 FROM telemetry_journal)`);
+  const pruned = () => Number(d.prepare(
+    "SELECT COUNT(*) AS n FROM telemetry_journal WHERE payload_pruned_at IS NOT NULL",
+  ).get()!.n);
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  const service = startTelemetry({}, { cycleMs: 3 * TELEMETRY_RETENTION_MS });
+  const limits = TELEMETRY_LIMITS as unknown as { maxTotalBytes: number };
+  const original = limits.maxTotalBytes;
+  try {
+    // Scale the budget to the fixture. Reaching the shedding threshold takes three batches.
+    const payloadBytes = Number(d.prepare("SELECT AVG(bytes) AS n FROM telemetry_journal").get()!.n);
+    limits.maxTotalBytes = Math.floor((usedBytes(d) - 1_100 * payloadBytes) / 0.9);
+    resetUsedBytesCache();
+    t.mock.timers.tick(TELEMETRY_RETENTION_MS);
+    assert.equal(pruned(), 500);
+    assert.equal(capture("still-full", Date.now()).kind, "refused");
+    t.mock.timers.tick(25);
+    assert.equal(pruned(), 1_000);
+    t.mock.timers.tick(25);
+    assert.ok(pruned() > 1_000 && pruned() < 1_500);
+    assert.ok(usedBytes(d) <= limits.maxTotalBytes * 0.9);
+    assert.equal(capture("admitted-after-relief", Date.now()).kind, "accepted");
+    const relieved = pruned();
+    t.mock.timers.tick(1_000);
+    assert.equal(pruned(), relieved);
+  } finally {
+    limits.maxTotalBytes = original;
+    resetUsedBytesCache();
+    await service.stop();
+  }
+});

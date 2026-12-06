@@ -703,6 +703,11 @@ A batch parked for a superseded endpoint keeps its payload so Phase 2 can offer 
 discard or transfer choice, and is released on the same seven-day window once that choice has
 gone stale.
 
+The periodic sweep finds journal and terminal delivery rows by indexed age. It drops at most
+500 journal payloads for age and another 500 for capacity per transaction. If a capacity batch reaches its limit while the store is still under
+pressure, the daemon yields for 25 ms before starting another capacity batch. Each batch
+rechecks the byte budget and projection checkpoint. The age sweep keeps its ten-minute cadence.
+
 The stricter of age and capacity wins. Shedding under capacity pressure re-checks the budget
 between every drop and stops as soon as it is back under the mark, so a brief overshoot costs
 the oldest batch or two rather than the whole queue. Loss is always counted and visible in the

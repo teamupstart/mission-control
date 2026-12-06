@@ -87,6 +87,8 @@ export interface AchievementTrackerOptions {
   env?: NodeJS.ProcessEnv;
   /** How long live reads wait to coalesce a burst of events into one pass. */
   debounceMs?: number;
+  /** How long after a failed evaluation pass the tracker tries it again. */
+  retryMs?: number;
   flagEnabled?: () => boolean;
   onFlagChanged?: (listener: () => void) => () => void;
   /** The off switch: false holds new batches quiet. */
@@ -105,6 +107,7 @@ export interface AchievementTracker {
 }
 
 const DEFAULT_DEBOUNCE_MS = 500;
+const DEFAULT_RETRY_MS = 30_000;
 
 interface Watch {
   read: (db: DatabaseSync) => AchievementSourceReading;
@@ -127,6 +130,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
   const sources = options.sources ?? ACHIEVEMENT_SOURCES;
   const now = options.now ?? Date.now;
   const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS;
+  const retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   const flagEnabled = options.flagEnabled ?? (() => featureEnabled(ACHIEVEMENTS_FLAG_ID));
   const onFlagChanged = options.onFlagChanged ?? ((listener: () => void) => onFeatureFlagsChanged(() => listener()));
   const offSwitchOn = options.offSwitchOn ?? (() => getUiConfig(false).achievementsEnabled);
@@ -145,16 +149,29 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
   let timer: NodeJS.Timeout | null = null;
   let teardown: Array<() => void> = [];
 
+  /** The off switch's state in the last view the dashboards were sent, so a flip is announced. */
+  let publishedEnabled: boolean | null = null;
+
   const emit = (batch: AchievementBatchView | null) => {
-    options.registry.emitAchievements(achievementsView(offSwitchOn()), batch);
+    const enabled = offSwitchOn();
+    options.registry.emitAchievements(achievementsView(enabled), batch);
+    publishedEnabled = enabled;
   };
 
-  const schedule = () => {
-    if (!active || timer) return;
+  let timerDueAt = 0;
+  /** Run a pass after `delayMs`, unless one is already due sooner; a sooner one replaces a retry. */
+  const schedule = (delayMs = debounceMs) => {
+    if (!active) return;
+    const dueAt = Date.now() + delayMs;
+    if (timer) {
+      if (timerDueAt <= dueAt) return;
+      clearTimeout(timer);
+    }
+    timerDueAt = dueAt;
     timer = setTimeout(() => {
       timer = null;
       flush();
-    }, debounceMs);
+    }, delayMs);
     timer.unref?.();
   };
 
@@ -196,6 +213,8 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
       for (const key of reportedKeys) pendingKeys.add(key);
       mergeLadders(pendingLadders, reportedLadders);
       for (const watch of reads) if (watches.includes(watch)) dirty.add(watch);
+      // Retry on a timer of its own: the next event may be a long way off.
+      schedule(retryMs);
     }
   }
 
@@ -261,6 +280,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
   function activate(): void {
     active = true;
     try {
+      publishedEnabled = offSwitchOn();
       stampFirstEnabled(now());
       reconcileOffSwitch();
       backfill();
@@ -276,7 +296,8 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
       if (event.type === "achievements") return;
       let any = false;
       for (const watch of watches) {
-        if (!dirty.has(watch) && watch.triggers(event)) { dirty.add(watch); any = true; }
+        // A watch already waiting still schedules a pass: after a failed one it has no timer.
+        if (watch.triggers(event)) { dirty.add(watch); any = true; }
       }
       if (any) schedule();
     }));
@@ -345,8 +366,16 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
   };
 
   const stopFlag = onFlagChanged(reconcileFlag);
+  // Any UI setting change lands here; only a flip of the off switch is announced, as a back-on
+  // batch when one was held, otherwise as the view alone, so dashboards never keep a stale state.
   const stopOffSwitch = onOffSwitchChanged(() => {
-    try { reconcileOffSwitch(); } catch (error) { console.warn("[achievements] could not apply the off switch:", error); }
+    try {
+      if (!active) return;
+      reconcileOffSwitch();
+      if (offSwitchOn() !== publishedEnabled) emit(null);
+    } catch (error) {
+      console.warn("[achievements] could not apply the off switch:", error);
+    }
   });
   reconcileFlag();
   return tracker;

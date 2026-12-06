@@ -89,3 +89,17 @@ test("loadAchievements leaves the store alone when the route refuses", async () 
   await loadAchievements();
   assert.equal(getAchievementsState().view?.level, 3);
 });
+
+test("a read that stalls gives up at its timeout, and a later read still lands", async () => {
+  let aborted = false;
+  globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener("abort", () => { aborted = true; reject(init.signal!.reason); });
+  })) as typeof fetch;
+  syncAchievements(true);
+  await loadAchievements({ timeoutMs: 20 });
+  assert.equal(aborted, true, "the stalled request was abandoned");
+  assert.equal(getAchievementsState().view, null);
+  globalThis.fetch = (async () => new Response(JSON.stringify(view(2)), { status: 200 })) as typeof fetch;
+  await loadAchievements();
+  assert.equal(getAchievementsState().view?.level, 2);
+});

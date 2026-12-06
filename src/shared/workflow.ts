@@ -4893,6 +4893,8 @@ export interface WorkflowDelivery {
   payloadPrunedAt?: number | null;
 }
 
+export const PERSONA_TURN_LIMIT = "persona_turn_limit";
+
 export interface WorkflowLlmCall {
   id: WorkflowLlmCallId;
   runId: WorkflowRunId;

@@ -28,7 +28,7 @@ import {
   type ResidentProfileSectionId,
 } from "@shared/residents.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
-import { personaChoiceLabel, personaChoicesForDisplay, type PersonaView } from "@shared/workflow.ts";
+import { personaChoiceLabel, personaChoicesForDisplay, personasForDisplay, type PersonaView } from "@shared/workflow.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
 import { missionRouteHash } from "../workflows/useWorkflowRoute.ts";
 import { AttachedRepoChips } from "../components/AttachedRepoChips.tsx";
@@ -188,6 +188,9 @@ function PersonaSection({ draft, update, personas, disabled, onCreatePersona }: 
   const choices = personaChoicesForDisplay(personas, personaId ? [personaId] : []);
   const selected = personas.find((persona) => persona.id === personaId) ?? null;
   const listed = !personaId || choices.some(({ persona }) => persona.id === personaId);
+  // The Library lists what `personasForDisplay` keeps: archived Personas stay, but a built-in
+  // shadowed by an operator Persona of the same name does not, so its id opens nothing there.
+  const openable = selected !== null && personasForDisplay(personas).some((persona) => persona.id === selected.id);
   return (
     <div className="resident-fields">
       <label className="field">
@@ -218,7 +221,7 @@ function PersonaSection({ draft, update, personas, disabled, onCreatePersona }: 
         </Tooltip>
       </label>
       {selected?.description && <p className="field-hint resident-persona-blurb">{selected.description}</p>}
-      {selected && (
+      {selected && openable && (
         // A plain link, so the router's own hashchange handling (and its unsaved-changes gate)
         // applies, and a modified click still opens the Persona in a new tab.
         <Tooltip label={`Open ${selected.name} in the Library`}>

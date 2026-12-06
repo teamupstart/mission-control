@@ -33,6 +33,10 @@ test("a selected Persona links from the resident editor to its Library page", as
 
   // The profile has unsaved edits, so following the link goes through the same gate as every
   // other way out of the editor.
+  const personaId = await picker.inputValue();
+  expect(personaId).not.toBe("");
+  await expect(link).toHaveAttribute("href", `#/library/personas/${encodeURIComponent(personaId)}`);
+
   await link.click();
   const gate = page.getByRole("dialog", { name: "Leave with unsaved changes" });
   await expect(gate).toBeVisible();
@@ -41,6 +45,8 @@ test("a selected Persona links from the resident editor to its Library page", as
 
   await link.click();
   await gate.getByRole("button", { name: "Discard and leave" }).click();
-  await expect.poll(() => page.evaluate(() => location.hash)).toMatch(/^#\/library\/personas\/.+/);
+  await expect.poll(() => page.evaluate(() => location.hash))
+    .toBe(`#/library/personas/${encodeURIComponent(personaId)}`);
   await expect(page.locator("section.persona-fields")).toBeVisible();
+  await expect(page.locator("section.persona-fields").getByLabel("Name")).toHaveValue(PERSONA);
 });

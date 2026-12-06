@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.6.0](https://github.com/teamupstart/mission-control/compare/v2.5.0...v2.6.0) (2026-12-06)
+
+
+### Features
+
+* **board:** draw Session history cards as Board tiles ([#2019](https://github.com/teamupstart/mission-control/issues/2019)) ([52fc5a4](https://github.com/teamupstart/mission-control/commit/52fc5a4bdfb9b72832c471091d4c865562ae4067))
+* **residents:** link the selected Persona to its Library page ([#2027](https://github.com/teamupstart/mission-control/issues/2027)) ([4ef7f27](https://github.com/teamupstart/mission-control/commit/4ef7f274e5a45530c6ed4507cba04bac8f2d0618))
+* **voice:** keep a local text log of what voice heard ([#2021](https://github.com/teamupstart/mission-control/issues/2021)) ([8e2c1a7](https://github.com/teamupstart/mission-control/commit/8e2c1a71e3b6adb07fb247e193159d27b620e11c))
+
+
+### Bug Fixes
+
+* **dashboard:** drop the files-in-place sentence from the Complete dialog ([#2023](https://github.com/teamupstart/mission-control/issues/2023)) ([c577157](https://github.com/teamupstart/mission-control/commit/c577157b3326c16287e51a864bb7fe9cbb12bd13))
+* **telemetry:** bound scheduled retention work under load ([#2024](https://github.com/teamupstart/mission-control/issues/2024)) ([f342f1b](https://github.com/teamupstart/mission-control/commit/f342f1ba225f0a80a185d19bfe6a097e8de7b99e))
+* **voice:** find a call sign within the first five words ([#2022](https://github.com/teamupstart/mission-control/issues/2022)) ([e900ad8](https://github.com/teamupstart/mission-control/commit/e900ad862704d888834d002ce103cf892b11c722))
+* **workflows:** handle persona review turn limits ([#2026](https://github.com/teamupstart/mission-control/issues/2026)) ([3caaa06](https://github.com/teamupstart/mission-control/commit/3caaa060d7266e024ca0fb559b54ec4f8bd60a57))
+
 ## [2.5.0](https://github.com/teamupstart/mission-control/compare/v2.4.0...v2.5.0) (2026-12-05)
 
 

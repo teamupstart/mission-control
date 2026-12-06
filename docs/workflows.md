@@ -364,7 +364,7 @@ the newer version to adopt the updated policy.
 
 #### Inherited routing
 
-The current version of every built-in workflow keeps its previous version's graph, guidance,
+The inherited-routing version of each built-in workflow keeps its previous version's graph, guidance,
 policies and binding defaults, and drops only the pinned provider and model. That version is
 No-Mistakes Review v24, General Review v4, Bug Fix Review v4, Plan Validation v4, Local Plan
 Validation v2 and Documentation Review v3. Built-in Personas are read-only and carry no provider or model
@@ -379,8 +379,13 @@ version or redispatched.
 #### Implementation workflow versions
 
 General Review and Bug Fix Review version 2 and No-Mistakes version 19 add lint to Stage 1.
-Their next versions update only the pinned model to `gpt-6-sol`.
-Their earlier versions remain available with their original review graphs and completion policies.
+Their next versions update only the pinned model to `gpt-6-sol`. The last version of every
+built-in workflow with a Pull Request action changes only that action's text: issue-backed work
+names its issue in the pull request body (`Closes #<n>`, or `Part of #<n>` while a sibling
+pull request, a later plan phase or a human step remains). No-Mistakes Review publishes this
+change in version 25, General Review, Bug Fix Review and Plan Validation in version 5, and
+Documentation Review in version 4. Earlier versions keep their published action text, review
+graphs and completion policies.
 The durable No-Mistakes workflow ID remains
 `builtin-workflow:no-mistakes-review`; existing bindings are not silently upgraded.
 
@@ -541,7 +546,7 @@ and versions 1 through 7, none of which carries an action node or has its post-E
 changed. Version 8 retains its GitHub Inspector gate unchanged. Version 9 retains its singleton
 Code Quality Judge stage unchanged, version 10 its two-member stage 3, version 11 its
 two-member stage 4, and version 12 its Slop Filter stage without enforced preflight. New bindings
-take version 24 because it is current, with the [expanded documentation guidance](#documentation-review)
+take version 25 because it is current, with the [expanded documentation guidance](#documentation-review)
 and [inherited routing](#inherited-routing).
 Adopting the newer version on an
 existing binding means creating a new binding, which is the same gesture adopting any newly

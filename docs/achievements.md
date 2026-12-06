@@ -61,8 +61,44 @@ are earned in order.
 - **Unlocks are permanent.** A reverted pull request, a deleted task or pruned history leaves an
   unlock in place, and a ladder's stored value never moves backwards.
 
-This release tracks the first-time achievements and the ladders. The discovery and craft
-achievements are listed but do not unlock yet.
+This release tracks the first-time achievements, the ladders and the record-backed discovery and
+craft achievements below. The live-only discovery and craft achievements are listed but do not
+unlock yet.
+
+## Record-backed achievements
+
+These discovery and craft achievements are read from records Mission Control already keeps, so each
+unlocks from history the first time achievements are on, and live from then on. Each is its own
+source in `src/server/achievements/sources/records.ts`, with the id `records:<achievement id>`, and
+its query is in `sources/record-queries.ts` beside it. The same query serves the backfill and the
+live re-read, which runs after the registry event that accompanies the write, or after the write
+notes achievement activity when it raises no event. Once an achievement is unlocked its source
+reads nothing more.
+
+| Achievement | Evidence |
+| --- | --- |
+| Bring your own work | A task carrying a task source's `source_id`. |
+| Reviewer | A `diff`, `plan` or `plan-decisions` review approved, rejected or answered by you (`isAchievementOperator`). Foreman, a standing approval, a session driving another, a plain `home:` answer and an older row with no `resolved_by` do not count. |
+| Answered | An `input` review answered by you (`isAchievementOperator`), never by Foreman. |
+| Read the report | A report read by Mark read or by a reply (`reports.read_by` of `mark-read` or `reply`). |
+| Archivist | A report published to the archive as a scout (`reports.published_archive_key`). |
+| Speak up | A spoken message delivered to an agent (`operator_request_deliveries.channel = 'voice'`). |
+| Workflow author | A workflow that is not built in, with a published version, and a completed run of that version. |
+| Ensemble conductor | A completed ensemble run. |
+| On the calendar | A recurring mission, archived ones included. |
+| Standing orders | A task a recurring mission filed whose pull request merged. The backlog autopilot path counts only live. |
+| Your own resident | A resident profile that is not a built-in one. |
+| Trusted hands | A pull request YOLO mode merged (`inspector_prs.merged_at`, stamped only by a YOLO merge). |
+| Right first time | A managed plan approved at revision 1, by any actor whose approval publishes it. |
+| Stack landed | A stacked chain of two or more pull requests, all merged: a stacked task whose pull request merged on a chain of stacked tasks that all merged, or two or more pull requests one session created in one repository in one work episode, all merged. |
+| Plan to production | A plan task's work unit whose phase tasks (the ship, bugfix and document tasks in it, other than cancelled ones) all have a merged pull request. |
+
+**Pruned history.** Completed workflow runs are deleted after 30 days, so Workflow author backfills
+only from a run in that window; an older one counts only if a later run of the same workflow
+completes. Every other record above is kept, so its achievement backfills from all of history.
+
+A tour's own work counts for none of them: its `tour-demo` tasks, and every review, report, voice
+delivery, workflow run and YOLO merge of a session that ran one.
 
 ## Turning it on
 
@@ -104,7 +140,8 @@ has a stable id (stored once it has backfilled), the keys and ladders it can rep
 `backfill(db)` and an optional live half. The outcome source re-reads its records after a task
 reaches done, a review settles, an ensemble or resident run moves, the archive library changes, or
 a merge is stamped (`noteAchievementActivity` in `src/server/achievements/activity.ts`, called from
-the merge stamps in `src/server/db.ts`). Reads arriving together are coalesced into one pass.
+the merge stamps in `src/server/db.ts`, a spoken delivery in `src/server/db.ts` and a YOLO merge in
+`src/server/shipping/merge.ts`). Reads arriving together are coalesced into one pass.
 
 ## API and event
 

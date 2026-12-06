@@ -97,7 +97,15 @@ Each phase runs its focused tests, `npm run typecheck`, `npm run lint`, `npm run
 
 ## Phase-to-task map
 
-Filled in after scheduling.
+Scheduled on 2026-12-06 after the operator approved revision 2. Every task is a ship task with agent `claude`, model `claude-opus-5-5`, effort High, backlog autopilot enabled and the label `achievements`, and depends on this planning session (task "Achievements phased plan") as well as the phase prerequisites below.
+
+| Phase | Task title | Task id | Direct phase prerequisites |
+| --- | --- | --- | --- |
+| 1 | Achievements - Phase 1: Core | `0cd894ce-a69a-4d3a-a1c6-6004ff2c4c89` | none |
+| 2 | Achievements - Phase 2: Record-backed sources | `3eb18cd2-75eb-4ae3-ad0e-fad62c7f9214` | Phase 1 |
+| 3 | Achievements - Phase 3: Live signals | `3302b591-0e0e-40a1-ba3c-fdf8033c8ec8` | Phase 1 |
+| 4 | Achievements - Phase 4: Page, glyph and settings | `9e2da3d2-856e-467e-88db-5be50227fe68` | Phase 1 |
+| 5 | Achievements - Phase 5: Celebrations | `38c82889-0d9a-472d-9ad5-f47edaecb4a9` | Phases 2, 3 and 4 |
 
 ## Cross-phase audit
 

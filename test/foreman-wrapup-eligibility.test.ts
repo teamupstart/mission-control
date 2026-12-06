@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
-import { automaticWrapupBlock, diffChangedPaths } from "../src/server/foreman/wrapup-eligibility.ts";
+import { automaticWrapupBlock, diffChangedPaths, diffReviewPaths } from "../src/server/foreman/wrapup-eligibility.ts";
 import { PERSONA_REVIEW_BUG_INTENT, SYMPTOMS_ONLY_BUG_INTENT } from "./fixtures/foreman-bug-report-intents.ts";
 
 function block(over: Partial<Parameters<typeof automaticWrapupBlock>[0]> = {}) {
@@ -499,4 +499,60 @@ test("a rename counts both ends, so moving source into a mockup path is not arti
 test("hunk content that looks like a header is not read as a path", () => {
   const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n--- a/docs/mockups/x.html\n+++ b/docs/mockups/y.html\n";
   assert.deepEqual(diffChangedPaths(patch), ["src/a.ts"]);
+});
+
+// The next fixtures are `git diff` output, captured verbatim from git 2.54.
+const BINARY_WITH_AND = (prefixes: boolean) => {
+  const [a, b] = prefixes ? ["a/", "b/"] : ["", ""];
+  const path = "src/design-mockup and diagram.png";
+  return `diff --git ${a}${path} ${b}${path}\nindex bdc955b..8835708 100644\nBinary files ${a}${path} and ${b}${path} differ\n`;
+};
+
+test("a binary file whose name holds ' and ' keeps its whole name", () => {
+  for (const prefixes of [true, false]) {
+    const paths = diffChangedPaths(BINARY_WITH_AND(prefixes));
+    assert.deepEqual(paths, ["src/design-mockup and diagram.png"], `prefixes: ${prefixes}`);
+    // A tracked mockup image modified on its own is artifact-only, so it is retired.
+    for (const taskKind of ["ship", "bugfix"] as const) {
+      assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: paths })?.kind, "review_artifact", taskKind);
+    }
+  }
+  // An added binary whose name holds ' and ' still splits at the `/dev/null` side.
+  assert.deepEqual(
+    diffChangedPaths("diff --git a/x and y.png b/x and y.png\nnew file mode 100644\nBinary files /dev/null and b/x and y.png differ\n"),
+    ["x and y.png"],
+  );
+});
+
+test("a mode-only change is named under `diff.noprefix` and mnemonic prefixes", () => {
+  const noprefix = [
+    "diff --git docs/mockups/a.html docs/mockups/a.html",
+    "index 28ce6a8..8ba3a16 100644",
+    "--- docs/mockups/a.html",
+    "+++ docs/mockups/a.html",
+    "@@ -1 +1 @@",
+    "-m",
+    "+n",
+    "diff --git src/run.sh src/run.sh",
+    "old mode 100644",
+    "new mode 100755",
+    "",
+  ].join("\n");
+  assert.deepEqual(diffReviewPaths(noprefix), ["docs/mockups/a.html", "src/run.sh"]);
+  // The source mode change makes the diff mixed, so it is not retired.
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: diffReviewPaths(noprefix) }), null, taskKind);
+  }
+  assert.deepEqual(diffReviewPaths("diff --git i/src/run.sh w/src/run.sh\nold mode 100644\nnew mode 100755\n"), ["src/run.sh"]);
+  assert.deepEqual(diffReviewPaths("diff --git a/src/run.sh b/src/run.sh\nold mode 100644\nnew mode 100755\n"), ["src/run.sh"]);
+});
+
+test("a diff with a file block no header names is never classified", () => {
+  const patch = GIT_DIFF.text("docs/mockups/a.html") + "diff --git src/one.sh src/other.sh\nold mode 100644\nnew mode 100755\n";
+  assert.equal(diffReviewPaths(patch), null);
+  // The listing still reports what it could read.
+  assert.deepEqual(diffChangedPaths(patch), ["docs/mockups/a.html"]);
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: diffReviewPaths(patch) }), null, taskKind);
+  }
 });

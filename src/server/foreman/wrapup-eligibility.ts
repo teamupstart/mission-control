@@ -127,9 +127,10 @@ function objectiveRequestsReviewArtifacts(objective: string): boolean {
 }
 
 /** A path operand in a git diff header: C-quoted when it holds unusual bytes, else plain. */
-const GIT_QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
-const BINARY_HEADER = new RegExp(String.raw`^Binary files (${GIT_QUOTED}|.+?) and (${GIT_QUOTED}|.+) differ$`);
-const GIT_HEADER = new RegExp(String.raw`^diff --git (?:${GIT_QUOTED}|a\/.+?) (${GIT_QUOTED}|b\/.+)$`);
+const GIT_QUOTED = new RegExp(String.raw`^"(?:[^"\\]|\\.)*"$`);
+const BINARY_HEADER = /^Binary files (.+) differ$/;
+/** The one-letter side prefix git writes: `a/` and `b/`, or `i/`, `w/`, `c/`, `o/` under `diff.mnemonicPrefix`. */
+const SIDE_PREFIX = /^[a-z]\//;
 const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
 
 /**
@@ -170,7 +171,48 @@ function operandPath(raw: string, prefix: "a/" | "b/" | ""): string | null {
 }
 
 /**
- * Every repo-relative path one file block of a unified git diff touches.
+ * Split the two operands of a header that joins them with `separator`, such as
+ * `a/x and b/x` in `Binary files a/x and b/x differ` or `a/x b/x` after `diff --git`.
+ *
+ * A plain path may itself hold the separator - `src/design-mockup and diagram.png` - so the
+ * first occurrence is not trusted. A quoted operand must be whole. Among the remaining splits,
+ * both sides naming the same file (with or without a one-letter side prefix) wins, then a
+ * `/dev/null` side, then git's default `a/` and `b/` prefixes. Returns the operands with any
+ * side prefix still on, or null when no split is credible.
+ */
+function splitOperands(rest: string, separator: string): [string, string] | null {
+  const candidates: Array<{ left: string; right: string; rank: number }> = [];
+  for (let at = rest.indexOf(separator); at >= 0; at = rest.indexOf(separator, at + 1)) {
+    const left = rest.slice(0, at);
+    const right = rest.slice(at + separator.length);
+    const whole = (side: string) => !side.startsWith('"') || GIT_QUOTED.test(side);
+    if (!left || !right || !whole(left) || !whole(right)) continue;
+    const l = unquoteGitPath(left);
+    const r = unquoteGitPath(right);
+    const sameFile = l === r || (SIDE_PREFIX.test(l) && SIDE_PREFIX.test(r) && l.slice(2) === r.slice(2));
+    const rank = sameFile ? 0
+      : l === "/dev/null" || r === "/dev/null" ? 1
+      : l.startsWith("a/") && r.startsWith("b/") ? 2
+      : null;
+    if (rank !== null) candidates.push({ left, right, rank });
+  }
+  const best = candidates.sort((x, y) => x.rank - y.rank)[0];
+  return best ? [best.left, best.right] : null;
+}
+
+/** The repo-relative path an operand from `splitOperands` names, or null for `/dev/null`. */
+function sidePath(operand: string, other: string): string | null {
+  const path = operandPath(operand, "");
+  if (!path) return null;
+  const otherPath = unquoteGitPath(other.trim());
+  // `diff.noprefix` writes both sides bare; otherwise each side carries a one-letter prefix.
+  if (path === otherPath) return path;
+  return SIDE_PREFIX.test(path) ? path.slice(2) || null : path;
+}
+
+/**
+ * Every repo-relative path one file block of a unified git diff touches, or null when the
+ * block names no file this parser can read.
  *
  * Both sides of the block count. A `+++ b/` header alone misses a binary file (git writes
  * `Binary files ... differ` instead), a deletion (`+++ /dev/null`) and the source of a rename,
@@ -179,7 +221,7 @@ function operandPath(raw: string, prefix: "a/" | "b/" | ""): string | null {
  * mockup path looked artifact-only. Only the header lines are read, so hunk content that
  * happens to start with `---` or `+++` is never taken for a path.
  */
-function diffBlockPaths(block: string): string[] {
+function diffBlockPaths(block: string): string[] | null {
   const lines = block.split("\n");
   const hunk = lines.findIndex((line) => line.startsWith("@@"));
   const out: string[] = [];
@@ -189,28 +231,27 @@ function diffBlockPaths(block: string): string[] {
   for (const line of hunk < 0 ? lines : lines.slice(0, hunk)) {
     if (line.startsWith("--- ")) add(operandPath(line.slice(4), "a/"));
     else if (line.startsWith("+++ ")) add(operandPath(line.slice(4), "b/"));
-    else if (line.startsWith("rename from ")) add(operandPath(line.slice(12), ""));
-    else if (line.startsWith("rename to ")) add(operandPath(line.slice(10), ""));
+    else if (/^(?:rename|copy) from /.test(line)) add(operandPath(line.replace(/^\S+ from /, ""), ""));
+    else if (/^(?:rename|copy) to /.test(line)) add(operandPath(line.replace(/^\S+ to /, ""), ""));
     else {
-      const binary = line.match(BINARY_HEADER);
-      if (binary) {
-        add(operandPath(binary[1] ?? "", "a/"));
-        add(operandPath(binary[2] ?? "", "b/"));
+      const operands = splitOperands(line.match(BINARY_HEADER)?.[1] ?? "", " and ");
+      if (operands) {
+        add(sidePath(operands[0], operands[1]));
+        add(sidePath(operands[1], operands[0]));
       }
     }
   }
-  // A block with no other header (a mode-only change) is still named by its `diff --git` line.
-  if (out.length === 0) add(operandPath(lines[0]?.match(GIT_HEADER)?.[1] ?? "", "b/"));
-  return out;
+  if (out.length > 0) return out;
+  // A block with no other header (a mode-only change) is still named by its `diff --git` line,
+  // whose sides are bare under `diff.noprefix` and carry other letters under mnemonic prefixes.
+  const operands = splitOperands(lines[0]?.slice("diff --git ".length) ?? "", " ");
+  const path = operands ? sidePath(operands[1], operands[0]) : null;
+  return path ? [path] : null;
 }
 
-/**
- * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed (both
- * ends) and binary files alike. The review-artifact backstop reads it, so a file it misses is a
- * file the backstop cannot see; see `diffBlockPaths`.
- */
-export function diffChangedPaths(patch: string): string[] {
+function readDiffPaths(patch: string): { paths: string[]; complete: boolean } {
   const out = new Set<string>();
+  let complete = true;
   for (const block of patch.split(/^(?=diff --git )/m)) {
     if (!block.startsWith("diff --git ")) {
       // Text with no git file headers (a preamble, or a plain unified diff): every `+++`
@@ -221,9 +262,29 @@ export function diffChangedPaths(patch: string): string[] {
       }
       continue;
     }
-    for (const path of diffBlockPaths(block)) out.add(path);
+    const paths = diffBlockPaths(block);
+    if (!paths) complete = false;
+    for (const path of paths ?? []) out.add(path);
   }
-  return [...out];
+  return { paths: [...out], complete };
+}
+
+/**
+ * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed or
+ * copied (both ends) and binary files alike. See `diffBlockPaths`.
+ */
+export function diffChangedPaths(patch: string): string[] {
+  return readDiffPaths(patch).paths;
+}
+
+/**
+ * The changed paths the review-artifact backstop may judge, or null when any file block names
+ * no file this parser can read. A file the backstop cannot see could be the source change that
+ * makes the diff mixed, so an incomplete list is never classified, the same as a truncated one.
+ */
+export function diffReviewPaths(patch: string): string[] | null {
+  const { paths, complete } = readDiffPaths(patch);
+  return complete ? paths : null;
 }
 
 function diffContainsOnlyReviewArtifacts(paths: readonly string[]): boolean {

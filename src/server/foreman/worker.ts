@@ -137,7 +137,7 @@ import {
   tryWorkflowCompletionClaim,
 } from "./workflow-claim.ts";
 import { operatorAnswersDigest } from "../workflows/operator-answers.ts";
-import { automaticWrapupBlock, diffChangedPaths as changedPaths } from "./wrapup-eligibility.ts";
+import { automaticWrapupBlock, diffChangedPaths as changedPaths, diffReviewPaths } from "./wrapup-eligibility.ts";
 import type { AutomaticWrapupBlock } from "./wrapup-eligibility.ts";
 import { runPipelineTriage } from "./pipeline-triage.ts";
 import { reviewShipRecovery } from "./ship-recovery-review.ts";
@@ -1954,7 +1954,8 @@ export async function drainCompletionEvidence(
     objective,
     // A truncated patch is not a complete file list. Treating its visible prefix as
     // exhaustive could hide a later source file and incorrectly classify a mixed change.
-    changedPaths: diff?.ok && !diff.truncated ? changedPaths(diff.patch) : null,
+    // A block the parser cannot name is the same: the unseen file could be source.
+    changedPaths: diff?.ok && !diff.truncated ? diffReviewPaths(diff.patch) : null,
     skipScoutWrapup: cfg.skipScoutWrapup,
     skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
   });
@@ -2467,7 +2468,7 @@ export async function processPromptedWrapup(
     session,
     candidate.objective,
     cfg,
-    diff.truncated ? null : changedPaths(diff.patch),
+    diff.truncated ? null : diffReviewPaths(diff.patch),
   );
   if (block) {
     const current = await refreshPromptedCandidate(client, pcfg, candidate);

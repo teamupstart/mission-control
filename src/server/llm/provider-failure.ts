@@ -1,6 +1,6 @@
 import { scrubSecrets } from "../util/scrub-secrets.ts";
 /** A failure emitted by a provider, rather than by the local runner or its timeout. */
-export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication";
+export type ProviderFailureKind = "retryable" | "token_exhausted" | "authentication" | "turn_limit";
 
 const TOKEN_EXHAUSTION_CODES = new Set([
   "budget_exhausted",

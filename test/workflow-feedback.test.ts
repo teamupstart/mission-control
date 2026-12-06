@@ -143,6 +143,13 @@ function attempt(nodeId: string, name: string, summary: string): WorkflowNodeAtt
   };
 }
 
+test("repair feedback explains a turn-limited review without a model verdict", () => {
+  const error = "The reviewer reached its turn limit before returning a verdict.";
+  const attempts = [{ ...attempt("first", "first", ""), verdict: null, error, output: { code: "persona_turn_limit" } }];
+  const feedback = renderWorkflowFeedback({ workflowName: "Review", version, run, submission, attempts });
+  assert.ok(feedback.payload.includes(`## First reviewer\n${error}`));
+});
+
 test("repair feedback is deterministic, graph ordered, intent preserving, and control safe", () => {
   const attempts = [
     attempt("first", "first", "reported later"),

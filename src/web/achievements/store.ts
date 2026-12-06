@@ -52,14 +52,18 @@ export function syncAchievements(flagOn: boolean, options: { reload?: boolean } 
   if (turnedOn || options.reload) void loadAchievements();
 }
 
+const LOAD_TIMEOUT_MS = 15_000;
+
 /** Read `GET /api/achievements` into the store, unless an event moved it meanwhile. */
-export async function loadAchievements(): Promise<void> {
+export async function loadAchievements(options: { timeoutMs?: number } = {}): Promise<void> {
   inFlight?.abort();
   const controller = new AbortController();
   inFlight = controller;
   const startedAt = revision;
   try {
-    const response = await fetch("/api/achievements", { signal: controller.signal });
+    // A read that stalls gives up, so the store never waits on it past the next connect.
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(options.timeoutMs ?? LOAD_TIMEOUT_MS)]);
+    const response = await fetch("/api/achievements", { signal });
     if (!response.ok) return;
     const view = (await response.json()) as AchievementsView;
     if (inFlight !== controller || !enabled || revision !== startedAt) return;

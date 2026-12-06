@@ -48,14 +48,17 @@ are earned in order.
 
 - **Outcomes** count however they came about: a task an automation dispatched counts like one you
   dispatched. A pull request counts once it merges, and only when a Mission Control session opened
-  it.
+  it. One a session opened without a task counts toward PRs shipped and Repositories shipped to,
+  but toward no first-time achievement, since those name a task kind.
 - **"You did it"** applies only where an existing record names who acted, such as a review the
   record says you resolved. Foreman and standing approvals acting for you do not count there.
   `isAchievementOperator` in `src/server/achievements/actors.ts` is that one test.
   Plans approved is one: a plan a standing approval approved for you earns First plan, which asks
   only that a plan task's plan was approved, but never a Plans approved tier.
 - **A tour's own work never counts.** Tasks a guided tour creates carry the `tour-demo` label, and
-  every source excludes them and their sessions.
+  every source excludes them and their sessions. The tracker remembers a tour's sessions in
+  `achievement_meta` (`tour_sessions`), so a question a tour asked stays excluded after its task is
+  deleted.
 - **A demo daemon tracks nothing.** One started with `MISSION_DEMO_SCENARIO_DIR` writes no
   achievement rows at all.
 - **Unlocks are permanent.** A reverted pull request, a deleted task or pruned history leaves an
@@ -84,7 +87,8 @@ what it was given and is retried by the next one.
 
 `UiConfig.achievementsEnabled` (on by default) turns achievements off while the flag stays on.
 Tracking carries on quietly: what unlocks meanwhile is held, and turning the switch back on folds
-everything held into one batch, shown as one summary. `UiConfig.achievementsChime` (on by default)
+everything held into one batch, shown as one summary. Every flip of the switch is announced to the
+dashboards, with the view alone when nothing was held. `UiConfig.achievementsChime` (on by default)
 turns the unlock chime off. Neither has a Settings control yet.
 
 ## Batches
@@ -116,7 +120,8 @@ batches (oldest first, each with its kind, keys and the level it reached) and `f
 Every change emits one `achievements` server event carrying the whole view and the batch that
 unlocked, or `null` when only a ladder moved. It is not in the reconnect snapshot: the dashboard's
 store (`src/web/achievements/store.ts`) reads the route on every connect and whenever the flag
-turns on, and forgets the view when it turns off. See [Event stream](event-stream.md#achievements).
+turns on, and forgets the view when it turns off. A read that stalls gives up after 15 seconds. See
+[Event stream](event-stream.md#achievements).
 
 ## Privacy and agents
 
@@ -126,6 +131,8 @@ through telemetry: no telemetry catalog entry names achievements, every achievem
 listed in `ACTION_EXCLUSIONS` (`src/shared/telemetry-sources/action-exclusions.ts`), reads included,
 and the dashboard reads the route with a plain request that records no action.
 
-Agents see nothing about achievements in prompts, standing instructions, MCP tools or skills.
+Agents see nothing about achievements in prompts, standing instructions, MCP tools or skills. The
+event stream (`/events`) withholds `achievements` events from a caller carrying an agent's marks,
+exactly as `GET /api/achievements` refuses it.
 The one exception is the `mission_settings` listing, which names the Achievements flag.
 `test/achievements-agent-invisibility.test.ts` holds that line.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
-import { automaticWrapupBlock } from "../src/server/foreman/wrapup-eligibility.ts";
+import { automaticWrapupBlock, diffChangedPaths } from "../src/server/foreman/wrapup-eligibility.ts";
 import { PERSONA_REVIEW_BUG_INTENT, SYMPTOMS_ONLY_BUG_INTENT } from "./fixtures/foreman-bug-report-intents.ts";
 
 function block(over: Partial<Parameters<typeof automaticWrapupBlock>[0]> = {}) {
@@ -418,4 +418,44 @@ test("a chat with a Workflow is judged by its diff, never by its wording", () =>
     "review_artifact",
     "the diff backstop still applies to a chat",
   );
+});
+
+/** Real `git diff` shapes: a text edit, a binary add, a deletion and a rename. */
+const GIT_DIFF = {
+  text: (path: string) =>
+    `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`,
+  binaryAdd: (path: string) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\nindex 0000000..3333333\nBinary files /dev/null and b/${path} differ\n`,
+  deletion: (path: string) =>
+    `diff --git a/${path} b/${path}\ndeleted file mode 100644\nindex 4444444..0000000\n--- a/${path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-gone\n`,
+  rename: (from: string, to: string) =>
+    `diff --git a/${from} b/${to}\nsimilarity index 100%\nrename from ${from}\nrename to ${to}\n`,
+};
+
+test("the changed paths include binary, deleted and renamed files, not only `+++ b/` headers", () => {
+  assert.deepEqual(
+    diffChangedPaths([
+      GIT_DIFF.text("src/a.ts"),
+      GIT_DIFF.binaryAdd("docs/mockups/idle-rail.png"),
+      GIT_DIFF.deletion("src/old.ts"),
+      GIT_DIFF.rename("src/before.ts", "src/after.ts"),
+    ].join("")),
+    ["src/a.ts", "docs/mockups/idle-rail.png", "src/old.ts", "src/after.ts"],
+  );
+  // Text with no git file headers still yields every `+++ b/` path, as before.
+  assert.deepEqual(diffChangedPaths("--- a/x.ts\n+++ b/x.ts\n--- a/y.ts\n+++ b/y.ts\n"), ["x.ts", "y.ts"]);
+  assert.deepEqual(diffChangedPaths(""), []);
+});
+
+test("a ship task's binary-only mockup diff is retired by the backstop, and source changes are not", () => {
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    const pngOnly = diffChangedPaths(GIT_DIFF.binaryAdd("docs/mockups/idle-rail.png"));
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: pngOnly })?.kind, "review_artifact", taskKind);
+    // A binary source asset outside the artifact paths is a shippable change.
+    const asset = diffChangedPaths(GIT_DIFF.binaryAdd("src/web/assets/logo.png"));
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: asset }), null, taskKind);
+    // Deleting source code while adding a mockup is not an artifact-only change.
+    const mixed = diffChangedPaths(GIT_DIFF.deletion("src/old.ts") + GIT_DIFF.binaryAdd("docs/mockups/a.png"));
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: mixed }), null, taskKind);
+  }
 });

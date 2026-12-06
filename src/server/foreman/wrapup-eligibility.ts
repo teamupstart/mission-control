@@ -126,6 +126,51 @@ function objectiveRequestsReviewArtifacts(objective: string): boolean {
   ) && !naturalLanguageRequestsShipping(objective);
 }
 
+/**
+ * The repo-relative path of one file block in a unified git diff.
+ *
+ * A `+++ b/` header names an added or modified text file, but git writes none for a binary
+ * file (`Binary files ... differ`) and writes `+++ /dev/null` for a deletion. Reading only
+ * that header made a PNG-only mockup diff look empty, and an empty diff is not artifact-only,
+ * so the backstop never fired; and it dropped a deleted source file, so a diff that removed
+ * code and added a mockup looked artifact-only. The fallbacks name the file either way.
+ */
+function diffBlockPath(block: string): string | null {
+  const path =
+    /^\+\+\+ b\/(.+)$/m.exec(block)?.[1] ??
+    /^--- a\/(.+)$/m.exec(block)?.[1] ??
+    /^rename to (.+)$/m.exec(block)?.[1] ??
+    (() => {
+      const binary = /^Binary files (?:a\/(.+?)|\/dev\/null) and (?:b\/(.+)|\/dev\/null) differ$/m.exec(block);
+      return binary ? binary[2] ?? binary[1] : undefined;
+    })() ??
+    /^diff --git a\/.+ b\/(.+)$/m.exec(block)?.[1];
+  return path?.trim() || null;
+}
+
+/**
+ * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed and
+ * binary files alike. The review-artifact backstop reads it, so a file it misses is a file the
+ * backstop cannot see; see `diffBlockPath`.
+ */
+export function diffChangedPaths(patch: string): string[] {
+  const out = new Set<string>();
+  for (const block of patch.split(/^(?=diff --git )/m)) {
+    if (!block.startsWith("diff --git ")) {
+      // Text with no git file headers (a preamble, or a plain unified diff): every `+++ b/`
+      // header in it still names a file.
+      for (const m of block.matchAll(/^\+\+\+ b\/(.+)$/gm)) {
+        const path = m[1]?.trim();
+        if (path) out.add(path);
+      }
+      continue;
+    }
+    const path = diffBlockPath(block);
+    if (path) out.add(path);
+  }
+  return [...out];
+}
+
 function diffContainsOnlyReviewArtifacts(paths: readonly string[]): boolean {
   return paths.length > 0 && paths.every((path) => REVIEW_ARTIFACT_PATH.test(path));
 }

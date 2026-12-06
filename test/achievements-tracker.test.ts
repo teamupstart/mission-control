@@ -12,7 +12,8 @@ const home = tempDir("mission-achievements-tracker-");
 process.env.HARNESS_HOME = home;
 
 const { openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
-const { streamRegistryEvents } = await import("../src/server/sse.ts");
+const { streamRegistryEvents, sseHandler } = await import("../src/server/sse.ts");
+const { Hono } = await import("hono");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setUiConfig } = await import("../src/server/ui-config.ts");
@@ -672,4 +673,48 @@ test("the event stream withholds achievements from a caller carrying an agent's 
   };
   assert.deepEqual(await deliver(false), ["snapshot", "achievements", "achievements", "feature_flags"]);
   assert.deepEqual(await deliver(true), ["snapshot", "feature_flags"]);
+});
+
+test("the /events handler decides from the caller's marks: an agent or a foreign origin is refused achievements", async () => {
+  const view = (await import("../src/server/achievements/store.ts")).achievementsView(true);
+  /** Open `/events` with these headers and return the event types it delivers up to a closing frame. */
+  const delivered = async (headers: Record<string, string>) => {
+    const registry = new Registry();
+    const app = new Hono().get("/events", sseHandler(registry));
+    const response = await app.request("/events", { headers });
+    assert.equal(response.status, 200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    const types: string[] = [];
+    let buffer = "";
+    try {
+      while (!types.includes("feature_flags")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end: number;
+        while ((end = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const data = frame.split("\n").filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trim()).join("");
+          if (!data) continue;
+          const type = (JSON.parse(data) as ServerEvent).type;
+          types.push(type);
+          if (type === "snapshot") {
+            registry.emitAchievements(view, null);
+            registry.emit("event", { type: "feature_flags", config: { master: false, flags: {} } } as unknown as ServerEvent);
+          }
+        }
+      }
+    } finally {
+      await reader.cancel();
+    }
+    return types;
+  };
+  assert.deepEqual(await delivered({}), ["snapshot", "achievements", "feature_flags"], "the dashboard receives them");
+  assert.deepEqual(await delivered({ origin: "http://localhost:4000" }), ["snapshot", "achievements", "feature_flags"]);
+  const refused: Array<Record<string, string>> = [{ "x-mission-operation-actor": "agent" }, { "x-harness-token": "session-token" }, { origin: "https://elsewhere.example" }];
+  for (const headers of refused) {
+    assert.deepEqual(await delivered(headers), ["snapshot", "feature_flags"], JSON.stringify(headers));
+  }
 });

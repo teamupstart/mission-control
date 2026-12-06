@@ -92,6 +92,7 @@ import {
   decidePromptedWrapup,
   planPromptedWrapup,
   promptedVerificationHistory,
+  promptedWrapupBlock,
 } from "./prompted-wrapup.ts";
 import type { PromptedCandidate, PromptedConfig } from "./prompted-wrapup.ts";
 import {
@@ -2436,14 +2437,12 @@ export async function processPromptedWrapup(
   // adds a content-shaped backstop for terse prompts whose only changes landed in the
   // repository's review-artifact paths. Retire before transcript gathering or verification:
   // the result cannot become eligible for automatic shipping later in this generation.
-  const block = automaticWrapupBlock({
-    taskKind: session.task?.kind ?? null,
-    workflowId: session.task?.workflowId ?? null,
-    objective: candidate.objective,
-    changedPaths: diff.truncated ? null : changedPaths(diff.patch),
-    skipScoutWrapup: cfg.skipScoutWrapup,
-    skipReviewArtifactWrapup: cfg.skipReviewArtifactWrapup,
-  });
+  const block = promptedWrapupBlock(
+    session,
+    candidate.objective,
+    cfg,
+    diff.truncated ? null : changedPaths(diff.patch),
+  );
   if (block) {
     const current = await refreshPromptedCandidate(client, pcfg, candidate);
     if (

@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { GOAL_OPERATOR_HANDOFF_ONLY } from "../src/shared/goal.ts";
 import { automaticWrapupBlock } from "../src/server/foreman/wrapup-eligibility.ts";
+import { PERSONA_REVIEW_BUG_INTENT, SYMPTOMS_ONLY_BUG_INTENT } from "./fixtures/foreman-bug-report-intents.ts";
 
 function block(over: Partial<Parameters<typeof automaticWrapupBlock>[0]> = {}) {
   return automaticWrapupBlock({
@@ -48,9 +49,19 @@ test("chat stays human-ended unless an explicit Workflow is selected", () => {
       taskKind: "chat",
       workflowId: "workflow-review",
       objective: "Output: mockups",
+    }),
+    null,
+    "the Workflow opt-in is the operator's decision that the output is reviewed",
+  );
+  assert.equal(
+    block({
+      taskKind: "chat",
+      workflowId: "workflow-review",
+      objective: "Output: mockups",
+      changedPaths: ["docs/mockups/a.html"],
     })?.kind,
     "review_artifact",
-    "the Workflow opt-in still passes through the ordinary artifact safeguard",
+    "the Workflow opt-in still passes through the diff backstop",
   );
 });
 
@@ -104,7 +115,7 @@ test("an explicit mockup output is a non-shipping review artifact", () => {
     "Output: a report on implementation details",
     "Prepare a plan to implement the feature.\nOutput: mockups",
   ]) {
-    assert.equal(block({ objective })?.kind, "review_artifact", objective);
+    assert.equal(block({ taskKind: null, objective })?.kind, "review_artifact", objective);
   }
 });
 
@@ -127,7 +138,7 @@ test("a natural-language review-artifact request is blocked without an Output fi
     "Write a report that explains how to submit a pull request.",
     "Review how the team currently opens pull requests.",
   ]) {
-    assert.equal(block({ objective })?.kind, "review_artifact", objective);
+    assert.equal(block({ taskKind: null, objective })?.kind, "review_artifact", objective);
   }
 });
 
@@ -154,7 +165,7 @@ test("mockup context does not block a task that also asks for implementation", (
     "Analyze the implementation; raise a pull request with any needed fixes.",
     "Review the finished work, then push the changes.",
   ]) {
-    assert.equal(block({ objective }), null, objective);
+    assert.equal(block({ taskKind: null, objective }), null, objective);
   }
 });
 
@@ -244,8 +255,10 @@ test("an operator hold never masks a completion that is ineligible for any hando
     `Write the weekly dependency report.\n${GOAL_OPERATOR_HANDOFF_ONLY}`,
     "Write the weekly dependency report.\nOperator handoff restriction: no PR\nAutomatic handoff: operator only",
   ];
+  // A session with no task, whose wording is the evidence of its output. A ship task's wording
+  // is never read, so the same report under a ship kind is held instead (see below).
   for (const objective of held) {
-    assert.equal(block({ objective })?.kind, "review_artifact", objective);
+    assert.equal(block({ taskKind: null, objective })?.kind, "review_artifact", objective);
   }
   assert.equal(
     block({ taskKind: "scout", objective: "Implement the fix. Do not open a PR." })?.kind,
@@ -285,4 +298,124 @@ test("the hold's own annotation is not read as the deliverable", () => {
     GOAL_OPERATOR_HANDOFF_ONLY,
   ].join("\n");
   assert.equal(block({ objective })?.kind, "operator_hold");
+});
+
+/**
+ * A ship or bugfix task's wording never decides it. The kind is the operator's statement of the
+ * expected output, and the objective half of the classifier is text matching that runs before
+ * any verifier, so its mistakes were silent and final.
+ */
+const BUG_REPORTS = [
+  ["the persona-review task's intent", PERSONA_REVIEW_BUG_INTENT],
+  ["a symptoms-only report opening sentences with Review, Compare and Study", SYMPTOMS_ONLY_BUG_INTENT],
+] as const;
+
+test("a bug report's wording no longer retires a ship or bugfix task's code change", () => {
+  for (const [name, objective] of BUG_REPORTS) {
+    // The fixtures are live: with no kind to answer for them, the text still reads as a review
+    // request. What changed is which kinds are asked, not what the text matcher sees.
+    assert.equal(block({ taskKind: null, objective })?.kind, "review_artifact", `${name}, no task`);
+    for (const taskKind of ["ship", "bugfix"] as const) {
+      for (const workflowId of [null, "builtin-workflow:no-mistakes-review"]) {
+        assert.equal(
+          block({
+            taskKind,
+            workflowId,
+            objective,
+            changedPaths: ["src/server/workflows/persona-runner.ts", "test/persona-runner.test.ts"],
+          }),
+          null,
+          `${name}, ${taskKind}, workflow ${workflowId ?? "none"}`,
+        );
+        assert.equal(block({ taskKind, workflowId, objective, changedPaths: null }), null);
+      }
+    }
+  }
+});
+
+test("an explicit Output contract does not retire a ship or bugfix task either", () => {
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    assert.equal(block({ taskKind, objective: "Output: mockups" }), null, taskKind);
+    assert.equal(block({ taskKind, objective: "Write a report on code changes." }), null, taskKind);
+  }
+});
+
+test("a ship or bugfix diff made only of review artifacts is still retired by the path backstop", () => {
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    for (const changedPaths of [
+      ["docs/mockups/session/a.html", "docs/mockups/session/b.html"],
+      ["docs/plans/session/plan.md"],
+      ["docs/plans/session/plan.md", "docs/mockups/session/a.html"],
+    ]) {
+      const result = block({ taskKind, objective: PERSONA_REVIEW_BUG_INTENT, changedPaths });
+      assert.equal(result?.kind, "review_artifact", `${taskKind}: ${changedPaths.join(", ")}`);
+      assert.equal(result?.reason, "the completed diff contains only review artifacts");
+      // With a Workflow attached too: it says the output is reviewed, not what the output is.
+      assert.equal(
+        block({ taskKind, workflowId: "builtin-workflow:no-mistakes-review", objective: "Fix it.", changedPaths })?.kind,
+        "review_artifact",
+      );
+    }
+    // The backstop is the safeguard's, so the operator's off switch still governs it.
+    assert.equal(
+      block({ taskKind, changedPaths: ["docs/mockups/a.html"], skipReviewArtifactWrapup: false }),
+      null,
+    );
+  }
+});
+
+test("scout and kindless sessions are classified by their wording as before", () => {
+  // Scout: its own safeguard answers first; with that one off, the wording still retires it.
+  assert.equal(block({ taskKind: "scout", objective: "Review the auth module for bugs." })?.kind, "scout");
+  assert.equal(
+    block({ taskKind: "scout", objective: "Review the auth module for bugs.", skipScoutWrapup: false })?.kind,
+    "review_artifact",
+  );
+  assert.equal(
+    block({ taskKind: "scout", objective: PERSONA_REVIEW_BUG_INTENT, skipScoutWrapup: false })?.kind,
+    "review_artifact",
+  );
+  assert.equal(block({ taskKind: null, objective: "Review the auth module for bugs." })?.kind, "review_artifact");
+});
+
+test("plan, document, pipeline and resident keep their answers", () => {
+  const mockupDiff = ["docs/mockups/a.html"];
+  for (const taskKind of ["plan", "document", "pipeline"] as const) {
+    assert.equal(block({ taskKind, objective: "Output: mockups", changedPaths: mockupDiff }), null, taskKind);
+  }
+  assert.equal(block({ taskKind: "resident", objective: "Output: mockups" })?.kind, "human_ended");
+});
+
+test("a ship task's report under a no-PR instruction is held, not retired", () => {
+  // The kind says it ships, so its wording cannot retire it; the operator's hold reserves the
+  // handoff instead. A report mission that should conclude on its own is a Scout.
+  assert.equal(
+    block({ objective: "Write the weekly dependency report. Do not open a PR." })?.kind,
+    "operator_hold",
+  );
+  assert.equal(
+    block({ taskKind: "scout", objective: "Write the weekly dependency report. Do not open a PR." })?.kind,
+    "scout",
+  );
+});
+
+test("a chat with a Workflow is judged by its diff, never by its wording", () => {
+  // Operator addition: a chat gets automatic wrap-up only once a Workflow is attached, which is
+  // the operator's decision that its output is reviewed.
+  const workflowId = "builtin-workflow:no-mistakes-review";
+  for (const objective of [PERSONA_REVIEW_BUG_INTENT, "Review the auth module for bugs."]) {
+    assert.equal(block({ taskKind: "chat", workflowId, objective }), null, objective);
+    assert.equal(
+      block({ taskKind: "chat", workflowId, objective, changedPaths: ["src/auth.ts"] }),
+      null,
+      objective,
+    );
+    // Without a Workflow the chat is still the human's to end, whatever it says.
+    assert.equal(block({ taskKind: "chat", workflowId: null, objective })?.kind, "human_ended", objective);
+  }
+  assert.equal(
+    block({ taskKind: "chat", workflowId, objective: "Fix it.", changedPaths: ["docs/plans/x/plan.md"] })?.kind,
+    "review_artifact",
+    "the diff backstop still applies to a chat",
+  );
 });

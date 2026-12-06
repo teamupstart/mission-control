@@ -2,7 +2,7 @@
 
 Read first: `docs/plans/achievements/plan.md`, `docs/plans/achievements/phased-plan.md`, `docs/plans/achievements/phase-1-core.md`, and the UI plan `docs/plans/achievements-ui/plan.md` (component inventory rows 1 to 8 and 15 to 18, the state matrix, the copy deck, the reuse list, Skins, and Accessibility and motion).
 
-**Match the chosen mockup:** `/Users/jordanmance/.mission-control/worktree-pools/mission-control-b5174d00f600a624/35/mission-control/docs/mockups/achievements/career-track.html`. Open it and its views Page, View opens, Navigation, Settings, Display: hide glyph, Settings (preview) and All states. The renders are in `shots/career-track-*.png` beside it, and the catalogue copy in `_gen/data.mjs`.
+**Match the chosen mockup:** `/Users/jordanmance/.mission-control/worktree-pools/mission-control-b5174d00f600a624/35/mission-control/docs/mockups/achievements/career-track.html`. Open it and its views Page, View opens, Navigation, Settings, Display: hide glyph, Settings (preview) and All states. The renders are in `shots/career-track-*.png` beside it, and the catalogue copy in `_gen/data.mjs`. The mockup is git-ignored and exists only in that worktree, so nothing here depends on it: the committed specification is `plan.md` and the UI plan (its Layout section, component inventory, state matrix and copy deck), and the durable visual reference is the screenshots of every view attached to pull request #2025. If the path does not resolve, use those and proceed; do not stop or guess.
 
 ## Outcome
 
@@ -74,7 +74,7 @@ Phase 1 has merged. Direct prerequisite: Phase 1.
 
 ## Merge and exit criteria
 
-All of the above pass. The page matches the mockup's Page, View opens, Navigation, Settings and Display views in the Default skin, and reads correctly in the other four.
+All of the above pass. The page matches the mockup's Page, View opens, Navigation, Settings and Display views (or, where it does not resolve, the UI plan's Layout section and the #2025 screenshots) in the Default skin, and reads correctly in the other four.
 
 ## Downstream handoff
 

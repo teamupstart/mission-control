@@ -3,7 +3,7 @@
 Achievements give Mission Control users goals to reach by using the app. Each unlock gets a short congratulation, and the achievements together raise the user's Mission Control level from 0 to 4.
 
 - **Source spec:** the Claude Doc "Feature request: Achievements" (rev 14, read 2026-12-05), imported here as the source of truth. Its adopted decisions are requirements; where the operator amended one during the grill rounds below, the amendment wins and is marked.
-- **UI:** the approved UI component plan, `docs/plans/achievements-ui/plan.md` (managed plan `achievements-ui`, revision 2), with direction **C, Career track**. Its chosen mockup is `/Users/jordanmance/.mission-control/worktree-pools/mission-control-b5174d00f600a624/35/mission-control/docs/mockups/achievements/career-track.html` (git-ignored; it exists only there).
+- **UI:** the approved UI component plan, `docs/plans/achievements-ui/plan.md` (managed plan `achievements-ui`, revision 2), with direction **C, Career track**. Its chosen mockup is `/Users/jordanmance/.mission-control/worktree-pools/mission-control-b5174d00f600a624/35/mission-control/docs/mockups/achievements/career-track.html` (git-ignored; it exists only there). No requirement depends on it: this plan and the UI plan are the specification, and the screenshots attached to pull request #2025 are the durable visual reference.
 - **Repository read at:** `main` at `c577157b3` plus the two achievements-ui plan commits, 2026-12-05.
 - **Phasing:** this plan owns all phasing, backend and UI together (UI plan decision 14). The phases live beside this file.
 

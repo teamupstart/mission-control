@@ -13,7 +13,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { BUILTIN_WORKFLOW_ID_PREFIX } from "@shared/builtin-workflow.ts";
 import type { ReportReadBy } from "@shared/reports.ts";
 import { BUILTIN_RESIDENT_PROFILE_ID_PREFIX } from "@shared/residents.ts";
-import type { ReviewActor, ReviewKind, ReviewStatus, TaskKind } from "@shared/types.ts";
+import { isShippingTaskKind } from "@shared/task.ts";
+import { TASK_KINDS, type ReviewActor, type ReviewKind, type ReviewStatus, type TaskKind } from "@shared/types.ts";
 import { isApprovingActor } from "@shared/review-item.ts";
 import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
 import { isAchievementOperator } from "../actors.ts";
@@ -29,8 +30,8 @@ export const REVIEWED_KINDS: readonly ReviewKind[] = ["diff", "plan", "plan-deci
 export const REVIEWED_STATUSES: readonly ReviewStatus[] = ["approved", "rejected", "answered"];
 /** How a report left to read by the operator's own action: Mark read, or a reply. */
 export const OPERATOR_REPORT_READS: readonly ReportReadBy[] = ["mark-read", "reply"];
-/** The task kinds whose outcome is a pull request, so a phase of one of these ships by merging. */
-const PR_TASK_KINDS: readonly TaskKind[] = ["ship", "bugfix", "document"];
+/** The task kinds that ship by pull request, so a phase of one of these ships by merging. */
+const PR_TASK_KINDS: readonly TaskKind[] = TASK_KINDS.filter(isShippingTaskKind);
 
 const placeholders = (values: readonly unknown[]) => values.map(() => "?").join(", ");
 

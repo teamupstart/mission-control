@@ -21,6 +21,7 @@ import {
   type AchievementsView,
 } from "@shared/achievements.ts";
 import { openDb } from "../db.ts";
+import { tourWindowOpen } from "./tour-window.ts";
 
 const KEY_ORDER = new Map(ALL_UNLOCK_KEYS.map((key, index) => [key, index]));
 const byCatalogueOrder = (a: string, b: string) => (KEY_ORDER.get(a) ?? Infinity) - (KEY_ORDER.get(b) ?? Infinity);
@@ -236,5 +237,6 @@ export function achievementsView(enabled: boolean, d: DatabaseSync = openDb()): 
     ladders: ladderValues(d),
     batches: undeliveredBatches(d),
     firstEnabledAt: firstEnabledAt(d),
+    tourActive: tourWindowOpen(),
   };
 }

@@ -258,7 +258,8 @@ import {
   readOwedAnnouncements,
   settleOwedAnnouncements,
 } from "./tour/owed-announcements.ts";
-import type { TourId } from "./tour/contracts.ts";
+import type { TourEnding, TourId } from "./tour/contracts.ts";
+import { tourClosed, tourOpened } from "./achievements/tour-signal.ts";
 import { TOUR_DEFINITIONS } from "./tour/definitions.ts";
 import { tourEntry } from "./tour/entries.ts";
 import {
@@ -387,7 +388,7 @@ interface TourBinding {
   /** Reclaim everything the run created. Throwing leaves the run installed and retryable. */
   cleanup: () => Promise<void>;
   /** Null while this tour is not ready to be driven yet. */
-  mount: (props: { isTop: boolean; onFinish: () => Promise<void> }) => React.JSX.Element | null;
+  mount: (props: { isTop: boolean; onFinish: (how: TourEnding) => Promise<void> }) => React.JSX.Element | null;
 }
 
 /** Shown in place of a disabled voice card. One object, so effects keyed on `route` hold still. */
@@ -1808,6 +1809,8 @@ export function App(): React.JSX.Element {
     startupTourHandled.current = true;
     starter.begin(run);
     setActiveTour(run);
+    // The achievements tour window: hands-on achievements wait while any tour runs.
+    tourOpened(tourId);
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
@@ -2190,7 +2193,7 @@ export function App(): React.JSX.Element {
    * ends on Trust. Only the route differs; every other snapshotted field is replayed either
    * way, so a tour still owes back the layout, selection, filter, and drawer it moved.
    */
-  const finishTour = useCallback(async (): Promise<void> => {
+  const finishTour = useCallback(async (how: TourEnding = "exited"): Promise<void> => {
     const run = activeTourRef.current;
     if (!run) return;
     // Existing tour-owned dialogs can take a commit to unregister during teardown.
@@ -2228,6 +2231,8 @@ export function App(): React.JSX.Element {
       throw error;
     }
     setActiveTour(null);
+    // Finishing the last step is Tour guide; any other ending is not.
+    tourClosed(how);
 
     /**
      * Put the keyboard on the exit route's landing control, once that page exists.

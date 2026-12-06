@@ -61,8 +61,8 @@ are earned in order.
 - **Unlocks are permanent.** A reverted pull request, a deleted task or pruned history leaves an
   unlock in place, and a ladder's stored value never moves backwards.
 
-This release tracks the first-time achievements and the ladders. The discovery and craft
-achievements are listed but do not unlock yet.
+This release tracks the first-time achievements, the ladders and the live-only achievements
+below. The record-backed discovery and craft achievements are listed but do not unlock yet.
 
 ## Turning it on
 
@@ -79,6 +79,69 @@ While the flag is off the tracker is stopped and nothing is written. Turning it 
 from the records, as live unlocks. A start that fails part-way (a busy database, say) leaves the tracker
 stopped, and the next flag change or daemon start tries again. An evaluation pass that fails keeps
 what it was given and is retried by the next one.
+
+## Live achievements
+
+These count only from the day achievements are first turned on (`first_enabled_at`), because no
+record of their history exists. None of them backfills, and none appears in the backfill summary
+as earned. Their sources are in `src/server/achievements/sources/live.ts`; the hook points that
+see each moment announce it through `src/server/achievements/signals.ts`, which costs nothing while
+the tracker is not listening.
+
+| Achievement | What counts |
+| --- | --- |
+| Three at once, Ten at once | Three (or ten) sessions in the `working` state at the same moment, however they were dispatched. "The same moment" is the registry's own state: the unlock is checked on every session change, with no minimum duration. A tour's own sessions never count. |
+| Command deck | At one moment: ten sessions working, a live session holding an approved session-control grant, and a resident session running (any resident, not only your own). |
+| Tour guide | A guided tour finished on its last step. Exit, Escape or closing the page is not finishing. |
+| Shelved for later | A task that waited in the backlog is dispatched, or handed to an agent, by anyone, and its launch reaches the agent. A launch that fails earns nothing. A task created and dispatched in one go never waited, and a retry of a failed launch is not a dispatch from the backlog. |
+| Unstuck | You dismiss a Stuck row in the inbox or choose Remind me later on it. |
+| Call sign | You set a call sign on the dispatch form or a task's edit. The call sign a dispatch allocates on its own, an MCP caller and a request Foreman declares as its own do not count. |
+| Line by line | You send a line comment from the files viewer (the comment composer's Send). |
+| Second opinion | You send one of Foreman's drafted answers. Dismissing the draft sends nothing. |
+| Away and back | The dashboard claims a non-empty "While you were away" digest after you return. |
+| Equipped | A skill goes from off to on in the skills settings (the skill's own switch, or the master switch with skills on under it). |
+| Lesson learned | You approve at least one memory in the proposal review of a memory retro you asked for: one typed into a session (a review that session raises afterwards), or one filed as its own task. Skipping every memory, dismissing the form, or Foreman answering it does not count. A resident's retro proposes instruction changes, not memories, and is not one. |
+| Standing orders, autopilot path | Foreman's backlog autopilot dispatches (or hands to an agent) a task that opted into the autopilot, and that task's pull request merges. The dispatch is remembered as a marker in `achievement_meta`, never shown in the view. The recurring-mission path backfills. |
+| Green first time | CI passes on a pull request's first push: the first head the pull request poller saw settled green before the head moved. |
+| Back to green | CI failed on a pull request at some point, and the pull request then merged. |
+| Clean bill | The Inspector's first review of a pull request raised nothing. |
+| Not a nit | An Inspector review completed and the pull request carries no Inspector comment at all, from any round. |
+
+"You" means the request carried none of the marks of an agent (`achievementOperatorRequest` in
+`src/server/achievements/requests.ts`): no agent token or credential, no session acting through
+session control, no `/mcp/*` route, and no operation Foreman declared as its own.
+
+**CI and Inspector craft count only pull requests created after achievements were first turned
+on**, judged by the pull request's creation time on GitHub, not by when the daemon first saw it.
+GitHub keeps no CI history to read back, so each observation is recorded as it happens, in
+`achievement_pr_observations`: the pull request poller reports each session pull request's head
+and rolled-up checks, and the Inspector reports each completed review round. A pull request first
+seen after its first push already moved on cannot earn Green first time, and an Inspector review
+recorded before the poller dated the pull request counts once it does.
+
+### The tour window
+
+While a guided tour runs in any dashboard window, no hands-on achievement unlocks except Tour
+guide, and no celebration plays in any window. Ladders and outcomes of your real work still count
+meanwhile, including a real question you answer, because that work was not done inside the tour;
+the tour's own work, labelled `tour-demo`, never counts at all.
+
+Whether a tour is running is known only to the dashboard running it, so each tour tells the daemon
+(`POST /api/achievements/tour`, `{ tourId, runId, state }`). Each opening has a random `runId`, so
+two dashboards, even running the same tour, are told apart. The daemon keeps the active runs in
+memory (`src/server/achievements/tour-window.ts`): `started` adds or refreshes a run, `finished`
+or `exited` removes that run only, and a run with no signal for 10 minutes expires. While a tour
+runs, its dashboard sends `started` again every 2 minutes and after every reconnect of the event
+stream, so a daemon restart mid-tour reopens the window within one interval; a restart otherwise
+clears every run, so a stuck run cannot block unlocks for long.
+
+The window is daemon-wide: a tour in one dashboard window also stops hands-on unlocks from
+another, and it stays open until the last running tour leaves. The tracker drops every hands-on
+key (`handsOn` in the catalogue) at the moment it is reported while the window is open, from any
+source. The view's `tourActive` reports the window, and the `achievements` event is sent when it
+opens and when it closes. The window is live only: a later backfill cannot tell that a past record
+was made during a tour, and a record-backed source that reads a record made during a tour can
+count it on a later read, after the tour has ended.
 
 ## The off switch
 
@@ -111,7 +174,9 @@ the merge stamps in `src/server/db.ts`). Reads arriving together are coalesced i
 `GET /api/achievements` answers the achievements view, and 404 while the flag is off or to any
 caller carrying an agent's credentials. The view holds the off switch's state, the level, every
 unlock with its time and source (`backfill` or `live`), each ladder's value, the undelivered
-batches (oldest first, each with its kind, keys and the level it reached) and `firstEnabledAt`.
+batches (oldest first, each with its kind, keys and the level it reached), `firstEnabledAt`, and
+`tourActive` (see [the tour window](#the-tour-window)). `POST /api/achievements/tour` is the
+dashboard's tour signal, behind the same flag and refused to agents the same way.
 
 Every change emits one `achievements` server event carrying the whole view and the batch that
 unlocked, or `null` when only a ladder moved. It is not in the reconnect snapshot: the dashboard's
@@ -120,7 +185,7 @@ turns on, and forgets the view when it turns off. See [Event stream](event-strea
 
 ## Privacy and agents
 
-Achievement data stays in the local state database, in four tables that are never pruned and are
+Achievement data stays in the local state database, in five tables that are never pruned and are
 not part of a settings snapshot (see [the database guide](sqlite-database.html)). It is never sent
 through telemetry: no telemetry catalog entry names achievements, every achievements route is
 listed in `ACTION_EXCLUSIONS` (`src/shared/telemetry-sources/action-exclusions.ts`), reads included,

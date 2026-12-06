@@ -89,6 +89,7 @@ import type {
   PrSnapshot,
   ThreadSnapshot,
 } from "./github.ts";
+import { noteAchievementSignal } from "../achievements/signals.ts";
 
 const INSPECTOR_REPLY_JSON_SCHEMA = providerJsonSchema(InspectorReplySchema);
 
@@ -1363,6 +1364,13 @@ async function reviewRound(
   );
   recordAutomationTransition(`${pr.key}:${s.headSha}:${round}`, { feature: "inspector", action: "review", outcome: "applied", coverage: "owner_transition" },
     { kind: "system", origin: "daemon", basis: "owner" }, now);
+  // Clean bill and Not a nit: what this completed round raised, and every Inspector comment the
+  // pull request now carries, of any round.
+  noteAchievementSignal({
+    type: "inspector-review", url: pr.url, round,
+    findings: plan.inline.length + plan.demoted.length,
+    ledgerComments: existingByFingerprint(pr.key).size,
+  });
   if (resolutionError) return noteFailure(pr, resolutionError, tick);
   await publishCleanReview(getInspectorPr(pr.key)!, dir, s, existingByFingerprint(pr.key),
     post, login, now, tick, resolvedThreadIds);

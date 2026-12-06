@@ -10805,6 +10805,7 @@ export class WorkflowStore {
     input: {
       verdict: WorkflowJson;
       output: WorkflowJson;
+      error?: string;
       receipts: Array<{ edgeId: string; payload: WorkflowJson }>;
     },
     now = Date.now(),
@@ -10814,7 +10815,7 @@ export class WorkflowStore {
         state: "completed",
         verdict: input.verdict,
         output: input.output,
-        error: null,
+        error: input.error ?? null,
       }, now);
       for (const receipt of input.receipts) {
         this.addReceipt(
@@ -11730,6 +11731,13 @@ export class WorkflowStore {
       .get(operationId) as { first_failure_at: number | null; failures: number };
     return row.first_failure_at === null
       ? null : { firstFailureAt: row.first_failure_at, failures: row.failures };
+  }
+
+  personaOperationHitTurnLimit(operationId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code = 'persona_turn_limit' LIMIT 1`).get(operationId);
   }
 
   lastPersonaCallErrorCode(attemptId: string): string | null {

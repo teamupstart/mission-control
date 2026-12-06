@@ -25,8 +25,11 @@ Phases 2, 3 and 4 have merged (Phase 1 is their prerequisite). Phase 4 supplies 
    - It feeds the Away buffer an alert of a new `AlertKind` `achievement` (`src/shared/alerts.ts`), with a `KIND_ORDER` entry in `src/shared/away-buffer.ts` and the same cap exemption reports have.
    - `buildDigest` (`src/server/away/digest.ts`) emits structured achievement lines beside the existing string lines: text, the unlock key (absent on a summary line), and whether the line is a level. The card renders them without parsing strings.
    - A `live` batch gives one line per unlock. A `backfill` or `back-on` batch gives the summary as lines instead of a dialog: for backfill, "You've already earned n achievements and reached level m, Name." and the line naming what counts only from today; for back-on, "n earned while achievements were off". In both cases a level reached is the highlighted lead line, as for live batches.
-   - `digest` batches survive a restart: on startup, while Away is on, the watcher rebuilds the achievement lines from batches still `digest`. When the dashboard claims the digest, they become `digest-claimed`. If Away is already off at startup, batches still `digest` also become `digest-claimed`: the Away watcher keeps an unclaimed digest in memory only (`takePending` in `src/server/away/watcher.ts`), so after a restart there is no card to put them in, and a celebration would break the no-celebration rule. Their unlocks still show on the page with their dates.
-   - No path turns a `digest` or `digest-claimed` batch back into `pending`, and the acknowledgement route never sees one. A batch created while away is never celebrated, whether or not the card is ever opened.
+   - **The achievement lines are durable; the card is built from the store.** The Away watcher keeps its unclaimed digest in memory only (`pending` and `takePending` in `src/server/away/watcher.ts`), so it must not be the only record of an achievement line. A batch stays `digest` until a dashboard has actually been handed a digest containing its lines; only then (inside `GET /api/away/digest`, after `buildDigest` returns a non-empty digest) does it become `digest-claimed`. Nothing else sets `digest-claimed`.
+   - **Restart while away:** on startup, while Away is on, the watcher folds `achievement` alerts rebuilt from batches still `digest` into the new window, so the return digest carries them.
+   - **Restart after return, before the claim:** on startup, while Away is off and batches are still `digest`, the watcher seeds its `pending` digest with `achievement` alerts rebuilt from those batches. `buildDigest` treats an achievement-only buffer as not empty, so `GET /api/away/digest` returns a card with just those lines. The window's other lines were held in memory and are lost by the restart, as they are today; that existing behaviour is out of scope.
+   - **The dashboard claims a waiting digest, not only on a return it saw.** Today `useAwayMode` (`src/web/lib/awayMode.ts`) claims only when it observes Away go from on to off, so a dashboard opened after the return (or after a restart) never asks. The achievements view gains `awayDigestWaiting`: true while Away is off and any batch is still `digest`. When it is true, `useAwayMode` claims the digest once, as on a return, and shows the card. Two windows race safely, because the claim is read-once: the second gets 204. This also covers a return that happened while no dashboard was open, restart or not.
+   - No path turns a `digest` or `digest-claimed` batch back into `pending`, and the acknowledgement route never sees one. A batch created while away is never celebrated; its lines reach the "While you were away" card, at the latest when a dashboard next loads.
 3. **Celebration queue (web).** `src/web/achievements/celebrations.ts`:
    - It reads the store's undelivered batches.
    - It holds while `voice_state` reports the speech job `speaking` or `mode === "push-to-talk"`, while Away mode is on, while a guided tour is active (`tourActive` in the view, from Phase 3's daemon-wide window, so every dashboard window holds), and while `achievementsEnabled` is false. The UI plan's `pushToTalkSession` note is superseded: that field means push-to-talk is configured, not held. The voice hold has no time limit; it ends when the daemon clears `voice_state`, which it owns.
@@ -60,6 +63,7 @@ Phases 2, 3 and 4 have merged (Phase 1 is their prerequisite). Phase 4 supplies 
 
 - `voice_state` is daemon state (`src/server/voice/state.ts`, `src/shared/voice-speech.ts`, `src/shared/voice.ts`) that the web reads through `VoiceWindow` (`src/web/components/VoiceIndicators.tsx`).
 - The Away watcher folds alerts through `foldAlerts` (`src/server/away/watcher.ts`), and `AwayDigest.lines` are strings today.
+- The watcher's unclaimed digest (`pending`) is memory only and read once by `GET /api/away/digest` (`src/server/routes.ts`). The dashboard claims it only when `useAwayMode` (`src/web/lib/awayMode.ts`) observes Away go from on to off, so a restart, or a dashboard opened after the return, loses it today.
 - Toasts sit at z 45 and modals at z 50; the voice card stack is bottom right and the voice controls bottom left (`src/web/voice-cards.css`).
 - Spec patterns: `expectContentClearsBorder` (`e2e/fixtures/modal-inset.ts`), and scripting SSE frames in the browser as the session-handoff specs do.
 
@@ -72,7 +76,10 @@ Phases 2, 3 and 4 have merged (Phase 1 is their prerequisite). Phase 4 supplies 
 - Chime kind choice, and silence with the setting off.
 - One acknowledgement per merged batch.
 - Tracker `digest` status while away for `live`, `backfill` and `back-on` batches alike, and `quiet` winning while off.
-- `digest` lines rebuilt after a restart while away; batches still `digest` after a restart once back become `digest-claimed`, never `pending`.
+- `digest` lines rebuilt into the open window after a restart while away.
+- After a restart once back, batches still `digest` seed the watcher's pending digest; `GET /api/away/digest` returns their lines in a non-empty digest, and only then are they `digest-claimed`. They are never `pending`, and never `digest-claimed` before a digest carrying them is handed over.
+- `awayDigestWaiting` is true while Away is off with a `digest` batch, and false once the digest is claimed.
+- `useAwayMode` claims once when `awayDigestWaiting` is true without having seen the return (extending the Away mode tests).
 - No `digest` or `digest-claimed` batch is ever returned by `undeliveredBatches()`.
 - `buildDigest` structured lines and rollup, extending `test/away-digest.test.ts`.
 
@@ -87,6 +94,7 @@ Phases 2, 3 and 4 have merged (Phase 1 is their prerequisite). Phase 4 supplies 
 - Back on: turn `achievementsEnabled` off, unlock something, and turn it on again. One back-on dialog appears.
 - Voice hold: a scripted `voice_state` frame with the speech job `speaking` delays the ribbon until a clear frame arrives; the same for `mode: "push-to-talk"`.
 - Away: Away on, then an unlock gives no ribbon. On return, the digest card shows the achievement line, Open achievements opens the page, and no ribbon or dialog follows after the card is claimed.
+- Away, restart before the claim: Away on, unlock something, turn Away off with no dashboard open, restart the daemon, then load the dashboard. The digest card shows the achievement line, no ribbon or dialog appears, and `GET /api/achievements` then reports the batch claimed.
 - Away summary: Away on, seed merged-PR records and turn the flag on. No summary dialog appears, then or after return. The digest card leads with the backfill summary line and the line about what counts from today.
 - Each surface renders in the five skins.
 

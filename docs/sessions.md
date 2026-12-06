@@ -2189,9 +2189,10 @@ across later changes to the objective. A chat task with no explicit Workflow is 
 retired under a hold. A Scout or a review artifact is still retired only while its
 safeguard under **Settings → Foreman → Safety** is on; see
 [the completion safeguards](foreman.md#registered-proof-after-a-continuation). With the
-safeguards on, a recurring mission whose run writes a report under a no-PR instruction
-concludes. With a safeguard off, that class of work is ordinary work and the hold keeps it
-pending. A turn that requests both release and a deliverable change keeps the hold. Once the
+safeguards on, a Scout mission whose run writes a report under a no-PR instruction concludes.
+A ship or bugfix mission's wording is never read as a review artifact, so the same report
+under a ship kind is held pending; give report missions the Scout kind. With a safeguard off,
+that class of work is ordinary work and the hold keeps it pending. A turn that requests both release and a deliverable change keeps the hold. Once the
 Goal reflects the intended work, send **Resume automatic handoff** as its own message to lift
 the restriction and let Foreman evaluate the next completed work cycle.
 

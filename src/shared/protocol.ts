@@ -2679,10 +2679,12 @@ export const ForemanConfigSchema = z.object({
    * Whether mockups and other explicit review-only artifacts are retired at completion
    * instead of reaching any automatic wrap-up action.
    *
-   * The classifier reads the resolved objective and, when available, the completed diff's
-   * paths. It stays independent from `skipScoutWrapup`: a ship-kind task can still request
-   * only mockups, while a scout task can also match both safeguards. On by default to keep
-   * No-Mistakes Review and Straight-to-PR for work that actually asks for implementation.
+   * The task kind decides which evidence the classifier reads. A ship or bugfix task, or a
+   * chat with a Workflow, is judged only by the completed diff's paths: its kind and Workflow
+   * already say its output ships for review, so its wording never retires it. A scout or a
+   * session with no task is also judged by the resolved objective. It stays independent from
+   * `skipScoutWrapup`: a scout task can match both safeguards. On by default to keep
+   * No-Mistakes Review and Straight-to-PR for work that actually produced an implementation.
    */
   skipReviewArtifactWrapup: z.boolean().default(true),
   /**

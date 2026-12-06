@@ -726,7 +726,7 @@ export function ForemanSettingsPanel({
                   </span>
                 </div>
                 <div className="kb-row-controls">
-                  <Tooltip label="Keeps mockups and review-only artifacts out of automatic completion actions. Reads the resolved objective and artifact-only changed paths. Mixed work that also requests implementation still follows the normal completion action.">
+                  <Tooltip label="Keeps mockups and review-only artifacts out of automatic completion actions. Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research. Other completions also read the resolved objective. Mixed work that also requests implementation still follows the normal completion action.">
                     <label className="skill-switch">
                       <input
                         type="checkbox"

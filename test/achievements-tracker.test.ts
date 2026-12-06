@@ -11,7 +11,8 @@ import { tempDir } from "./temp-root.mjs";
 const home = tempDir("mission-achievements-tracker-");
 process.env.HARNESS_HOME = home;
 
-const { openDb, markWorkEpisodeMerged } = await import("../src/server/db.ts");
+const { openDb, markWorkEpisodeMerged, deleteTask } = await import("../src/server/db.ts");
+const { streamRegistryEvents } = await import("../src/server/sse.ts");
 const { Registry } = await import("../src/server/registry.ts");
 const { buildApp } = await import("../src/server/routes.ts");
 const { setUiConfig } = await import("../src/server/ui-config.ts");
@@ -502,7 +503,7 @@ test("a standing approval earns First plan but never a Plans approved tier; the 
  * A tracker with an event sink the test fires, an off switch the test can make throw (standing in
  * for a busy or failing database) and a flag it can re-announce.
  */
-function failingTracker(t: TestContext, failing: boolean) {
+function failingTracker(t: TestContext, failing: boolean, retryMs?: number) {
   const warn = t.mock.method(console, "warn", () => {});
   const listeners = new Set<(event: ServerEvent) => void>();
   const sink = {
@@ -512,7 +513,7 @@ function failingTracker(t: TestContext, failing: boolean) {
   const failure = { on: failing };
   let announceFlag = () => {};
   const tracker = startAchievementTracker({
-    registry: sink, env: {}, debounceMs: 0, sources: OUTCOME_SOURCES,
+    registry: sink, env: {}, debounceMs: 0, sources: OUTCOME_SOURCES, ...(retryMs !== undefined && { retryMs }),
     flagEnabled: () => true,
     onFlagChanged: (listener) => { announceFlag = listener; return () => {}; },
     offSwitchOn: () => { if (failure.on) throw new Error("database is locked"); return true; },
@@ -558,4 +559,120 @@ test("a failed activation leaves the tracker inactive, and the next flag change 
   fire({ type: "task_upsert", task: { id: pipeline, status: "done" } } as unknown as ServerEvent);
   tracker.flush();
   assert.ok(unlocks().some((row) => row.key === "first-pipeline" && row.source === "live"));
+});
+
+test("a failed pass retries on its own timer, and a matching event reschedules work already waiting", async (t) => {
+  const { tracker, failure, fire } = failingTracker(t, false, 30);
+  tracker.flush();
+  failure.on = true;
+  tracker.unlock(["first-chat"], { source: "live" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.deepEqual(unlocks(), [], "the first pass failed");
+  failure.on = false;
+  // No flush and no event: the retry timer alone commits what the failed pass held.
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(unlocks().map((row) => row.key), ["first-chat"]);
+
+  // A read that failed is retried by the next matching event even though its watch is still dirty.
+  const pipeline = task("pipeline", "done");
+  failure.on = true;
+  fire({ type: "task_upsert", task: { id: pipeline, status: "done" } } as unknown as ServerEvent);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  failure.on = false;
+  fire({ type: "task_upsert", task: { id: pipeline, status: "done" } } as unknown as ServerEvent);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.ok(unlocks().some((row) => row.key === "first-pipeline"));
+});
+
+test("flipping the off switch is announced even with no batch to fold, and other settings are not", (t) => {
+  overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
+  const announced: Array<{ enabled: boolean; batch: AchievementBatchView | null }> = [];
+  let switchOn = true;
+  let announceSwitch = () => {};
+  const tracker = startAchievementTracker({
+    registry: {
+      subscribe: () => () => {},
+      emitAchievements: (view, batch) => { announced.push({ enabled: view.enabled, batch }); },
+    },
+    env: {}, debounceMs: 60_000,
+    offSwitchOn: () => switchOn,
+    onOffSwitchChanged: (listener) => { announceSwitch = listener; return () => {}; },
+  });
+  trackers.push(tracker);
+  tracker.flush();
+  announceSwitch();
+  assert.deepEqual(announced, [], "a settings change that left the switch alone announces nothing");
+  switchOn = false;
+  announceSwitch();
+  assert.deepEqual(announced, [{ enabled: false, batch: null }]);
+  announceSwitch();
+  assert.equal(announced.length, 1, "announced once per flip");
+  switchOn = true;
+  announceSwitch();
+  assert.deepEqual(announced.at(-1), { enabled: true, batch: null }, "on again with nothing held: the view alone");
+});
+
+test("session-only merges count toward the shipping ladders, never a first-time achievement, and a tour's do not", (t) => {
+  insert("session_work_episodes", {
+    session_id: "s-adhoc", episode_id: "e-adhoc", agent_session_id: "a-adhoc", pr_url: "https://github.com/acme/solo/pull/4",
+    merged_at: 2_000, started_at: 1_000, updated_at: 2_000,
+  });
+  insert("session_work_episodes", {
+    session_id: "s-open", episode_id: "e-open", agent_session_id: "a-open", pr_url: "https://github.com/acme/solo/pull/5",
+    merged_at: null, started_at: 1_000, updated_at: 2_000,
+  });
+  task("ship", "running", { labels: ["tour-demo"], sessionId: "s-tour-adhoc" });
+  insert("session_work_episodes", {
+    session_id: "s-tour-adhoc", episode_id: "e-tour", agent_session_id: "a-tour", pr_url: "https://github.com/acme/tour/pull/6",
+    merged_at: 2_000, started_at: 1_000, updated_at: 2_000,
+  });
+  harness(t).start().flush();
+  assert.deepEqual(sorted(unlocks().map((row) => row.key)), ["prs-shipped:1", "repositories-shipped:1"]);
+  assert.deepEqual(Object.fromEntries((openDb().prepare("SELECT key, value FROM achievement_progress").all() as Array<{ key: string; value: number }>)
+    .map((row) => [row.key, row.value])), { "prs-shipped": 1, "repositories-shipped": 1 }, "the open and the tour's merges count for nothing");
+});
+
+test("a tour's question stays excluded after its task is deleted", (t) => {
+  const tourTask = task("chat", "done", { labels: ["tour-demo"], sessionId: "s-tour-q" });
+  review({ id: "q-tour-deleted", session_id: "s-tour-q", kind: "input", status: "answered", resolved_by: "human" });
+  const { start } = harness(t);
+  const tracker = start();
+  tracker.flush();
+  assert.deepEqual(unlocks(), [], "excluded while the task exists");
+  assert.equal(deleteTask(tourTask), true);
+  review({ id: "q-real", session_id: "s-real", kind: "input", status: "answered", resolved_by: "human" });
+  tracker.stop();
+  harness(t).start().flush();
+  assert.deepEqual(sorted(unlocks().map((row) => row.key)), ["questions-answered:1"]);
+  assert.equal((openDb().prepare("SELECT value FROM achievement_progress WHERE key = 'questions-answered'").get() as { value: number }).value, 1,
+    "the deleted tour's answered question still does not count");
+});
+
+test("the event stream withholds achievements from a caller carrying an agent's marks", async () => {
+  const view = (await import("../src/server/achievements/store.ts")).achievementsView(true);
+  const deliver = async (withholdAchievements: boolean) => {
+    const registry = new Registry();
+    const delivered: string[] = [];
+    let aborted = false;
+    let abort: (() => void) | null = null;
+    await streamRegistryEvents(registry, {
+      get aborted() { return aborted; },
+      onAbort(callback) { abort = callback; },
+      async writeSSE(message) {
+        const event = JSON.parse(message.data) as ServerEvent;
+        delivered.push(event.type);
+        if (event.type === "snapshot") {
+          registry.emitAchievements(view, null);
+          registry.emitAchievements(view, null);
+          registry.emit("event", { type: "feature_flags", config: { master: false, flags: {} } } as unknown as ServerEvent);
+        } else if (event.type === "feature_flags") {
+          aborted = true;
+          abort?.();
+        }
+      },
+    }, undefined, undefined, { withholdAchievements });
+    return delivered;
+  };
+  assert.deepEqual(await deliver(false), ["snapshot", "achievements", "achievements", "feature_flags"]);
+  assert.deepEqual(await deliver(true), ["snapshot", "feature_flags"]);
 });

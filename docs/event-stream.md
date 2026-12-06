@@ -156,7 +156,9 @@ achievements tracker emits it, and only while the `achievements` flag is on. It 
 reconnect snapshot. `src/web/achievements/store.ts` is the only browser owner: it reads
 `GET /api/achievements` on every snapshot and when a `feature_flags` frame turns the flag on,
 replaces the view whole on each frame, ignores a read that an event overtook, and forgets the view
-when the flag turns off. It is not a `LINE_INPUT_EVENTS` member. See [Achievements](achievements.md).
+when the flag turns off. It is not a `LINE_INPUT_EVENTS` member. A stream opened by a caller
+carrying an agent's marks (`sessionControlCallerRefusal` in `src/server/session-control.ts`) never
+receives it. See [Achievements](achievements.md).
 
 ## Task shaping
 

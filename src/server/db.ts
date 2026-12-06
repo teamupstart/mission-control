@@ -6284,7 +6284,9 @@ function migrate(d: DatabaseSync): void {
   // `first_enabled_at` count. `first_head_ci` is the rolled-up CI outcome of the first head seen,
   // `passed` or `failed`, null until it settles (and forever, if the head moved first).
   // `inspector_first_outcome` is `clean`, `findings`, or `late` for a first review this daemon
-  // never saw. Never pruned: the rows are tiny and an unlock they earned is permanent anyway.
+  // never saw. `latest_ci` is the most recent settled reading before the merge (`passed`,
+  // `failed`, or `pending` while a new head's checks run), so Back to green can require CI to have
+  // recovered rather than a red merge. Never pruned: the rows are tiny and an unlock they earned is permanent anyway.
   d.exec(`
     CREATE TABLE IF NOT EXISTS achievement_pr_observations (
       pr_key                  TEXT PRIMARY KEY,
@@ -6293,6 +6295,7 @@ function migrate(d: DatabaseSync): void {
       first_head_sha          TEXT,
       first_head_ci           TEXT,
       ci_ever_failed          INTEGER NOT NULL DEFAULT 0,
+      latest_ci               TEXT,
       inspector_first_outcome TEXT,
       inspector_comments      INTEGER,
       merged                  INTEGER NOT NULL DEFAULT 0,

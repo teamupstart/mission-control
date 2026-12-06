@@ -1364,8 +1364,9 @@ async function reviewRound(
   );
   recordAutomationTransition(`${pr.key}:${s.headSha}:${round}`, { feature: "inspector", action: "review", outcome: "applied", coverage: "owner_transition" },
     { kind: "system", origin: "daemon", basis: "owner" }, now);
-  // Clean bill and Not a nit: what this completed round raised, and every Inspector comment the
-  // pull request now carries, of any round.
+  // Clean bill and Not a nit: the findings this completed round put forward, and every Inspector
+  // comment the pull request now carries, of any round. A later round's count includes drafts it
+  // carries over to post; only round 1's count is ever read (`observeInspectorReview`).
   noteAchievementSignal({
     type: "inspector-review", url: pr.url, round,
     findings: plan.inline.length + plan.demoted.length,

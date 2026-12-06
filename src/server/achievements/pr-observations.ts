@@ -15,6 +15,8 @@ import { openDb, pullRequestKey } from "../db.ts";
 import { inAchievementsTransaction } from "./store.ts";
 
 export type PrFirstHeadCi = "passed" | "failed";
+/** The latest checks reading before the merge: settled, or `pending` while a new head runs. */
+export type PrLatestCi = PrFirstHeadCi | "pending";
 export type PrInspectorFirstOutcome = "clean" | "findings" | "late";
 
 export interface PrObservation {
@@ -24,6 +26,7 @@ export interface PrObservation {
   firstHeadSha: string | null;
   firstHeadCi: PrFirstHeadCi | null;
   ciEverFailed: boolean;
+  latestCi: PrLatestCi | null;
   inspectorFirstOutcome: PrInspectorFirstOutcome | null;
   inspectorComments: number | null;
   merged: boolean;
@@ -36,6 +39,7 @@ interface Row {
   first_head_sha: string | null;
   first_head_ci: PrFirstHeadCi | null;
   ci_ever_failed: number;
+  latest_ci: PrLatestCi | null;
   inspector_first_outcome: PrInspectorFirstOutcome | null;
   inspector_comments: number | null;
   merged: number;
@@ -49,6 +53,7 @@ function fromRow(row: Row): PrObservation {
     firstHeadSha: row.first_head_sha,
     firstHeadCi: row.first_head_ci,
     ciEverFailed: row.ci_ever_failed === 1,
+    latestCi: row.latest_ci,
     inspectorFirstOutcome: row.inspector_first_outcome,
     inspectorComments: row.inspector_comments,
     merged: row.merged === 1,
@@ -73,7 +78,8 @@ function insertRow(d: DatabaseSync, url: string, now: number): void {
 /**
  * Record one poller read of a pull request: its creation time and first head (each once), the
  * first head's CI outcome once it settles while that head is still current, whether CI has ever
- * failed, and whether it merged. A read of a pull request created before `firstEnabledAt` writes
+ * failed, the latest checks reading (frozen once the pull request has merged, so CI that runs
+ * after the merge cannot rewrite what it merged with), and whether it merged. A read of a pull request created before `firstEnabledAt` writes
  * no new row, though it still dates a row the Inspector already made.
  */
 export function observePrChecks(
@@ -90,15 +96,18 @@ export function observePrChecks(
     const firstHead = row.firstHeadSha ?? input.headSha;
     const settled = input.checks === "passing" ? "passed" : input.checks === "failing" ? "failed" : null;
     const firstHeadCi = row.firstHeadCi ?? (input.headSha === firstHead ? settled : null);
+    // No checks at all (`null`) says nothing new, so the last reading stands.
+    const latest: PrLatestCi | null = input.checks === null ? null : settled ?? "pending";
     d.prepare(`UPDATE achievement_pr_observations SET
         pr_created_at = COALESCE(pr_created_at, ?),
         first_head_sha = COALESCE(first_head_sha, ?),
         first_head_ci = ?,
         ci_ever_failed = MAX(ci_ever_failed, ?),
+        latest_ci = CASE WHEN merged = 1 THEN latest_ci ELSE COALESCE(?, latest_ci) END,
         merged = MAX(merged, ?),
         updated_at = ?
       WHERE pr_key = ?`).run(
-      input.createdAt, input.headSha, firstHeadCi, input.checks === "failing" ? 1 : 0, input.merged ? 1 : 0, now, row.prKey,
+      input.createdAt, input.headSha, firstHeadCi, input.checks === "failing" ? 1 : 0, latest, input.merged ? 1 : 0, now, row.prKey,
     );
     return readPrObservation(input.url, d);
   });
@@ -141,7 +150,8 @@ export function observeInspectorReview(
  * time is known and falls on or after `firstEnabledAt`.
  *
  * - Green first time: CI passed on the first head seen.
- * - Back to green: CI failed at some point, and the pull request merged.
+ * - Back to green: CI failed at some point, recovered, and the pull request merged with it passing.
+ *   A merge over red (or still-running) checks is not a recovery.
  * - Clean bill: the Inspector's first review raised nothing.
  * - Not a nit: a review completed with no Inspector comment on the pull request at all.
  */
@@ -150,7 +160,7 @@ export function prCraftUnlocks(observation: PrObservation | null, firstEnabledAt
   if (observation.prCreatedAt < firstEnabledAt) return [];
   const keys: string[] = [];
   if (observation.firstHeadCi === "passed") keys.push("green-first-time");
-  if (observation.ciEverFailed && observation.merged) keys.push("back-to-green");
+  if (observation.ciEverFailed && observation.merged && observation.latestCi === "passed") keys.push("back-to-green");
   if (observation.inspectorFirstOutcome === "clean") keys.push("clean-bill");
   if (observation.inspectorComments === 0) keys.push("not-a-nit");
   return keys;

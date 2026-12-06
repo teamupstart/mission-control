@@ -32,7 +32,7 @@ const { noteAchievementSignal, onAchievementSignal } = await import("../src/serv
 const { applyTourSignal, resetTourWindowForTests, tourWindowOpen } = await import("../src/server/achievements/tour-window.ts");
 const { achievementOperatorRequest } = await import("../src/server/achievements/requests.ts");
 const { concurrencyUnlocks, approvesARetroMemory } = await import("../src/server/achievements/sources/live.ts");
-const { prCraftUnlocks } = await import("../src/server/achievements/pr-observations.ts");
+const { prCraftUnlocks, readPrObservation } = await import("../src/server/achievements/pr-observations.ts");
 const { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { allLlmRunners } = await import("../src/server/llm/index.ts");
 const { readCatalog } = await import("../src/server/skills/catalog.ts");
@@ -618,6 +618,32 @@ test("Back to green: CI failed, then passed and merged; failing then passing alo
   assert.equal(unlocked().has("back-to-green"), true);
 });
 
+test("Back to green needs CI to have recovered: a merge over failing or still-running checks is not one, and CI after the merge changes nothing", (t) => {
+  const { tracker } = harness(t);
+  // Failed, and merged red (an admin merge, or no required checks).
+  noteAchievementSignal(observed(30, { checks: "failing" }));
+  noteAchievementSignal({ type: "pr-merged", url: PR(30) });
+  // Failed, recovered, then a new head merged while its checks were still running.
+  noteAchievementSignal(observed(31, { checks: "failing" }));
+  noteAchievementSignal(observed(31, { headSha: "head-2", checks: "passing" }));
+  noteAchievementSignal(observed(31, { headSha: "head-3", checks: "pending" }));
+  noteAchievementSignal(observed(31, { headSha: "head-3", checks: "pending", merged: true }));
+  // Checks that finish after the merge do not rewrite what it merged with.
+  noteAchievementSignal(observed(30, { checks: "passing", merged: true }));
+  noteAchievementSignal(observed(31, { headSha: "head-3", checks: "passing", merged: true }));
+  tracker.flush();
+  assert.equal(unlocked().has("back-to-green"), false);
+  assert.equal(readPrObservation(PR(30))?.latestCi, "failed");
+  assert.equal(readPrObservation(PR(31))?.latestCi, "pending");
+  // A poll that reports no checks at all keeps the last reading: still a recovery.
+  noteAchievementSignal(observed(32, { checks: "failing" }));
+  noteAchievementSignal(observed(32, { headSha: "head-2", checks: "passing" }));
+  noteAchievementSignal(observed(32, { headSha: "head-2", checks: null }));
+  noteAchievementSignal({ type: "pr-merged", url: PR(32) });
+  tracker.flush();
+  assert.equal(unlocked().has("back-to-green"), true);
+});
+
 test("a pull request created before achievements were on never counts, however late it is first seen", (t) => {
   const { tracker } = harness(t);
   const before = Number(meta("first_enabled_at")) - 1;
@@ -626,7 +652,7 @@ test("a pull request created before achievements were on never counts, however l
   tracker.flush();
   assert.deepEqual([...unlocked()], []);
   assert.equal(prCraftUnlocks({ prKey: "k", prUrl: PR(4), prCreatedAt: null, firstHeadSha: "h", firstHeadCi: "passed",
-    ciEverFailed: false, inspectorFirstOutcome: "clean", inspectorComments: 0, merged: false }, 1).length, 0,
+    ciEverFailed: false, latestCi: "passed", inspectorFirstOutcome: "clean", inspectorComments: 0, merged: false }, 1).length, 0,
   "nothing counts until the creation time is known");
 });
 
@@ -650,5 +676,5 @@ test("Clean bill and Not a nit: a clean first review earns both; findings earn n
 
 test("a review first seen at a later round is not a first review", () => {
   assert.deepEqual(prCraftUnlocks({ prKey: "k", prUrl: PR(7), prCreatedAt: 10, firstHeadSha: "h", firstHeadCi: null,
-    ciEverFailed: false, inspectorFirstOutcome: "late", inspectorComments: 1, merged: false }, 1), []);
+    ciEverFailed: false, latestCi: null, inspectorFirstOutcome: "late", inspectorComments: 1, merged: false }, 1), []);
 });

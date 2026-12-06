@@ -106,7 +106,7 @@ the tracker is not listening.
 | Lesson learned | You approve at least one memory in the proposal review of a memory retro you asked for: one typed into a session (a review that session raises afterwards), or one filed as its own task. Skipping every memory, dismissing the form, or Foreman answering it does not count. A resident's retro proposes instruction changes, not memories, and is not one. |
 | Standing orders, autopilot path | Foreman's backlog autopilot dispatches (or hands to an agent) a task that opted into the autopilot, and that task's pull request merges. The dispatch is remembered as a marker in `achievement_meta`, never shown in the view. The recurring-mission path backfills. |
 | Green first time | CI passes on a pull request's first push: the first head the pull request poller saw settled green before the head moved. |
-| Back to green | CI failed on a pull request at some point, and the pull request then merged. |
+| Back to green | CI failed on a pull request at some point, then passed again, and the pull request merged with it passing. A merge over failing or still-running checks does not count. |
 | Clean bill | The Inspector's first review of a pull request raised nothing. |
 | Not a nit | An Inspector review completed and the pull request carries no Inspector comment at all, from any round. |
 

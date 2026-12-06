@@ -39,6 +39,7 @@ The operator answered these through Mission Control decision forms on 2026-12-05
 | 11 | Mockup direction | **C · Career track.** |
 | 12 | Note given with the pick | "We don't [need] to mention preview features for voice or inbox, they will ship with this." Voice and Inbox achievements (Read the report, Unstuck, Call sign, Speak up, Archivist) carry **no preview tag** and are never hidden. Gating applies only to the pipeline integration (First pipeline) and to any future achievement whose feature is behind a preview flag. |
 | 13 | Message during planning | "The achievements glyph should be disablable in display settings." The ✦ glyph is an optional title-bar item with its own checkbox in **Settings › Display › Title bar** (`display/topbar`). Hiding it leaves achievements on; the page stays reachable from the palette, celebrations and Settings › Achievements. |
+| 14 | What should happen after this plan is finalized? | First review (revision 1): **Create phased implementation plan**, with the final bundle approved. Asked how to resolve the overlap with the existing Achievements phased plan task, the operator chose **Leave phasing to the Achievements phased plan task**. No phases or tasks are created from this plan; that task folds it into one dependency graph for the whole feature, backend and UI together. |
 
 ## Rules every surface must respect (from the spec)
 

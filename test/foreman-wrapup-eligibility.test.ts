@@ -432,6 +432,18 @@ const GIT_DIFF = {
     `diff --git a/${from} b/${to}\nsimilarity index 100%\nrename from ${from}\nrename to ${to}\n`,
 };
 
+/** What `git diff` writes for `docs/mockups/café.html` with `core.quotePath` left on. */
+const QUOTED_MOCKUP_DIFF = [
+  'diff --git "a/docs/mockups/caf\\303\\251.html" "b/docs/mockups/caf\\303\\251.html"',
+  "new file mode 100644",
+  "index 0000000..5555555",
+  "--- /dev/null",
+  '+++ "b/docs/mockups/caf\\303\\251.html"',
+  "@@ -0,0 +1 @@",
+  "+<p>mockup</p>",
+  "",
+].join("\n");
+
 test("the changed paths include binary, deleted and renamed files, not only `+++ b/` headers", () => {
   assert.deepEqual(
     diffChangedPaths([
@@ -440,7 +452,7 @@ test("the changed paths include binary, deleted and renamed files, not only `+++
       GIT_DIFF.deletion("src/old.ts"),
       GIT_DIFF.rename("src/before.ts", "src/after.ts"),
     ].join("")),
-    ["src/a.ts", "docs/mockups/idle-rail.png", "src/old.ts", "src/after.ts"],
+    ["src/a.ts", "docs/mockups/idle-rail.png", "src/old.ts", "src/before.ts", "src/after.ts"],
   );
   // Text with no git file headers still yields every `+++ b/` path, as before.
   assert.deepEqual(diffChangedPaths("--- a/x.ts\n+++ b/x.ts\n--- a/y.ts\n+++ b/y.ts\n"), ["x.ts", "y.ts"]);
@@ -458,4 +470,33 @@ test("a ship task's binary-only mockup diff is retired by the backstop, and sour
     const mixed = diffChangedPaths(GIT_DIFF.deletion("src/old.ts") + GIT_DIFF.binaryAdd("docs/mockups/a.png"));
     assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: mixed }), null, taskKind);
   }
+});
+
+test("git-quoted paths are decoded, and a quoted mockup-only diff is still retired", () => {
+  assert.deepEqual(diffChangedPaths(QUOTED_MOCKUP_DIFF), ["docs/mockups/café.html"]);
+  assert.deepEqual(
+    diffChangedPaths('diff --git "a/docs/mockups/a\\"b.png" "b/docs/mockups/a\\"b.png"\nBinary files /dev/null and "b/docs/mockups/a\\"b.png" differ\n'),
+    ['docs/mockups/a"b.png'],
+  );
+  for (const taskKind of ["ship", "bugfix"] as const) {
+    const quoted = diffChangedPaths(QUOTED_MOCKUP_DIFF);
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: quoted })?.kind, "review_artifact", taskKind);
+    // The unquoted control: the same mockup with an ASCII name retires the same way.
+    const plain = diffChangedPaths(GIT_DIFF.text("docs/mockups/cafe.html"));
+    assert.equal(block({ taskKind, objective: "Fix it.", changedPaths: plain })?.kind, "review_artifact", taskKind);
+  }
+});
+
+test("a rename counts both ends, so moving source into a mockup path is not artifact-only", () => {
+  const intoMockups = diffChangedPaths(GIT_DIFF.rename("src/view.html", "docs/mockups/view.html"));
+  assert.deepEqual(intoMockups, ["src/view.html", "docs/mockups/view.html"]);
+  assert.equal(block({ objective: "Fix it.", changedPaths: intoMockups }), null);
+  // A rename between two artifact paths is still artifact-only.
+  const withinMockups = diffChangedPaths(GIT_DIFF.rename("docs/mockups/a.html", "docs/mockups/b.html"));
+  assert.equal(block({ objective: "Fix it.", changedPaths: withinMockups })?.kind, "review_artifact");
+});
+
+test("hunk content that looks like a header is not read as a path", () => {
+  const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n--- a/docs/mockups/x.html\n+++ b/docs/mockups/y.html\n";
+  assert.deepEqual(diffChangedPaths(patch), ["src/a.ts"]);
 });

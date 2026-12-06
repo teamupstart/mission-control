@@ -126,47 +126,102 @@ function objectiveRequestsReviewArtifacts(objective: string): boolean {
   ) && !naturalLanguageRequestsShipping(objective);
 }
 
+/** A path operand in a git diff header: C-quoted when it holds unusual bytes, else plain. */
+const GIT_QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
+const BINARY_HEADER = new RegExp(String.raw`^Binary files (${GIT_QUOTED}|.+?) and (${GIT_QUOTED}|.+) differ$`);
+const GIT_HEADER = new RegExp(String.raw`^diff --git (?:${GIT_QUOTED}|a\/.+?) (${GIT_QUOTED}|b\/.+)$`);
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+
 /**
- * The repo-relative path of one file block in a unified git diff.
- *
- * A `+++ b/` header names an added or modified text file, but git writes none for a binary
- * file (`Binary files ... differ`) and writes `+++ /dev/null` for a deletion. Reading only
- * that header made a PNG-only mockup diff look empty, and an empty diff is not artifact-only,
- * so the backstop never fired; and it dropped a deleted source file, so a diff that removed
- * code and added a mockup looked artifact-only. The fallbacks name the file either way.
+ * Decode git's C-style path quoting. Git quotes a path holding non-ASCII bytes, quotes,
+ * backslashes or control characters - `"b/docs/mockups/caf\303\251.html"` - unless
+ * `core.quotePath` is off, and the session diff does not turn it off.
  */
-function diffBlockPath(block: string): string | null {
-  const path =
-    /^\+\+\+ b\/(.+)$/m.exec(block)?.[1] ??
-    /^--- a\/(.+)$/m.exec(block)?.[1] ??
-    /^rename to (.+)$/m.exec(block)?.[1] ??
-    (() => {
-      const binary = /^Binary files (?:a\/(.+?)|\/dev\/null) and (?:b\/(.+)|\/dev\/null) differ$/m.exec(block);
-      return binary ? binary[2] ?? binary[1] : undefined;
-    })() ??
-    /^diff --git a\/.+ b\/(.+)$/m.exec(block)?.[1];
-  return path?.trim() || null;
+function unquoteGitPath(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const chars = Array.from(raw.slice(1, -1));
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch !== "\\") {
+      bytes.push(...encoder.encode(ch));
+      continue;
+    }
+    const octal = chars.slice(i + 1, i + 4).join("").match(/^[0-7]{3}/)?.[0];
+    if (octal) {
+      bytes.push(parseInt(octal, 8));
+      i += 3;
+    } else {
+      const next = chars[i + 1] ?? "";
+      bytes.push(C_ESCAPES[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** One header operand as a repo-relative path, or null for `/dev/null`. */
+function operandPath(raw: string, prefix: "a/" | "b/" | ""): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "/dev/null") return null;
+  const path = unquoteGitPath(trimmed);
+  return (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path) || null;
 }
 
 /**
- * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed and
- * binary files alike. The review-artifact backstop reads it, so a file it misses is a file the
- * backstop cannot see; see `diffBlockPath`.
+ * Every repo-relative path one file block of a unified git diff touches.
+ *
+ * Both sides of the block count. A `+++ b/` header alone misses a binary file (git writes
+ * `Binary files ... differ` instead), a deletion (`+++ /dev/null`) and the source of a rename,
+ * and every file it misses is one the review-artifact backstop cannot see: a PNG-only mockup
+ * diff looked empty, so it was never retired, while removing or moving source code into a
+ * mockup path looked artifact-only. Only the header lines are read, so hunk content that
+ * happens to start with `---` or `+++` is never taken for a path.
+ */
+function diffBlockPaths(block: string): string[] {
+  const lines = block.split("\n");
+  const hunk = lines.findIndex((line) => line.startsWith("@@"));
+  const out: string[] = [];
+  const add = (path: string | null) => {
+    if (path) out.push(path);
+  };
+  for (const line of hunk < 0 ? lines : lines.slice(0, hunk)) {
+    if (line.startsWith("--- ")) add(operandPath(line.slice(4), "a/"));
+    else if (line.startsWith("+++ ")) add(operandPath(line.slice(4), "b/"));
+    else if (line.startsWith("rename from ")) add(operandPath(line.slice(12), ""));
+    else if (line.startsWith("rename to ")) add(operandPath(line.slice(10), ""));
+    else {
+      const binary = line.match(BINARY_HEADER);
+      if (binary) {
+        add(operandPath(binary[1] ?? "", "a/"));
+        add(operandPath(binary[2] ?? "", "b/"));
+      }
+    }
+  }
+  // A block with no other header (a mode-only change) is still named by its `diff --git` line.
+  if (out.length === 0) add(operandPath(lines[0]?.match(GIT_HEADER)?.[1] ?? "", "b/"));
+  return out;
+}
+
+/**
+ * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed (both
+ * ends) and binary files alike. The review-artifact backstop reads it, so a file it misses is a
+ * file the backstop cannot see; see `diffBlockPaths`.
  */
 export function diffChangedPaths(patch: string): string[] {
   const out = new Set<string>();
   for (const block of patch.split(/^(?=diff --git )/m)) {
     if (!block.startsWith("diff --git ")) {
-      // Text with no git file headers (a preamble, or a plain unified diff): every `+++ b/`
+      // Text with no git file headers (a preamble, or a plain unified diff): every `+++`
       // header in it still names a file.
-      for (const m of block.matchAll(/^\+\+\+ b\/(.+)$/gm)) {
-        const path = m[1]?.trim();
+      for (const line of block.split("\n")) {
+        const path = line.startsWith("+++ ") ? operandPath(line.slice(4), "b/") : null;
         if (path) out.add(path);
       }
       continue;
     }
-    const path = diffBlockPath(block);
-    if (path) out.add(path);
+    for (const path of diffBlockPaths(block)) out.add(path);
   }
   return [...out];
 }

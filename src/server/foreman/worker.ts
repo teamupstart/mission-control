@@ -2083,6 +2083,10 @@ async function processTarget(
       completionIntent?.objective ?? null,
     );
     if (block) {
+      // The same settled-idle evidence the queue machine's own retirement waits for: an
+      // `ask-wrapup` reaches here without it, and a skip consumes the drain, so retiring an
+      // artifact-only diff mid-turn would leave later source work with no wrap-up at all.
+      if (!settledIdle(fresh, Date.now(), qcfg.settleMs)) return false;
       const outcome = await applyQueueAction(
         actions,
         fresh,

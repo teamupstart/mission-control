@@ -38,9 +38,9 @@ export interface AutomaticWrapupInput {
  * Outputs that are meant for human review rather than automatic shipping.
  *
  * Kept deliberately narrower than every noun a scout might produce. Task kind is the durable
- * answer for investigations, audits and reports. Text classification exists for the common
- * failure mode behind this guard: a task left on the default `ship` kind even though its
- * requested output is explicitly a set of mockups or a closely related design artifact.
+ * answer for investigations, audits and reports. Text classification reads only a scout and a
+ * session with no task, whose wording is the best evidence of their output. A ship, bugfix or
+ * Workflow-reviewed chat task's wording never decides it; see `KIND_REVIEW_ARTIFACT_EVIDENCE`.
  */
 const REVIEW_ARTIFACT =
   /\b(?:mock[- ]?ups?|wireframes?|prototypes?|storyboards?|design\s+(?:concepts?|explorations?|options?)|plans?|reports?|analys(?:is|es)|research|audit\s+findings?|recommendations?)\b/i;
@@ -126,49 +126,232 @@ function objectiveRequestsReviewArtifacts(objective: string): boolean {
   ) && !naturalLanguageRequestsShipping(objective);
 }
 
+/** A path operand in a git diff header: C-quoted when it holds unusual bytes, else plain. */
+const GIT_QUOTED = new RegExp(String.raw`^"(?:[^"\\]|\\.)*"$`);
+const BINARY_HEADER = /^Binary files (.+) differ$/;
+/** The one-letter side prefix git writes: `a/` and `b/`, or `i/`, `w/`, `c/`, `o/` under `diff.mnemonicPrefix`. */
+const SIDE_PREFIX = /^[a-z]\//;
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+
+/**
+ * Decode git's C-style path quoting. Git quotes a path holding non-ASCII bytes, quotes,
+ * backslashes or control characters - `"b/docs/mockups/caf\303\251.html"` - unless
+ * `core.quotePath` is off, and the session diff does not turn it off.
+ */
+function unquoteGitPath(raw: string): string {
+  if (raw.length < 2 || !raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const chars = Array.from(raw.slice(1, -1));
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch !== "\\") {
+      bytes.push(...encoder.encode(ch));
+      continue;
+    }
+    const octal = chars.slice(i + 1, i + 4).join("").match(/^[0-7]{3}/)?.[0];
+    if (octal) {
+      bytes.push(parseInt(octal, 8));
+      i += 3;
+    } else {
+      const next = chars[i + 1] ?? "";
+      bytes.push(C_ESCAPES[next] ?? next.charCodeAt(0));
+      i += 1;
+    }
+  }
+  return new TextDecoder().decode(new Uint8Array(bytes));
+}
+
+/** One header operand as a repo-relative path, or null for `/dev/null`. */
+function operandPath(raw: string, prefix: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === "/dev/null") return null;
+  const path = unquoteGitPath(trimmed);
+  return (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path) || null;
+}
+
+/**
+ * Split the two operands of a header that joins them with `separator`, such as
+ * `a/x and b/x` in `Binary files a/x and b/x differ` or `a/x b/x` after `diff --git`.
+ *
+ * A plain path may itself hold the separator - `src/design-mockup and diagram.png` - so the
+ * first occurrence is not trusted. A quoted operand must be whole. Among the remaining splits,
+ * both sides naming the same file (with or without a one-letter side prefix) wins, then a
+ * `/dev/null` side, then git's default `a/` and `b/` prefixes. Returns the operands with any
+ * side prefix still on, or null when no split is credible.
+ */
+function splitOperands(rest: string, separator: string): [string, string] | null {
+  const candidates: Array<{ left: string; right: string; rank: number }> = [];
+  for (let at = rest.indexOf(separator); at >= 0; at = rest.indexOf(separator, at + 1)) {
+    const left = rest.slice(0, at);
+    const right = rest.slice(at + separator.length);
+    const whole = (side: string) => !side.startsWith('"') || GIT_QUOTED.test(side);
+    if (!left || !right || !whole(left) || !whole(right)) continue;
+    const l = unquoteGitPath(left);
+    const r = unquoteGitPath(right);
+    const sameFile = l === r || (SIDE_PREFIX.test(l) && SIDE_PREFIX.test(r) && l.slice(2) === r.slice(2));
+    const rank = sameFile ? 0
+      : l === "/dev/null" || r === "/dev/null" ? 1
+      : l.startsWith("a/") && r.startsWith("b/") ? 2
+      : null;
+    if (rank !== null) candidates.push({ left, right, rank });
+  }
+  const best = candidates.sort((x, y) => x.rank - y.rank)[0];
+  return best ? [best.left, best.right] : null;
+}
+
+/**
+ * The side prefixes one file block writes, read from its `diff --git` header: `a/` and `b/` by
+ * default, other letters under `diff.mnemonicPrefix`, and none under `diff.noprefix`. Every
+ * operand in the block is stripped of exactly these, so a real one-letter directory such as
+ * `i/logo.png` survives a no-prefix diff.
+ */
+function blockPrefixes(header: string): [string, string] {
+  const operands = splitOperands(header.slice("diff --git ".length), " ");
+  if (!operands) return ["a/", "b/"];
+  const [l, r] = operands.map((side) => unquoteGitPath(side));
+  if (l === r) return ["", ""];
+  return SIDE_PREFIX.test(l!) && SIDE_PREFIX.test(r!) ? [l!.slice(0, 2), r!.slice(0, 2)] : ["a/", "b/"];
+}
+
+/**
+ * Every repo-relative path one file block of a unified git diff touches, or null when the
+ * block names no file this parser can read.
+ *
+ * Both sides of the block count. A `+++ b/` header alone misses a binary file (git writes
+ * `Binary files ... differ` instead), a deletion (`+++ /dev/null`) and the source of a rename,
+ * and every file it misses is one the review-artifact backstop cannot see: a PNG-only mockup
+ * diff looked empty, so it was never retired, while removing or moving source code into a
+ * mockup path looked artifact-only. Only the header lines are read, so hunk content that
+ * happens to start with `---` or `+++` is never taken for a path.
+ */
+function diffBlockPaths(block: string): string[] | null {
+  const lines = block.split("\n");
+  const hunk = lines.findIndex((line) => line.startsWith("@@"));
+  const [src, dst] = blockPrefixes(lines[0] ?? "");
+  const out: string[] = [];
+  const add = (path: string | null) => {
+    if (path) out.push(path);
+  };
+  for (const line of hunk < 0 ? lines : lines.slice(0, hunk)) {
+    if (line.startsWith("--- ")) add(operandPath(line.slice(4), src));
+    else if (line.startsWith("+++ ")) add(operandPath(line.slice(4), dst));
+    else if (/^(?:rename|copy) from /.test(line)) add(operandPath(line.replace(/^\S+ from /, ""), ""));
+    else if (/^(?:rename|copy) to /.test(line)) add(operandPath(line.replace(/^\S+ to /, ""), ""));
+    else {
+      const operands = splitOperands(line.match(BINARY_HEADER)?.[1] ?? "", " and ");
+      if (operands) {
+        add(operandPath(operands[0], src));
+        add(operandPath(operands[1], dst));
+      }
+    }
+  }
+  if (out.length > 0) return out;
+  // A block with no other header (a mode-only change) is still named by its `diff --git` line,
+  // whose sides are bare under `diff.noprefix` and carry other letters under mnemonic prefixes.
+  const operands = splitOperands(lines[0]?.slice("diff --git ".length) ?? "", " ");
+  const path = operands ? operandPath(operands[1], dst) : null;
+  return path ? [path] : null;
+}
+
+function readDiffPaths(patch: string): { paths: string[]; complete: boolean } {
+  const out = new Set<string>();
+  let complete = true;
+  for (const block of patch.split(/^(?=diff --git )/m)) {
+    if (!block.startsWith("diff --git ")) {
+      // Text with no git file headers (a preamble, or a plain unified diff): every `+++`
+      // header in it still names a file.
+      for (const line of block.split("\n")) {
+        const path = line.startsWith("+++ ") ? operandPath(line.slice(4), "b/") : null;
+        if (path) out.add(path);
+      }
+      continue;
+    }
+    const paths = diffBlockPaths(block);
+    if (!paths) complete = false;
+    for (const path of paths ?? []) out.add(path);
+  }
+  return { paths: [...out], complete };
+}
+
+/**
+ * Every repo-relative path a unified git diff touches: added, modified, deleted, renamed or
+ * copied (both ends) and binary files alike. See `diffBlockPaths`.
+ */
+export function diffChangedPaths(patch: string): string[] {
+  return readDiffPaths(patch).paths;
+}
+
+/**
+ * The changed paths the review-artifact backstop may judge, or null when any file block names
+ * no file this parser can read. A file the backstop cannot see could be the source change that
+ * makes the diff mixed, so an incomplete list is never classified, the same as a truncated one.
+ */
+export function diffReviewPaths(patch: string): string[] | null {
+  const { paths, complete } = readDiffPaths(patch);
+  return complete ? paths : null;
+}
+
 function diffContainsOnlyReviewArtifacts(paths: readonly string[]): boolean {
   return paths.length > 0 && paths.every((path) => REVIEW_ARTIFACT_PATH.test(path));
 }
 
 /**
- * Whether the review-artifact classifier is asked about a task of this kind at all.
+ * Which evidence the review-artifact classifier may read for a task of this kind.
+ *
+ * - `objective_and_diff`: the resolved objective's wording and the completed diff's paths.
+ * - `diff`: only the completed diff's paths.
+ * - `none`: the classifier never speaks about this kind.
+ */
+type ReviewArtifactEvidence = "objective_and_diff" | "diff" | "none";
+
+/**
+ * The one claim about kinds that the review-artifact classifier answers to.
  *
  * A statement about the KIND, read once and applied to both halves of the classifier, rather
  * than a negation dropped into two conditions - because it is one claim, and a claim split
  * across two `&&`s is one somebody later fixes in half.
  *
- * `plan` is the exemption, and it is a requirement of this kind rather than a consequence of
- * it. The classifier would catch a plan task twice over: its objective says "write a plan",
- * which is the vocabulary `REVIEW_ARTIFACT_REQUEST` matches, and its diff lands entirely under
- * `docs/plans/**`, which is every path matching `REVIEW_ARTIFACT_PATH`. Both halves have to be
- * exempted or the approved "offer ordinary wrap-up" decision is not delivered.
+ * `ship`, `bugfix` and `chat` read the diff and never the objective. The kind is the
+ * operator's durable statement of the expected output, and an attached Workflow is their
+ * decision that the output gets reviewed; a description's wording must not overrule either.
+ * A chat reaches this table only with a Workflow attached - without one it is human-ended by
+ * `KIND_REQUIRES_EXPLICIT_WORKFLOW` first - so for a chat, `diff` means exactly "a chat the
+ * operator sent to review is judged by what it changed, not by how it was described". The objective
+ * half is deterministic text matching that runs before any verifier, so a bug report whose
+ * Impact section opened a sentence with "Review rounds..." was retired, silently and finally,
+ * with ten source files changed. The diff half stays: a diff entirely under mockup, wireframe,
+ * prototype, plan or research paths is evidence of what the session actually produced, not of
+ * how somebody happened to phrase the request.
  *
- * The reason a plan is not a review artifact in the sense this setting means: a mockup is
- * produced FOR a review and then discarded, and shipping it would put a throwaway on the
- * default branch. A plan is a durable document whose landing on the default branch is the
- * thing that releases the phase tasks depending on it - `phased-plan` schedules tasks carrying
- * paths rather than content, and an unmerged plan leaves every one of those paths dead. So the
- * plan kind wants exactly what a ship task gets, and the exemption is keyed on the kind so
- * that a SHIP task producing only mockups - or only plans - is judged exactly as before.
+ * `plan` is exempt from both halves, and it is a requirement of this kind rather than a
+ * consequence of it. Its objective says "write a plan", which `REVIEW_ARTIFACT_REQUEST`
+ * matches, and its diff lands entirely under `docs/plans/**`, which `REVIEW_ARTIFACT_PATH`
+ * matches. A mockup is produced FOR a review and then discarded, and shipping it would put a
+ * throwaway on the default branch. A plan is a durable document whose landing on the default
+ * branch is the thing that releases the phase tasks depending on it - `phased-plan` schedules
+ * tasks carrying paths rather than content, and an unmerged plan leaves every one of those
+ * paths dead. So the plan kind wants exactly what a ship task gets.
  *
- * `scout` still takes the classifier. Its own branch above is separately switchable, and an
- * operator who turns that one off has not asked for a scout's mockup-only diff to start
- * shipping itself.
+ * `scout` keeps both halves. Its own branch is separately switchable, and an operator who
+ * turns that one off has not asked for a scout's report or mockup-only output to start
+ * shipping itself. A session with no task has no kind and is judged the same way
+ * (`reviewArtifactEvidence`).
  *
- * `Record<TaskKind, …>` for `TASK_KIND_INFO`'s reason: a new kind does not compile until it
+ * `Record<TaskKind, ...>` for `TASK_KIND_INFO`'s reason: a new kind does not compile until it
  * has answered this, which is the one question about a new kind that is easiest to forget and
  * whose wrong answer is invisible until a completion is silently retired.
  */
-const KIND_TAKES_REVIEW_ARTIFACT_CLASSIFIER: Record<TaskKind, boolean> = {
-  document: false,
-  ship: true,
-  bugfix: true,
-  scout: true,
-  plan: false,
-  pipeline: false,
-  chat: true,
+const KIND_REVIEW_ARTIFACT_EVIDENCE: Record<TaskKind, ReviewArtifactEvidence> = {
+  document: "none",
+  ship: "diff",
+  bugfix: "diff",
+  scout: "objective_and_diff",
+  plan: "none",
+  pipeline: "none",
+  chat: "diff",
   // A resident ships nothing on its own; it is judged by the human who closes it.
-  resident: false,
+  resident: "none",
 };
 
 /** Kinds whose ordinary completion stays with the human unless a Workflow was selected. */
@@ -183,9 +366,9 @@ const KIND_REQUIRES_EXPLICIT_WORKFLOW: Record<TaskKind, boolean> = {
   resident: true,
 };
 
-/** A session with no linked task has no kind to exempt it, so it is classified as before. */
-function classifiesAsReviewArtifact(kind: TaskKind | null): boolean {
-  return kind === null || KIND_TAKES_REVIEW_ARTIFACT_CLASSIFIER[kind];
+/** A session with no linked task has no kind to answer for it, so it reads all the evidence. */
+function reviewArtifactEvidence(kind: TaskKind | null): ReviewArtifactEvidence {
+  return kind === null ? "objective_and_diff" : KIND_REVIEW_ARTIFACT_EVIDENCE[kind];
 }
 
 /**
@@ -231,19 +414,28 @@ function completionIneligibility(input: AutomaticWrapupInput): AutomaticWrapupBl
     return { kind: "scout", reason: "the linked task kind is scout" };
   }
 
-  // Read once and applied to both halves below: the classifier either speaks about this task
-  // or it does not, and the two halves must not be able to answer that differently.
-  const classified =
-    input.skipReviewArtifactWrapup && classifiesAsReviewArtifact(input.taskKind);
+  // Read once and applied to both halves below: what the classifier may read about this task
+  // is one answer about its kind, and the two halves must not be able to answer it differently.
+  const evidence: ReviewArtifactEvidence = input.skipReviewArtifactWrapup
+    ? reviewArtifactEvidence(input.taskKind)
+    : "none";
 
-  if (classified && input.objective && objectiveRequestsReviewArtifacts(input.objective)) {
+  if (
+    evidence === "objective_and_diff" &&
+    input.objective &&
+    objectiveRequestsReviewArtifacts(input.objective)
+  ) {
     return {
       kind: "review_artifact",
       reason: "the requested output is a review artifact rather than a shippable change",
     };
   }
 
-  if (classified && input.changedPaths && diffContainsOnlyReviewArtifacts(input.changedPaths)) {
+  if (
+    evidence !== "none" &&
+    input.changedPaths &&
+    diffContainsOnlyReviewArtifacts(input.changedPaths)
+  ) {
     return {
       kind: "review_artifact",
       reason: "the completed diff contains only review artifacts",

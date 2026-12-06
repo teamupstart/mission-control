@@ -18754,6 +18754,10 @@ select.ensemble-judge-persona {
   flex-direction: column;
   gap: 10px;
 }
+.resident-persona-link {
+  align-self: flex-start;
+  font-size: 12px;
+}
 .resident-cards > .resident-editor-card-identity:has(.resident-spoken-identity) {
   gap: 0;
   padding: 11px;

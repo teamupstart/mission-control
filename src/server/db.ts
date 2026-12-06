@@ -407,7 +407,8 @@ let db: DatabaseSync | undefined;
 // 115: keep the committed direct handoff receipt time for after-work recovery.
 // 116: the voice heard log (`voice_heard_log`), a new empty table: the text of what voice heard,
 //      never audio, kept for seven days and at most 5,000 entries.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 116;
+// 117: index the telemetry journal and settled deliveries for age-based retention.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 117;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

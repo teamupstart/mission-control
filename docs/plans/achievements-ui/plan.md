@@ -8,7 +8,12 @@ This plan covers the UI components for the Achievements feature: surfaces, state
 
 ## Chosen mockups (absolute paths)
 
-`docs/mockups/` is git-ignored. These files exist only in this planning worktree, so they are cited by absolute path. Do not delete them. The phased-plan task and the UI phases read them.
+`docs/mockups/` is git-ignored, and this planning task may commit only plan files, so the mockup HTML exists only in this planning worktree. A phase task in another checkout or on another machine cannot open it. Nothing below depends on it:
+
+- **This plan is the specification.** The Layout section, the component inventory, the state matrix and the copy deck record everything the mockups show. The mockups add no requirement that is not written here.
+- **Screenshots of every view** are attached to [pull request #2025](https://github.com/teamupstart/mission-control/pull/2025). Its description has the page, the unlock ribbon, the level-up dialog and Display › Title bar. [A comment](https://github.com/teamupstart/mission-control/pull/2025#issuecomment-7450917716) has the rest: all states, the gating tier, the backfill summary and the page it opens, the page opened from View, the Away digest, navigation, and Settings both after default-on and during the preview.
+
+The absolute paths below are a convenience while the planning worktree exists. If the Achievements phased plan task runs while they exist, it may read them and carry what it wants into its own phase files. No phase may depend on them.
 
 | File | What it is |
 | --- | --- |
@@ -48,7 +53,7 @@ The operator answered these through Mission Control decision forms on 2026-12-05
 - **Away mode.** Nothing celebrates while away. Unlocks appear as lines in the existing *While you were away* card, and no further celebration follows it.
 - **No secret achievements.** Every locked achievement shows exactly how to unlock it.
 - **Gated features.** An achievement whose feature is behind a preview flag, or an integration that is not offered, appears only while that feature is available. No level depends on it.
-- **The level shows only on the achievements page.** The title-bar glyph carries no level, count or dot.
+- **The level never appears in persistent chrome.** The title-bar glyph, and any other surface that stays on screen, carries no level, count or dot. The spec's "The level shows only on the achievements page" is about sharing, and this is what it means for the UI: the page holds the full level display. Celebrations (the ribbon's mini track, the level-up dialog, the backfill and back-on summaries) and the Away digest may show the level, because they report a change at the moment it happens.
 - **Demo mode and guided tours** count nothing and celebrate nothing. The one exception is Tour guide, which unlocks when any tour finishes.
 - **Agents see nothing** about achievements.
 - **Preview flag.** While the Achievements preview flag is off, nothing on this page renders: no glyph, no route, no Settings category, no palette entry, and no celebrations. Only the flag's row in Settings › Feature flags exists.
@@ -66,6 +71,26 @@ flowchart LR
   B["Backfill summary: See your track"] --> P
   A["Away digest: Open achievements"] --> P
 ```
+
+## Layout
+
+This records the chosen mockup's layout in words, so no phase depends on the mockup file. The screenshots on pull request #2025 show the same views.
+
+- **Page (`#/achievements`).** It uses the standard page frame.
+  - **Header:** the eyebrow "Achievements", the heading "Your track" and the blurb on one line, with a "Draft catalogue" chip until the catalogue is final.
+  - **Track card:** full width, with five equal columns, one station per level. Each station has a 40px numbered circle on a horizontal rail, the level name, its Yegge line, and below them the gate checklist: one chip per gate, and a ladder gate shows `value/tier` on the right. The caption is centred under the stations.
+  - **Next stop panel:** full width with a gold-tinted border. A 200px label column ("Next stop", "3 · Fleet", the Yegge line) is followed by one card per gate.
+  - **Body:** two columns. A 380px Ladders column is on the left. The groups are on the right, in the order First time, Discovery, Craft. Each group has a header row with its name on the left and "n of m" on the right, then its one-line blurb, then a two-column list of items.
+- **Item:** a 30px emblem square; the name with its tags (`◆ Level n`, or a gated feature tag); one line of text; and a small mono caps date line ("3 Dec", "Before 28 Nov", "Just now", "Locked"). A locked item has a dashed border and a dimmed emblem. An item a level needs has a gold border.
+- **Ladder card:** the emblem, name and what it counts on the left, and `value / next` on the right. Below them is the tick rail: a log-spaced bar with a labelled tick per tier, and `◆` after each tier a level needs.
+- **Unlock ribbon:** one row across the full content width, directly under the title bar. From the left: the emblem, then the eyebrow above "name · text". On the right: the mini track (five small numbered circles joined by short lines, with the current level filled), "♪ chime", **View on your track**, and ✕. A gold bar along the bottom edge drains over 7 s.
+- **Level-up dialog:** centred, 860px wide.
+  - **Head:** "Level up" and ✕.
+  - **Body, in order:** a centred eyebrow, the level name in large type and one sentence; the compact track (circles, names and Yegge lines, with no gate chips); the "Next stop" label over a row of gate cards; and the "Also unlocked" line.
+  - **Foot:** a note on the left, and **View your track** and **Close** on the right.
+- **Summary dialog (backfill or back on):** 780px wide, with the same shell. It shows a centred headline sentence, the compact track and the breakdown sentence. The foot has **Later** and **See your track**.
+- **Away digest:** the level line comes first, on a gold-tinted background. Achievement lines with emblems follow, before the existing task lines. The foot adds **Open achievements** before the existing buttons.
+- **Display › Title bar:** the Achievements checkbox sits between Feedback and Alerts, matching the glyph's position before the gear and the bell.
 
 ## Component inventory
 

@@ -8,7 +8,8 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
-[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
+[Achievements](achievements.md) (`achievements`) as previews.
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
@@ -267,6 +268,7 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
+| `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, and the `achievements` event. Off, nothing is tracked or written, the route answers 404, and stored unlocks are kept. Nothing is drawn in the dashboard yet | [Achievements](achievements.md) |
 | `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
 | `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
 | `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |

@@ -57,4 +57,5 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/mcp/tasks/cancel", "Phase 3 session/dispatch/task owner already records this outcome through the shared dashboard cancellation path; add request surface only."],
   ["POST", "/api/tasks/:id/cancel", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/tasks/:id/complete", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
+  ["GET", "/api/achievements", "Achievements are private to the operator and never reach telemetry; every achievements route is listed here, reads included."],
 ] as const;

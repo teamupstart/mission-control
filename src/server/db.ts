@@ -197,6 +197,7 @@ import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
+import { noteAchievementActivity } from "./achievements/activity.ts";
 import {
   parseReviewEnvelope,
   REVIEW_MESSAGE_TURN_PREFIX,
@@ -408,7 +409,9 @@ let db: DatabaseSync | undefined;
 // 116: the voice heard log (`voice_heard_log`), a new empty table: the text of what voice heard,
 //      never audio, kept for seven days and at most 5,000 entries.
 // 117: index the telemetry journal and settled deliveries for age-based retention.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 117;
+// 118: achievements (`achievement_unlocks`, `achievement_batches`, `achievement_progress`,
+//      `achievement_meta`), four new empty tables written only while the `achievements` flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 118;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6232,6 +6235,44 @@ function migrate(d: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_voice_heard_log_heard ON voice_heard_log(heard_at, id);
   `);
 
+  // Achievements (schema 118, `src/server/achievements/store.ts`, the one writer). Never pruned,
+  // and not part of a settings snapshot. An unlock row is never deleted or rewritten: an unlock is
+  // permanent even when the task, pull request or history that earned it is gone. Every unlock
+  // names the batch it arrived in, so one evaluation pass is one celebration. A batch's `status`
+  // spellings are append-only (`ACHIEVEMENT_BATCH_STATUSES`); `merged_into` names the `back-on`
+  // batch a quiet batch was folded into. `achievement_progress` holds ladder values only, and
+  // `achievement_meta` the tracker's markers (`backfilled_sources`, `first_enabled_at`). New
+  // tables, so they are created here beside their upgrade path, and an upgraded database opens
+  // with no achievements.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS achievement_unlocks (
+      key         TEXT PRIMARY KEY,
+      unlocked_at INTEGER NOT NULL,
+      source      TEXT NOT NULL CHECK (source IN ('backfill', 'live')),
+      batch_id    TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_achievement_unlocks_batch ON achievement_unlocks(batch_id);
+    CREATE TABLE IF NOT EXISTS achievement_batches (
+      id            TEXT PRIMARY KEY,
+      kind          TEXT NOT NULL,
+      status        TEXT NOT NULL,
+      created_at    INTEGER NOT NULL,
+      level_before  INTEGER NOT NULL,
+      level_reached INTEGER,
+      merged_into   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_achievement_batches_status ON achievement_batches(status, created_at);
+    CREATE TABLE IF NOT EXISTS achievement_progress (
+      key        TEXT PRIMARY KEY,
+      value      INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS achievement_meta (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
   // Agent reports (schema 46, `src/server/reports.ts`). One row per posted report, never deleted:
   // a report outlives the session that posted it, so nothing here is keyed to a live session and
   // nothing prunes on eviction. `seq` is the number in the public id `r-<seq>`; AUTOINCREMENT so a
@@ -10046,7 +10087,7 @@ function canonicalHost(authority: string): string {
 }
 
 /** `host/owner/repo`, lowercased, of a pull request URL; null for anything else. */
-function pullRequestRepoKey(url: string): string | null {
+export function pullRequestRepoKey(url: string): string | null {
   const match = PULL_REQUEST_URL.exec(url.trim());
   return match ? `${canonicalHost(match[1]!)}/${match[2]}/${match[3]}`.toLowerCase() : null;
 }
@@ -10451,12 +10492,14 @@ function createdBesideAnotherInItsRepo(d: DatabaseSync, prUrl: string, forTaskId
 
 /** Stamp a recorded creation merged by URL, once. Returns the task ids whose rows moved. */
 export function markWorkEpisodeSiblingPrMerged(prUrl: string, mergedAt: number, now: number): string[] {
-  return updateCreationRowsFor(
+  const tasks = updateCreationRowsFor(
     prUrl,
     "merged_at IS NULL",
     "merged_at = ?, pr_state = 'merged', closed_at = NULL, updated_at = MAX(updated_at, ?)",
     [mergedAt, now],
   );
+  if (tasks.length > 0) noteAchievementActivity();
+  return tasks;
 }
 
 /**
@@ -10826,12 +10869,14 @@ export function markWorkEpisodeMerged(
       recordManagedPrObservation(prUrl, "merged", {episodeId, sessionId});
     }
     if (ownsTransaction) d.exec("COMMIT");
-    return (
+    const stamped =
       Number(session.changes) > 0 ||
       Number(binding.changes) > 0 ||
       Number(historical.changes) > 0 ||
-      Number(repo.changes) > 0
-    );
+      Number(repo.changes) > 0;
+    // A merge is what most achievements count, and a stamp raises no registry event of its own.
+    if (stamped || created.length > 0) noteAchievementActivity();
+    return stamped;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
     throw error;

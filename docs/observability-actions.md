@@ -70,7 +70,7 @@ Existing consent, retention, deduplication and series limits still apply.
 
 ## Coverage across the 21 groups
 
-`src/shared/telemetry-sources/primary-actions.ts` is the executable operation manifest and derives the primary feature vocabulary from its routes. `action-exclusions.ts` names every excluded mutation and its reason. The manifest test compares these and Phase 4's route registry with every mutating route in `routes.ts`, refusing overlaps, missing operations and nonexistent hooks. [The operation manifest](observability-action-manifest.md) links these authoritative route registries and maps browser, MCP and background callers to their semantic owners.
+`src/shared/telemetry-sources/primary-actions.ts` is the executable operation manifest and derives the primary feature vocabulary from its routes. `action-exclusions.ts` names every excluded mutation and its reason, and any read a feature keeps out of telemetry. The manifest test compares these and Phase 4's route registry with every mutating route in `routes.ts`, refusing overlaps, missing operations and nonexistent hooks. [The operation manifest](observability-action-manifest.md) links these authoritative route registries and maps browser, MCP and background callers to their semantic owners.
 
 | Group | Semantic owner and source | Verification / limit |
 | --- | --- | --- |

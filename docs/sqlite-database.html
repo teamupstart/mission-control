@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 178 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 182 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>178</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>182</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -723,6 +723,16 @@ LIMIT 20;
               <div class="table-list">
                 <div class="table-row"><code>home_dispatch_sessions</code><p>Headless mode (FR-05): one row for each Claude Code terminal session that registers as a home session through <code>POST /dispatch/sessions</code>, with its working directory and resolved repository, the mod version, how the session started, and whether the launcher was offered or switched off. A re-registration updates the working directory, repository, mod version and launcher setting, and keeps the first start time and launcher offer. Written only while the <code>headless-mode</code> flag is on. Task origin lives on <code>tasks.origin_surface</code>, <code>origin_repo</code> and <code>origin_session_id</code>, also unwritten for now.</p></div>
                 <div class="table-row"><code>home_dispatch_receipts</code><p>Reserved for headless mode (FR-05): one row for each review answered from a home session, keyed by the review so a retried answer would find its own receipt, holding what was sent and when. The schema exists; nothing writes it yet, because the answers route is still a stub.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Achievements</strong><span>4 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>achievement_unlocks</code><p>One row per achievement or ladder tier unlocked, keyed by its catalogue unlock key, with when, whether the backfill or a live evaluation found it, and the batch it arrived in. Never deleted or rewritten: an unlock stays when the task, pull request or history behind it is gone. Written only while the <code>achievements</code> flag is on, and never by a demo daemon. See <a href="achievements.md">Achievements</a>.</p></div>
+                <div class="table-row"><code>achievement_batches</code><p>One row per evaluation pass that unlocked something: its kind (<code>live</code>, <code>backfill</code> or <code>back-on</code>), its delivery status, when, the level before it and the level it reached. A batch held while the off switch was off names the <code>back-on</code> batch it was folded into.</p></div>
+                <div class="table-row"><code>achievement_progress</code><p>Each ladder's current value, keyed by ladder id. A value only rises: a count from records that were since deleted never moves a ladder backwards.</p></div>
+                <div class="table-row"><code>achievement_meta</code><p>The tracker's markers: the sources that have already backfilled on this database, and when achievements were first turned on.</p></div>
               </div>
             </details>
 

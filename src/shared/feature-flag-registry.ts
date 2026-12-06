@@ -41,6 +41,12 @@ export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
+/**
+ * The one owner of the Achievements preview's id. The daemon's tracker, `GET /api/achievements`
+ * and the dashboard's achievements store gate on it. See `docs/achievements.md`.
+ */
+export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
+
 export const FEATURE_FLAGS = [
   {
     id: INBOX_TITLE_BAR_FLAG_ID,
@@ -234,6 +240,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: ACHIEVEMENTS_FLAG_ID,
+    label: "Achievements",
+    description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["achievements", "levels", "goals", "progress"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

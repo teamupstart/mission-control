@@ -1,7 +1,9 @@
 import { invalidateSettingsConfig } from "./lib/settings-config-refresh.ts";
 import type { ReportItem, ReportMute } from "@shared/reports.ts";
 import { withReportUpserted } from "./lib/report-state.ts";
-import { FEATURE_FLAGS_DEFAULTS, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
 import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
@@ -637,6 +639,8 @@ export function useEventStream(): MissionState {
           setLineSummary(msg.lineSummary);
           setFeatureFlags(msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
           for (const listener of featureFlagsListeners.current) listener(msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
+          // The achievements view rides no snapshot, so every connect reads it again.
+          syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS), { reload: true });
           // Absent while the flag is off, which is the same answer as a cleared frame.
           setShaping(msg.shaping ?? null);
           for (const listener of shapingListeners.current) listener(msg.shaping ?? null);
@@ -914,6 +918,7 @@ export function useEventStream(): MissionState {
         case "feature_flags":
           setFeatureFlags(msg.config);
           for (const listener of featureFlagsListeners.current) listener(msg.config);
+          syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));
           break;
         case "shaping_config":
           setShaping(msg.config);
@@ -1040,6 +1045,10 @@ export function useEventStream(): MissionState {
           break;
         case "session_settings_access_changed":
           invalidateSessionSettingsAccess();
+          break;
+        // Replaced whole, like `storage_health`: the event carries the entire view.
+        case "achievements":
+          receiveAchievementsEvent(msg.view, msg.batch);
           break;
         case "settings_restored":
           void refreshUiSkin();

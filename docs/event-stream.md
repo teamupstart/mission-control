@@ -148,6 +148,16 @@ and every override, independent of key order. It is not a `LINE_INPUT_EVENTS` me
 stage consumes flags. Writes and settings restores publish after persistence, without polling.
 See [Feature flags](feature-flags.md).
 
+## Achievements
+
+`achievements` carries `{ view, batch }`: the whole achievements view and the batch that unlocked
+in this change, or `null` when only a ladder value moved or nothing new unlocked. Only the
+achievements tracker emits it, and only while the `achievements` flag is on. It is not in the
+reconnect snapshot. `src/web/achievements/store.ts` is the only browser owner: it reads
+`GET /api/achievements` on every snapshot and when a `feature_flags` frame turns the flag on,
+replaces the view whole on each frame, ignores a read that an event overtook, and forgets the view
+when the flag turns off. It is not a `LINE_INPUT_EVENTS` member. See [Achievements](achievements.md).
+
 ## Task shaping
 
 `shaping_config` carries `{ config }`, Task shaping's config view: `caller`, `limits`, `shapers`,

@@ -4557,7 +4557,19 @@ export type ServerEvent =
    * single revision bump, because forty is not more informative than one to something whose
    * only response is to re-read its current page.
    */
-  | { type: "archive_changed" };
+  | { type: "archive_changed" }
+  /**
+   * The achievements view changed: something unlocked, a ladder moved, or the off switch folded
+   * quiet batches into one. Carries the whole view, so every open dashboard converges without a
+   * fetch, and the batch that unlocked in this change (`null` when nothing new unlocked). Emitted
+   * only while the `achievements` flag is on, and out of the reconnect snapshot: the dashboard's
+   * achievements store reads `GET /api/achievements` on every connect.
+   */
+  | {
+      type: "achievements";
+      view: import("./achievements.ts").AchievementsView;
+      batch: import("./achievements.ts").AchievementBatchView | null;
+    };
 
 // ---- session transcript (session detail) ----
 

@@ -326,6 +326,10 @@ const uiFields = {
   compactTopbarItems: "setting",
   pauseCardControls: "setting",
   pauseConsoleControls: "setting",
+  // `operational` until Settings > Achievements gives them an owner and a control; that change
+  // reclassifies both as `setting`. See `docs/plans/achievements/phase-4-page.md`.
+  achievementsEnabled: "operational",
+  achievementsChime: "operational",
   voice: "setting",
 } satisfies Record<keyof UiConfig, AppConfigValueClass>;
 

@@ -117,7 +117,8 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { achievementsView } from "./achievements/store.ts";
 import { ForemanHealthDismissSchema, ForemanHealthReportSchema } from "@shared/foreman-health.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -10214,6 +10215,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json({ ok: true, accepted: written.accepted });
     },
   );
+
+  // ---- achievements ----
+
+  // Behind the `achievements` preview. The operator's alone: agents see nothing about achievements,
+  // so a caller carrying any mark of an agent is answered as if the route did not exist. Read
+  // straight from the store, so the view is the same whether or not the tracker is running (a
+  // demo daemon's store is simply empty). Every write to it is the tracker's, announced as the
+  // `achievements` event.
+  app.get("/api/achievements", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    return c.json(achievementsView(getUiConfig(false).achievementsEnabled));
+  });
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
 

@@ -524,6 +524,16 @@ test("a binary file whose name holds ' and ' keeps its whole name", () => {
   );
 });
 
+test("a real one-letter directory survives a no-prefix diff, and a prefixed one is stripped once", () => {
+  // `git -c diff.noprefix=true diff` and plain `git diff` for an added `i/logo.png`.
+  const noprefix = "diff --git i/logo.png i/logo.png\nnew file mode 100644\nindex 0000000..3333333\nBinary files /dev/null and i/logo.png differ\n";
+  assert.deepEqual(diffReviewPaths(noprefix), ["i/logo.png"]);
+  assert.deepEqual(diffReviewPaths(GIT_DIFF.binaryAdd("i/logo.png")), ["i/logo.png"]);
+  const noprefixText = "diff --git i/app.ts i/app.ts\nindex 1111111..2222222 100644\n--- i/app.ts\n+++ i/app.ts\n@@ -1 +1 @@\n-old\n+new\n";
+  assert.deepEqual(diffReviewPaths(noprefixText), ["i/app.ts"]);
+  assert.deepEqual(diffReviewPaths(GIT_DIFF.text("i/app.ts")), ["i/app.ts"]);
+});
+
 test("a mode-only change is named under `diff.noprefix` and mnemonic prefixes", () => {
   const noprefix = [
     "diff --git docs/mockups/a.html docs/mockups/a.html",

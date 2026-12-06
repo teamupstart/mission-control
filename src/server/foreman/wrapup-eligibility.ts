@@ -163,7 +163,7 @@ function unquoteGitPath(raw: string): string {
 }
 
 /** One header operand as a repo-relative path, or null for `/dev/null`. */
-function operandPath(raw: string, prefix: "a/" | "b/" | ""): string | null {
+function operandPath(raw: string, prefix: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed === "/dev/null") return null;
   const path = unquoteGitPath(trimmed);
@@ -200,14 +200,18 @@ function splitOperands(rest: string, separator: string): [string, string] | null
   return best ? [best.left, best.right] : null;
 }
 
-/** The repo-relative path an operand from `splitOperands` names, or null for `/dev/null`. */
-function sidePath(operand: string, other: string): string | null {
-  const path = operandPath(operand, "");
-  if (!path) return null;
-  const otherPath = unquoteGitPath(other.trim());
-  // `diff.noprefix` writes both sides bare; otherwise each side carries a one-letter prefix.
-  if (path === otherPath) return path;
-  return SIDE_PREFIX.test(path) ? path.slice(2) || null : path;
+/**
+ * The side prefixes one file block writes, read from its `diff --git` header: `a/` and `b/` by
+ * default, other letters under `diff.mnemonicPrefix`, and none under `diff.noprefix`. Every
+ * operand in the block is stripped of exactly these, so a real one-letter directory such as
+ * `i/logo.png` survives a no-prefix diff.
+ */
+function blockPrefixes(header: string): [string, string] {
+  const operands = splitOperands(header.slice("diff --git ".length), " ");
+  if (!operands) return ["a/", "b/"];
+  const [l, r] = operands.map((side) => unquoteGitPath(side));
+  if (l === r) return ["", ""];
+  return SIDE_PREFIX.test(l!) && SIDE_PREFIX.test(r!) ? [l!.slice(0, 2), r!.slice(0, 2)] : ["a/", "b/"];
 }
 
 /**
@@ -224,20 +228,21 @@ function sidePath(operand: string, other: string): string | null {
 function diffBlockPaths(block: string): string[] | null {
   const lines = block.split("\n");
   const hunk = lines.findIndex((line) => line.startsWith("@@"));
+  const [src, dst] = blockPrefixes(lines[0] ?? "");
   const out: string[] = [];
   const add = (path: string | null) => {
     if (path) out.push(path);
   };
   for (const line of hunk < 0 ? lines : lines.slice(0, hunk)) {
-    if (line.startsWith("--- ")) add(operandPath(line.slice(4), "a/"));
-    else if (line.startsWith("+++ ")) add(operandPath(line.slice(4), "b/"));
+    if (line.startsWith("--- ")) add(operandPath(line.slice(4), src));
+    else if (line.startsWith("+++ ")) add(operandPath(line.slice(4), dst));
     else if (/^(?:rename|copy) from /.test(line)) add(operandPath(line.replace(/^\S+ from /, ""), ""));
     else if (/^(?:rename|copy) to /.test(line)) add(operandPath(line.replace(/^\S+ to /, ""), ""));
     else {
       const operands = splitOperands(line.match(BINARY_HEADER)?.[1] ?? "", " and ");
       if (operands) {
-        add(sidePath(operands[0], operands[1]));
-        add(sidePath(operands[1], operands[0]));
+        add(operandPath(operands[0], src));
+        add(operandPath(operands[1], dst));
       }
     }
   }
@@ -245,7 +250,7 @@ function diffBlockPaths(block: string): string[] | null {
   // A block with no other header (a mode-only change) is still named by its `diff --git` line,
   // whose sides are bare under `diff.noprefix` and carry other letters under mnemonic prefixes.
   const operands = splitOperands(lines[0]?.slice("diff --git ".length) ?? "", " ");
-  const path = operands ? sidePath(operands[1], operands[0]) : null;
+  const path = operands ? operandPath(operands[1], dst) : null;
   return path ? [path] : null;
 }
 

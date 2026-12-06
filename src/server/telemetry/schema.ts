@@ -106,6 +106,8 @@ export function createTelemetryTables(d: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_telemetry_journal_occurred
       ON telemetry_journal(occurred_at);
+    CREATE INDEX IF NOT EXISTS telemetry_journal_payload_seq ON telemetry_journal(seq, observed_at)
+      WHERE payload_pruned_at IS NULL;
     CREATE INDEX IF NOT EXISTS telemetry_journal_payload_age ON telemetry_journal(observed_at)
       WHERE payload_pruned_at IS NULL;
     CREATE INDEX IF NOT EXISTS telemetry_journal_row_age ON telemetry_journal(observed_at)

@@ -706,7 +706,8 @@ gone stale.
 The periodic sweep finds journal and terminal delivery rows by indexed age. It drops at most
 500 journal payloads for age and another 500 for capacity per transaction. If a capacity batch reaches its limit while the store is still under
 pressure, the daemon yields for 25 ms before starting another capacity batch. Each batch
-rechecks the byte budget and projection checkpoint. The age sweep keeps its ten-minute cadence.
+rechecks the byte budget and prunes consumed payloads in sequence order, so a clock rollback
+cannot make it scan the unread backlog beyond that checkpoint. The age sweep keeps its ten-minute cadence.
 
 The stricter of age and capacity wins. Shedding under capacity pressure re-checks the budget
 between every drop and stops as soon as it is back under the mark, so a brief overshoot costs

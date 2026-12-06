@@ -1373,15 +1373,19 @@ export function pruneJournalPayloads(
   consumedThrough: number,
   now: number,
   limit: number,
+  reason: "age" | "capacity" = "age",
 ): number {
+  // A clock rollback can put unread rows first in age order. Under pressure, seek
+  // through the consumed prefix in arrival order without visiting those rows.
+  const candidates = reason === "capacity"
+    ? `SELECT seq FROM telemetry_journal INDEXED BY telemetry_journal_payload_seq
+       WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY seq LIMIT ?`
+    : `SELECT seq FROM telemetry_journal
+       WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY observed_at, seq LIMIT ?`;
   const result = d
     .prepare(
       `UPDATE telemetry_journal SET payload_pruned_at = ?, facts_json = '{}', refs_json = '{}', bytes = 0
-        WHERE seq IN (
-          SELECT seq FROM telemetry_journal
-           WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ?
-           ORDER BY observed_at, seq LIMIT ?
-        )`,
+        WHERE seq IN (${candidates})`,
     )
     .run(now, olderThan, consumedThrough, limit);
   return Number(result.changes);

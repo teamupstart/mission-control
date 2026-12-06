@@ -1407,6 +1407,7 @@ test("retention seeks to eligible journal and delivery rows even when nothing ha
   const prepare = t.mock.method(d, "prepare");
   pruneJournalRows(d, 100, 500);
   pruneJournalPayloads(d, 100, 50, 200, 500);
+  pruneJournalPayloads(d, 100, 50, 200, 500, "capacity");
   releaseTerminalBatchPayloads(d, 100, 500);
   pruneTerminalDeliveries(d, 100, 500);
   prepare.mock.restore();
@@ -1414,6 +1415,7 @@ test("retention seeks to eligible journal and delivery rows even when nothing ha
   const indexes = [
     "telemetry_journal_row_age",
     "telemetry_journal_payload_age",
+    "telemetry_journal_payload_seq",
     "telemetry_terminal_payload_age",
     "telemetry_terminal_row_age",
   ];
@@ -1422,6 +1424,7 @@ test("retention seeks to eligible journal and delivery rows even when nothing ha
     const [sql] = call.arguments;
     const details = d.prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map(row => row.detail).join("\n");
     assert.match(details, new RegExp(`SEARCH .* USING .*INDEX ${indexes[i]} .*<`));
+    if (indexes[i] === "telemetry_journal_payload_seq") assert.match(details, /payload_seq \(seq<\?\)/);
     assert.doesNotMatch(details, /USE TEMP B-TREE FOR ORDER BY/);
   }
 });
@@ -1504,4 +1507,21 @@ test("sustained capacity pressure yields between batches and restores capture be
     resetUsedBytesCache();
     await service.stop();
   }
+});
+
+test("capacity pruning follows arrival order across a clock rollback and protects the unread suffix", async () => {
+  const { relievePressure } = await import("../src/server/telemetry/retention.ts");
+  enableLocalOnly();
+  const d = openDb();
+  for (let i = 0; i < 30; i++) {
+    // The first consumed row is future-dated; later arrivals have earlier clocks.
+    assert.equal(capture(`clock-${i}`, i === 0 ? 3_000 : 2_000 - i).kind, "accepted");
+  }
+  const first = Number(d.prepare("SELECT MIN(seq) AS seq FROM telemetry_journal").get()!.seq);
+  const checkpoint = first + 27;
+  let checks = 0;
+  const result = relievePressure(d, 2_500, checkpoint, () => checks++ === 0);
+  assert.equal(result.prunedPayloads, 25);
+  const kept = d.prepare("SELECT seq FROM telemetry_journal WHERE payload_pruned_at IS NULL ORDER BY seq").all();
+  assert.deepEqual(kept.map(row => Number(row.seq) - first), [0, 26, 27, 28, 29]);
 });

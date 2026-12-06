@@ -391,7 +391,7 @@ export function relievePressure(
   // Then already-projected journal payloads, in small chunks for the same reason.
   if (consumedThrough !== null) {
     while (prunedPayloads < BATCH_LIMIT && stillOver()) {
-      const pruned = pruneJournalPayloads(d, now, consumedThrough, now, PRESSURE_CHUNK);
+      const pruned = pruneJournalPayloads(d, now, consumedThrough, now, PRESSURE_CHUNK, "capacity");
       if (pruned === 0) break;
       prunedPayloads += pruned;
     }

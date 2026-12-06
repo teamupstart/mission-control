@@ -1042,27 +1042,50 @@ test("a turn-limited persona can return a verdict on its bounded correction", as
   }
 });
 
-test("restart after a turn-limit result uses the remaining correction on the frozen input", async () => {
-  const store = seedSubmission("turn-limit-restart", providerRetryGraph);
-  const runId = "run-turn-limit-restart";
-  const submissionId = "submission-turn-limit-restart";
+for (const outcome of ["pass", "turn_limit", "already_exhausted"] as const)
+test(`restart preserves the turn-limit budget, frozen evidence and diagnostic: ${outcome}`, async () => {
+  const id = `turn-limit-restart-${outcome}`;
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const artifact = { id: "txt_frozen_review", ordinal: 0, displayName: "review.txt", caption: "Review evidence",
+    repositoryScope: "repo-01" as const, mimeType: "text/plain" as const, bytes: 2, content: "ok",
+    sha256: createHash("sha256").update("ok").digest("hex"), availability: "retained" as const, createdAt: 1, prunedAt: null };
+  const frozen = { ...context, evidence: { ...context.evidence, artifacts: [artifact] } };
+  const store = seedSubmission(id, providerRetryGraph, frozen);
+  seedPinnedTextArtifact(store, submissionId, artifact);
   const inactive = new WorkflowEngine(store);
   inactive.activateSubmission(submissionId);
   const attempt = store.latestAttemptForNode(submissionId, "p")!;
   store.claimAttempt(attempt.id, "claude", "fake", 4);
-  store.insertLlmCall({ id: "turn-limit-before-restart", runId, submissionId, nodeAttemptId: attempt.id,
-    purpose: "persona_review", runner: "claude", model: "fake", attempt: 1, state: "running",
-    startedAt: 4, finishedAt: null, durationMs: null, inputBytes: 100, outputBytes: 0, costUsd: null, errorCode: null });
-  store.finishLlmCall("turn-limit-before-restart", "failed", 0, "persona_turn_limit", 5);
+  const replacement = { ...frozen.evidence, artifacts: [{ ...artifact, id: "txt_replacement_review" }] };
+  store.updateSubmissionCapture(submissionId, { context: workflowJson({ ...frozen, evidence: replacement }), evidence: workflowJson(replacement) }, 5);
+  const diagnostic = "Claude Agent SDK error_max_turns: Reached maximum number of turns (3)";
+  const spent = outcome === "already_exhausted" ? 2 : 1;
+  for (let number = 1; number <= spent; number++) {
+    const callId = `${id}-${number}`;
+    store.insertLlmCall({ id: callId, runId, submissionId, nodeAttemptId: attempt.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: number, state: "running",
+      startedAt: number + 5, finishedAt: null, durationMs: null, inputBytes: 100, outputBytes: 0, costUsd: null, errorCode: null });
+    store.finishLlmCall(callId, "failed", 0, "persona_turn_limit", number + 6, `${diagnostic} on call ${number}`);
+  }
+  const prompts: string[] = [];
   const engine = providerRetryEngine(store, providerRetryRunner(async prompt => {
-    assert.match(prompt, /prior call reached its turn limit/);
+    prompts.push(prompt);
+    if (outcome === "turn_limit") throw new ProviderFailure(`${diagnostic} on call 2`, null, "turn_limit");
     return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
       approvalDetails: { reason: "Intent is met", evidence: [] } });
   }), Date.now);
   engine.start();
   try {
-    await waitFor(() => store.getRun(runId)?.status === "completed");
-    assert.deepEqual(personaCallCodes(runId), ["persona_turn_limit", null]);
+    await waitFor(() => store.getRun(runId)?.status === (outcome === "pass" ? "completed" : "waiting_for_session"));
+    assert.equal(prompts.length, 2 - spent);
+    for (const prompt of prompts) {
+      assert.match(prompt, /prior call reached its turn limit/);
+      assert.match(prompt, /txt_frozen_review/);
+      assert.doesNotMatch(prompt, /txt_replacement_review/);
+    }
+    assert.deepEqual(personaCallCodes(runId), ["persona_turn_limit", outcome === "pass" ? null : "persona_turn_limit"]);
+    if (outcome !== "pass") assert.ok(store.latestAttemptForNode(submissionId, "p")?.error?.includes(`${diagnostic} on call 2`));
   } finally {
     await engine.stop();
   }

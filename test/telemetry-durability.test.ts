@@ -1401,13 +1401,13 @@ test("a stored identity missing its epoch is not used", () => {
 });
 
 test("retention seeks to eligible journal and delivery rows even when nothing has expired", async (t) => {
-  const { pruneJournalRows, pruneJournalPayloads, releaseTerminalBatchPayloads, pruneTerminalDeliveries } =
+  const { pruneJournalRows, pruneJournalPayloads, pressurePayloadSequences, releaseTerminalBatchPayloads, pruneTerminalDeliveries } =
     await import("../src/server/telemetry/store.ts");
   const d = openDb();
   const prepare = t.mock.method(d, "prepare");
   pruneJournalRows(d, 100, 500);
   pruneJournalPayloads(d, 100, 50, 200, 500);
-  pruneJournalPayloads(d, 100, 50, 200, 500, "capacity");
+  pressurePayloadSequences(d, 100, 50, 500);
   releaseTerminalBatchPayloads(d, 100, 500);
   pruneTerminalDeliveries(d, 100, 500);
   prepare.mock.restore();
@@ -1509,19 +1509,22 @@ test("sustained capacity pressure yields between batches and restores capture be
   }
 });
 
-test("capacity pruning follows arrival order across a clock rollback and protects the unread suffix", async () => {
+test("capacity pruning follows arrival order across a clock rollback and protects the unread suffix", async (t) => {
   const { relievePressure } = await import("../src/server/telemetry/retention.ts");
   enableLocalOnly();
   const d = openDb();
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 55; i++) {
     // The first consumed row is future-dated; later arrivals have earlier clocks.
     assert.equal(capture(`clock-${i}`, i === 0 ? 3_000 : 2_000 - i).kind, "accepted");
   }
   const first = Number(d.prepare("SELECT MIN(seq) AS seq FROM telemetry_journal").get()!.seq);
-  const checkpoint = first + 27;
+  const checkpoint = first + 52;
   let checks = 0;
-  const result = relievePressure(d, 2_500, checkpoint, () => checks++ === 0);
-  assert.equal(result.prunedPayloads, 25);
+  const prepare = t.mock.method(d, "prepare");
+  const result = relievePressure(d, 2_500, checkpoint, () => checks++ < 2);
+  prepare.mock.restore();
+  assert.equal(result.prunedPayloads, 50);
+  assert.equal(prepare.mock.calls.filter(call => call.arguments[0].includes("INDEXED BY telemetry_journal_payload_seq")).length, 1);
   const kept = d.prepare("SELECT seq FROM telemetry_journal WHERE payload_pruned_at IS NULL ORDER BY seq").all();
-  assert.deepEqual(kept.map(row => Number(row.seq) - first), [0, 26, 27, 28, 29]);
+  assert.deepEqual(kept.map(row => Number(row.seq) - first), [0, 51, 52, 53, 54]);
 });

@@ -1366,6 +1366,9 @@ export function resetUsedBytesCache(): void {
 
 // ---- retention ----
 
+const prunePayloadSql = `UPDATE telemetry_journal
+  SET payload_pruned_at = ?, facts_json = '{}', refs_json = '{}', bytes = 0`;
+
 /** Drop the payload of journal rows that are past the window AND already projected. */
 export function pruneJournalPayloads(
   d: DatabaseSync,
@@ -1373,22 +1376,24 @@ export function pruneJournalPayloads(
   consumedThrough: number,
   now: number,
   limit: number,
-  reason: "age" | "capacity" = "age",
 ): number {
-  // A clock rollback can put unread rows first in age order. Under pressure, seek
-  // through the consumed prefix in arrival order without visiting those rows.
-  const candidates = reason === "capacity"
-    ? `SELECT seq FROM telemetry_journal INDEXED BY telemetry_journal_payload_seq
-       WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY seq LIMIT ?`
-    : `SELECT seq FROM telemetry_journal
-       WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY observed_at, seq LIMIT ?`;
-  const result = d
-    .prepare(
-      `UPDATE telemetry_journal SET payload_pruned_at = ?, facts_json = '{}', refs_json = '{}', bytes = 0
-        WHERE seq IN (${candidates})`,
-    )
-    .run(now, olderThan, consumedThrough, limit);
-  return Number(result.changes);
+  return Number(d.prepare(`${prunePayloadSql} WHERE seq IN (
+    SELECT seq FROM telemetry_journal WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ?
+    ORDER BY observed_at, seq LIMIT ?
+  )`).run(now, olderThan, consumedThrough, limit).changes);
+}
+
+/** Select a bounded batch once so later chunks do not revisit future-dated rows. */
+export function pressurePayloadSequences(d: DatabaseSync, now: number, consumedThrough: number, limit: number): number[] {
+  return d.prepare(`SELECT seq FROM telemetry_journal INDEXED BY telemetry_journal_payload_seq
+    WHERE payload_pruned_at IS NULL AND observed_at < ? AND seq <= ? ORDER BY seq LIMIT ?`)
+    .all(now, consumedThrough, limit).map(row => Number(row.seq));
+}
+
+/** The pressure pass owns the writer transaction from selection through the last chunk. */
+export function pruneSelectedPayloads(d: DatabaseSync, now: number, sequences: number[]): number {
+  return Number(d.prepare(`${prunePayloadSql} WHERE seq IN (SELECT value FROM json_each(?))`)
+    .run(now, JSON.stringify(sequences)).changes);
 }
 
 /** Drop pruned journal rows whose dedupe identity has also aged past the reducer window. */

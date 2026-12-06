@@ -33,6 +33,8 @@ import {
   listGaps,
   lowestConsumedSeq,
   pruneJournalPayloads,
+  pressurePayloadSequences,
+  pruneSelectedPayloads,
   pruneJournalRows,
   pruneOrphanedContexts,
   pruneExportHours,
@@ -389,11 +391,11 @@ export function relievePressure(
   }
 
   // Then already-projected journal payloads, in small chunks for the same reason.
-  if (consumedThrough !== null) {
-    while (prunedPayloads < BATCH_LIMIT && stillOver()) {
-      const pruned = pruneJournalPayloads(d, now, consumedThrough, now, PRESSURE_CHUNK, "capacity");
-      if (pruned === 0) break;
-      prunedPayloads += pruned;
+  if (consumedThrough !== null && stillOver()) {
+    const sequences = pressurePayloadSequences(d, now, consumedThrough, BATCH_LIMIT);
+    for (let offset = 0; offset < sequences.length; offset += PRESSURE_CHUNK) {
+      prunedPayloads += pruneSelectedPayloads(d, now, sequences.slice(offset, offset + PRESSURE_CHUNK));
+      if (!stillOver()) break;
     }
   }
 

@@ -82,6 +82,11 @@ test("the mission_settings listing names achievements only in the flag and its s
   const mentioning = catalog.filter((setting) => ACHIEVEMENT.test(JSON.stringify(setting, (_key, value: unknown) =>
     typeof value === "function" ? undefined : value)));
   assert.ok(mentioning.some((setting) => setting.key === "featureFlags.achievements"), "the flag is listed");
+  // Phase 4 gave the settings their owners, so the off switch, the chime and the glyph's Display
+  // > Title bar row are listed now, and they are the only rows beside the flag.
+  assert.deepEqual(mentioning.map((setting) => setting.key).sort(), [
+    "featureFlags.achievements", "ui.achievementsChime", "ui.achievementsEnabled", "ui.hiddenTopbarItems.achievements",
+  ]);
   for (const setting of mentioning) {
     assert.ok(ALLOWED_SETTING.some((allowed) => allowed.test(setting.key)), `${setting.key} may not mention achievements`);
   }

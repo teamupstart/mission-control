@@ -121,6 +121,14 @@ const OPTIONAL_ITEMS = [
     description: "The button that files feedback about Mission Control. The command palette still opens the form.",
   },
   {
+    // Drawn, and listed in Display > Title bar, only while achievements are available: the
+    // `achievements` preview flag is on and Settings > Achievements has not turned them off.
+    id: "achievements",
+    kind: "optional",
+    label: "Achievements",
+    description: "The ✦ glyph that opens your achievements. Hiding it keeps achievements on; reach the page from the palette or a celebration.",
+  },
+  {
     id: "alerts",
     kind: "optional",
     label: "Alerts and away mode",

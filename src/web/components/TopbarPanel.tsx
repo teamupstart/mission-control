@@ -8,6 +8,7 @@ import {
   setTopbarItemCompact,
   setTopbarItemShown,
   TOPBAR_ITEMS,
+  topbarItemAvailable,
   useTopbarLayout,
   type CompactableTopbarItemId,
   type OptionalTopbarItemId,
@@ -17,7 +18,7 @@ import { PREVIEW_FOREMAN, PREVIEW_TOPBAR_FLEET, previewFleetCost } from "../lib/
 import { LineDensityPanel } from "./LineDensityPanel.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { Topbar } from "./Topbar.tsx";
-import { useAchievementsShown } from "../achievements/availability.ts";
+import { useAchievementsShown, useTopbarItemContext } from "../achievements/availability.ts";
 
 const noop = (): void => {};
 const noopAsync = async (): Promise<void> => {};
@@ -118,9 +119,11 @@ function TopbarPreview({ layout, achievements }: { layout: TopbarLayout; achieve
  */
 export function TopbarPanel(): React.JSX.Element {
   const layout = useTopbarLayout();
-  // The ✦ glyph is listed only while achievements are shown, the only time the bar can draw it.
+  // A gated item (the ✦ glyph) is listed only while it exists, by the predicate on its entry.
+  const context = useTopbarItemContext();
+  const optional = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && topbarItemAvailable(item, context));
+  // The preview draws the glyph exactly as App does: with a handler while achievements are shown.
   const achievements = useAchievementsShown();
-  const optional = TOPBAR_ITEMS.filter((item) => item.kind === "optional" && (achievements || item.id !== "achievements"));
   const compactable = TOPBAR_ITEMS.filter((item) => item.kind === "compactable");
   const customized = layout.hidden.length > 0 || layout.compact.length > 0;
 

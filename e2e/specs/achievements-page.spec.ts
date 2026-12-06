@@ -227,6 +227,38 @@ test("Settings > Achievements shows the preview note, the chime row and Hear it"
   await expect(page).toHaveURL(/#\/settings\/feature-flags/);
 });
 
+test("the page, its Settings category and its palette row record no experience event", async ({ dashboard: page, daemon }) => {
+  // Every experience record the dashboard posts, in the order it posts them.
+  const records: Array<{ feature: string; action: string }> = [];
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname !== "/api/telemetry/ingress") return;
+    const body = request.postDataJSON() as { records?: Array<{ event: string; facts: { feature: string; action: string } }> };
+    for (const record of body.records ?? []) if (record.event === "mission.feature.entry") records.push(record.facts);
+  });
+  await enable(page, daemon);
+  // The fleet was recorded before this listener existed, so a Library visit proves the capture is
+  // live before achievements are touched.
+  await page.goto(`${daemon.baseURL}/#/library`);
+  await expect.poll(() => records.some((record) => record.feature === "library" && record.action === "enter")).toBe(true);
+  records.length = 0;
+
+  await glyph(page).click();
+  await expect(achievementsPage(page)).toBeVisible();
+  await page.goto(`${daemon.baseURL}/#/settings/achievements`);
+  await expect(page.getByRole("region", { name: "Achievements" })).toBeVisible();
+  await openPalette(page, "achievements");
+  await paletteRow(page).click();
+  await expect(page).toHaveURL(/#\/achievements$/);
+
+  // Leaving for the Library records its visit, which bounds what achievements caused before it.
+  await page.goto(`${daemon.baseURL}/#/library`);
+  await expect.poll(() => records.some((record) => record.feature === "library")).toBe(true);
+  const caused = records.slice(0, records.findIndex((record) => record.feature === "library"));
+  // Opening the palette is the palette's own visit; choosing the Achievements row records nothing,
+  // and neither the page nor the Settings category records a visit.
+  expect(caused).toEqual([{ feature: "search", action: "enter" }]);
+});
+
 test("turned off in Settings, the page shows its off state and the glyph and palette row are gone", async ({ dashboard: page, daemon }) => {
   await enable(page, daemon);
   // `PUT /api/ui/config` broadcasts no event, so the dashboard reads it on the next load.

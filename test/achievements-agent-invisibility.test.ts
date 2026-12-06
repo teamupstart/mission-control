@@ -8,6 +8,10 @@ import { ACTION_EXCLUSIONS } from "../src/shared/telemetry-sources/action-exclus
 import { baseSessionSettings } from "../src/server/session-settings.ts";
 import { typedSettings } from "../src/server/session-settings-owners.ts";
 import { specializedSettings } from "../src/server/session-settings-specialized.ts";
+import { applyFeatureFlagIntent } from "../src/server/feature-flags/index.ts";
+import { setUiConfig } from "../src/server/ui-config.ts";
+import { ACHIEVEMENTS_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
+import { TOPBAR_ITEMS, topbarItemAvailable } from "../src/shared/topbar-items-settings.ts";
 
 // Agents see nothing about achievements: no prompt, standing instruction, MCP tool or skill names
 // them. The one operator-approved exception is the `mission_settings` listing, which may carry the
@@ -68,9 +72,10 @@ const ALLOWED_SETTING = [
   /^ui\.hiddenTopbarItems\.achievements$/,
 ];
 
-test("the mission_settings listing names achievements only in the flag and its setting rows", () => {
+/** Every setting `mission_settings` lists, with owners that refuse to write. */
+function listedSettings() {
   const neverWrite = (): never => assert.fail("the listing must not write");
-  const catalog = [
+  return [
     ...baseSessionSettings,
     ...typedSettings({
       harnesses: neverWrite, foreman: neverWrite, inspector: neverWrite, llm: neverWrite, shipping: neverWrite,
@@ -79,6 +84,10 @@ test("the mission_settings listing names achievements only in the flag and its s
     })(),
     ...specializedSettings({ away: neverWrite, repoIndex: neverWrite }),
   ];
+}
+
+test("the mission_settings listing names achievements only in the flag and its setting rows", () => {
+  const catalog = listedSettings();
   const mentioning = catalog.filter((setting) => ACHIEVEMENT.test(JSON.stringify(setting, (_key, value: unknown) =>
     typeof value === "function" ? undefined : value)));
   assert.ok(mentioning.some((setting) => setting.key === "featureFlags.achievements"), "the flag is listed");
@@ -99,4 +108,25 @@ test("every achievements route is listed in ACTION_EXCLUSIONS, reads included", 
   assert.ok(routes.includes("GET /api/achievements"), "the read route is registered");
   const excluded = new Set(ACTION_EXCLUSIONS.map(([method, path]) => `${method} ${path}`));
   assert.deepEqual(routes.filter((route) => !excluded.has(route)), []);
+});
+
+test("mission_settings offers the glyph's Title bar row exactly when the panel lists it", () => {
+  const row = listedSettings().find((setting) => setting.key === "ui.hiddenTopbarItems.achievements");
+  assert.ok(row?.available, "the row is gated");
+  const item = TOPBAR_ITEMS.find((candidate) => candidate.id === "achievements")!;
+  try {
+    for (const flagOn of [false, true]) {
+      for (const achievementsEnabled of [false, true]) {
+        applyFeatureFlagIntent({ kind: "flag", id: ACHIEVEMENTS_FLAG_ID, enabled: flagOn });
+        setUiConfig({ achievementsEnabled });
+        // The panel's answer for the same flag and switch: one predicate, on the registry entry.
+        const panel = topbarItemAvailable(item, { flagOn: () => flagOn, achievementsEnabled });
+        assert.equal(panel, flagOn && achievementsEnabled);
+        assert.equal(row.available(), panel, JSON.stringify({ flagOn, achievementsEnabled }));
+      }
+    }
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: ACHIEVEMENTS_FLAG_ID, enabled: false });
+    setUiConfig({ achievementsEnabled: true });
+  }
 });

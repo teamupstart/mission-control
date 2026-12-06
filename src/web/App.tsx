@@ -59,7 +59,7 @@ import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
 import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
-import { achievementsShown } from "./achievements/availability.ts";
+import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";

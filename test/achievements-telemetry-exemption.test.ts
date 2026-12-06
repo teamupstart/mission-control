@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { FEATURE_FLAGS_DEFAULTS } from "../src/shared/feature-flags.ts";
@@ -8,8 +7,9 @@ import { isAchievementsPaletteTarget, isAchievementsRoute } from "../src/web/ach
 
 // Achievements are kept out of telemetry, experience records included (contract 8): the
 // `#/achievements` page, Settings > Achievements and the palette's Achievements row cause no
-// `featureVisit` and no `featureAction`. The predicates are pinned here, and so is that the two
-// callers that would otherwise record one consult them.
+// `featureVisit` and no `featureAction`. The predicates are pinned here; that App and the palette
+// honour them is observed in `e2e/specs/achievements-page.spec.ts`, which watches what the
+// dashboard posts to `/api/telemetry/ingress`.
 
 const FLAGS_ON = { enableAll: false, overrides: { achievements: true } };
 
@@ -40,14 +40,6 @@ test("the achievements page and its Settings category are the exempt routes", ()
   }
 });
 
-test("App's route effect records no page visit on an achievements route", () => {
-  const app = readFileSync(new URL("../src/web/App.tsx", import.meta.url), "utf8");
-  const effect = app.slice(app.indexOf('if (route.page === "voice-card") return;'));
-  const guard = effect.indexOf("if (isAchievementsRoute(route)) { endFeatureVisit(\"page\"); return; }");
-  assert.ok(guard > 0, "the route effect skips achievements routes");
-  assert.ok(guard < effect.indexOf('featureVisit("page"'), "the skip comes before the visit is recorded");
-});
-
 test("the palette's Achievements row appears only while achievements are shown, and records nothing", () => {
   assert.ok(!paletteRows(stores()).some((row) => row.id === ACHIEVEMENTS_PALETTE_ROW_ID), "absent by default");
   assert.ok(!paletteRows(stores({ achievements: false })).some((row) => row.id === ACHIEVEMENTS_PALETTE_ROW_ID));
@@ -72,10 +64,6 @@ test("the palette's Achievements row appears only while achievements are shown, 
   // Every other row still records its selection.
   assert.equal(isAchievementsPaletteTarget({ kind: "route", route: { page: "shipped" } }), false);
   assert.equal(isAchievementsPaletteTarget({ kind: "dispatch" }), false);
-
-  const palette = readFileSync(new URL("../src/web/components/Palette.tsx", import.meta.url), "utf8");
-  assert.match(palette, /if \(!isAchievementsPaletteTarget\(row\.target\)\) featureAction\("search", "select"\);/);
-  assert.equal(palette.match(/featureAction\("search", "select"\)/g)?.length, 1, "no other unguarded select record");
 });
 
 test("with the flag off, no Settings > Achievements row is offered", () => {

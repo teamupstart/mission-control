@@ -119,7 +119,9 @@ route (`#/achievements` lands on the fleet), no Settings category and no palette
   points to the flag in Settings > Feature flags in place of the "Show achievements" switch, which
   appears when the flag's stage becomes `default-on`. Both keys are published to `mission_settings`
   (`ui.achievementsEnabled`, `ui.achievementsChime`), as is the glyph's row
-  (`ui.hiddenTopbarItems.achievements`).
+  (`ui.hiddenTopbarItems.achievements`). That row follows the same rule as its Display checkbox:
+  the `available` predicate on the `achievements` entry in `src/shared/topbar-items-settings.ts`,
+  which both the panel and the server owner read.
 - **The palette** lists an Achievements page row while achievements are shown.
 - **Chimes.** `src/web/lib/chime.ts` has two kinds of its own, `achievement` (a short rising
   two-note figure) and `achievement-level` (the same opening, a little longer), distinct from the

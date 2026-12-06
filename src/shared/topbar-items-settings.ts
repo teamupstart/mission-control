@@ -1,3 +1,6 @@
+import { achievementsShown } from "./achievements.ts";
+import { ACHIEVEMENTS_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 import type { ActionId } from "./keyboard-settings.ts";
 /**
  * What the topbar draws, as a list the operator owns.
@@ -74,6 +77,12 @@ export type PageSegmentId = (typeof PAGE_SEGMENTS)[number]["id"];
 
 export type TopbarItemKind = "optional" | "compactable";
 
+/** What a gated item's availability reads: the resolved feature flags and the UI config. */
+export interface TopbarItemContext {
+  flagOn(id: FeatureFlagId): boolean;
+  achievementsEnabled: boolean;
+}
+
 export interface TopbarItem {
   id: string;
   kind: TopbarItemKind;
@@ -81,6 +90,17 @@ export interface TopbarItem {
   label: string;
   /** One sentence of consequence, the way the board card checklist states its items. */
   description: string;
+  /**
+   * Whether the item exists at all: drawn on the bar, listed in Display > Title bar and offered
+   * by `mission_settings`. Absent means always. Every reader goes through `topbarItemAvailable`,
+   * so a gated item is gated the same way everywhere.
+   */
+  available?: (context: TopbarItemContext) => boolean;
+}
+
+/** Whether `item` exists under `context`. The one place the bar, the panel and the server owner ask. */
+export function topbarItemAvailable(item: TopbarItem, context: TopbarItemContext): boolean {
+  return item.available?.(context) ?? true;
 }
 
 const OPTIONAL_ITEMS = [
@@ -121,12 +141,12 @@ const OPTIONAL_ITEMS = [
     description: "The button that files feedback about Mission Control. The command palette still opens the form.",
   },
   {
-    // Drawn, and listed in Display > Title bar, only while achievements are available: the
-    // `achievements` preview flag is on and Settings > Achievements has not turned them off.
     id: "achievements",
     kind: "optional",
     label: "Achievements",
     description: "The ✦ glyph that opens your achievements. Hiding it keeps achievements on; reach the page from the palette or a celebration.",
+    // Only while achievements are shown: the preview flag is on and Settings has not turned them off.
+    available: ({ flagOn, achievementsEnabled }) => achievementsShown(flagOn(ACHIEVEMENTS_FLAG_ID), achievementsEnabled),
   },
   {
     id: "alerts",

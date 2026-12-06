@@ -18,7 +18,7 @@ import { isApprovingActor } from "@shared/review-item.ts";
 import { isAchievementOperator } from "../actors.ts";
 import type { PlanDecisionAnswer, ReviewActor, ServerEvent, TaskKind } from "@shared/types.ts";
 import { pullRequestKey, pullRequestRepoKey } from "../../db.ts";
-import { notTourDemoTaskSql, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
+import { notTourDemoTaskSql, rememberTourSessions, TOUR_DEMO_SESSIONS_SQL } from "../exclusions.ts";
 import type { AchievementSource, AchievementSourceReading } from "../tracker.ts";
 
 /** First-time achievements earned by a merged pull request from a task of this kind. */
@@ -33,12 +33,15 @@ const LADDER_IDS = ["prs-shipped", "tasks-completed", "plans-approved", "questio
 const NOT_TOUR = notTourDemoTaskSql("t");
 
 /**
- * Every merged pull request opened from a Mission Control task, with its task's kind. A merge is
- * stamped on the task's current or historical work-episode binding (its primary repository), on
- * `work_episode_prs` (a secondary repository) or on `work_episode_sibling_prs` (another pull request
- * the episode's agent created). One pull request can appear in more than one; it is counted once.
+ * Every merged pull request a Mission Control session opened, with its task's kind when a task
+ * owns it. A merge is stamped on the task's current or historical work-episode binding (its
+ * primary repository), on `work_episode_prs` (a secondary repository), on
+ * `work_episode_sibling_prs` (another pull request the episode's agent created), or only on the
+ * session's own `session_work_episodes` row (a session with no task). One pull request can
+ * appear in more than one; it is counted once. A session-only merge counts toward the ladders
+ * but, having no task kind, toward no first-time achievement.
  */
-function mergedPullRequests(db: DatabaseSync): Array<{ prUrl: string; kind: TaskKind; repoRoot: string }> {
+function mergedPullRequests(db: DatabaseSync): Array<{ prUrl: string; kind: TaskKind | null; repoRoot: string | null }> {
   return db.prepare(`
     WITH merged(pr_url, task_id, repo_root) AS (
       SELECT pr_url, task_id, NULL FROM task_work_episode_bindings WHERE pr_url IS NOT NULL AND merged_at IS NOT NULL
@@ -47,11 +50,13 @@ function mergedPullRequests(db: DatabaseSync): Array<{ prUrl: string; kind: Task
         WHERE task_id IS NOT NULL AND (merged_at IS NOT NULL OR pr_state = 'merged')
       UNION ALL SELECT pr_url, task_id, NULL FROM work_episode_sibling_prs
         WHERE task_id IS NOT NULL AND (merged_at IS NOT NULL OR pr_state = 'merged')
+      UNION ALL SELECT pr_url, NULL, NULL FROM session_work_episodes
+        WHERE pr_url IS NOT NULL AND merged_at IS NOT NULL AND session_id NOT IN (${TOUR_DEMO_SESSIONS_SQL})
     )
     SELECT m.pr_url AS prUrl, t.kind AS kind, COALESCE(m.repo_root, t.repo_root) AS repoRoot
-    FROM merged m JOIN tasks t ON t.id = m.task_id
-    WHERE ${NOT_TOUR}
-  `).all() as Array<{ prUrl: string; kind: TaskKind; repoRoot: string }>;
+    FROM merged m LEFT JOIN tasks t ON t.id = m.task_id
+    WHERE m.task_id IS NULL OR (t.id IS NOT NULL AND ${NOT_TOUR})
+  `).all() as Array<{ prUrl: string; kind: TaskKind | null; repoRoot: string | null }>;
 }
 
 /**
@@ -118,14 +123,16 @@ function count(db: DatabaseSync, sql: string): number {
 
 /** Read every outcome achievement from the records. */
 export function readOutcomes(db: DatabaseSync): AchievementSourceReading {
+  rememberTourSessions(db);
   const keys = new Set<string>();
 
   const prs = new Set<string>();
   const repositories = new Set<string>();
   for (const merged of mergedPullRequests(db)) {
     prs.add(pullRequestKey(merged.prUrl));
-    repositories.add(pullRequestRepoKey(merged.prUrl) ?? merged.repoRoot);
-    const first = FIRST_MERGE_BY_KIND[merged.kind];
+    const repository = pullRequestRepoKey(merged.prUrl) ?? merged.repoRoot;
+    if (repository) repositories.add(repository);
+    const first = merged.kind ? FIRST_MERGE_BY_KIND[merged.kind] : undefined;
     if (first) keys.add(first);
   }
 

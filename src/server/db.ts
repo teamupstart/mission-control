@@ -413,7 +413,8 @@ let db: DatabaseSync | undefined;
 //      `achievement_meta`), four new empty tables written only while the `achievements` flag is on.
 // 119: `achievement_pr_observations`, the per-pull-request CI and Inspector observations the live
 //      craft achievements read, written only by the achievements store while the flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 119;
+// 120: `worktree_slots.setup_stale`, set when the ignored-file sweep moves output out of a slot.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 120;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -4597,6 +4598,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  // Retired: the sweep no longer waits for a setup review. Kept because columns are append-only.
   addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
@@ -4618,6 +4620,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
+  // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
+  addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline

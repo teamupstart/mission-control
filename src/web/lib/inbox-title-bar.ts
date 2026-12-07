@@ -174,6 +174,7 @@ function claimedSessions(item: AttentionItem): readonly string[] {
     case "ensemble_decision":
     case "pipeline_halt":
     case "parked_finalization":
+    case "launch_failure":
     case "agent_reports":
       return [];
   }

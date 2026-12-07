@@ -145,7 +145,21 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
   service.setActiveRequestLookup(lookup);
   t.after(async () => {
     await Promise.all(Array.from(service["releasingLeases"].values(), lease => lease.work));
-    rmSync(temp, { recursive: true, force: true });
+    // A detached-directory removal can still be changing modes under the root, and a restart test
+    // may leave one pending for good. Wait a bounded moment, then make the tree writable before rm.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(service["removals"].values()),
+      new Promise(resolve => { timer = setTimeout(resolve, 5_000); timer.unref(); })]);
+    clearTimeout(timer);
+    for (let attempt = 1; ; attempt++) {
+      try { execFileSync("chmod", ["-R", "u+rwX", temp], { stdio: "ignore" }); } catch { /* entries can vanish mid-walk */ }
+      try {
+        rmSync(temp, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (attempt === 3 || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
+      }
+    }
   });
   const write = (name: string, value: string | Buffer) => writeFileSync(join(checkout, name), value);
   function submission() {

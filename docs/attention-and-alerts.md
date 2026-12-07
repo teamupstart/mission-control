@@ -35,7 +35,10 @@ obligation:
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
 9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+10. **Did not start** - a dispatch that did not start, with the `inbox-launch-failures` preview on.
+   See [Did not start (preview)](#did-not-start-preview). These rows are counted by the top bar's
+   **did not start**, never in **to answer**.
+11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -474,6 +477,36 @@ window open. See [Inbox figure in the tray and the dock](desktop-and-packaging.m
 from its report card, stops its notifications. Its reports stay listed in the inbox, on its **To read**
 tab and in the Inbox mark's neutral unread-reports badge; use the Reports category or a report's
 **Dismiss** to take them out.
+
+### Did not start (preview)
+
+With the `inbox-launch-failures` [preview](feature-flags.md#shipped-flags) on, every open
+[launch failure](dispatch-and-backlog.md#when-a-dispatch-does-not-start) is also a row in the
+**Did not start** section, after **Stuck finalizations**. Attempts of the same work that failed
+for the same reason share one row, as they share one tile. Each row names the task, its kind and
+the phase it stopped in, prints the whole reason, says how many attempts failed that way and how
+long ago the last one did, and says what Mission Control will do next:
+
+- **Back in Backlog**: it starts again on its next dispatch.
+- **Did not start** with nothing kept: nothing retries it until you press **Retry** (or, for a
+  resident, **Launch again**).
+- **Session kept** or **worktree kept**: nothing retries it, because a retry would reclaim the
+  worktree the agent may still be using or discard the kept checkout. Open the session, or look at
+  the checkout, before you retry or cancel the task.
+
+The row carries the same **Retry**, **Launch again**, **Open profile**, **Open**, **Report bug**
+and **Dismiss** buttons as the board, plus **Show**, which closes the inbox and shows the failure
+on the board. **Dismiss** dismisses the launch failure itself, so the row, the board tile and
+**did not start** clear together, and the task keeps its reason. The inbox's own dismissal store
+is not used. Inbox categories do not filter these rows, and they are listed even while your inbox
+dismissals are still loading.
+
+A row is never counted in **to answer** or the Inbox mark, because **did not start** already
+counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the preview on, clicking
+**did not start** in the top bar opens the inbox on the newest failure's row instead of the board.
+With the preview off, the inbox and **did not start** are unchanged.
+`e2e/specs/inbox-launch-failures.spec.ts` covers a real failed dispatch reaching the row and
+Dismiss clearing the row and the top bar figure.
 
 ### Inbox in the title bar (preview)
 

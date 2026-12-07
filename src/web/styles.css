@@ -1083,6 +1083,14 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 }
 
 .wt-argv-row input { min-width: 0; width: 100%; }
+.wt-argv > .settings-hint { margin: 0 0 10px; }
+.wt-argv > label {
+  color: var(--dim);
+  display: grid;
+  font-size: 11px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
 .wt-argv-actions,
 .wt-maintenance-actions,
 .wt-slot-actions {
@@ -8069,8 +8077,13 @@ a.btn {
 .inbox-reviews {
   border-left: 3px solid var(--attention);
 }
-.inbox-parked {
+.inbox-parked,
+.inbox-launch-failure {
   border-left: 3px solid var(--danger);
+}
+/* A Did not start row's actions sit under its sentences, like the tile they come from. */
+.inbox-launch-failure .lf-actions {
+  margin-top: 8px;
 }
 /* Rows whose answer is a keystroke at a terminal somewhere else. A neutral rule rather than
    the accent, so the eye lands first on the two that can be settled from this list. */

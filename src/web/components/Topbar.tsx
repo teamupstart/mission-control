@@ -100,6 +100,8 @@ export interface TopbarProps {
    */
   didNotStart?: number;
   onShowDidNotStart?: () => void;
+  /** The `inbox-launch-failures` preview: the figure opens the inbox on the newest failure. */
+  didNotStartOpensInbox?: boolean;
   /**
    * Running tasks with no agent session attached - nothing will finish them, so they wait on
    * the operator to cancel them from Sitrep. Optional for the same reason as `didNotStart`.
@@ -248,6 +250,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         onOpenInbox={props.onOpenInbox}
         didNotStart={props.didNotStart ?? 0}
         onShowDidNotStart={props.onShowDidNotStart ?? (() => {})}
+        didNotStartOpensInbox={props.didNotStartOpensInbox ?? false}
         lostTasks={props.lostTasks ?? 0}
         onOpenLostTasks={props.onOpenLostTasks ?? (() => {})}
       />
@@ -496,6 +499,7 @@ function FleetPulse({
   onOpenInbox,
   didNotStart,
   onShowDidNotStart,
+  didNotStartOpensInbox,
   lostTasks,
   onOpenLostTasks,
 }: {
@@ -538,6 +542,8 @@ function FleetPulse({
    */
   didNotStart: number;
   onShowDidNotStart: () => void;
+  /** See `TopbarProps.didNotStartOpensInbox`. */
+  didNotStartOpensInbox: boolean;
   /** See `TopbarProps.lostTasks`. Last, so its card hangs off the pulse's trailing edge. */
   lostTasks: number;
   onOpenLostTasks: () => void;
@@ -613,7 +619,9 @@ function FleetPulse({
           label="did not start"
           tone="failed"
           onClick={onShowDidNotStart}
-          tip={`${didNotStart} dispatch${didNotStart === 1 ? "" : "es"} did not start. Show the newest`}
+          tip={`${didNotStart} dispatch${didNotStart === 1 ? "" : "es"} did not start. ${
+            didNotStartOpensInbox ? "Open the inbox on the newest: why, and what happens next" : "Show the newest"
+          }`}
         />
       )}
       {lostTasks > 0 && <LostTasksControl count={lostTasks} onOpenSitrep={onOpenLostTasks} />}

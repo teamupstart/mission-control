@@ -3919,17 +3919,14 @@ const WorktreeRepositoryConfigSchema = z
       .optional(),
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
-    // Restore may need to retain both the confirmed and incoming lists until review.
+    // A retired setup review could store a merged list of up to twice the editable limit.
     preservePaths: z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS * 2).optional(),
-    /** Set by the daemon when a changed setup command needs its saved paths reviewed. */
+    /** Retired setup review marker. Accepted from stored settings and backups, never read. */
     setupPreservationPending: z.literal(true).optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })
-  .strict()
-  .refine(value => value.setupPreservationPending || (value.preservePaths?.length ?? 0) <= MAX_WORKTREE_PRESERVE_PATHS, {
-    path: ["preservePaths"], message: "Confirm at most 64 preservation paths",
-  });
+  .strict();
 
 const WorktreeRepositoryKeySchema = z
   .string()

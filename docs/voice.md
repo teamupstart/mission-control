@@ -103,9 +103,10 @@ status of some project” sends “check the build” to Steve and “give me a 
 some project” to Carol. Each message gets its own Recently heard entry, routing, confirmation
 card and Cancel, and neither contains the separator. Set the word in **Settings > Voice > Listening**
 beside End-of-speech delay. It persists with the other Voice settings. Use one word of letters,
-numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply”, “submit”, “send” and “resend” are
-refused because they are already voice commands. A separator saved as “send” or “resend” before
-they were reserved reads back as “bagel”. Clear the field to restore “bagel”, or press Escape to abandon an edit.
+numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply”, “submit” and the one-word verbs of
+the [resend command](#resending-a-lost-message) (“send”, “resend”, “re-send”, “forward” and
+“pass”) are refused because they are already voice commands. A separator saved as one of the
+resend verbs before they were reserved reads back as “bagel”. Clear the field to restore “bagel”, or press Escape to abandon an edit.
 Only the standalone word separates, in any letter case and with attached sentence marks such as
 “Bagel.”, so “bagels” and “bagel’s” stay ordinary words. A quoted “"bagel"” is also ordinary text.
 Separators at either end or next to each other leave no empty message. A capture of only the

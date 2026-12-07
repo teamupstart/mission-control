@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { VOICE_RESEND_VERBS } from "./voice-resend.ts";
 
 /**
  * The spoken separator: one standalone word that ends an Always-on utterance and starts the next
@@ -10,8 +11,13 @@ import { z } from "zod";
 export const VOICE_SEPARATOR_DEFAULT = "bagel";
 export const VOICE_SEPARATOR_MAX_CHARS = 32;
 
-/** Words the router already gives a meaning to. A separator with one of these would erase it. */
-export const VOICE_SEPARATOR_RESERVED = ["cancel", "stop", "reply", "submit", "send", "resend"] as const;
+/**
+ * Words the router already gives a meaning to. A separator with one of these would erase it. The
+ * resend verbs are taken from the grammar itself, so a verb added there is reserved here too; a
+ * two-word verb ("re send") cannot be a separator, which is one word.
+ */
+export const VOICE_SEPARATOR_RESERVED: readonly string[] = ["cancel", "stop", "reply", "submit",
+  ...VOICE_RESEND_VERBS.filter(verb => !verb.includes(" "))];
 
 const WORD = /^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u;
 export const VOICE_SEPARATOR_FORMAT_MESSAGE = "Use one word of letters, numbers, apostrophes or hyphens.";

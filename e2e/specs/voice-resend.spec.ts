@@ -8,7 +8,7 @@ import { runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import { prefixPlaylist } from "../fixtures/voice-prefix-fixtures.ts";
-import { RESEND_DEV_CASES, RESEND_HOLDOUT_CASES, type ResendCase } from "../../test/fixtures/voice-resend-corpus.ts";
+import { RESEND_DEV_CASES, RESEND_HOLDOUT_CASES, scoreResend, type ResendCase, type ResendOutcome } from "../../test/fixtures/voice-resend-corpus.ts";
 
 // Resending a lost voice message (docs/voice.md#resending-a-lost-message): "send that to Luna" sends
 // the words of the last undelivered voice message to Luna, after a card that always counts down.
@@ -99,6 +99,17 @@ test("send that to Luna resends a message a stopped resident never received, onc
 
 interface Heard { id: string; time: number; text: string; rule: string; outcome: string; matchedName: string | null }
 
+/**
+ * What the router did with one case's entries, in the corpus's terms: the resend command it heard (a
+ * refusal still names its recipient; an ask names none), or otherwise the agent a message reached.
+ */
+function outcomeOf(inside: readonly Heard[]): ResendOutcome {
+  const command = inside.find(entry => entry.rule === "resend" || entry.rule.startsWith("resend-"));
+  if (command) return command.rule === "resend-no-recipient" ? "resend-none" : command.matchedName ? `resend:${command.matchedName}` : "ask";
+  const message = inside.find(entry => entry.matchedName);
+  return message ? `message:${message.matchedName}` : "other";
+}
+
 /** The roster the native cases name, all running. */
 const NATIVE_ROSTER = ["Luna", "Sage", "Steve", "Atlas", "Nova", "Quinn", "Rowan", "Max"];
 
@@ -144,21 +155,20 @@ test("native Always-on audio through recognition and the router: how each resend
     const rows = playlist.windows.map(window => {
       const item = cases.find(candidate => candidate.id === window.case.id)!;
       const inside = entries.filter(entry => entry.time - fedAt >= window.startMs - 300 && entry.time - fedAt < window.endMs - 300);
-      const command = inside.find(entry => entry.rule === "resend" || entry.rule.startsWith("resend-"));
-      const recognized = !!command && command.rule !== "resend-no-recipient";
-      const hit = item.gold.startsWith("resend:") ? recognized && command!.matchedName === item.gold.slice("resend:".length)
-        : item.gold.startsWith("message:") ? inside.some(entry => entry.matchedName === item.gold.slice("message:".length) && !entry.rule.startsWith("resend"))
-        : !recognized;
-      return { id: item.id, gold: item.gold, said: item.text, heard: inside.map(entry => entry.text), rules: inside.map(entry => entry.rule), hit };
+      const outcome = outcomeOf(inside);
+      return { id: item.id, gold: item.gold, said: item.text, heard: inside.map(entry => entry.text), rules: inside.map(entry => entry.rule),
+        outcome, score: scoreResend(item.gold, outcome) };
     });
     const resends = rows.filter(row => row.gold.startsWith("resend:"));
-    const report = { roster: NATIVE_ROSTER, rows, resendHits: resends.filter(row => row.hit).length, resends: resends.length,
-      unsafe: rows.filter(row => !row.gold.startsWith("resend:") && !row.hit).map(row => row.id) };
+    // Scored as the unit corpus is: a misheard phrase that routes as it would without the grammar is a miss,
+    // and only a resend nobody meant, or to the wrong agent, is unsafe.
+    const report = { roster: NATIVE_ROSTER, rows, resendHits: resends.filter(row => row.score === "hit").length, resends: resends.length,
+      misses: rows.filter(row => row.score === "miss").map(row => row.id), unsafe: rows.filter(row => row.score === "unsafe").map(row => row.id) };
     const dir = artifactsDir("voice-resend");
     mkdirSync(dir, { recursive: true });
     const out = join(dir, `audio-${Date.now()}.json`);
     writeFileSync(out, JSON.stringify(report, null, 1));
     console.log(`Resend audio report: ${out}`);
-    // Nothing meant as a message or as ambient speech became a resend.
+    // Nothing meant as a message or as ambient speech became a resend, and no resend reached the wrong agent.
     expect(report.unsafe).toEqual([]);
   });

@@ -1460,7 +1460,12 @@ export class WorktreeManager {
               // A rerun can fail transiently (a registry outage). A slot it left clean stays
               // available and stale, so its next lease retries setup.
               const left = await this.deps.git.inspect(reservation.path, sweepPolicy?.preservePaths);
-              if (left.ok && !left.value.dirty) {
+              if (!left.ok) {
+                // An unanswered inspection proves nothing about the files; reconciliation can recover it.
+                const unanswered = `Setup argv failed on a swept slot and Git could not inspect it afterwards. ${reason}`;
+                return skipOrFail({ reason: unanswered, settled: this.quarantine(reservation, "observation", left.reason, reason, input.baseSha) });
+              }
+              if (!left.value.dirty) {
                 return skipOrFail(this.cancelledReservation(reservation, leaseId,
                   `Setup argv failed on a swept slot; it will run again at the slot's next lease. ${reason}`, input.baseSha));
               }

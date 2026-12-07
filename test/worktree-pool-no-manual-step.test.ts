@@ -6,6 +6,7 @@ import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
 import { WorktreesConfigSchema } from "../src/shared/protocol.ts";
 import { deleteAppConfig, openDb, setAppConfig } from "../src/server/db.ts";
 import { getWorktreesConfig, resolveWorktreePolicy, setWorktreesConfig } from "../src/server/worktrees/config.ts";
+import { NativeWorktreeGit } from "../src/server/worktrees/git.ts";
 import { WorktreeManager } from "../src/server/worktrees/manager.ts";
 import type { WorktreePolicy } from "../src/server/worktrees/config.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
@@ -262,4 +263,31 @@ test("a failed setup rerun that leaves unignored files holds that slot with them
   assert.match(blocked.reason, /left changes Git does not ignore/);
   assert.equal(manager.store.slot(lease!.slotId)?.state, "quarantined");
   assert.equal(readFileSync(join(lease!.path, "setup.tmp"), "utf8"), "partial");
+});
+
+test("an unanswered inspection after a failed setup rerun is an observation quarantine reconcile can recover", async (t) => {
+  const outage = join(tempDir("registry-outage-"), "down");
+  const attemptedInit = [process.execPath, "-e", [
+    'const fs = require("node:fs");',
+    'fs.mkdirSync(".terraform/providers", { recursive: true });',
+    `if (fs.existsSync(${JSON.stringify(outage)})) { fs.writeFileSync(".terraform/attempted", ""); process.exit(3); }`,
+    'fs.appendFileSync(".terraform/providers/runs", "run\\n");',
+  ].join(" ")];
+  const { manager, acquire, leases } = await pool(1, { setupArgv: attemptedInit });
+  const [lease] = leases;
+  assert.deepEqual(await manager.release(lease!), { outcome: "released" });
+  writeFileSync(outage, "");
+  const inspect = NativeWorktreeGit.prototype.inspect;
+  t.mock.method(NativeWorktreeGit.prototype, "inspect", function (this: NativeWorktreeGit, ...args: Parameters<NativeWorktreeGit["inspect"]>) {
+    return existsSync(join(args[0], ".terraform/attempted"))
+      ? Promise.resolve({ ok: false as const, reason: "git status timed out after 15 s", outcomeUnknown: true })
+      : inspect.apply(this, args);
+  });
+  const blocked = await acquire("task", "unanswered:0");
+  assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
+  assert.match(blocked.reason, /Git could not inspect it afterwards/);
+  const slot = manager.store.slot(lease!.slotId);
+  assert.equal(slot?.state, "quarantined");
+  assert.equal(slot?.quarantineCategory, "observation");
+  assert.equal(slot?.quarantineReason, "git status timed out after 15 s");
 });

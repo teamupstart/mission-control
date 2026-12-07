@@ -20,8 +20,8 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
   if (code && TOKEN_EXHAUSTION_CODES.has(code.toLowerCase())) return true;
   return /\b(?:context_length_exceeded|insufficient_quota|credits_required|max_output_tokens|prompt_too_long|usage_limit_reached)\b/i.test(message)
     || /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i.test(message)
-    || /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window)\b/i.test(message)
-    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted)\b/i.test(message);
+    || /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i.test(message)
+    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
 }
 
 /**
@@ -35,11 +35,17 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
  */
 export function isProviderCapacityMessage(message: string): boolean {
   if (isTokenExhaustion(message)) return false;
-  return /\b(?:at capacity|overloaded(?:_error)?|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
+  if (/\b(?:quota exceeded|exceeded your (?:current )?quota|daily quota|billing)\b/i.test(message)) {
+    return false;
+  }
+  return /\b(?:at capacity|overloaded(?:_error)?|model is overloaded|resource_exhausted|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
 }
 
 function classifyProviderFailure(message: string, code?: string | null): ProviderFailureKind {
-  if (/\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|authentication_error|missing bearer or basic authentication)\b/i.test(message))
+  if (
+    code && /^(?:unauthenticated|api_key_invalid)$/i.test(code)
+    || /\b(?:not logged in|failed to authenticate|401 unauthorized|invalid api key|invalid_api_key|api_key_invalid|api key not valid|unauthenticated|authentication_error|missing bearer or basic authentication)\b/i.test(message)
+  )
     return "authentication";
   return isTokenExhaustion(message, code) ? "token_exhausted" : "retryable";
 }

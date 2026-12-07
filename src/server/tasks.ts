@@ -80,7 +80,8 @@ import {
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
-import { capabilitiesFor, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -556,6 +557,7 @@ export function withCurrentAnnotation(stale: Task, current: Task | undefined): T
 
 /** A launch effort named for a harness that cannot be launched with it. */
 export class TaskEffortUnsupportedError extends Error {}
+export class TaskHarnessUnavailableError extends Error {}
 
 /** A Persona the task cannot launch with: missing, archived, or on a kind that cannot carry one. */
 export class TaskPersonaError extends Error {}
@@ -3851,6 +3853,13 @@ export class TaskManager {
         throw new Error(`internally created task ${id} must be backlog`);
       }
       if (!explicitTitle) throw new Error(`internally created task ${id} must carry a title`);
+    }
+    // Checked after durable reserved-id replay so crash-recovery retries of an already-saved
+    // task still return that row when the preview flag is off, while fresh creation refuses
+    // before writing anything to SQLite.
+    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    if (unavailableHarness) {
+      throw new TaskHarnessUnavailableError(unavailableHarness);
     }
     const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
     const planInputs = input.planInputs ?? [];

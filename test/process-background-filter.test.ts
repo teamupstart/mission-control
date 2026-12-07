@@ -120,3 +120,32 @@ test("prose that merely quotes a background flag is still prose", () => {
     false,
   );
 });
+
+test("Gemini Node-launched ACP/MCP background workers are excluded and npm installs never match", () => {
+  const nodeEntry = "node /opt/node_modules/@google/gemini-cli/dist/index.js";
+  for (const bg of [
+    "gemini --acp",
+    "gemini --experimental-acp",
+    "gemini mcp",
+    `${nodeEntry} --acp`,
+    `${nodeEntry} --experimental-acp`,
+    `${nodeEntry} mcp`,
+    `node --no-warnings /opt/node_modules/@google/gemini-cli/dist/index.js --acp`,
+  ]) {
+    assert.equal(isBackgroundAgent(bg), true, `expected background: ${bg}`);
+    assert.equal(classifyAgent(bg), null, `background worker must not classify as session: ${bg}`);
+  }
+
+  for (const live of [
+    "gemini --model gemini-2.5-pro",
+    `${nodeEntry} --model gemini-2.5-pro`,
+    `${nodeEntry} -p Explain why --acp is excluded`,
+  ]) {
+    assert.equal(isBackgroundAgent(live), false, `expected live session: ${live}`);
+    assert.equal(classifyAgent(live), "gemini", `expected gemini classification: ${live}`);
+  }
+
+  const installCmd = "npm install -g @google/gemini-cli";
+  assert.equal(classifyAgent(installCmd), null, "npm install must not create a phantom Gemini card");
+  assert.equal(isBackgroundAgent(installCmd), false);
+});

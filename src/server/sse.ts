@@ -8,6 +8,7 @@ import { endedOnShutdown } from "./http-shutdown.ts";
 import { taskTitlePresenter } from "./task-titles.ts";
 import { REPO_INDEX_IDENTITY_UNKNOWN } from "@shared/repo-index.ts";
 import { repoIndexIdentity } from "./repos.ts";
+import { sessionControlCallerRefusal } from "./session-control.ts";
 
 /**
  * The index identity for a snapshot. When the config cannot be read, the sentinel - never an
@@ -96,7 +97,10 @@ export function sseHandler(registry: Registry) {
       // Native event consumers share this endpoint and cannot confirm dashboard DOM.
       const browserStream = c.req.header("sec-fetch-site") === "same-origin" && c.req.header("sec-fetch-mode") === "cors";
       const disconnect = registry.voiceRouter?.openCards.connect(windowId, browserStream);
-      try { await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID")); }
+      // Achievements are the operator's own: a caller carrying an agent's marks is refused them
+      // here exactly as `GET /api/achievements` refuses it.
+      const withholdAchievements = sessionControlCallerRefusal(c) !== null;
+      try { await streamRegistryEvents(registry, stream, windowId, c.req.header("Last-Event-ID"), { withholdAchievements }); }
       finally { disconnect?.(); }
     }));
 }
@@ -115,6 +119,7 @@ export async function streamRegistryEvents(
   stream: RegistryEventStream,
   windowId?: string,
   lastEventId?: string,
+  options: { withholdAchievements?: boolean } = {},
 ): Promise<void> {
   const opened = performance.now();
   const voiceTimestamps = () => {
@@ -131,6 +136,7 @@ export async function streamRegistryEvents(
     // snapshot. Start queuing them at capture, before the first transport write.
     if (event.type === "cost_fleet" && !snapshotCaptured) return;
     if ((event.type === "voice_dictation" || event.type === "voice_dictation_probe") && event.windowId !== windowId) return;
+    if (event.type === "achievements" && options.withholdAchievements) return;
     // Capture the cursor with the frame, before a slow write can let later receipts arrive.
     queue.push({ event, id: event.type === "voice_card" ? registry.voiceRouter?.heard.receiptCursor : undefined });
     wake?.();

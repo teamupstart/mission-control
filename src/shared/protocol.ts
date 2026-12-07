@@ -4901,6 +4901,13 @@ export const UI_CONFIG_DEFAULTS = {
    */
   pauseConsoleControls: ["toolbar", "badge"] as readonly string[],
   /**
+   * Achievements are shown, and celebrated, out of the box once the `achievements` flag is on.
+   * Off, tracking carries on quietly (`src/server/achievements/tracker.ts`).
+   */
+  achievementsEnabled: true,
+  /** An unlock plays its chime out of the box. */
+  achievementsChime: true,
+  /**
    * Voice's half of the UI config (contract A): the floating pill for confirmations and the
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
@@ -5201,6 +5208,14 @@ export const UiConfigSchema = z.object({
    */
   pauseCardControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseCardControls]),
   pauseConsoleControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseConsoleControls]),
+  /**
+   * The Achievements off switch, read only while the `achievements` flag is on. Off hides every
+   * achievement and celebration, while the daemon's tracker keeps counting quietly: what unlocks
+   * meanwhile is held, and turning the switch back on shows it as one summary.
+   */
+  achievementsEnabled: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsEnabled),
+  /** Whether a celebration plays its unlock chime, distinct from the voice routing chime. */
+  achievementsChime: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsChime),
   /**
    * Where voice confirmations appear and which in-window voice indicators are drawn. Owned whole
    * by Settings > Voice. See `src/shared/voice.ts`.

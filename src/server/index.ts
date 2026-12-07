@@ -99,6 +99,7 @@ import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
+import { startAchievementTracker } from "./achievements/tracker.ts";
 import { createUnpushedObserver } from "./away/unpushed-observer.ts";
 import { startHeadlessPruner } from "./goal/prune.ts";
 import { buildApp } from "./routes.ts";
@@ -816,6 +817,10 @@ const away = startAwayWatcher(registry, undefined, {
   // A stall is no registry event, so a new or cleared one reaches the tray's Inbox figure here.
   stallsChanged: () => registry.invalidateReportCounts(),
 });
+// Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
+// flag itself, backfilling the first time each of its sources is on, and owns every write to the
+// achievements tables.
+const achievements = startAchievementTracker({ registry });
 // The Inbox figures fold the watcher's stalls into Stuck rows, and read the UI config, whose
 // writes broadcast no registry event (`followUiConfig`).
 registry.configureInboxFigures({ stalls: () => away.stalls() });
@@ -1364,6 +1369,7 @@ async function shutdown(): Promise<void> {
   await stoppingWorkflows;
   ensembles.stop();
   away.stop();
+  achievements.stop();
   stopHeadlessPruner();
   // Before `worktrees.stop()`, for the reason the workflow engine is: a probe in flight is
   // reading checkouts the allocator is about to reconcile, and one still running past that

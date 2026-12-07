@@ -45,21 +45,31 @@ As of `355402a6b`:
 
 ## 5. Implementation steps
 
-1. In `applyAddressCorrection`, return early when "focus" is one of the capture's first five words
-   (compared with `bareWord`), as it does for a bare Cancel, so a CTC suggestion can never replace
-   the verb or a lead word before it. Add `ListenerTests.swift` cases: "focus Steve", "um, focus
-   Steve" and "we need to focus Steve" are unchanged with a roster suggestion at word one, and an
-   ordinary misheard first name is still corrected.
+1. In `applyAddressCorrection`, return early when any word the correction would replace (the words
+   in its `range`, which always starts at word one) is "focus", compared with `bareWord`, as it
+   returns early for a bare Cancel. So a CTC suggestion can never replace the verb, alone or as
+   part of a longer replacement ("um focus, Steve" rewritten as a two-word name). Every other
+   correction applies as before, including a misheard name at the start of an ordinary message
+   that happens to contain "focus" ("Luka, focus on the failing test" still becomes "Luna, ...").
+   A lead word before the verb needs no protection: the router drops the lead words, so rewriting
+   one cannot change who is focused. Add `ListenerTests.swift` cases: "focus Steve" with a roster
+   suggestion for word one is unchanged; "um focus, Steve" with a two-word suggestion over "um
+   focus" is unchanged; "Luka, focus on the failing test" is corrected to Luna; an ordinary
+   misheard first name without "focus" is still corrected.
 2. Write the holdout in `test/fixtures/voice-focus-corpus.ts` now that Phase 1 has fixed the rules:
    at least 40 cases, no sentence repeating a development case, across the same labels (commands
    with and without lead words, names in doubt, unknown names, misheard verbs, mentions and ambient
-   speech, noise before a command). Leave the development cases unchanged.
+   speech, noise before a command). Include name-first messages that contain "focus" ("Luna, focus
+   on the failing test"), labelled as mentions and expected to route to that agent as today, so the
+   audio run shows the guard leaves them alone. Leave the development cases unchanged.
 3. Add `e2e/fixtures/voice-focus-fixtures.ts` that builds playlists as the prefix-recovery fixtures
    do: macOS voices for the written cases, the operator's recording when supplied, and the same room
    noises before a command.
 4. Add an audio test to `e2e/specs/voice-focus-command.spec.ts`, gated on
    `MISSION_LONG_VOICE_MODELS`: play each playlist through the release Swift listener into an
-   isolated daemon in Always-on with twelve call-signed sessions, read each case's outcome from the
+   isolated daemon in Always-on with fourteen call-signed sessions, the whole corpus roster
+   (`PREFIX_AUDIO_ROSTER` plus Stevie and Potato), so the doubt cases ("focus Steven" with Steve and
+   Stevie) and the Potato example run against the names they need. Read each case's outcome from the
    Recently heard entries in its window, and score it with the corpus helper. It requires zero wrong
    agents and no action outside every case's window. It writes labels, recognized text and scores,
    never audio, to `e2e/.artifacts/voice-focus-command/`.
@@ -70,9 +80,9 @@ As of `355402a6b`:
 
 ## 6. Data, API and compatibility
 
-No data, API or schema change. The guard only skips a rewrite; a capture without "focus" in its
-first five words is corrected exactly as before. The audio test skips without the models, so CI is
-unchanged.
+No data, API or schema change. The guard only skips a rewrite; a correction whose range does not
+include the word "focus" is applied exactly as before. The audio test skips without the models, so
+CI is unchanged.
 
 ## 7. Tests and verification
 
@@ -102,5 +112,8 @@ The measurement is the evidence for any later verb alias (D3) or name correction
 
 - Written after Phase 1. Uses Phase 1's grammar, corpus format, rule names and roster unchanged, and
   adds only holdout cases, a fixture file, one audio test and one docs section.
-- The guard covers the first five words rather than only a first-word "focus", because D2 lets lead
-  words precede the verb and the listener's correction only ever touches word one.
+- Revision 5, after pull request review: the guard skips only a correction whose range includes
+  the verb, which is exactly D12 ("never rewrite the verb"). Revision 4 skipped every capture with
+  "focus" in its first five words, which also stopped the correction of a misheard name in an
+  ordinary message such as "Luka, focus on the failing test". Lead words need no guard because the
+  router drops them. The audio run uses the full fourteen-name corpus roster.

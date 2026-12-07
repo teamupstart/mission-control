@@ -102,8 +102,13 @@ numbers; the ones this phase edits are:
    `focusSpoken: z.boolean().default(true)` to `VoiceConfigSchema`, and both to
    `VoiceConfigPatchSchema`. `src/shared/app-config-entries.ts`: both as `"setting"`.
 6. `src/shared/voice-speech.ts`: add `confirmation` to `VoiceSpeechJob.purpose`, and
-   `focusLinePossible(config, state)`: `focusSpoken`, `speech-output` available, and a mode that is
-   listening or waiting for the push-to-talk key.
+   `focusLinePossible(config, state, callActive)`, true only when all of these hold: `focusSpoken`;
+   **Speak replies aloud** on (`config.speech.playback`); the `speech-output` capability available;
+   a mode that is listening or waiting for the push-to-talk key, so not muted, auto-muted or
+   holding the talk key; and no detected call (`callActive`, from `VoiceStateStore.callActive()`,
+   `state.ts:238`). These are the conditions `speakerUnavailable` (`state.ts:221-236`) applies to
+   every other spoken line, so a confirmation never speaks with Speak replies aloud off, while
+   muted or during a call.
 
 ### 5.3 Daemon
 
@@ -151,7 +156,9 @@ numbers; the ones this phase edits are:
     port's `focused` to `voiceStateStore.speech.open("confirmation", line, null)` when
     `focusLinePossible`, keeping the last line chosen so the next differs.
 11. `src/server/voice/state.ts`: accept the `confirmation` purpose in the speech target check with
-    `focusLinePossible`, using the global voice as `ask` does.
+    `focusLinePossible(config, state, this.callActive())`, using the global voice as `ask` does.
+    The manager runs that target check again once the audio is prepared and before the listener
+    receives it (`speech.ts:450`), so a call or mute that starts while the line waits silences it.
 
 ### 5.4 Dashboard
 
@@ -287,3 +294,7 @@ holdout cases to the corpus file and a measurement section to `docs/voice.md`.
   router types a phrase back when its request is never claimed, the window settles one request's
   phrase before the next, and `couldStart` covers a four-word name plus a closing phrase. Phase 2's
   contracts are unchanged: the grammar itself, the corpus format, the rule names and the roster.
+- Revision 5, after pull request review: step 6 lists every condition `focusLinePossible` checks
+  (Speak replies aloud, `speech-output`, not muted or holding the key, no detected call), matching
+  the source plan's "The spoken confirmation" and reading 6, which it previously left partly
+  implicit. No other step changed.

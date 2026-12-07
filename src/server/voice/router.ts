@@ -928,9 +928,9 @@ export class VoiceRouter {
     const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
       prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
     // An unsure card reserves its delivery slot so it can still be picked at capacity. A resend
-    // card takes one too; a resend naming nobody opens none.
+    // card takes one too, unless it only refuses or replaces its source's own unsure card.
     const opensCard = decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest" ||
-      (decision.kind === "resend" && decision.recipient.kind !== "none");
+      (decision.kind === "resend" && this.resendNeedsSlot(decision, { id, time: capturedAt }));
     if (opensCard && this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
       options.onCapacity?.();
       return false;
@@ -1079,6 +1079,18 @@ export class VoiceRouter {
     this.openCard({ entry, time, heldSends: options.heldSends, message: part.words, commands: [undefined],
       card: { id, state: "pending", deadline: null, openQuestions: 0, reason: "resend", resend,
         parts: [{ target: recipient.target, text: part.words }], candidates: [] } });
+  }
+
+  /**
+   * Whether a resend command would add a card: not when it names nobody or is refused (a notice takes
+   * no slot), and not when the card it opens replaces its source's own "Who is this for?" card.
+   */
+  private resendNeedsSlot(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, command: Pick<HeardEntry, "id" | "time">): boolean {
+    if (decision.recipient.kind === "none") return false;
+    const picked = resendSource(this.heard.list(), command, this.heard.historyStart);
+    if (!picked.ok) return false;
+    const sourceCard = this.open.get(picked.source.id);
+    return !(sourceCard?.card.state === "unsure" && sourceCard.entry === picked.source);
   }
 
   /** A resend that sends nothing: a `cancelled` notice card with its sentence, and the same rule in Recently heard. */
@@ -1943,7 +1955,11 @@ export class VoiceRouter {
         });
       }
     } catch (error) {
-      result = { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
+      // The outbox row committed before the error (onQueued registered it): it is queued and will be
+      // delivered, so the card follows it rather than reporting a failure. Reporting failed would also
+      // make the words resendable while the row still sends them.
+      result = registeredId !== undefined ? { outcome: "queued", turnId: registeredId }
+        : { outcome: "failed", detail: error instanceof Error ? error.message : String(error) };
     }
     if (registeredId !== undefined && this.outbox.get(registeredId) === receipt) this.outbox.delete(registeredId);
     if (!active()) return;

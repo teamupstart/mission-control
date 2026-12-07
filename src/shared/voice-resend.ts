@@ -39,8 +39,9 @@ export interface ResendCommand { recipient: ResendRecipient }
 
 interface Word { form: string; core: string; raw: string; index: number }
 
-// A word, possibly with internal apostrophes, hyphens or periods ("re-send", "Luna's", "Dr").
-const WORD = /^[\p{L}\p{N}]+(?:['’.-][\p{L}\p{N}]+)*$/u;
+// A word, possibly with internal apostrophes, hyphens or periods ("re-send", "Luna's", "Dr"). Combining
+// marks a recognizer leaves decomposed ("Jose\u0301") are part of the word.
+const WORD = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}]*(?:['’.-][\p{L}\p{M}\p{N}]+)*$/u;
 const EDGE_MARKS = /^[.!?;:…]+|[.!?;:…]+$/gu;
 
 /** The words of a command, or null when any of them is quoted, bracketed or not a word. */
@@ -49,8 +50,10 @@ function wordsOf(text: string): Word[] | null {
   for (const match of text.matchAll(/[^\s,]+/gu)) {
     const core = match[0].replace(EDGE_MARKS, "");
     if (!core) continue;
-    if (!WORD.test(core)) return null;
-    words.push({ form: core.normalize("NFC").toLowerCase().replaceAll("’", "'"), core, raw: match[0], index: match.index });
+    // Validate the composed spelling, so "José" and "Jose\u0301" read alike; `raw` and `index` keep the capture's own.
+    const composed = core.normalize("NFC");
+    if (!WORD.test(composed)) return null;
+    words.push({ form: composed.toLowerCase().replaceAll("’", "'"), core, raw: match[0], index: match.index });
   }
   return words;
 }
@@ -132,8 +135,12 @@ export function recognizeResend(text: string, roster: readonly SpokenName[]): Re
   if (oneWord && near.length && new Set(near.map(target => heardForm(target.name))).size === 1) {
     return { recipient: { kind: "ask", candidates: preferRunningName(near) } };
   }
-  // A second word that is itself a tail word made the tail too long, not the name longer.
-  if (!oneWord && phraseAt(words, at + 1, VOICE_RESEND_TAIL)) return null;
+  if (!oneWord) {
+    // Only the two-word reading left a valid tail, and no agent answers to it. If the first word alone
+    // names an agent, the second is a word outside the tail ("send that to Luna tomorrow"), not part of
+    // a name, so the utterance is not a command; nor is it when that second word is itself a tail word.
+    if (matchHeardName([spelled(text, start)], roster) || phraseAt(words, at + 1, VOICE_RESEND_TAIL)) return null;
+  }
   return { recipient: { kind: "none", heard: oneWord ? start.core : start.core + " " + next!.core } };
 }
 

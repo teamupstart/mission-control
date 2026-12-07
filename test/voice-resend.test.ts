@@ -69,6 +69,13 @@ test("the grammar keeps no word silently and yields to an exact first-word name"
   assert.equal(recognizeResend("Okay so well send that to Luna", roster), null);
   assert.deepEqual(recognizeResend("send it to me", roster), { recipient: { kind: "none", heard: "me" } });
   assert.deepEqual(recognizeResend("send it to Orion.", roster), { recipient: { kind: "none", heard: "Orion" } });
+  // A known name followed by a word outside the tail is not a command, so it routes as it would without the grammar.
+  assert.equal(recognizeResend("send that to Luna tomorrow", roster), null);
+  assert.deepEqual(recognizeResend("send that to Orion Belt", roster), { recipient: { kind: "none", heard: "Orion Belt" } });
+  // A decomposed accent reads as its composed spelling.
+  const jose = recognizeResend("send that to Jose\u0301", [agent("José")]);
+  assert.ok(jose?.recipient.kind === "one" && jose.recipient.target.name === "José");
+  assert.ok(recognizeResend("send that to José", [agent("José")])?.recipient.kind === "one");
   const release = recognizeResend("Resend my last message to Release Captain", roster);
   assert.ok(release?.recipient.kind === "one" && release.recipient.target.name === "Release Captain");
 });
@@ -177,7 +184,7 @@ test("every refusal says why, and the provenance line says what became of the wo
 type Result = Awaited<ReturnType<VoiceDeliverer["deliver"]>>;
 
 function routerWith(options: { roster?: SpokenName[]; prefixRecovery?: boolean; window?: { enabled: boolean; seconds: number };
-  results?: Record<string, Result> } = {}) {
+  results?: Record<string, Result>; throwsAfterQueue?: boolean } = {}) {
   const roster = options.roster ?? ["Steve", "Luna", "Stevie"].map(name => agent(name));
   const cards: VoiceCard[] = [];
   const delivered: [string, string, string][] = [];
@@ -187,9 +194,16 @@ function routerWith(options: { roster?: SpokenName[]; prefixRecovery?: boolean; 
       delivered.push([target.name, text, id]);
       const result = options.results?.[target.name] ?? { outcome: "queued" as const, turnId: "voice:" + id + ":" + ++turn };
       if (typeof result !== "string" && "turnId" in result) onQueued?.(result.turnId);
+      // The row committed, then a later step of the handoff threw.
+      if (options.throwsAfterQueue) throw new Error("session refresh failed");
       return result;
     } }, card => cards.push(card));
   let id = 0;
+  const accept = (text: string, options: { localHold?: boolean; ageMs?: number; id?: string } = {}) => {
+    const key = options.id ?? "u" + ++id;
+    return { key, accepted: router.accept({ id: key, text, capturedAt: Date.now() - (options.ageMs ?? 0), backend: "fluidaudio", words: [] },
+      { localHold: options.localHold, heldBeforeRelease: options.localHold }) };
+  };
   const say = async (text: string, options: { localHold?: boolean; ageMs?: number; id?: string } = {}) => {
     const key = options.id ?? "u" + ++id;
     await router.accept({ id: key, text, capturedAt: Date.now() - (options.ageMs ?? 0), backend: "fluidaudio", words: [] },
@@ -198,7 +212,7 @@ function routerWith(options: { roster?: SpokenName[]; prefixRecovery?: boolean; 
   };
   const entry = (key: string) => router.heard.list().find(heard => heard.id === key)!;
   const card = (key: string) => cards.findLast(card => card.id === key)!;
-  return { router, roster, cards, delivered, say, entry, card };
+  return { router, roster, cards, delivered, say, accept, entry, card };
 }
 
 test("each kind of undelivered message resends exactly its words, with the address left out", async t => {
@@ -392,4 +406,41 @@ test("a delivered message is refused naming where it went", async t => {
   const command = await env.say("send that to Luna");
   assert.equal(env.card(command).detail, "Already delivered. Your last message went to Steve. Nothing was sent to Luna.");
   assert.deepEqual([env.entry(command).rule, env.entry(command).outcome, env.entry(command).matchedName], ["resend-delivered", "cancelled", "Luna"]);
+});
+
+test("a row that committed before the handoff threw reports queued, so its words are on their way and not resendable", async t => {
+  const env = routerWith({ throwsAfterQueue: true });
+  t.after(() => env.router.reset());
+  const id = await env.say("Steve, check the build");
+  await env.router.sendNow(id);
+  assert.equal(env.card(id).state, "queued");
+  assert.ok(env.card(id).parts[0]?.turnId);
+  assert.deepEqual(env.entry(id).message?.parts.map(part => part.outcome), ["queued"]);
+  const command = await env.say("send that to Luna");
+  assert.equal(env.entry(command).rule, "resend-in-flight");
+  // The receipt still follows the row: its later delivery settles the card.
+  env.router.settleSpoken(env.card(id).parts[0]!.turnId!, "sent");
+  assert.equal(env.card(id).state, "sent");
+});
+
+test("at the card limit a refusal still gives its notice, and a resend that replaces its source's card is accepted", async t => {
+  const env = routerWith({ prefixRecovery: true });
+  t.after(() => env.router.reset());
+  for (let i = 0; i < 49; i++) await env.say(`Steve, check item ${i}`);
+  const hold = await env.say("Um, check the build", { localHold: true });
+  assert.equal(env.card(hold).state, "unsure");
+  assert.equal(env.router.activeCards().length, 50);
+  // Its source's "Who is this for?" card closes as the resend card opens: no slot is added.
+  const replace = env.accept("send that to Luna");
+  assert.equal(await replace.accepted, true);
+  assert.deepEqual([env.card(replace.key).state, env.card(replace.key).parts[0]?.text, env.card(hold).state], ["pending", "Um, check the build", "cancelled"]);
+  // A refusal takes no slot: the duplicate notice is shown.
+  const refused = env.accept("send that to Luna");
+  assert.equal(await refused.accepted, true);
+  assert.equal(env.entry(refused.key).rule, "resend-duplicate");
+  // A resend that would add a card is refused for retry, as any capture is at the limit.
+  await env.say("check the tests");
+  const full = env.accept("send that to Steve");
+  assert.equal(await full.accepted, false);
+  assert.equal(env.router.heard.list().some(heard => heard.id === full.key), false);
 });

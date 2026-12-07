@@ -25,7 +25,7 @@ import {
   mergeCelebration,
   type CelebrationHoldInput,
 } from "../src/web/achievements/celebrations.ts";
-import { digestReceiptIds, nextDigest, readDigest, shouldReadWaitingDigest } from "../src/web/lib/awayMode.ts";
+import { createDigestClaims, digestReceiptIds, nextDigest, readDigest, shouldReadWaitingDigest } from "../src/web/lib/awayMode.ts";
 import type { AwayConfig } from "../src/shared/protocol.ts";
 
 // Phase 5's celebrations, without a DOM: the words a celebration says, the digest's achievement
@@ -305,4 +305,65 @@ test("a celebration acknowledgement retries a network failure or a 5xx, and neve
   assert.equal(await acknowledgeCelebratedBatch("b", down.post, wait), false);
   assert.equal(down.urls.length, ACK_RETRY_DELAYS_MS.length + 1, "it gives up after the last delay");
   assert.equal(warn.mock.callCount(), 2);
+});
+
+/** A promise the test settles by hand, and a flush for the `finally` chains behind it. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+function scriptedClaims(canShow = true) {
+  const reads: Array<ReturnType<typeof deferred<AwayDigest | null>>> = [];
+  const receipts: Array<ReturnType<typeof deferred<void>>> = [];
+  const shown: AwayDigest[] = [];
+  const claims = createDigestClaims({
+    read: () => { const d = deferred<AwayDigest | null>(); reads.push(d); return d.promise; },
+    sendReceipt: () => { const d = deferred<void>(); receipts.push(d); return d.promise; },
+    onRead: (d) => shown.push(d),
+    canShow,
+  });
+  return { claims, reads, receipts, shown };
+}
+
+test("a receipt settling while a deferred read is out lets no third read start beside it", async () => {
+  const { claims, reads, receipts, shown } = scriptedClaims();
+  claims.claim(); // read A
+  claims.claim(); // a return seen mid-read: deferred as B
+  assert.equal(reads.length, 1);
+  const a = digest({ achievementBatchIds: ["a"] });
+  reads[0]!.resolve(a);
+  await flush();
+  assert.deepEqual(shown, [a]);
+  assert.equal(reads.length, 2, "B starts once A settles");
+  claims.receipt(["a"]); // A's card rendered
+  receipts[0]!.resolve();
+  await flush();
+  assert.equal(claims.busy(), true, "B is still out after A's receipt settles");
+  claims.claim(); // C arrives while B is out
+  assert.equal(reads.length, 2, "C waits for B");
+  reads[1]!.resolve(null);
+  await flush();
+  assert.equal(reads.length, 3, "C runs once B settles");
+  reads[2]!.resolve(null);
+  await flush();
+  assert.equal(claims.busy(), false);
+});
+
+test("a return seen while the window cannot draw the card is kept, and claimed once it can", async () => {
+  const { claims, reads, shown } = scriptedClaims(false);
+  claims.claim();
+  await flush();
+  assert.equal(reads.length, 0, "the standalone voice card reads nothing");
+  claims.setCanShow(true);
+  assert.equal(reads.length, 1, "the kept return is claimed on the dashboard route");
+  const d = digest();
+  reads[0]!.resolve(d);
+  await flush();
+  assert.deepEqual(shown, [d]);
+  claims.setCanShow(false);
+  claims.setCanShow(true);
+  assert.equal(reads.length, 1, "nothing kept, nothing claimed again");
 });

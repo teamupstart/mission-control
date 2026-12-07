@@ -117,6 +117,70 @@ export async function sendDigestReceipt(batchIds: readonly string[]): Promise<vo
   }
 }
 
+/** The digest reads and receipts of one window, kept from overlapping. See `createDigestClaims`. */
+export interface DigestClaims {
+  /** Read the digest now, or once nothing is in flight and this window can draw the card. */
+  claim(): void;
+  /** Send the receipt for lines a card rendered; counted as in flight until it settles. */
+  receipt(batchIds: readonly string[]): void;
+  /** Whether this window can draw the card; turning true claims a return kept meanwhile. */
+  setCanShow(canShow: boolean): void;
+  /** A read or a receipt is in flight. */
+  busy(): boolean;
+}
+
+/**
+ * Digest reads and receipts, counted rather than flagged: a receipt that settles while a later read
+ * is still out must not let a third read start beside it, or the older response could replace the
+ * newer card. A claim that cannot run yet - one arriving mid-read or mid-receipt, or while the
+ * window cannot draw the card (the standalone voice card, which must not take the digest from a
+ * dashboard: the daemon hands it to whichever window asks first) - is kept, and runs once nothing
+ * is in flight and the card can show.
+ */
+export function createDigestClaims({
+  read,
+  sendReceipt,
+  onRead,
+  canShow,
+}: {
+  read: () => Promise<AwayDigest | null>;
+  sendReceipt: (batchIds: readonly string[]) => Promise<void>;
+  onRead: (digest: AwayDigest) => void;
+  canShow: boolean;
+}): DigestClaims {
+  let inFlight = 0;
+  let waiting = false;
+  let showable = canShow;
+  const settle = (): void => {
+    inFlight -= 1;
+    if (inFlight === 0 && waiting) claim();
+  };
+  function claim(): void {
+    if (!showable || inFlight > 0) {
+      waiting = true;
+      return;
+    }
+    waiting = false;
+    inFlight += 1;
+    void readDigest(read).then((d) => {
+      if (d) onRead(d);
+    }).finally(settle);
+  }
+  return {
+    claim,
+    receipt(batchIds) {
+      if (batchIds.length === 0) return;
+      inFlight += 1;
+      void sendReceipt(batchIds).finally(settle);
+    },
+    setCanShow(next) {
+      showable = next;
+      if (showable && waiting) claim();
+    },
+    busy: () => inFlight > 0,
+  };
+}
+
 /**
  * Away mode's durable state, read from the daemon rather than localStorage.
  *
@@ -164,39 +228,17 @@ export function useAwayMode(awayDigestWaiting = false, canShowDigest = true): {
    */
   const awayEpoch = useRef(0);
 
-  /**
-   * A digest read or a receipt in flight: a waiting read stands down until it lands. A read that
-   * failed is tried again on the next Away poll while lines are still waiting, never in a loop.
-   */
-  const busy = useRef(false);
-  /**
-   * A claim that arrived while `busy`: a return seen mid-read or mid-receipt. It runs once the
-   * request in flight settles, so the digest for that return is not dropped.
-   */
-  const claimWaiting = useRef(false);
-  /**
-   * A window that never draws the card (the standalone voice card) claims nothing: the daemon
-   * hands the digest to whichever window asks first, so a claim here would lose it.
-   */
-  const showsDigest = useRef(canShowDigest);
-  showsDigest.current = canShowDigest;
-  const claim = useCallback(function claimDigest(): void {
-    if (!showsDigest.current) return;
-    if (busy.current) {
-      claimWaiting.current = true;
-      return;
-    }
-    busy.current = true;
-    void readDigest(fetchAwayDigest).then((d) => {
-      if (d) setDigest((showing) => nextDigest(showing, d));
-    }).finally(() => {
-      busy.current = false;
-      if (claimWaiting.current) {
-        claimWaiting.current = false;
-        claimDigest();
-      }
-    });
-  }, []);
+  const claims = useRef<DigestClaims | null>(null);
+  claims.current ??= createDigestClaims({
+    read: fetchAwayDigest,
+    sendReceipt: sendDigestReceipt,
+    onRead: (d) => setDigest((showing) => nextDigest(showing, d)),
+    canShow: canShowDigest,
+  });
+  const claim = useCallback(() => claims.current!.claim(), []);
+  useEffect(() => {
+    claims.current!.setCanShow(canShowDigest);
+  }, [canShowDigest]);
   /**
    * Claim the digest when away goes true -> false.
    *
@@ -215,24 +257,15 @@ export function useAwayMode(awayDigestWaiting = false, canShowDigest = true): {
   // Achievement lines waiting for a card, whether or not this dashboard saw the return: it was
   // opened afterwards, the daemon restarted, or an earlier read's response was lost.
   useEffect(() => {
-    if (shouldReadWaitingDigest({ waiting: awayDigestWaiting, away, showing: digest !== null, busy: busy.current })) claim();
+    if (shouldReadWaitingDigest({ waiting: awayDigestWaiting, away, showing: digest !== null, busy: claims.current!.busy() })) claim();
   }, [awayDigestWaiting, away, digest, claim]);
 
   const receipted = useRef(new WeakSet<AwayDigest>());
   const digestShown = useCallback((shown: AwayDigest) => {
     if (receipted.current.has(shown)) return;
     receipted.current.add(shown);
-    const ids = digestReceiptIds(shown);
-    if (ids.length === 0) return;
-    busy.current = true;
-    void sendDigestReceipt(ids).finally(() => {
-      busy.current = false;
-      if (claimWaiting.current) {
-        claimWaiting.current = false;
-        claim();
-      }
-    });
-  }, [claim]);
+    claims.current!.receipt(digestReceiptIds(shown));
+  }, []);
 
   useEffect(() => {
     let alive = true;

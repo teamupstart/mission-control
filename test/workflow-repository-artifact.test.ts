@@ -941,11 +941,23 @@ test("repair fills missing files from the sealed candidate within the temporary 
   rmSync(join(published, "manifest.json"));
   rmSync(join(published, f.git("hash-object", "other")));
 
+  // The worker releases the charge before it unlinks its .retired proof. Hold that unlink
+  // so the charge is observed inside the window, then wait for the worker itself.
+  const fsp = (await import("node:fs/promises")).default;
+  const unlink = fsp.unlink.bind(fsp);
+  let releaseProof!: () => void;
+  const proofHeld = new Promise<void>(resolve => { releaseProof = resolve; });
+  t.mock.method(fsp, "unlink", async (path: Parameters<typeof unlink>[0]) => {
+    if (String(path).endsWith(".retired")) await proofHeld;
+    return unlink(path);
+  });
   const incoming = await f.service.promote(candidate, f.submission());
   f.activate(incoming);
   assert.ok(await f.service.verify(holder, signal));
   assert.ok(await f.service.verify(incoming, signal));
   await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
+  releaseProof();
+  await Promise.all(f.service["removals"].values());
   assert.equal(lstatSync(surviving, { bigint: true }).ino, inode);
   assert.equal(lstatSync(surviving).mode & 0o777, 0o400);
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);

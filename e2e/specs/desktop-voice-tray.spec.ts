@@ -5,7 +5,7 @@ import { _electron, type ElectronApplication, type JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { say, enableVoice } from "../fixtures/voice.ts";
+import { say, sayAccepted, enableVoice } from "../fixtures/voice.ts";
 import { captureCard, setupCards } from "../fixtures/voice-cards.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
@@ -308,7 +308,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     const words = "check the release notes";
     // Armed before the first hello: going from not listening to listening rebuilds the menu.
     await captureTray(app);
-    expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
+    await sayAccepted(daemon, "Steve, " + words);
     const card = popover.getByRole("status");
     await expect(card).toContainText(words);
     const nativePopover = await app.browserWindow(popover);
@@ -376,7 +376,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
       const read = await route.fetch();
       await route.fulfill({ response: read, json: { ...await read.json() as object, entries: [] } });
     });
-    expect((await say(daemon, "Kept in the heard log")).ok).toBe(true);
+    await sayAccepted(daemon, "Kept in the heard log");
     await expect(reopened.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     await expect(clear).toBeEnabled();
     await expect(reopened).toContainText("Nothing heard yet.");

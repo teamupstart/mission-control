@@ -29,9 +29,10 @@ export const INBOX_SPLIT_TAB_LABELS: Record<InboxSplitTab, string> = {
 /**
  * Where an entry sits in the list. `answer` is settled from the pane; `elsewhere` is a row whose
  * answer lives on another page (a dossier, a run, the session itself), so the pane summarises it
- * and links there; `pinned` is a report a notification opened that the inbox does not list.
+ * and links there; `notice` is a dispatch that did not start, owed no answer and listed under All
+ * only; `pinned` is a report a notification opened that the inbox does not list.
  */
-export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "read" | "snoozed";
+export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "notice" | "read" | "snoozed";
 
 /** Rows the pane can only summarise: each is settled on the page its button opens. */
 export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
@@ -70,7 +71,7 @@ interface EntryBase {
 export type InboxSplitEntry =
   | (EntryBase & {
       type: "item";
-      group: "answer" | "elsewhere" | "read";
+      group: "answer" | "elsewhere" | "notice" | "read";
       /** The fold's row narrowed to this one question or report. */
       item: AttentionItem;
       /** "1 of 2" for a session's questions, null otherwise. */
@@ -132,6 +133,7 @@ export function inboxSplitEntries(
 ): InboxSplitEntry[] {
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
+  const notices: InboxSplitEntry[] = [];
   const read: InboxSplitEntry[] = [];
   for (const item of fold.items) {
     if (item.kind === "session_reviews") {
@@ -168,8 +170,8 @@ export function inboxSplitEntries(
       }
       continue;
     }
-    const group = ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
-    (group === "elsewhere" ? elsewhere : answer).push({
+    const group = item.kind === "launch_failure" ? "notice" : ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
+    (group === "notice" ? notices : group === "elsewhere" ? elsewhere : answer).push({
       type: "item",
       key: item.id,
       group,
@@ -212,7 +214,7 @@ export function inboxSplitEntries(
   const top: InboxSplitEntry[] = pinned && chainRow < 0
     ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
     : [];
-  return [...top, ...answer, ...elsewhere, ...read, ...later];
+  return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
 
 /** The entries a tab lists. A notification's report is listed on every tab but Snoozed. */

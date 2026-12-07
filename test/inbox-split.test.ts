@@ -473,7 +473,7 @@ test("opened with an earlier version of a listed report, the inbox starts on the
   assert.equal(initialSplitKey(entries, null, "r-3"), "report:r-2");
 });
 
-test("a Did not start row is one entry to settle from the pane, titled by its reason, and an entry point can open on it", () => {
+test("a Did not start row is listed under All only, titled by its reason, and an entry point can open on it", () => {
   const failed = mkTask({
     id: "t-failed", kind: "chat", title: "Plan the skins work", status: "failed", sessionId: null,
     error: "git fetch origin failed",
@@ -488,10 +488,12 @@ test("a Did not start row is one entry to settle from the pane, titled by its re
   });
   const entries = inboxSplitEntries(fold, [], null);
   const row = entries.find((entry) => entry.type === "item" && entry.item.kind === "launch_failure")!;
-  assert.equal(row.group, "answer");
+  assert.equal(row.group, "notice");
   assert.equal(row.title, "git fetch origin failed");
   assert.equal(row.at, 4_000);
-  assert.equal(inboxSplitTabCounts(entries).answer, 2);
+  // Owed no answer, so the To answer tab and its count agree with "Nothing to answer".
+  assert.deepEqual(inboxSplitTabCounts(entries), { all: 2, answer: 1, read: 0, snoozed: 0 });
+  assert.deepEqual(entriesForTab(entries, "answer").map((entry) => entry.key), ["review:q-1"]);
   assert.equal(initialSplitKey(entries, null, null), "review:q-1", "untargeted, the top row");
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: row.key }), row.key);
   assert.equal(initialSplitKey(entries, null, null, { focusEntryKey: "launch-failure:gone" }), "review:q-1", "a key no longer listed falls back");

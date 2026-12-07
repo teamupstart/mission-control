@@ -501,7 +501,7 @@ is not used. Inbox categories do not filter these rows, and they are listed even
 dismissals are still loading.
 
 A row is never counted in **to answer** or the Inbox mark, because **did not start** already
-counts it. The inbox header adds **N did not start** instead. With the preview on, clicking
+counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the preview on, clicking
 **did not start** in the top bar opens the inbox on the newest failure's row instead of the board.
 With the preview off, the inbox and **did not start** are unchanged.
 `e2e/specs/inbox-launch-failures.spec.ts` covers a real failed dispatch reaching the row and

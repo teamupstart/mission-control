@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import test, { afterEach } from "node:test";
 import { APP_CONFIG_ENTRIES } from "../src/shared/app-config-entries.ts";
@@ -216,4 +216,31 @@ test("a stored retired review marker still parses, never pauses, and is dropped 
   const saved = setWorktreesConfig({ repositories: { [root]: { enabled: true } } });
   assert.deepEqual(saved.repositories[root], { setupArgv: ["terraform", "init"], preservePaths: [".tools"], enabled: true });
   assert.equal(getWorktreesConfig().repositories[root]?.setupPreservationPending, undefined);
+});
+
+test("a failed setup rerun leaves the slot available to retry instead of quarantining it", async () => {
+  const outage = join(tempDir("registry-outage-"), "down");
+  const flakyInit = [process.execPath, "-e", [
+    'const fs = require("node:fs");',
+    `if (fs.existsSync(${JSON.stringify(outage)})) { console.error("registry returned 503"); process.exit(3); }`,
+    'fs.mkdirSync(".terraform/providers", { recursive: true });',
+    'fs.appendFileSync(".terraform/providers/runs", "run\\n");',
+  ].join(" ")];
+  const { manager, acquire, leases } = await pool(2, { setupArgv: flakyInit });
+  for (const lease of leases) assert.deepEqual(await manager.release(lease), { outcome: "released" });
+  writeFileSync(outage, "");
+  const blocked = await acquire("task", "outage:0");
+  // Both swept slots were passed over and the pool is full, so dispatch can fall back.
+  assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
+  assert.match(blocked.reason, /Setup argv failed on a swept slot.*registry returned 503/);
+  for (const lease of leases) {
+    const slot = manager.store.slot(lease.slotId);
+    assert.equal(slot?.state, "available");
+    assert.equal(slot?.setupStale, true);
+  }
+  rmSync(outage);
+  const recovered = await acquire("task", "recovered:0");
+  assert.equal(recovered.outcome, "acquired", JSON.stringify(recovered));
+  assert.equal(readFileSync(join(recovered.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
+  assert.equal(manager.store.slot(recovered.lease.slotId)?.setupStale, false);
 });

@@ -508,6 +508,8 @@ function splitHeading(entry: InboxSplitEntry): string {
       return "Snoozed";
     case "read":
       return SECTION_TITLES.agent_reports;
+    case "notice":
+      return SECTION_TITLES.launch_failure;
     case "answer":
       return entry.type === "item" ? SECTION_TITLES[entry.item.kind] : "";
   }

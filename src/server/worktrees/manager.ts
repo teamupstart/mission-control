@@ -863,10 +863,7 @@ export class WorktreeManager {
   private checkInputRefusal(reservation: WorktreeSlotRow, leaseId: string,
     inputs: Awaited<ReturnType<typeof sweepIgnored | typeof inspectPooledCheckInputs>>, resetHead?: string,
   ): { reason: string; settled: boolean; residue?: true } | null {
-    const cancel = (reason: string) => {
-      const cancelled = this.cancelUnusedReservation(reservation, leaseId, reason, resetHead);
-      return { reason: cancelled, settled: cancelled === reason };
-    };
+    const cancel = (reason: string) => this.cancelledReservation(reservation, leaseId, reason, resetHead);
     if (!inputs.ok) {
       if (inputs.category === "state") {
         const decision = this.quarantineContamination(reservation, inputs, resetHead);
@@ -915,6 +912,12 @@ export class WorktreeManager {
       reason: `Pool contamination in ${slot.path} matches the finding that quarantined slot ${prior.ordinal} (${prior.path}).`,
       remediation: "Inspect and preserve the artifacts in this checkout, then clear the residue before retrying." + recovery + ` Found ${summary}.`,
     } as const;
+  }
+
+  /** Cancel an unused reservation; settled when the slot is confirmed back to available. */
+  private cancelledReservation(slot: WorktreeSlotRow, leaseId: string, reason: string, resetHead?: string) {
+    const cancelled = this.cancelUnusedReservation(slot, leaseId, reason, resetHead);
+    return { reason: cancelled, settled: cancelled === reason };
   }
 
   private cancelUnusedReservation(slot: WorktreeSlotRow, leaseId: string, reason: string, resetHead?: string): string {
@@ -1453,6 +1456,12 @@ export class WorktreeManager {
             const reason = setup.reason !== null
               ? redactClaimValues(setup.reason, received)
               : setup.outcomeUnknown ? "setup outcome could not be proven" : "setup failed";
+            if (setupStale) {
+              // A rerun can fail transiently (a registry outage). The slot stays available and
+              // stale, so its next lease retries setup; occupancy screening still guards reuse.
+              return skipOrFail(this.cancelledReservation(reservation, leaseId,
+                `Setup argv failed on a swept slot; it will run again at the slot's next lease. ${reason}`, input.baseSha));
+            }
             this.quarantine(
               reservation,
               "transition",

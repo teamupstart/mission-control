@@ -94,6 +94,13 @@ test("a dispatch that did not start is a Did not start row in the inbox, and its
     await expect(row.getByRole("button", { name: "Retry" })).toBeVisible();
     await expect(row.getByRole("button", { name: "Show" })).toBeVisible();
     await shoot(dashboard, "01-did-not-start-row", inbox);
+    // Listed under All only: the To answer tab agrees with "Nothing to answer".
+    const toAnswer = inbox.getByRole("tab", { name: /To answer/ });
+    await expect(toAnswer).toContainText("0");
+    await toAnswer.click();
+    await expect(inbox.getByRole("listbox", { name: "Inbox items" }).getByRole("option")).toHaveCount(0);
+    await inbox.getByRole("tab", { name: /All/ }).click();
+    await expect(row).toBeVisible();
 
     // Dismiss is the launch failure's own: the row, the top bar figure and the tile go together.
     await row.getByRole("button", { name: "Dismiss" }).click();

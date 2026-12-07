@@ -58,7 +58,7 @@ const transcript = (text: string) => ({
 
 const KEYBINDINGS = JSON.stringify({
   bindings: [
-    { context: "Global", bindings: { "ctrl+x 1": "command:mission-session-1", "ctrl+x 2": "command:mission-session-2", "ctrl+x /": "command:mission-keys" } },
+    { context: "Chat", bindings: { "ctrl+x i": "command:mission-key-inbox", "ctrl+x 1": "command:mission-session-1", "ctrl+x 2": "command:mission-session-2", "ctrl+x /": "command:mission-keys" } },
   ],
 });
 
@@ -109,7 +109,7 @@ function world(on: On, options: { flag: boolean }) {
   return { clock, opened, closed, toasts: { lines: () => toasts.filter((text) => !/is newer than Mission Control/.test(text)), all: toasts } };
 }
 
-test("ctrl+x 1 opens the first session by launch full screen with the keyboard in it, Esc going back to the prompt", async ($, on) => {
+test("ctrl+x 1 opens the first session by launch full screen, Esc going back to the prompt", async ($, on) => {
   const { clock, opened, toasts } = world(on, { flag: true });
   await $.session.start({ cwd: "/repo", surface: "terminal", isInteractive: true });
   await clock.settle();
@@ -147,7 +147,7 @@ test("ctrl+x i steps back from the chat to the list, then closes, and reopens on
   await clock.settle();
   expect(opened.at(-1)?.placement).toBe("full");
 
-  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await $.command.run({ command: "mission-key-inbox", args: "" });
   await clock.settle();
   expect(closed.length).toBe(0);
   expect(opened.at(-1)?.placement).toBeUndefined();
@@ -157,11 +157,11 @@ test("ctrl+x i steps back from the chat to the list, then closes, and reopens on
   expect(await list.find({ type: "Text", text: /late-session/ })).toBeDefined();
   await list.unmount();
 
-  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await $.command.run({ command: "mission-key-inbox", args: "" });
   await clock.settle();
   expect(closed.length).toBe(1);
 
-  await $.command.run({ command: "mission-control-inbox", args: "" });
+  await $.command.run({ command: "mission-key-inbox", args: "" });
   await clock.settle();
   expect(opened.at(-1)?.placement).toBeUndefined();
   const reopened = await $.ui.mount(pane("terminal", "dock"));

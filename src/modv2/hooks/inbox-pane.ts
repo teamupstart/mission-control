@@ -4,7 +4,7 @@ import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postResidentAc
 import type { DaemonFetcher } from "./daemon.ts";
 import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
-import { inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { composerKey, inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
 import { readBoundChords } from "./shortcuts.ts";
 
 /**
@@ -106,23 +106,38 @@ export async function focusInbox($: EngineInterface): Promise<void> {
 }
 
 /**
- * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer. Opened
- * without `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock
- * still showing that conversation, where a card pressed in the list goes back to the list on Esc.
+ * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer, so what
+ * the person types next goes to that session and never to the prompt. Opened without
+ * `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock still
+ * showing that conversation, where a card pressed in the list goes back to the list on Esc.
  * The pane must already be shown (`register.ts` shows it first), or showing it would go back.
+ *
+ * While the composer holds the keyboard Claude Code runs no chord (see `SHORTCUT_CONTEXT`): Esc, or
+ * Shift+Tab off the field, frees them.
  */
 export async function followInboxFocused($: EngineInterface, target: FollowTarget): Promise<void> {
   const ctl = controller;
   if (!ctl) return;
   ctl.follow(target);
   const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, placement: "full", focus: true });
-  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+  if (!opened.isPlaced) {
+    $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+    return;
+  }
+  // Opening with `focus` starts the ring on nothing, so the first key typed would fall through to the
+  // prompt. A session that takes no messages draws no composer, and the ring stays where it is. The
+  // jump has already happened, so a host that cannot move the ring (none drawn, as under `claude
+  // plugin test`) leaves the pane open rather than failing the chord.
+  const why = await $.ui
+    .focus({ requestId: INBOX_PANE_ID, key: composerKey(target.taskId) })
+    .then((focused) => focused.deny, (error: unknown) => (error instanceof Error ? error.message : String(error)));
+  if (why) $.ui.log(`mission-controller inbox: the composer did not take the keyboard (${why})`, { to: "debug" });
 }
 
 /**
- * The inbox command while the pane shows a conversation or the sheet and the shortcuts are on: back
- * to the docked list with the keyboard on it, so `ctrl+x i` steps back before it closes. False when
- * there was nothing to step back from, and the command shows or hides the pane instead.
+ * The `ctrl+x i` shortcut while the pane shows a conversation or the sheet: back to the docked list
+ * with the keyboard on it, so the chord steps back before it closes. False when there was nothing to
+ * step back from, and the chord shows or hides the pane instead.
  */
 export async function inboxToList($: EngineInterface): Promise<boolean> {
   const ctl = controller;

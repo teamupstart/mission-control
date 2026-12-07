@@ -572,20 +572,61 @@ test("Following a session closes the sheet, so a jump always lands on the chat",
   assert.equal(ctl.snapshot().chat?.taskId, "early");
 });
 
-test("A shortcut pressed with the pane hidden reads the list first, and steps from what is followed", async () => {
+test("Every shortcut reads the list fresh, so a session launched since the last poll already has its number", async () => {
   let reads = 0;
-  let clock = 50_000;
-  const { ctl } = harness({ inbox: async () => (reads++, launched()), now: async () => clock });
+  let items = [item({ taskId: "early", title: "early", startedAt: 100 })];
+  const { ctl } = harness({ inbox: async () => (reads++, ok(inbox(items))) });
   ctl.setShortcuts(true);
   assert.deepEqual(await ctl.slot("session", 1), { kind: "follow", target: { taskId: "early", title: "early" } });
   assert.equal(reads, 1, "the list was read for the shortcut");
-  assert.deepEqual(await ctl.slot("session", 2), { kind: "follow", target: { taskId: "late", title: "late" } });
-  assert.equal(reads, 1, "a read under a poll old is used as it is");
-  clock += POLL.listMs + 1;
-  await ctl.slot("session", 1);
-  assert.equal(reads, 2, "an older one is read again");
+  items = [...items, item({ taskId: "late", title: "late", startedAt: 200 })];
+  assert.deepEqual(await ctl.slot("session", 2), { kind: "follow", target: { taskId: "late", title: "late" } }, "launched a moment ago, within one poll");
+  assert.equal(reads, 2);
   ctl.follow({ taskId: "late", title: "late" });
   assert.deepEqual(await ctl.step(1), { kind: "follow", target: { taskId: "early", title: "early" } }, "] from the last wraps to the first");
+});
+
+test("A shortcut falls back to the last list when a fresh read fails", async () => {
+  let up = true;
+  const { ctl } = harness({ inbox: async () => (up ? launched() : ({ kind: "down" }) as DaemonResult<never>) });
+  ctl.setShortcuts(true);
+  await ctl.slot("session", 1);
+  up = false;
+  assert.deepEqual(await ctl.slot("session", 2), { kind: "follow", target: { taskId: "late", title: "late" } });
+});
+
+test("Hiding the pane drops the sheet, so the pane reopens on the list and the sheet chord shows it again", async () => {
+  const { ctl } = harness({ inbox: async () => launched() });
+  ctl.setShown(true);
+  await settle();
+  ctl.setShortcuts(true);
+  assert.equal(ctl.toggleSheet(), true);
+  ctl.setShown(false);
+  assert.equal(ctl.snapshot().shortcuts?.sheet, false, "the banner's toggle closed the pane with the sheet up");
+  ctl.setShown(true);
+  assert.equal(ctl.snapshot().shortcuts?.sheet, false, "reopening shows the list");
+  ctl.setShown(false);
+  assert.equal(ctl.toggleSheet(), true, "the first ctrl+x / after a close shows the sheet, not a hidden toggle");
+});
+
+test("Each list read carries the shortcuts flag, so turning it on or off shows at the next poll", async () => {
+  let flag: boolean | undefined = false;
+  const { ctl, fire } = harness({ inbox: async () => ok({ ...inbox([item({ taskId: "late", title: "late", startedAt: 200, changedAt: 9 }), item({ taskId: "early", title: "early", startedAt: 100, changedAt: 1 })]), keyboardShortcuts: flag }) });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(ctl.snapshot().shortcuts, null);
+  flag = true;
+  await fire();
+  assert.ok(ctl.snapshot().shortcuts, "on without a chord pressed");
+  assert.deepEqual(ctl.snapshot().sections?.sessions.map((s) => s.taskId), ["early", "late"], "Running in launch order");
+  ctl.toggleSheet();
+  flag = undefined;
+  await fire();
+  assert.ok(ctl.snapshot().shortcuts?.sheet, "an older daemon's answer, without the field, leaves the flag as it was");
+  flag = false;
+  await fire();
+  assert.equal(ctl.snapshot().shortcuts, null, "off at the next poll, sheet and keycaps gone");
+  assert.deepEqual(ctl.snapshot().sections?.sessions.map((s) => s.taskId), ["late", "early"]);
 });
 
 test("A shortcut while the daemon has never answered says so instead of opening nothing", async () => {

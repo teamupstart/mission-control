@@ -94,8 +94,8 @@ export interface InboxController {
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
   /**
    * Whether the `modv2-keys` flag is on, as a registration just answered. The pane numbers its cards
-   * and orders Running by launch only while it is. Each registration sets it, so a flag turned off
-   * applies at the next read.
+   * and orders Running by launch only while it is. Each list read also carries the flag, so turning it
+   * on or off shows at the next poll.
    */
   setShortcuts: (on: boolean) => void;
   /** The chord each shortcut command is bound to in the person's keybindings file (`boundChords`). */
@@ -105,10 +105,10 @@ export interface InboxController {
   /**
    * `ctrl+x i` while the shortcuts are on: leaves a followed conversation, or the sheet, for the list,
    * and says it did. False when the list already shows or the flag is off, so the chord shows or hides
-   * the pane as `/mission-control-inbox` always has.
+   * the pane as `/mission-control-inbox` does.
    */
   toList: () => boolean;
-  /** Session (or resident) `slot`, from 1, to follow; read fresh first when the last read is old. */
+  /** Session (or resident) `slot`, from 1, to follow, from a list read fresh for the keypress. */
   slot: (kind: "session" | "resident", slot: number) => Promise<JumpOutcome>;
   /**
    * The next (`1`) or previous (`-1`) of whatever is followed, a session or a resident, wrapping at
@@ -204,6 +204,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     health = "live";
     readAt = at;
     read = { inbox: inbox.value, runs };
+    // Every list read carries the flag, so turning it on or off shows at the next poll, not the next chord.
+    if (inbox.value.keyboardShortcuts !== undefined) applyShortcuts(inbox.value.keyboardShortcuts);
     forgetSettled(inbox.value);
     regroup();
     deps.redraw();
@@ -311,16 +313,25 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     deps.redraw();
   }
 
-  /** The list as read at most one poll ago: a shortcut pressed with the pane hidden reads it first. */
+  /**
+   * The list read again for a shortcut, so a session launched since the last poll already has its
+   * number. A read that fails falls back to the last one.
+   */
   async function freshSections(): Promise<InboxSections | null> {
-    if (!sections || (await deps.now()) - readAt > POLL.listMs) {
-      try {
-        await readList();
-      } catch (error) {
-        deps.log(`mission-controller inbox: a read for a shortcut failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
+    try {
+      await readList();
+    } catch (error) {
+      deps.log(`mission-controller inbox: a read for a shortcut failed: ${error instanceof Error ? error.message : String(error)}`);
     }
     return sections;
+  }
+
+  /** The `modv2-keys` flag as a registration or a list read reports it. The caller regroups and redraws. */
+  function applyShortcuts(on: boolean): boolean {
+    if (shortcuts === on) return false;
+    shortcuts = on;
+    if (!on) sheet = false;
+    return true;
   }
 
   function leaveChat(): void {
@@ -360,6 +371,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       } else {
         listLoop.stop();
         chatLoop.stop();
+        // The pane reopens on the list, and a sheet chord pressed while it is hidden shows the sheet.
+        sheet = false;
       }
     },
     follow: (target) => {
@@ -502,9 +515,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       }
     },
     setShortcuts: (on) => {
-      if (shortcuts === on) return;
-      shortcuts = on;
-      if (!on) sheet = false;
+      if (!applyShortcuts(on)) return;
       regroup();
       deps.redraw();
     },

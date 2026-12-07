@@ -83,7 +83,7 @@ test("] and [ step within the kind followed, wrapping at either end", () => {
   assert.match(NOT_READ, /has not answered yet/);
 });
 
-const ALL_BOUND = boundChords({ bindings: [{ context: "Global", bindings: Object.fromEntries(HEADLESS_SHORTCUTS.map((s) => [s.chord, commandAction(s.command)])) }] });
+const ALL_BOUND = boundChords({ bindings: [{ context: "Chat", bindings: Object.fromEntries(HEADLESS_SHORTCUTS.map((s) => [s.chord, commandAction(s.command)])) }] });
 
 const actions = { toggleSheet: () => true } as unknown as InboxActions;
 
@@ -134,7 +134,7 @@ test("the sheet lists every shortcut with its chord, slots as one row, and leads
   const sheet = lines(sheetNodes({ chords: ALL_BOUND, sheet: true }, 48, actions));
   assert.equal(sheet[0], "[← Back to inbox]");
   assert.equal(sheet[1], "Keyboard shortcuts");
-  const rows = sheet.slice(3, -1);
+  const rows = sheet.slice(3, -2);
   assert.deepEqual(rows.map((r) => r.replace(/\s+/g, " ")), [
     "⌃x i Open, close, or back to list",
     "⌃x d Open the dispatch launcher",
@@ -144,7 +144,9 @@ test("the sheet lists every shortcut with its chord, slots as one row, and leads
     "⌃x [ Previous session or resident",
     "⌃x / Show or hide these shortcuts",
   ]);
-  assert.match(sheet.at(-1)!, /^Esc returns to your prompt/);
+  assert.match(sheet.at(-2)!, /^Esc returns to your prompt/);
+  // A jump lands in the composer, where Claude Code runs no chord, so the sheet says how to free them.
+  assert.equal(sheet.at(-1), "While you type a message, press Esc or Shift+Tab before a shortcut.");
   assert.equal(rows.some((r) => r.includes("…") && !r.includes("⌃x 1 …") && !r.includes("⌃x r 1 …")), false, "no label is clipped");
   assert.deepEqual(lines(inboxNodes(snapshot({ shortcuts: { chords: ALL_BOUND, sheet: true } }), 48, actions)).slice(0, 2), sheet.slice(0, 2), "the open sheet takes the list's place");
 });

@@ -16,8 +16,13 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
   pass no arguments, so each slot is its own command.
 - **A mod cannot ship default keybindings.** Only `~/.claude/keybindings.json` (or
   `$CLAUDE_CONFIG_DIR/keybindings.json`) holds them.
-- **The `Pane` context reserves the `ctrl+x` prefix** for its own chords, so every chord is bound in
-  both `Global` and `Pane`.
+- **Claude Code runs a `command:` binding only from the `Chat` context**, and warns about one in any
+  other. A `Chat` binding still runs in a full pane while the keyboard is off a text field, so every
+  chord is bound in `Chat` alone. An earlier build bound them in `Global` and `Pane`; `mctl setup`
+  moves those entries into `Chat`.
+- **No chord runs while a text field holds the keyboard**, a pane's composer included. A jump puts
+  the keyboard in the composer so typing reaches that session, and Esc or Shift+Tab frees the chords
+  again; the sheet says so.
 - **Only unshifted punctuation is documented as a chord key** (`ctrl+x =`, `ctrl+x -`), so the
   cheat sheet is `ctrl+x /`, not `ctrl+x ?`.
 
@@ -28,7 +33,7 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
 
    | Chord              | Command                                  | Does                                     |
    | ------------------ | ---------------------------------------- | ---------------------------------------- |
-   | `ctrl+x i`         | `mission-control-inbox` (existing)       | Open, close, or back to the list         |
+   | `ctrl+x i`         | `mission-key-inbox`                      | Open, close, or back to the list         |
    | `ctrl+x d`         | `mission-key-dispatch`                   | Open the launcher; again closes the menu |
    | `ctrl+x 1` to `9`  | `mission-session-1` to `mission-session-9`   | Open running session N               |
    | `ctrl+x r 1` to `9`| `mission-resident-1` to `mission-resident-9` | Open resident chat N                 |
@@ -70,7 +75,8 @@ resident's chat. On the dashboard ⌘1 opens the first running session and ⌥1 
 
 - That a plugin-registered command fires from a `command:` binding: the docs show only built-in
   commands.
-- That a `Pane`-context chord fires while the pane holds the keys.
+- That a `Chat`-context chord fires while the pane holds the keys. Checked on 2.1.337: it does,
+  except while a text field holds them.
 - That `[` and `]` parse as chord keys. Run Claude Code with `--debug`, which logs unknown keys.
 
 ## Verification

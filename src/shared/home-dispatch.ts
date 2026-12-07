@@ -309,6 +309,12 @@ export const HomeDispatchInboxSchema = z.object({
   global: HomeDispatchGlobalSchema.optional(),
   /** The person's own settings the mod follows, sent with the inbox it already polls. Optional so an older daemon's answer still parses. */
   prefs: z.object({ idleBandHidden: z.boolean() }).optional(),
+  /**
+   * Whether the `modv2-keys` flag is on, as the registration answer's `keyboardShortcuts` says, sent
+   * with every inbox so the pane's keycaps and order follow the flag at the next poll. Optional so an
+   * older daemon's answer still parses; absent leaves the registration's answer standing.
+   */
+  keyboardShortcuts: z.boolean().optional(),
   /** Foreman's presence, sent with the inbox the mod already polls. Optional so an older daemon's answer still parses. */
   foreman: HomeDispatchForemanSchema.optional(),
 });

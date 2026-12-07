@@ -404,6 +404,11 @@ function followNodes(snapshot: InboxSnapshot, chat: ChatSnapshot, columns: numbe
   return out;
 }
 
+/** The key of a followed conversation's composer, where a shortcut's jump puts the keyboard (`inbox-pane.ts`). */
+export function composerKey(taskId: string): string {
+  return `compose:${taskId}`;
+}
+
 function composerNodes(chat: ChatSnapshot, actions: InboxActions): InboxNode[] {
   if (chat.ended) return [text([span("This session has ended. Its conversation stays readable here.", "meta")])];
   if (chat.canMessage === false) return [text([span("This session can't take messages from here.", "meta")])];
@@ -412,7 +417,7 @@ function composerNodes(chat: ChatSnapshot, actions: InboxActions): InboxNode[] {
     {
       kind: "composer",
       input: {
-        key: `compose:${chat.taskId}`,
+        key: composerKey(chat.taskId),
         placeholder: chat.sending ? "Sending…" : `Message ${clip(plain(chat.title), 30)}`,
         value: chat.draft,
         submitLabel: "Send",
@@ -485,5 +490,7 @@ export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, action
   }
   if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
   out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
+  // Claude Code runs no chord while a text field holds the keyboard, and a jump lands in one.
+  out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
   return out;
 }

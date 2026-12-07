@@ -15,7 +15,7 @@ import type { DigestAchievements } from "../away/digest.ts";
 import { digestBatches } from "./store.ts";
 
 /** Whether achievements are shown at all: the preview flag is on and the off switch is on. */
-function achievementsShownNow(): boolean {
+export function achievementsShownNow(): boolean {
   return featureEnabled(ACHIEVEMENTS_FLAG_ID) && getUiConfig(false).achievementsEnabled;
 }
 

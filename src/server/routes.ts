@@ -119,7 +119,7 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
-import { readAchievementDigest } from "./achievements/digest.ts";
+import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
 import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
 import { achievementOperatorRequest, foremanDeclaredRequest } from "./achievements/requests.ts";
 import { noteAchievementSignal } from "./achievements/signals.ts";
@@ -478,7 +478,7 @@ import {
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
-import { emptyBuffer, summarizeBuffer } from "@shared/away-buffer.ts";
+import { emptyBuffer, summarizeBuffer, withoutAchievements } from "@shared/away-buffer.ts";
 import type { AwayWatcher } from "./away/watcher.ts";
 import {
   getHarnessesConfig,
@@ -8362,7 +8362,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * fills when the window CLOSES. Polling it for a live count would read 204 for the
    * whole away window and then destroy the digest on the one read that worked.
    */
-  app.get("/api/away/buffer", (c) => c.json(summarizeBuffer(away?.buffer() ?? null)));
+  app.get("/api/away/buffer", (c) => {
+    const buf = away?.buffer() ?? null;
+    // Achievement unlocks are the operator's own and shown only while achievements are: an agent's
+    // read, or one while the flag or the off switch is off, counts the window's other events alone.
+    // The buffer itself keeps them, so they still reach the return digest once achievements are on.
+    const shown = buf && !(achievementOperatorRequest(c) && achievementsShownNow()) ? withoutAchievements(buf) : buf;
+    return c.json(summarizeBuffer(shown));
+  });
 
   /**
    * The return digest, read once. 204 when there is nothing to report - either you
@@ -10309,7 +10316,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // tells every other dashboard window to drop it. A batch no longer `pending` (another window
   // got there first, or it went to the Away digest) changes nothing, so a repeat is harmless.
   app.post("/api/achievements/batches/:id/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
-    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    // Only the operator's own dashboard settles a batch: not an agent, a session driving
+    // another, an MCP route or Foreman.
+    if (!achievementOperatorRequest(c)) return c.json({ error: "not found" }, 404);
     const changed = acknowledgeBatch(c.req.param("id"));
     if (changed) registry.emitAchievements(achievementsView(getUiConfig(false).achievementsEnabled), null);
     return c.json({ ok: true, changed });
@@ -10319,7 +10328,9 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   // `digest` becomes `digest-claimed`, which turns `awayDigestWaiting` false in every window.
   // Nothing else sets `digest-claimed`; ids in any other status change nothing.
   app.post("/api/achievements/digest/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), async (c) => {
-    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    // Only the operator's own dashboard settles a batch: not an agent, a session driving
+    // another, an MCP route or Foreman.
+    if (!achievementOperatorRequest(c)) return c.json({ error: "not found" }, 404);
     const parsed = await parseBody(c, AchievementDigestReceiptSchema);
     if (!parsed.ok) return parsed.res;
     const claimed = claimDigestBatches(parsed.data.batchIds);

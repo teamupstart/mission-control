@@ -223,6 +223,47 @@ test("with the flag off the acknowledgement routes do not exist", async (t) => {
   assert.equal((await call("POST", "/api/achievements/digest/ack", { batchIds: [] })).status, 404);
 });
 
+const FOREMAN = {
+  "x-mission-operation-id": "f".repeat(32),
+  "x-mission-operation-surface": "automation",
+  "x-mission-operation-actor": "foreman",
+};
+
+test("only the operator acknowledges: an agent or a Foreman-declared request finds no route", async (t) => {
+  overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
+  seedBatch("p", "pending", ["line-by-line"]);
+  seedBatch("d", "digest", ["first-chat"]);
+  const { call } = app();
+  for (const headers of [AGENT, FOREMAN]) {
+    assert.equal((await call("POST", "/api/achievements/batches/p/ack", undefined, headers)).status, 404);
+    assert.equal((await call("POST", "/api/achievements/digest/ack", { batchIds: ["d"] }, headers)).status, 404);
+  }
+  assert.deepEqual(statuses(), ["live:pending", "live:digest"], "nothing was settled");
+});
+
+test("the open window's buffer counts unlocks only for the operator while achievements are shown", async (t) => {
+  overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
+  seedBatch("d", "digest", ["first-chat", "tasks-completed:1"]);
+  setAwayConfig({ away: true });
+  const watcher = startAwayWatcher({
+    subscribe: () => () => undefined,
+    awayScopeView: () => ({ sessions: [], tasks: [] }),
+  }, () => Date.now(), { achievementAlerts: achievementAwayAlerts });
+  t.after(() => watcher.stop());
+  watcher.tick();
+  const { call } = app({ away: watcher } as never);
+  const count = async (headers: Record<string, string> = {}) =>
+    ((await (await call("GET", "/api/away/buffer", undefined, headers)).json()) as { count: number }).count;
+
+  assert.equal(await count(), 2, "the operator sees the unlocks piling up");
+  assert.equal(await count(AGENT), 0, "an agent's read counts the window's other events alone");
+  assert.equal(await count(FOREMAN), 0);
+  setUiConfig({ achievementsEnabled: false });
+  assert.equal(await count(), 0, "the off switch hides them from the operator too");
+  setUiConfig({ achievementsEnabled: true });
+  assert.equal(summarizeBuffer(watcher.buffer()).count, 2, "the buffer itself keeps them for the return digest");
+});
+
 // ---- the Away watcher ----
 
 test("a daemon restarted while away counts the unlocks still `digest` in its new window", (t) => {

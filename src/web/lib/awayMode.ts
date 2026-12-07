@@ -128,7 +128,7 @@ export async function sendDigestReceipt(batchIds: readonly string[]): Promise<vo
  * `null` until the first read lands - callers should treat that as "not away yet"
  * rather than guessing, so a slow daemon can't silently buffer alerts nobody sees.
  */
-export function useAwayMode(awayDigestWaiting = false): {
+export function useAwayMode(awayDigestWaiting = false, canShowDigest = true): {
   away: AwayConfig | null;
   setAway: (patch: Partial<AwayConfig>) => Promise<void>;
   /** The digest for the window you just ended, until dismissed. */
@@ -169,13 +169,32 @@ export function useAwayMode(awayDigestWaiting = false): {
    * failed is tried again on the next Away poll while lines are still waiting, never in a loop.
    */
   const busy = useRef(false);
-  const claim = useCallback(() => {
-    if (busy.current) return;
+  /**
+   * A claim that arrived while `busy`: a return seen mid-read or mid-receipt. It runs once the
+   * request in flight settles, so the digest for that return is not dropped.
+   */
+  const claimWaiting = useRef(false);
+  /**
+   * A window that never draws the card (the standalone voice card) claims nothing: the daemon
+   * hands the digest to whichever window asks first, so a claim here would lose it.
+   */
+  const showsDigest = useRef(canShowDigest);
+  showsDigest.current = canShowDigest;
+  const claim = useCallback(function claimDigest(): void {
+    if (!showsDigest.current) return;
+    if (busy.current) {
+      claimWaiting.current = true;
+      return;
+    }
     busy.current = true;
     void readDigest(fetchAwayDigest).then((d) => {
       if (d) setDigest((showing) => nextDigest(showing, d));
     }).finally(() => {
       busy.current = false;
+      if (claimWaiting.current) {
+        claimWaiting.current = false;
+        claimDigest();
+      }
     });
   }, []);
   /**
@@ -208,8 +227,12 @@ export function useAwayMode(awayDigestWaiting = false): {
     busy.current = true;
     void sendDigestReceipt(ids).finally(() => {
       busy.current = false;
+      if (claimWaiting.current) {
+        claimWaiting.current = false;
+        claim();
+      }
     });
-  }, []);
+  }, [claim]);
 
   useEffect(() => {
     let alive = true;

@@ -180,9 +180,36 @@ export function createCelebrationQueue(deps: CelebrationQueueDeps): CelebrationQ
   };
 }
 
-/** Tell the daemon a batch was shown. A plain request: achievements record no telemetry action. */
-export function acknowledgeCelebratedBatch(batchId: string): void {
-  void fetch(`/api/achievements/batches/${encodeURIComponent(batchId)}/ack`, { method: "POST" }).catch(() => undefined);
+/** How long to wait before each retry of a failed acknowledgement. */
+export const ACK_RETRY_DELAYS_MS = [1_000, 5_000, 20_000] as const;
+
+/**
+ * Tell the daemon a batch was shown. A plain request: achievements record no telemetry action.
+ * A network failure or a 5xx is retried after each of `ACK_RETRY_DELAYS_MS`; the celebration is
+ * never replayed meanwhile, since the queue already holds the id as shown. A refusal (4xx: the
+ * flag went off, or the caller is not the operator) is not retried. A batch left unacknowledged
+ * stays `pending` and is celebrated again on the next load, so the final failure is logged.
+ */
+export async function acknowledgeCelebratedBatch(
+  batchId: string,
+  post: (url: string) => Promise<Response> = (url) => fetch(url, { method: "POST" }),
+  wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+): Promise<boolean> {
+  const url = `/api/achievements/batches/${encodeURIComponent(batchId)}/ack`;
+  let reason = "";
+  for (let attempt = 0; attempt <= ACK_RETRY_DELAYS_MS.length; attempt++) {
+    if (attempt > 0) await wait(ACK_RETRY_DELAYS_MS[attempt - 1]!);
+    try {
+      const response = await post(url);
+      if (response.ok) return true;
+      reason = `HTTP ${response.status}`;
+      if (response.status < 500) break;
+    } catch (error) {
+      reason = error instanceof Error ? error.message : String(error);
+    }
+  }
+  console.warn(`[achievements] could not acknowledge celebration ${batchId} (${reason}); it shows again on the next load`);
+  return false;
 }
 
 /**
@@ -194,7 +221,10 @@ export function useCelebrations(view: AchievementsView | null, hold: Celebration
   dismiss: () => void;
 } {
   const queue = useRef<CelebrationQueue | null>(null);
-  queue.current ??= createCelebrationQueue({ acknowledge: acknowledgeCelebratedBatch, chime: (kind) => { playChime(kind); } });
+  queue.current ??= createCelebrationQueue({
+    acknowledge: (id) => { void acknowledgeCelebratedBatch(id); },
+    chime: (kind) => { playChime(kind); },
+  });
   const [current, setCurrent] = useState<Celebration | null>(null);
 
   useEffect(() => {

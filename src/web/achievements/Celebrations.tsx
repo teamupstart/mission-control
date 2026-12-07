@@ -66,7 +66,11 @@ export function UnlockRibbon({
   onClose: () => void;
 }): React.JSX.Element | null {
   const lead = celebration.lead;
-  const [paused, setPaused] = useState(false);
+  // Pointer and keyboard focus pause independently: moving the pointer away while a button keeps
+  // focus, or tabbing out while the pointer still rests on it, leaves the ribbon paused.
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const paused = hovered || focused;
   const remaining = useRef(RIBBON_MS);
   const close = useRef(onClose);
   close.current = onClose;
@@ -91,10 +95,10 @@ export function UnlockRibbon({
       className={`unlock-ribbon${paused ? " is-paused" : ""}`}
       role="status"
       aria-label="Achievement unlocked"
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPaused(false); }}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false); }}
     >
       <AchievementEmblem emblem={unlockEmblem(lead)} locked={false} />
       <div className="unlock-ribbon-body">
@@ -215,6 +219,7 @@ export function LevelUpDialog({
       onClose={onClose}
       className="modal achievement-celebration-dialog is-level-up"
       role="dialog"
+      ariaModal
       ariaLabel="Level up"
     >
       <DialogHead title="Level up" onClose={onClose} />
@@ -264,6 +269,7 @@ export function AchievementsSummaryDialog({
       onClose={onClose}
       className="modal achievement-celebration-dialog is-summary"
       role="dialog"
+      ariaModal
       ariaLabel={backfill ? "Achievements are on" : "Achievements are back on"}
     >
       <DialogHead title={backfill ? "Achievements are on" : "Achievements are back on"} onClose={onClose} />
@@ -338,7 +344,10 @@ export function AchievementCelebrations({
     ? celebrationHold({ voice, away, tourActive: view.tourActive || localTourActive, enabled: view.enabled, digestShowing })
     : null;
   const { current, dismiss } = useCelebrations(view, hold, chimeOn);
-  if (!current || !view) return null;
+  // A hold that starts while one is showing suspends it: the queue keeps it as current, so it comes
+  // back (a ribbon with its full time again) once the reply ends, the tour closes or Away goes off.
+  // Turning achievements off dismisses it instead, in `useCelebrations`.
+  if (!current || !view || hold) return null;
   const open = (item?: string) => {
     dismiss();
     onOpenTrack(item);

@@ -17,6 +17,8 @@ import {
   unlockName,
 } from "../src/shared/achievement-celebrations.ts";
 import {
+  ACK_RETRY_DELAYS_MS,
+  acknowledgeCelebratedBatch,
   celebrationChime,
   celebrationHold,
   createCelebrationQueue,
@@ -269,4 +271,38 @@ test("the race guard keeps the card only when every batch the read names is alre
   const bare = digest({ lines: ["Task done: x"] });
   const read = digest({ achievements: lines, achievementBatchIds: ["b1"] });
   assert.equal(nextDigest(bare, read), read);
+});
+
+test("a celebration acknowledgement retries a network failure or a 5xx, and never a refusal", async (t) => {
+  const warn = t.mock.method(console, "warn", () => undefined);
+  const waits: number[] = [];
+  const wait = async (ms: number) => { waits.push(ms); };
+  const replies = (...outcomes: Array<number | Error>) => {
+    const urls: string[] = [];
+    const post = async (url: string) => {
+      urls.push(url);
+      const next = outcomes.shift()!;
+      if (next instanceof Error) throw next;
+      return new Response(null, { status: next });
+    };
+    return { post, urls };
+  };
+
+  const flaky = replies(new Error("offline"), 503, 200);
+  assert.equal(await acknowledgeCelebratedBatch("b 1", flaky.post, wait), true);
+  assert.deepEqual(flaky.urls, Array(3).fill("/api/achievements/batches/b%201/ack"));
+  assert.deepEqual(waits, ACK_RETRY_DELAYS_MS.slice(0, 2));
+  assert.equal(warn.mock.callCount(), 0);
+
+  waits.length = 0;
+  const refused = replies(404);
+  assert.equal(await acknowledgeCelebratedBatch("b", refused.post, wait), false);
+  assert.equal(refused.urls.length, 1, "a 4xx is final");
+  assert.deepEqual(waits, []);
+  assert.match(String(warn.mock.calls[0]!.arguments[0]), /could not acknowledge celebration b \(HTTP 404\)/);
+
+  const down = replies(...Array(ACK_RETRY_DELAYS_MS.length + 1).fill(500));
+  assert.equal(await acknowledgeCelebratedBatch("b", down.post, wait), false);
+  assert.equal(down.urls.length, ACK_RETRY_DELAYS_MS.length + 1, "it gives up after the last delay");
+  assert.equal(warn.mock.callCount(), 2);
 });

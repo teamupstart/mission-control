@@ -229,6 +229,11 @@ test("reaching Squad is the Level up dialog, and its content clears the border",
   await createMission(daemon);
   const dialog = levelUp(page);
   await expect(dialog).toBeVisible({ timeout: 20_000 });
+  // Modal: focus moves in and Tab stays inside.
+  await expect(dialog).toHaveAttribute("aria-modal", "true");
+  await expect.poll(() => dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
+  expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true);
   await expect(dialog.getByRole("heading", { name: "Squad" })).toBeVisible();
   await expect(dialog).toContainText("Level 2 · Yegge level 6");
   // What earned it is named from Squad's gates in the catalogue.
@@ -333,6 +338,41 @@ for (const [hold, frame] of [
     await expect(ribbon(page).locator(".unlock-ribbon-name")).toHaveText("Tour guide");
   });
 }
+
+test("a ribbon showing when a reply starts speaking steps aside and returns; pointer and focus pause it apart, and Tab walks its buttons", async ({ dashboard: page, daemon }) => {
+  const push = await scriptVoice(page);
+  await open(page, daemon);
+  await page.reload();
+  await expect(page.getByRole("banner").getByRole("button", { name: "Achievements", exact: true })).toBeVisible();
+  await page.waitForFunction(() => typeof (window as unknown as { pushVoiceState?: unknown }).pushVoiceState === "function");
+  await finishTour(daemon);
+  const shown = ribbon(page);
+  await expect(shown.locator(".unlock-ribbon-name")).toHaveText("Tour guide", { timeout: 20_000 });
+
+  // A hold that starts while it shows suspends it rather than talking over the reply.
+  await push(speaking());
+  await expect(ribbon(page)).toHaveCount(0);
+  await push(voiceStateOff());
+  await expect(shown.locator(".unlock-ribbon-name")).toHaveText("Tour guide");
+
+  // Focus pauses it, and the pointer passing over and leaving does not undo that.
+  const viewButton = shown.getByRole("button", { name: "View on your track" });
+  await viewButton.focus();
+  await expect(shown).toHaveClass(/is-paused/);
+  await shown.hover();
+  await page.mouse.move(5, 5);
+  await expect(shown).toHaveClass(/is-paused/);
+  // Tab moves to its next button natively instead of acting as a session shortcut.
+  await page.keyboard.press("Tab");
+  await expect(shown.getByRole("button", { name: "Dismiss achievement" })).toBeFocused();
+  // The pointer resting on it keeps it paused once focus leaves.
+  await shown.hover();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(shown).toHaveClass(/is-paused/);
+  await page.mouse.move(5, 5);
+  await expect(shown).not.toHaveClass(/is-paused/);
+  await expect(ribbon(page)).toHaveCount(0, { timeout: 15_000 });
+});
 
 test("an unlock while away is a line on the card, not a ribbon, and nothing follows the receipt", async ({ dashboard: page, daemon }) => {
   await open(page, daemon, () => seedCelebrated(daemon, ["away-and-back"]));

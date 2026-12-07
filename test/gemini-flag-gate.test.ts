@@ -201,7 +201,7 @@ test("TaskManager.create replays a saved reserved-id Gemini task when flag is of
   assert.equal(tasks.list().some((row) => row.id === freshId), false);
 });
 
-test("ScheduleManager drops inherited effort when a kind resolves to Gemini instead of failing the occurrence", async () => {
+test("ScheduleManager fails an occurrence loudly when an inheriting schedule carries an effort unsupported by Gemini", async () => {
   const registry = new Registry();
   const tasks = new TaskManager(registry);
   const now = Date.UTC(2026, 11, 7, 12, 0, 0);
@@ -244,11 +244,13 @@ test("ScheduleManager drops inherited effort when a kind resolves to Gemini inst
     const run = await schedules.runNow(created.schedule.id);
     assert.equal(run.ok, true, JSON.stringify(run));
     if (!run.ok) return;
-    assert.equal(run.occurrence.status, "created", run.occurrence.error ?? "expected occurrence to file");
-    const filed = tasks.list().find((row) => row.id === run.occurrence.taskId);
-    assert.ok(filed);
-    assert.equal(filed.agent, "gemini");
-    assert.equal(filed.effort, null, "unsupported inherited effort falls back to Gemini default");
+    assert.equal(run.occurrence.status, "failed", "expected occurrence to fail loudly on unsupported effort");
+    assert.match(run.occurrence.error ?? "", /reasoning effort high is not supported by gemini/i);
+    assert.equal(
+      tasks.list().some((row) => row.scheduleId === created.schedule.id),
+      false,
+      "no task row should be filed when inherited effort is unsupported by Gemini",
+    );
   } finally {
     setHarnessesConfig({
       kindDefaults: {

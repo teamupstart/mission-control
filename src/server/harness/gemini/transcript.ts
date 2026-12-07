@@ -248,7 +248,7 @@ function retainGeminiTranscriptCache(live: ReadonlySet<string>): void {
     else livePaths.add(entry.path);
   }
   for (const path of legacySnapshots.keys()) {
-    if (!livePaths.has(path) && legacySnapshots.size > LEGACY_SNAPSHOT_MAX_PATHS) {
+    if (!livePaths.has(path)) {
       legacySnapshots.delete(path);
     }
   }
@@ -372,8 +372,8 @@ function geminiReplyEvidence(o: unknown, emit: EmitReplyRecord): void {
 }
 
 const LEGACY_JSON_MAX_BYTES = 2 * 1024 * 1024;
-const LEGACY_SNAPSHOT_MAX_PATHS = 256;
-const LEGACY_SNAPSHOT_MAX_SIZES = 32;
+const LEGACY_SNAPSHOT_MAX_PATHS = 64;
+const LEGACY_SNAPSHOT_MAX_ENTRIES_PER_PATH = 2;
 
 interface LegacyRecordSpan {
   start: number;
@@ -388,7 +388,8 @@ interface LegacyJsonDocument {
 
 interface LegacySnapshotWatermark {
   count: number;
-  keys: string[];
+  prefixDigest: string;
+  lastKey: string | null;
 }
 
 const legacySnapshots = new Map<string, Map<number, LegacySnapshotWatermark>>();
@@ -509,25 +510,55 @@ function legacyRecordKey(rec: Record<string, unknown>, index: number): string {
   return `idx:${index}:${type}:${ts}`;
 }
 
-function rememberLegacySnapshot(path: string, doc: LegacyJsonDocument): void {
-  let bySize = legacySnapshots.get(path);
-  if (!bySize) {
+function legacyPrefixDigest(records: readonly Record<string, unknown>[], count: number): string {
+  const hash = createHash("sha256");
+  for (let i = 0; i < count; i += 1) {
+    hash.update(legacyRecordKey(records[i]!, i));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+function legacyWatermarkMatches(
+  watermark: LegacySnapshotWatermark,
+  records: readonly Record<string, unknown>[],
+): boolean {
+  return (
+    watermark.count <= records.length &&
+    legacyPrefixDigest(records, watermark.count) === watermark.prefixDigest
+  );
+}
+
+function rememberLegacySnapshot(
+  path: string,
+  cursor: number,
+  records: readonly Record<string, unknown>[],
+  count: number,
+): void {
+  let byCursor = legacySnapshots.get(path);
+  if (!byCursor) {
     if (legacySnapshots.size >= LEGACY_SNAPSHOT_MAX_PATHS) {
       const oldest = legacySnapshots.keys().next().value;
       if (oldest !== undefined) legacySnapshots.delete(oldest);
     }
-    bySize = new Map();
-    legacySnapshots.set(path, bySize);
+    byCursor = new Map();
+    legacySnapshots.set(path, byCursor);
+  } else {
+    legacySnapshots.delete(path);
+    legacySnapshots.set(path, byCursor);
   }
-  if (bySize.has(doc.size)) return;
-  if (bySize.size >= LEGACY_SNAPSHOT_MAX_SIZES) {
-    const oldestSize = bySize.keys().next().value;
-    if (oldestSize !== undefined) bySize.delete(oldestSize);
+  const boundedCount = Math.max(0, Math.min(count, records.length));
+  const entry: LegacySnapshotWatermark = {
+    count: boundedCount,
+    prefixDigest: legacyPrefixDigest(records, boundedCount),
+    lastKey: boundedCount > 0 ? legacyRecordKey(records[boundedCount - 1]!, boundedCount - 1) : null,
+  };
+  byCursor.delete(cursor);
+  if (byCursor.size >= LEGACY_SNAPSHOT_MAX_ENTRIES_PER_PATH) {
+    const oldestCursor = byCursor.keys().next().value;
+    if (oldestCursor !== undefined) byCursor.delete(oldestCursor);
   }
-  bySize.set(doc.size, {
-    count: doc.records.length,
-    keys: doc.records.map((rec, index) => legacyRecordKey(rec, index)),
-  });
+  byCursor.set(cursor, entry);
 }
 
 function readLegacyJsonDocument(path: string): LegacyJsonDocument | null {
@@ -539,62 +570,117 @@ function readLegacyJsonDocument(path: string): LegacyJsonDocument | null {
     const records = expandGeminiRecords(parsed);
     const scanned = scanLegacyMessageSpans(buf);
     const spans = scanned && scanned.length === records.length ? scanned : null;
-    const doc: LegacyJsonDocument = { records, spans, size: buf.length };
-    rememberLegacySnapshot(path, doc);
-    return doc;
+    return { records, spans, size: buf.length };
   } catch {
     return null;
   }
 }
 
+interface LegacySlice {
+  records: Record<string, unknown>[];
+  startIndex: number;
+  endIndex: number;
+  start: number;
+  end: number;
+}
+
 /**
  * Select only records strictly newer than a legacy `.json` byte cursor `from` (and within
  * an optional `through` ceiling). Cursor `0` returns the whole document; cursor `>= size`
- * returns no records. Prefers the verified snapshot watermark recorded when `from` was
- * observed, falling back to UTF-8 JSON element byte spans when a cold caller passes a raw
- * file size from `statSync`.
+ * returns no records. Prefers bounded O(1) prefix-digest watermarks recorded when `from`
+ * was observed, resumes after a preserved record ID on rewrite/compaction when possible,
+ * and falls back safely to index 0 on detected rewrite/compaction or missing spans so
+ * records are never skipped.
  */
 function legacyRecordsSince(
   path: string,
   doc: LegacyJsonDocument,
   from: number,
   through = doc.size,
-): { records: Record<string, unknown>[]; start: number; end: number } {
+): LegacySlice {
   const ceiling = Math.min(through, doc.size);
-  if (from >= ceiling) return { records: [], start: ceiling, end: ceiling };
+  if (from >= ceiling) {
+    return {
+      records: [],
+      startIndex: doc.records.length,
+      endIndex: doc.records.length,
+      start: ceiling,
+      end: ceiling,
+    };
+  }
   if (from <= 0) {
     if (ceiling >= doc.size || !doc.spans) {
-      return { records: doc.records, start: 0, end: ceiling };
+      return {
+        records: doc.records,
+        startIndex: 0,
+        endIndex: doc.records.length,
+        start: 0,
+        end: ceiling,
+      };
     }
-    const bounded = doc.records.filter((_, index) => doc.spans![index]!.end <= ceiling);
-    return { records: bounded, start: 0, end: ceiling };
+    let endIndex = 0;
+    while (endIndex < doc.records.length && doc.spans[endIndex]!.end <= ceiling) {
+      endIndex += 1;
+    }
+    return {
+      records: doc.records.slice(0, endIndex),
+      startIndex: 0,
+      endIndex,
+      start: 0,
+      end: ceiling,
+    };
   }
 
   let startIndex: number | null = null;
-  const watermark = legacySnapshots.get(path)?.get(from);
-  if (watermark && watermark.count <= doc.records.length) {
-    const prefixMatches = watermark.keys.every(
-      (key, index) => legacyRecordKey(doc.records[index]!, index) === key,
-    );
-    if (prefixMatches) startIndex = watermark.count;
-  }
-
-  if (startIndex === null && doc.spans) {
-    startIndex = doc.spans.findIndex((span) => span.end > from);
-    if (startIndex < 0) startIndex = doc.records.length;
+  const byCursor = legacySnapshots.get(path);
+  const watermark = byCursor?.get(from);
+  if (watermark) {
+    if (legacyWatermarkMatches(watermark, doc.records)) {
+      startIndex = watermark.count;
+    } else if (watermark.lastKey?.startsWith("id:")) {
+      let preservedAt = -1;
+      for (let i = doc.records.length - 1; i >= 0; i -= 1) {
+        if (legacyRecordKey(doc.records[i]!, i) === watermark.lastKey) {
+          preservedAt = i;
+          break;
+        }
+      }
+      startIndex = preservedAt >= 0 ? preservedAt + 1 : 0;
+    } else {
+      startIndex = 0;
+    }
+  } else if (byCursor && byCursor.size > 0) {
+    let rewritten = false;
+    for (const entry of byCursor.values()) {
+      if (!legacyWatermarkMatches(entry, doc.records)) {
+        rewritten = true;
+        break;
+      }
+    }
+    if (rewritten) startIndex = 0;
   }
 
   if (startIndex === null) {
-    return { records: [], start: ceiling, end: ceiling };
+    if (doc.spans) {
+      const idx = doc.spans.findIndex((span) => span.end > from);
+      startIndex = idx >= 0 ? idx : doc.records.length;
+    } else {
+      startIndex = 0;
+    }
   }
 
-  const sliced: Record<string, unknown>[] = [];
-  for (let i = startIndex; i < doc.records.length; i += 1) {
-    if (ceiling < doc.size && doc.spans && doc.spans[i]!.end > ceiling) break;
-    sliced.push(doc.records[i]!);
+  let endIndex = startIndex;
+  while (endIndex < doc.records.length) {
+    if (ceiling < doc.size && doc.spans && doc.spans[endIndex]!.end > ceiling) break;
+    endIndex += 1;
   }
-  const rangeStart = doc.spans?.[startIndex]?.start ?? from;
-  return { records: sliced, start: rangeStart, end: ceiling };
+  return {
+    records: doc.records.slice(startIndex, endIndex),
+    startIndex,
+    endIndex,
+    start: from,
+    end: ceiling,
+  };
 }
 
 const jsonlGeminiMessages = jsonlMessages({
@@ -609,14 +695,17 @@ export const geminiMessages: TranscriptMessages = {
   size(path) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.size(path);
     const doc = readLegacyJsonDocument(path);
-    return doc ? doc.size : jsonlGeminiMessages.size(path);
+    if (!doc) return jsonlGeminiMessages.size(path);
+    rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+    return doc.size;
   },
   window(path, headTurns = 2, tailTurns = 12, through) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.window(path, headTurns, tailTurns, through);
     const doc = readLegacyJsonDocument(path);
     if (!doc) return { messages: [], truncated: false, headCount: 0 };
-    const { records } = legacyRecordsSince(path, doc, 0, through);
-    const all = parseGeminiMessages(records);
+    const delta = legacyRecordsSince(path, doc, 0, through);
+    rememberLegacySnapshot(path, delta.end, doc.records, delta.endIndex);
+    const all = parseGeminiMessages(delta.records);
     if (all.length <= headTurns + tailTurns) return { messages: all, truncated: false, headCount: 0 };
     return {
       messages: [...all.slice(0, headTurns), ...all.slice(-tailTurns)],
@@ -627,36 +716,101 @@ export const geminiMessages: TranscriptMessages = {
   since(path, offset, maxBytes) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.since(path, offset, maxBytes);
     const doc = readLegacyJsonDocument(path);
-    if (!doc || offset >= doc.size) return { messages: [], truncated: false, headCount: 0 };
-    const { records } = legacyRecordsSince(path, doc, offset);
-    return { messages: parseGeminiMessages(records), truncated: false, headCount: 0 };
+    if (!doc) return { messages: [], truncated: false, headCount: 0 };
+    if (offset > doc.size) {
+      rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+      return { messages: [], truncated: false, reset: true, headCount: 0 };
+    }
+    if (offset === doc.size) {
+      rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+      return { messages: [], truncated: false, headCount: 0 };
+    }
+    const delta = legacyRecordsSince(path, doc, offset);
+    rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+    return { messages: parseGeminiMessages(delta.records), truncated: false, headCount: 0 };
   },
   initial(path, through) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.initial(path, through);
     const st = statSync(path);
     const doc = readLegacyJsonDocument(path);
     const pos = through !== undefined ? Math.min(through, st.size) : (doc?.size ?? st.size);
-    const messages = doc ? parseGeminiMessages(legacyRecordsSince(path, doc, 0, pos).records) : [];
-    return { messages, pos, start: 0, atStart: true };
+    if (!doc) return { messages: [], pos, start: 0, atStart: true };
+    const delta = legacyRecordsSince(path, doc, 0, pos);
+    rememberLegacySnapshot(path, pos, doc.records, delta.endIndex);
+    return { messages: parseGeminiMessages(delta.records), pos, start: 0, atStart: true };
   },
   before(path, before, wantTurns) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.before(path, before, wantTurns);
     return { messages: [], start: 0, end: 0, atStart: true };
   },
-  after(path, after, wantTurns, requireReadable) {
+  after(path, after, wantTurns = 80, requireReadable) {
     if (!isLegacyJsonPath(path)) return jsonlGeminiMessages.after(path, after, wantTurns, requireReadable);
     const doc = readLegacyJsonDocument(path);
     if (!doc) {
       if (requireReadable) throw new Error(`Unreadable legacy Gemini transcript: ${path}`);
       return { messages: [], start: after, end: after, atEnd: true };
     }
-    if (after >= doc.size) return { messages: [], start: doc.size, end: doc.size, atEnd: true };
-    const delta = legacyRecordsSince(path, doc, after);
+    const startCursor = Math.max(0, Math.min(after, doc.size));
+    if (startCursor >= doc.size) {
+      rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+      return { messages: [], start: doc.size, end: doc.size, atEnd: true };
+    }
+    const delta = legacyRecordsSince(path, doc, startCursor);
+    const turnLimit =
+      typeof wantTurns === "number" && Number.isFinite(wantTurns) && wantTurns > 0
+        ? Math.floor(wantTurns)
+        : Number.POSITIVE_INFINITY;
+
+    const messages: TranscriptMessage[] = [];
+    let consumedCount = delta.startIndex;
+    let reachedEnd = true;
+
+    for (let i = delta.startIndex; i < delta.endIndex; i += 1) {
+      const parsed = parseGeminiRecord(doc.records[i]!);
+      if (
+        parsed.length > 0 &&
+        messages.length > 0 &&
+        messages.length + parsed.length > turnLimit &&
+        doc.spans
+      ) {
+        reachedEnd = false;
+        break;
+      }
+      messages.push(...parsed);
+      consumedCount = i + 1;
+    }
+
+    if (reachedEnd || !doc.spans || consumedCount >= doc.records.length) {
+      rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+      return {
+        messages,
+        start: startCursor,
+        end: doc.size,
+        atEnd: true,
+      };
+    }
+
+    const spanEnd = doc.spans[consumedCount - 1]!.end;
+    const pageEnd = Math.max(spanEnd, startCursor + 1);
+    if (pageEnd >= doc.size) {
+      for (let i = consumedCount; i < delta.endIndex; i += 1) {
+        messages.push(...parseGeminiRecord(doc.records[i]!));
+      }
+      rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
+      return {
+        messages,
+        start: startCursor,
+        end: doc.size,
+        atEnd: true,
+      };
+    }
+
+    rememberLegacySnapshot(path, pageEnd, doc.records, consumedCount);
     return {
-      messages: parseGeminiMessages(delta.records),
-      start: delta.start,
-      end: delta.end,
-      atEnd: true,
+      messages,
+      start: startCursor,
+      end: pageEnd,
+      atEnd: false,
     };
   },
   appended(path, pos, through) {
@@ -667,6 +821,7 @@ export const geminiMessages: TranscriptMessages = {
     const doc = readLegacyJsonDocument(path);
     if (!doc) return { messages: [], pos: end };
     const delta = legacyRecordsSince(path, doc, pos, end);
+    rememberLegacySnapshot(path, delta.end, doc.records, delta.endIndex);
     return { messages: parseGeminiMessages(delta.records), pos: delta.end };
   },
   replyEvidenceAfter(path, after, wantRecords, oversizedThrough) {
@@ -675,14 +830,17 @@ export const geminiMessages: TranscriptMessages = {
     }
     const doc = readLegacyJsonDocument(path);
     if (!doc || after >= doc.size) {
+      if (doc) rememberLegacySnapshot(path, doc.size, doc.records, doc.records.length);
       return { records: [], start: doc?.size ?? after, end: doc?.size ?? after, atEnd: true };
     }
-    const delta = legacyRecordsSince(path, doc, after);
+    const startCursor = Math.max(0, after);
+    const delta = legacyRecordsSince(path, doc, startCursor);
+    rememberLegacySnapshot(path, delta.end, doc.records, delta.endIndex);
     const records: NativeReplyRecord[] = [];
     for (const raw of delta.records) {
       geminiReplyEvidence(raw, (record) => records.push(record));
     }
-    return { records, start: delta.start, end: delta.end, atEnd: true };
+    return { records, start: startCursor, end: delta.end, atEnd: true };
   },
 };
 

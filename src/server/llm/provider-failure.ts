@@ -21,7 +21,7 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
   return /\b(?:context_length_exceeded|insufficient_quota|credits_required|max_output_tokens|prompt_too_long|usage_limit_reached)\b/i.test(message)
     || /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i.test(message)
     || /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i.test(message)
-    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|quota exceeded for (?:quota )?metric)\b/i.test(message);
+    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|daily quota|per[- ]day quota|billing (?:limit|quota|required|disabled|not enabled)|check your (?:plan and )?billing)\b/i.test(message);
 }
 
 /**

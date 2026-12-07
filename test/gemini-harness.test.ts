@@ -444,6 +444,124 @@ test("Gemini legacy .json transcript reads messages, passive metadata, and incre
   assert.equal(passive?.activity?.state, "idle");
 });
 
+test("Gemini legacy .json after() honors wantTurns pagination and falls back safely on compaction/rewrite", () => {
+  const reader = geminiTranscript.messages!;
+  const pagedFile = join(root, "legacy-paged.json");
+  const makeMsg = (index: number, id = `p-${index}`) => ({
+    id,
+    timestamp: new Date(Date.UTC(2026, 11, 7, 11, 0, index)).toISOString(),
+    type: index % 2 === 0 ? "user" : "gemini",
+    content: `Legacy turn ${index} content`,
+  });
+
+  writeFileSync(
+    pagedFile,
+    JSON.stringify(
+      {
+        sessionId: "gem-legacy-paged",
+        messages: [makeMsg(0), makeMsg(1), makeMsg(2), makeMsg(3), makeMsg(4)],
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  const fullSize = reader.size(pagedFile)!;
+
+  // Paginate 5 turns in pages of 2: atEnd must be false until the final page and cursors must chain.
+  const page1 = reader.after(pagedFile, 0, 2);
+  assert.equal(page1.start, 0);
+  assert.equal(page1.atEnd, false);
+  assert.ok(page1.end > 0 && page1.end < fullSize);
+  assert.deepEqual(page1.messages.map((m) => m.id), ["p-0", "p-1"]);
+
+  const page2 = reader.after(pagedFile, page1.end, 2);
+  assert.equal(page2.start, page1.end);
+  assert.equal(page2.atEnd, false);
+  assert.ok(page2.end > page1.end && page2.end < fullSize);
+  assert.deepEqual(page2.messages.map((m) => m.id), ["p-2", "p-3"]);
+
+  const page3 = reader.after(pagedFile, page2.end, 2);
+  assert.equal(page3.start, page2.end);
+  assert.equal(page3.end, fullSize);
+  assert.equal(page3.atEnd, true);
+  assert.deepEqual(page3.messages.map((m) => m.id), ["p-4"]);
+
+  // Compaction drops earlier messages while keeping the last observed id (`p-4`) and adds new turns
+  // growing past fullSize: continuation resumes right after `p-4` without skipping `p-5`.
+  writeFileSync(
+    pagedFile,
+    JSON.stringify(
+      {
+        sessionId: "gem-legacy-paged",
+        messages: [
+          makeMsg(4, "p-4"),
+          { ...makeMsg(5, "p-5"), content: "Post-compaction user prompt " + "a".repeat(240) },
+          { ...makeMsg(6, "p-6"), content: "Post-compaction assistant reply " + "b".repeat(240) },
+          { ...makeMsg(7, "p-7"), content: "Another post-compaction turn " + "c".repeat(240) },
+        ],
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  assert.ok(statSync(pagedFile).size > fullSize);
+  assert.deepEqual(
+    reader.since(pagedFile, fullSize).messages.map((m) => m.id),
+    ["p-5", "p-6", "p-7"],
+    "compaction with preserved tail ID must resume without skipping new records",
+  );
+
+  // Full rewrite replaces every earlier message (no preserved ID) and grows past the prior watermark:
+  // continuation must fall back safely without skipping the newly rewritten records.
+  const beforeRewriteSize = reader.size(pagedFile)!;
+  writeFileSync(
+    pagedFile,
+    JSON.stringify(
+      {
+        sessionId: "gem-legacy-paged",
+        messages: [
+          { ...makeMsg(0, "rw-0"), content: "Compacted summary " + "d".repeat(350) },
+          { ...makeMsg(1, "rw-1"), content: "Fresh reply after rewrite " + "e".repeat(350) },
+          { ...makeMsg(2, "rw-2"), content: "Follow-up after rewrite " + "f".repeat(350) },
+        ],
+      },
+      null,
+      2,
+    ) + "\n",
+    "utf8",
+  );
+  assert.ok(statSync(pagedFile).size > beforeRewriteSize);
+  const rewrittenIds: string[] = [];
+  let cursor = beforeRewriteSize;
+  let atEnd = false;
+  while (!atEnd) {
+    const page = reader.after(pagedFile, cursor, 2);
+    assert.ok(page.end > cursor || page.atEnd, "rewrite fallback pagination must advance monotonically");
+    rewrittenIds.push(...page.messages.map((m) => m.id));
+    cursor = page.end;
+    atEnd = page.atEnd;
+  }
+  assert.deepEqual(
+    rewrittenIds,
+    ["rw-0", "rw-1", "rw-2"],
+    "full rewrite fallback must never skip records and must paginate to completion",
+  );
+
+  // Compaction that shrinks the file reports reset on since().
+  const largeSize = reader.size(pagedFile)!;
+  writeFileSync(
+    pagedFile,
+    JSON.stringify({ sessionId: "gem-legacy-paged", messages: [makeMsg(0, "shrunk-0")] }) + "\n",
+    "utf8",
+  );
+  assert.ok(statSync(pagedFile).size < largeSize);
+  const shrunk = reader.since(pagedFile, largeSize);
+  assert.equal(shrunk.reset, true);
+  assert.deepEqual(shrunk.messages, []);
+});
+
 test("computeGeminiSessionActivity keeps tool-call records working and reports text-only replies idle", () => {
   // Narration + completed tool call is still awaiting the model's final text answer.
   const withCompletedTool = computeGeminiSessionActivity([
@@ -505,6 +623,42 @@ test("computeGeminiSessionActivity keeps tool-call records working and reports t
     },
   ]);
   assert.equal(aborted?.state, "idle");
+
+  // Standalone error record with a valid timestamp closes a prior tool-bearing turn as idle.
+  const errorTs = Date.parse("2026-12-07T10:00:08.000Z");
+  const afterError = computeGeminiSessionActivity([
+    {
+      id: "g-4",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:07.000Z",
+      content: "Running tool...",
+      toolCalls: [{ id: "tc-3", name: "run_shell_command", status: "executing" }],
+    },
+    {
+      id: "err-1",
+      type: "error",
+      timestamp: "2026-12-07T10:00:08.000Z",
+      content: "API error: request timed out",
+    },
+  ]);
+  assert.deepEqual(afterError, { state: "idle", lastActivity: errorTs });
+
+  // Standalone error record without a valid timestamp is ignored during reverse scan.
+  const invalidError = computeGeminiSessionActivity([
+    {
+      id: "g-5",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:09.000Z",
+      content: "Running tool...",
+      toolCalls: [{ id: "tc-4", name: "read_file", status: "executing" }],
+    },
+    {
+      id: "err-no-ts",
+      type: "error",
+      content: "Transient warning without timestamp",
+    },
+  ]);
+  assert.equal(invalidError?.state, "working");
 });
 
 test("parseGeminiMessages handles error/info system records cleanly", () => {

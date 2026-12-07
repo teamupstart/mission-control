@@ -128,11 +128,14 @@ export function computeGeminiRuntimeMeta(records: readonly Record<string, unknow
 export function computeGeminiSessionActivity(records: readonly Record<string, unknown>[]): SessionActivityRead | null {
   for (let i = records.length - 1; i >= 0; i -= 1) {
     const rec = records[i]!;
-    if (rec.type !== "user" && rec.type !== "gemini") continue;
+    if (rec.type !== "user" && rec.type !== "gemini" && rec.type !== "error") continue;
     const ts = parseGeminiTimestamp(rec.timestamp);
     if (ts <= 0) continue;
     if (rec.type === "user") {
       return { state: "working", lastActivity: ts, turnStartedAt: ts };
+    }
+    if (rec.type === "error") {
+      return { state: "idle", lastActivity: ts };
     }
     const status = typeof rec.status === "string" ? rec.status.toLowerCase() : "";
     if (status === "cancelled" || status === "aborted" || status === "error") {

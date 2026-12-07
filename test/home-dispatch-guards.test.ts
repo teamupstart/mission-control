@@ -124,10 +124,11 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The heard log adds DELETE /api/voice/heard/log, which answers 404 with Voice off.
   // Achievements add GET /api/achievements, which answers 404 with `achievements` off, and
   // GET /api/ui/config's default body gains `achievementsEnabled: true` and `achievementsChime: true`.
+  // The tour window adds POST /api/achievements/tour, which answers 404 with `achievements` off.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 527);
+  assert.equal(others.length, 528);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a2c852ec779efea49c14eb32df786e3366d9d4406e37e8925c155b15f2b694c8");
+    "270727c9ab703dce3541892021e231cda1502acd3d08e601f121aef5bb11e724");
 });
 
 function sourceFiles(dir: string): string[] {

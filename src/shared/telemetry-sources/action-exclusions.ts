@@ -58,4 +58,5 @@ export const ACTION_EXCLUSIONS = [
   ["POST", "/api/tasks/:id/cancel", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["POST", "/api/tasks/:id/complete", "Phase 3 session/dispatch/task owner already records this outcome; add request surface only."],
   ["GET", "/api/achievements", "Achievements are private to the operator and never reach telemetry; every achievements route is listed here, reads included."],
+  ["POST", "/api/achievements/tour", "Achievements are private to the operator and never reach telemetry: a dashboard's guided-tour signal for the achievements tour window."],
 ] as const;

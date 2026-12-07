@@ -119,6 +119,11 @@ import { dismissAttentionItems, listAttentionDismissals } from "./attention-dism
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { achievementsView } from "./achievements/store.ts";
+import { achievementOperatorRequest, foremanDeclaredRequest } from "./achievements/requests.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { applyTourSignal } from "./achievements/tour-window.ts";
+import { AchievementTourSignalSchema } from "@shared/achievement-tours.ts";
 import { ForemanHealthDismissSchema, ForemanHealthReportSchema } from "@shared/foreman-health.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -4143,7 +4148,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const workspaceUnavailable = await fileCommentWorkspaceUnavailable(c, c.req.param("id"));
     if (workspaceUnavailable) return workspaceUnavailable;
     try {
-      return c.json({ thread: fileComments!.queue(c.req.param("id")) });
+      const thread = fileComments!.queue(c.req.param("id"));
+      // Line by line: the composer's Send, a person submitting a line comment to the agent.
+      if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "line-by-line" });
+      return c.json({ thread });
     } catch (error) {
       return fileCommentFailure(c, error);
     }
@@ -7204,6 +7212,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       sdkSessions,
       promptBlocker: (id) => registry.promptResourceBlockerForSession(id),
     });
+    // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
+    // retro is remembered where it went: the session it was typed into, or the task filed for
+    // it. A resident's retro proposes instruction changes, not memories, and is not one.
+    if (result.kind !== "refused" && session.task?.kind !== "resident" && achievementOperatorRequest(c)) {
+      noteAchievementSignal(result.kind === "delivered"
+        ? { type: "retro-started", sessionId: result.sessionId, taskId: null }
+        : { type: "retro-started", sessionId: null, taskId: result.task.id });
+    }
     // `pasted` rides along on a refusal that attempted a write, exactly as `/inject`'s
     // contract requires: a caller that retries a 503 whose text is already in the composer
     // appends a second retro instruction under the first.
@@ -7764,7 +7780,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ResolveEpisodeSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      registry.resolveEpisode(session.id, parsed.data);
+      const stamped = registry.resolveEpisode(session.id, parsed.data);
+      // Second opinion: the operator sending Foreman's drafted answer, which the dashboard stamps
+      // here only after the answer was delivered. A dismissal sends no text.
+      if (stamped && parsed.data.disposition === "answered" && parsed.data.sentText?.trim() && achievementOperatorRequest(c)) {
+        noteAchievementSignal({ type: "achieved", key: "second-opinion" });
+      }
     } catch (err) {
       console.error("[foreman] could not stamp the episode:", err);
     }
@@ -8351,6 +8372,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!buf) return c.body(null, 204);
     const digest = await buildDigest(buf, Date.now());
     if (digest.empty) return c.body(null, 204);
+    // Away and back: the dashboard claiming the return digest once the operator is back.
+    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "away-and-back" });
     return c.json(digest);
   });
 
@@ -8448,6 +8471,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.get("/api/skills", (c) => c.json(skillsView()));
 
+  /** The catalog skills sessions receive right now: the master switch and each skill's own. */
+  const effectivelyEnabledSkills = (): Set<string> => {
+    const cfg = getSkillsConfig();
+    if (!cfg.enabled) return new Set();
+    return new Set(readCatalog().skills.filter((skill) => skillEnabled(cfg, skill.id)).map((skill) => skill.id));
+  };
+
   // Read the live preference, including for sessions launched outside Mission Control.
   // Corrupt stored settings must never be interpreted as permission to create a ready PR.
   app.get("/api/skills/pull-request-policy", (c) => {
@@ -8477,8 +8507,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/skills/config", async (c) => {
     const parsed = await parseBody(c, SkillsConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
+    const wasOn = effectivelyEnabledSkills();
     const synced = applySkillsConfig(parsed.data);
     if (synced.refused.length > 0) return c.json({ error: synced.refused.join("; ") }, 409);
+    // Equipped: a skill switched from off to on.
+    const nowOn = effectivelyEnabledSkills();
+    if ([...nowOn].some((id) => !wasOn.has(id)) && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "equipped" });
+    }
     return c.json(skillsView());
   });
 
@@ -10166,6 +10202,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return parsed.res;
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
+    // Call sign: one the operator chose on the form, never the one a dispatch allocates.
+    if (created.ok && created.task.callSign && parsed.data.callSign && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "call-sign" });
+    }
     return created.ok ? c.json(created.task) : c.json(created.body, created.status);
   });
 
@@ -10211,6 +10251,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         }, 409);
       }
       registry.emitAttentionDismissalsChanged();
+      // Unstuck: the operator dismissing a Stuck row.
+      if (parsed.data.items.some((item) => item.itemId.startsWith("stuck:")) && achievementOperatorRequest(c)) {
+        noteAchievementSignal({ type: "achieved", key: "unstuck" });
+      }
       // The revisions just stored, and nothing more: each window reads the whole set through GET.
       return c.json({ ok: true, accepted: written.accepted });
     },
@@ -10226,6 +10270,20 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.get("/api/achievements", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
     if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
     return c.json(achievementsView(getUiConfig(false).achievementsEnabled));
+  });
+
+  // A dashboard's guided tour: `started` when it opens (and every two minutes while it runs, and
+  // again after a reconnect), `finished` on its last step, `exited` otherwise. The daemon holds
+  // the tour window open while any run is active (`achievements/tour-window.ts`); the tracker
+  // announces each opening and closing. Finishing a tour is Tour guide. The browser's alone, like
+  // the read: an agent's request is answered as if the route did not exist.
+  app.post("/api/achievements/tour", requireFeature(ACHIEVEMENTS_FLAG_ID), async (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    const parsed = await parseBody(c, AchievementTourSignalSchema);
+    if (!parsed.ok) return parsed.res;
+    applyTourSignal(parsed.data);
+    if (parsed.data.state === "finished") noteAchievementSignal({ type: "achieved", key: "tour-guide" });
+    return c.body(null, 204);
   });
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
@@ -10250,6 +10308,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       snoozedAt: now,
     });
     registry.emitAttentionDismissalsChanged();
+    // Unstuck: the operator asking to be reminded about a Stuck row later.
+    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
@@ -10771,6 +10831,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
     }
     const r = await tasks.update(id, patch, { backlogOnly });
+    // Call sign: the operator naming (or renaming) a task's agent themselves.
+    if (r.ok && patch.callSign && patch.callSign !== existing?.callSign && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "call-sign" });
+    }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }
 
@@ -10836,6 +10900,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An agent may not lift the operator's launch hold for itself: the pause is the operator's,
     // unlike `overrideDisabled`, which the MCP tool documents as the agent's to set. Checked at
     // this boundary, not only on the MCP route: the dashboard route is reachable with the token.
+    const before = tasks.get(id);
     const r = await tasks.dispatch(id, {
       ...parsed.data,
       overridePauseHold: parsed.data.overridePauseHold && caller === "dashboard" && mayOverridePauseHold(c),
@@ -10844,10 +10909,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!r.ok) {
       return c.json({ error: r.error }, r.error === "no such task" ? 404 : 409);
     }
+    noteAutopilotDispatch(c, before);
     return c.json(r.task!);
   }
 
   app.post("/api/tasks/:id/dispatch", (c) => dispatchSavedTask(c, c.req.param("id")));
+
+  /**
+   * Standing orders, autopilot path: Foreman's backlog autopilot is the only Foreman caller of
+   * the dispatch and assign routes, and it declares itself on every request. A task that opted
+   * into the autopilot and was started by it is remembered, and its merge is Standing orders.
+   */
+  function noteAutopilotDispatch(c: Context, task: Task | undefined): void {
+    if (!task || task.enabled === false || !foremanDeclaredRequest(c) || isTourDemoTask(task)) return;
+    noteAchievementSignal({ type: "autopilot-dispatch", taskId: task.id });
+  }
 
   app.post("/api/tasks/:id/pipeline/readiness", async (c) => {
     const r = await tasks.recheckPipelineReadiness(c.req.param("id"));
@@ -10959,6 +11035,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       overridePauseHold: parsed.data.overridePauseHold === true && mayOverridePauseHold(c),
       confirmReset: parsed.data.confirmReset,
     });
+    if (r.ok) noteAutopilotDispatch(c, task);
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
 

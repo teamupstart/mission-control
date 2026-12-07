@@ -29,6 +29,7 @@ function view(overrides: Partial<AchievementsView> = {}): AchievementsView {
     ladders: {},
     batches: [],
     firstEnabledAt: ENABLED_AT,
+    tourActive: false,
     ...overrides,
   };
 }

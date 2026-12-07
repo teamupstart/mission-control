@@ -411,7 +411,9 @@ let db: DatabaseSync | undefined;
 // 117: index the telemetry journal and settled deliveries for age-based retention.
 // 118: achievements (`achievement_unlocks`, `achievement_batches`, `achievement_progress`,
 //      `achievement_meta`), four new empty tables written only while the `achievements` flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 118;
+// 119: `achievement_pr_observations`, the per-pull-request CI and Inspector observations the live
+//      craft achievements read, written only by the achievements store while the flag is on.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 119;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -6270,6 +6272,35 @@ function migrate(d: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS achievement_meta (
       key   TEXT PRIMARY KEY,
       value TEXT NOT NULL
+    );
+  `);
+
+  // Per-pull-request observations for the live craft achievements (schema 119,
+  // `src/server/achievements/pr-observations.ts`, the one writer). GitHub keeps no history the
+  // daemon could backfill from, and the Inspector keeps only its current state, so these are
+  // recorded as the pull request poller and the Inspector see them, and only while achievements
+  // are on. Keyed by `pullRequestKey`. `pr_created_at` is null until the poller reads the pull
+  // request (the Inspector can finish a review first); only pull requests created after
+  // `first_enabled_at` count. `first_head_ci` is the rolled-up CI outcome of the first head seen,
+  // `passed` or `failed`, null until it settles (and forever, if the head moved first).
+  // `inspector_first_outcome` is `clean`, `findings`, or `late` for a first review this daemon
+  // never saw. `latest_ci` is the most recent settled reading before the merge (`passed`,
+  // `failed`, or `pending` while a new head's checks run), so Back to green can require CI to have
+  // recovered rather than a red merge. Never pruned: the rows are tiny and an unlock they earned is permanent anyway.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS achievement_pr_observations (
+      pr_key                  TEXT PRIMARY KEY,
+      pr_url                  TEXT NOT NULL,
+      pr_created_at           INTEGER,
+      first_head_sha          TEXT,
+      first_head_ci           TEXT,
+      ci_ever_failed          INTEGER NOT NULL DEFAULT 0,
+      latest_ci               TEXT,
+      inspector_first_outcome TEXT,
+      inspector_comments      INTEGER,
+      merged                  INTEGER NOT NULL DEFAULT 0,
+      first_observed_at       INTEGER NOT NULL,
+      updated_at              INTEGER NOT NULL
     );
   `);
 

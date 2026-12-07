@@ -7,17 +7,22 @@
 //
 // The off switch (`UiConfig.achievementsEnabled`) never stops tracking: a batch created while it
 // is off is held `quiet`, and turning it back on folds every quiet batch into one `back-on` batch.
+//
+// While a guided tour runs in any dashboard (`tour-window.ts`), every hands-on key is dropped at
+// the moment it is reported, whichever source reported it; Tour guide, ladders and outcomes still
+// count. The window is memory only, so the tracker announces each of its transitions itself.
 
 import type { DatabaseSync } from "node:sqlite";
 import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import type { AchievementBatchView, AchievementsView } from "@shared/achievements.ts";
-import type { ServerEvent } from "@shared/types.ts";
+import { achievementById, type AchievementBatchView, type AchievementsView } from "@shared/achievements.ts";
+import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { getUiConfig, onUiConfigChanged } from "../ui-config.ts";
 import { onAchievementActivity } from "./activity.ts";
 import { achievementsDemoMode } from "./exclusions.ts";
 import { ACHIEVEMENT_SOURCES } from "./sources/index.ts";
+import { onTourWindowChanged, tourWindowOpen } from "./tour-window.ts";
 import {
   achievementsView,
   backfilledSources,
@@ -48,6 +53,10 @@ export interface AchievementSourceContext {
   reportLadder(ladderId: string, value: number): void;
   /** Every registry event, for a source that keeps its own live state. */
   subscribe(listener: (event: ServerEvent) => void): () => void;
+  /** The registry's sessions right now, for a source that folds live state from a starting point. */
+  sessions(): readonly Session[];
+  /** A task the registry holds, by id. */
+  task(id: string): Task | undefined;
 }
 
 export interface AchievementSource {
@@ -63,10 +72,12 @@ export interface AchievementSource {
   live?(context: AchievementSourceContext): (() => void) | void;
 }
 
-/** The registry's two members the tracker uses. */
+/** The registry's members the tracker uses. The two reads are optional so a test sink may omit them. */
 export interface AchievementEventSink {
   subscribe(listener: (event: ServerEvent) => void): () => void;
   emitAchievements(view: AchievementsView, batch: AchievementBatchView | null): void;
+  sessionList?(): Session[];
+  getTask?(id: string): Task | undefined;
 }
 
 export interface AchievementTrackerOptions {
@@ -102,6 +113,13 @@ interface Watch {
   read: (db: DatabaseSync) => AchievementSourceReading;
   triggers: (event: ServerEvent) => boolean;
   sourceId: string;
+}
+
+/** Keys a guided tour holds back: every hands-on one-off, while the tour window is open. */
+function withoutTourHeldKeys(keys: Iterable<string>): string[] {
+  const all = [...keys];
+  if (!tourWindowOpen()) return all;
+  return all.filter((key) => achievementById(key)?.handsOn !== true);
 }
 
 function mergeLadders(into: Record<string, number>, from: Readonly<Record<string, number>> | undefined): void {
@@ -180,7 +198,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
       for (const watch of reads) {
         try {
           const reading = watch.read(db);
-          for (const key of reading.keys ?? []) keys.add(key);
+          for (const key of withoutTourHeldKeys(reading.keys ?? [])) keys.add(key);
           mergeLadders(ladders, reading.ladders);
         } catch (error) {
           console.warn(`[achievements] source ${watch.sourceId} could not read its records:`, error);
@@ -208,9 +226,10 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
     const ladders: Record<string, number> = {};
     const succeeded: string[] = [];
     for (const source of sources) {
-      if (done.has(source.id)) continue;
+      // A live-only source has no history to read, so there is nothing to record as done.
+      if (done.has(source.id) || !source.backfill) continue;
       try {
-        const reading = source.backfill?.(db) ?? {};
+        const reading = source.backfill(db);
         for (const key of reading.keys ?? []) keys.add(key);
         mergeLadders(ladders, reading.ladders);
         succeeded.push(source.id);
@@ -248,6 +267,8 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
       teardown.push(unsubscribe);
       return unsubscribe;
     },
+    sessions: () => options.registry.sessionList?.() ?? [],
+    task: (id) => options.registry.getTask?.(id),
   });
 
   /**
@@ -283,6 +304,12 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
     teardown.push(onAchievementActivity(() => {
       for (const watch of watches) dirty.add(watch);
       if (watches.length > 0) schedule();
+    }));
+    // The tour window writes nothing, so its opening and closing reach every dashboard here: a
+    // celebration held for a tour is released when it ends, and other windows learn it began.
+    teardown.push(onTourWindowChanged(() => {
+      if (!active) return;
+      try { emit(null); } catch (error) { console.warn("[achievements] could not announce the tour window:", error); }
     }));
     for (const source of sources) {
       try {
@@ -322,7 +349,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
     flush,
     unlock(keys) {
       if (!active) return;
-      for (const key of keys) pendingKeys.add(key);
+      for (const key of withoutTourHeldKeys(keys)) pendingKeys.add(key);
       schedule();
     },
     reportLadder(ladderId, value) {

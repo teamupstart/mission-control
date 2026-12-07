@@ -160,6 +160,12 @@ when the flag turns off. It is not a `LINE_INPUT_EVENTS` member. A stream opened
 carrying an agent's marks (`sessionControlCallerRefusal` in `src/server/session-control.ts`) never
 receives it. See [Achievements](achievements.md).
 
+The view's `tourActive` reports the tour window: whether a guided tour is running in any
+dashboard. The window is held in the daemon's memory and its changes write nothing, so the tracker
+emits the event itself, with `batch` null, when the first tour run starts and when the last one
+leaves (finished, exited or expired). A run joining or leaving while another keeps the window
+open, and a repeated `started` that only refreshes a run, emit nothing.
+
 ## Task shaping
 
 `shaping_config` carries `{ config }`, Task shaping's config view: `caller`, `limits`, `shapers`,

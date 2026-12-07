@@ -304,6 +304,8 @@ import { noteTaskDeparture, sessionTraceContext } from "./telemetry/index.ts";
 import { summariseTaskTitle } from "./task-title.ts";
 import { getWorkflowPolicy, resolveTaskWorkflowId } from "./workflows/config.ts";
 import { canonicalWorktreePath } from "./worktrees/path.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 export interface CreateTaskInput {
   repoRoot: string;
@@ -6195,6 +6197,8 @@ export class TaskManager {
         updatedAt: now,
       });
       this.registry.bindTaskToWorkEpisode(t.id, s.id);
+      // Shelved for later: handing a backlog task to an agent is dispatching it from the backlog.
+      if (!isTourDemoTask(t)) noteAchievementSignal({ type: "achieved", key: "shelved-for-later" });
       // The agent now IS this task, so its terminal has to say so - see `renameForTask`.
       // Last, and after the claim: it is the one step here that changes nothing about
       // whether the task is running, so it must not sit in front of anything that does.

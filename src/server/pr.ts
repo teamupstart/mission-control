@@ -11,6 +11,7 @@ import { activeStackGitHub } from "./stacking/github.ts";
 import { StackMergeWatch } from "./stacking/merges.ts";
 import { checkDetails } from "./github/check-details.ts";
 import { CHECK_CONTEXTS, rollUpChecks } from "./github/check-rollup.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 // Keeps each session's PR chip honest by asking `gh` for the pull request on the
 // session's current branch. It is the source of truth behind the chip: it
@@ -498,6 +499,15 @@ export async function pollAndReconcilePrs(
   const observed = new Map(
     [...found.values(), ...repoFound.values()].map((match) => [match.url, match]),
   );
+  // The live craft achievements' only view of CI: each session pull request's head and rolled-up
+  // checks as this tick read them. A held stacked merge was already recorded open above.
+  for (const match of observed.values()) {
+    if (match.createdAt === null || match.headSha === null) continue;
+    noteAchievementSignal({
+      type: "pr-observed", url: match.url, createdAt: match.createdAt, headSha: match.headSha,
+      checks: match.checks, merged: match.state === "merged",
+    });
+  }
   const mergedUrls = new Map<string, number>();
   /** Merged, but held by the stacked-merge gate: nothing records them as a merge. */
   const heldUrls = new Set<string>();
@@ -572,6 +582,9 @@ export async function pollAndReconcilePrs(
     [...mergedUrls].filter(([url]) => operationalUrls.has(url) && !heldUrls.has(url)),
   );
   registry.reconcilePrMerges(operationalMerges);
+  for (const url of mergedUrls.keys()) {
+    if (!heldUrls.has(url)) noteAchievementSignal({ type: "pr-merged", url });
+  }
   registry.reconcileClosedDependencyPrs(new Set([...closedUrls].filter(url => operationalUrls.has(url))));
   registry.reconcileClosedSiblingPrs(new Set(settledClosed));
   // Filter candidates by each retained ownership window before GitHub applies its limit.

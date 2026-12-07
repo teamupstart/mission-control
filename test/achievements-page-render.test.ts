@@ -32,6 +32,7 @@ const VIEW: AchievementsView = {
   ladders: { "prs-shipped": 37 },
   batches: [],
   firstEnabledAt: NOW - 86_400_000,
+  tourActive: false,
 };
 Object.defineProperty(globalThis, "fetch", {
   configurable: true,

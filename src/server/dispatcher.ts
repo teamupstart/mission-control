@@ -177,6 +177,8 @@ import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 /** How long to wait for the dispatched agent's pane to be discovered before failing. */
 const READY_TIMEOUT_MS = Number(envVar("DISPATCH_READY_MS") ?? 30000);
@@ -560,6 +562,15 @@ export class Dispatcher {
       discardTerminalReceipt(receipt);
     };
     noteDispatchStarted(taskId);
+    // Shelved for later: a task that waited in the backlog and is now launched on an agent, by
+    // anyone. Decided from the status this attempt started from (a task created and dispatched
+    // in one request never sits in the backlog, and a retry of a failed launch is not a dispatch
+    // from it), but announced only once a launch arm reports the task "launched": a launch that
+    // fails or is superseded hands nothing to an agent and earns nothing.
+    const fromBacklog = task.status === "backlog" && !isTourDemoTask(task);
+    const noteLaunchedFromBacklog = () => {
+      if (fromBacklog) noteAchievementSignal({ type: "achieved", key: "shelved-for-later" });
+    };
     // A task dispatched without a call sign takes one now, in the same write that claims it, so
     // nothing can launch between the choice and the row that holds it. Kept by every later
     // attempt: the row already has it.
@@ -631,6 +642,7 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
@@ -1133,6 +1145,7 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
       }
       const { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs } = terminal!;
@@ -1435,6 +1448,7 @@ export class Dispatcher {
         outcome: "launched",
         sessionId: deliverySession.id,
       });
+      noteLaunchedFromBacklog();
     } catch (err) {
       if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);

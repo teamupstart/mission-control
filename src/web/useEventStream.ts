@@ -4,6 +4,7 @@ import { withReportUpserted } from "./lib/report-state.ts";
 import { FEATURE_FLAGS_DEFAULTS, resolveFeatureFlag, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { receiveAchievementsEvent, syncAchievements } from "./achievements/store.ts";
+import { syncTourSignal } from "./achievements/tour-signal.ts";
 import type { ShapingConfigView, ShapingSignInView } from "@shared/shaping.ts";
 import { receiveVoiceCard, receiveVoiceCountdown, VoiceCardClock, type DashboardVoiceAnswer, type DashboardVoiceCard, type VoiceCardRetention } from "./lib/voice-card-clock.ts";
 import { voiceCardCanExpire, type VoiceCard } from "@shared/voice-routing.ts";
@@ -641,6 +642,8 @@ export function useEventStream(): MissionState {
           for (const listener of featureFlagsListeners.current) listener(msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS);
           // The achievements view rides no snapshot, so every connect reads it again.
           syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS), { reload: true });
+          // A daemon that restarted mid-tour has forgotten this dashboard's tour run.
+          syncTourSignal(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.featureFlags ?? FEATURE_FLAGS_DEFAULTS), { reconnected: true });
           // Absent while the flag is off, which is the same answer as a cleared frame.
           setShaping(msg.shaping ?? null);
           for (const listener of shapingListeners.current) listener(msg.shaping ?? null);
@@ -919,6 +922,7 @@ export function useEventStream(): MissionState {
           setFeatureFlags(msg.config);
           for (const listener of featureFlagsListeners.current) listener(msg.config);
           syncAchievements(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));
+          syncTourSignal(resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, msg.config));
           break;
         case "shaping_config":
           setShaping(msg.config);

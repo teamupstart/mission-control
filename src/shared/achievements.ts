@@ -456,6 +456,11 @@ export interface AchievementsView {
   batches: AchievementBatchView[];
   /** When achievements were first turned on, the day the Live achievements started counting. */
   firstEnabledAt: number | null;
+  /**
+   * Whether a guided tour is running in any dashboard window. While it is, no hands-on
+   * achievement unlocks (Tour guide excepted) and every window holds its celebrations.
+   */
+  tourActive: boolean;
 }
 
 /**

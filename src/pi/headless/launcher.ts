@@ -90,6 +90,33 @@ export interface LauncherHost {
 
 const rows = launcherMenuRows();
 
+const OPTION_GAP = " · ";
+const MORE = "…";
+
+/**
+ * Which options of a Task details row fit `width` cells, as the range `[from, to)`: always the chosen
+ * one, then its neighbours while they fit. The row scrolls with the choice, so what is chosen is
+ * never cut off, and a `…` at either end (counted here) says more options lie that way.
+ */
+export function optionsInSight(labels: readonly string[], chosen: number, width: number): { from: number; to: number } {
+  const at = Math.min(Math.max(0, chosen), Math.max(0, labels.length - 1));
+  const cost = (from: number, to: number) => {
+    let total = 0;
+    for (let i = from; i < to; i += 1) total += cells(labels[i]!) + (i > from ? OPTION_GAP.length : 0);
+    if (from > 0) total += MORE.length + OPTION_GAP.length;
+    if (to < labels.length) total += OPTION_GAP.length + MORE.length;
+    return total;
+  };
+  let from = at;
+  let to = Math.min(labels.length, at + 1);
+  for (let grew = true; grew;) {
+    grew = false;
+    if (to < labels.length && cost(from, to + 1) <= width) { to += 1; grew = true; }
+    if (from > 0 && cost(from - 1, to) <= width) { from -= 1; grew = true; }
+  }
+  return { from, to };
+}
+
 export class PiLauncher {
   state: LauncherState = HIDDEN;
   facts: ChipFacts = NO_FACTS;
@@ -495,9 +522,13 @@ class TaskDetails implements PiComponent {
         const value = row.value === "" ? theme.fg("dim", REPO_ENTRY_PLACEHOLDER) : row.value;
         return `${mark}${row.label.padEnd(labelWidth)}  ${value}${lit ? "█" : ""}`;
       }
-      const options = row.field.options
+      const all = row.field.options;
+      const chosen = all.findIndex((option) => option.value === row.field.value);
+      const { from, to } = optionsInSight(all.map((option) => option.label), chosen, inner - 2 - labelWidth - 2);
+      const shown = all.slice(from, to)
         .map((option) => (option.value === row.field.value ? theme.bold(option.label) : theme.fg("dim", option.label)))
-        .join(theme.fg("dim", " · "));
+        .join(theme.fg("dim", OPTION_GAP));
+      const options = `${from > 0 ? theme.fg("dim", `${MORE}${OPTION_GAP}`) : ""}${shown}${to < all.length ? theme.fg("dim", `${OPTION_GAP}${MORE}`) : ""}`;
       return `${mark}${row.field.label.padEnd(labelWidth)}  ${options}`;
     });
     body.push("", theme.fg("dim", PI_PICKER_HINT));

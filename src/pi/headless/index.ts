@@ -135,6 +135,12 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     // Opens for this session without the keys, once per ask; the stored setting stands.
     current.onNewAsks = () => { if (!box.isOpen()) box.show(false); };
     current.onVisibility = (visibility) => { if (visibility.inbox) box.show(false); else box.hide(); };
+    // The stored setting opens the inbox once the daemon says Pi headless mode is on, and an `off`
+    // answer puts it away without changing the setting.
+    current.onAwake = (awake) => {
+      if (!awake) box.hide();
+      else if (current.visibility.inbox) box.show(false);
+    };
     const next = new PiLauncher({
       ui: ctx.ui,
       fetcher: deps.fetcher,
@@ -147,15 +153,19 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     });
     launcher = next;
     current.onRegistered((answer) => next.registered(answer));
-    // The chords are read first, so a chord's keys never reach the launcher or the inbox.
+    // The chords are read first, so a chord's keys never reach the launcher or the inbox. Until the
+    // daemon says Pi headless mode is on, every key is Pi's, `ctrl+x` (its copy key) included.
     const chords = createChordReader((shortcut) => void runShortcut(shortcut.target, ctx.ui).catch(() => undefined), after);
-    const unlisten = ctx.ui.onTerminalInput((data) => chords.feed(data));
+    const unlisten = ctx.ui.onTerminalInput((data) => {
+      if (current.awake) return chords.feed(data);
+      chords.reset();
+      return undefined;
+    });
     stopChords = () => { chords.reset(); unlisten(); };
     current.start();
     next.start(current.fresh);
-    if (current.visibility.inbox) box.show(false);
-    // The menu needs the daemon's answer even when the banner is hidden and nothing polls.
-    if (current.fresh) void current.register();
+    // The menu, the inbox and the chords need the daemon's answer even when the banner is hidden and nothing polls.
+    void current.register();
   }));
   api.on("session_shutdown", safe(() => stopSession()));
   api.on("input", safe((event) => {

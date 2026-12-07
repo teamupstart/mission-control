@@ -76,6 +76,14 @@ export class HeadlessSession {
   status: MissionStatus;
   visibility: Visibility;
   readonly fresh: boolean;
+  /**
+   * Whether the daemon has said, this session, that Pi headless mode is on. Until it has, Pi draws
+   * nothing and reads no chords, so a session with the app closed or the flag off is plain Pi: the
+   * extension is linked for every Pi integration, not only for people who turned the preview on.
+   * An `off` answer puts it back to sleep; a daemon that stops answering later does not, so the
+   * banner can say so, as modv2's does.
+   */
+  awake = false;
   private poller: Poller | null = null;
   private tui: PiTui | null = null;
   private liveOffShown = false;
@@ -88,6 +96,8 @@ export class HeadlessSession {
   onNewAsks: () => void = () => undefined;
   /** The person's choices changed (`/mission-control`, `/mission-control-inbox`); the inbox follows them. */
   onVisibility: (visibility: Visibility) => void = () => undefined;
+  /** `awake` changed: the daemon said Pi headless mode is on, or that it is off now. */
+  onAwake: (awake: boolean) => void = () => undefined;
 
   constructor(
     private readonly ctx: PiUiContext,
@@ -110,7 +120,14 @@ export class HeadlessSession {
       launcherDisabled: false,
       launcherMenu: true,
     };
-    this.registerOnce = guardRegistration(() => registerSession(deps.fetcher, body), (text) => this.ctx.ui.notify(text, "warning"), undefined, PI_CLIENT_WORDS);
+    // The daemon's own answer wakes the surfaces, before the version check reads it: a daemon that
+    // needs a newer extension has Pi headless mode on, and the banner says what to do.
+    const registerRaw = () => registerSession(deps.fetcher, body).then((answer) => {
+      if (answer.kind === "ok") this.setAwake(true);
+      else if (answer.kind === "off") this.setAwake(false);
+      return answer;
+    });
+    this.registerOnce = guardRegistration(registerRaw, (text) => this.ctx.ui.notify(text, "warning"), undefined, PI_CLIENT_WORDS);
   }
 
   get sessionId(): string {
@@ -140,6 +157,13 @@ export class HeadlessSession {
       this.inFlight = null;
     });
     return this.inFlight;
+  }
+
+  private setAwake(awake: boolean): void {
+    if (this.awake === awake) return;
+    this.awake = awake;
+    this.onAwake(awake);
+    this.redraw();
   }
 
   /** Called with every successful registration answer; the launcher reads its offer here. */
@@ -219,7 +243,7 @@ export class HeadlessSession {
     this.ctx.ui.setWidget(BANNER_WIDGET, (tui, theme) => {
       this.tui = tui;
       return {
-        render: (width) => bannerLines(this.status, width, theme, this.inboxOpen()),
+        render: (width) => (this.awake ? bannerLines(this.status, width, theme, this.inboxOpen()) : []),
         invalidate: () => undefined,
       };
     });

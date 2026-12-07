@@ -184,7 +184,9 @@ function drawNodes(builder: Builder, nodes: readonly (InboxNode | PaneNode)[]): 
     }
     switch (node.kind) {
       case "link":
-        builder.line(builder.theme.fg("accent", `${node.label} ↗`));
+        // The label already ends in its arrow. Pi draws no clickable link, so the address follows, as
+        // modv2 draws a link on a surface without one.
+        builder.line(`${builder.theme.fg("accent", node.label)} ${builder.theme.fg("dim", node.href)}`);
         break;
       case "card":
         builder.card(node.card, node.press, node.controls);

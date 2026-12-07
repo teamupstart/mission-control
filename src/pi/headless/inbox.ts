@@ -7,7 +7,7 @@ import { drawInboxNodes, windowed, type Focusable } from "./inbox-render.ts";
 import { parseKey } from "./keys.ts";
 import { PI_CHORDS } from "./shortcuts.ts";
 import { cells, fit } from "./text.ts";
-import type { PiComponent, PiOverlayHandle, PiOverlayOptions, PiTheme, PiTui, PiUI } from "./types.ts";
+import type { PiComponent, PiKeybindings, PiOverlayHandle, PiOverlayOptions, PiTheme, PiTui, PiUI } from "./types.ts";
 
 /**
  * Pi's inbox: modv2's inbox controller (`inbox-controller.ts`: polling, answers, plan approval,
@@ -21,6 +21,11 @@ import type { PiComponent, PiOverlayHandle, PiOverlayOptions, PiTheme, PiTui, Pi
 export const OVERLAY_TITLE = "Mission Control";
 /** Below this many columns the overlay takes the whole width, as modv2's pane seats above the prompt. */
 export const NARROW_BELOW = 100;
+/**
+ * Pi's own keys for leaving or clearing (Ctrl+C, Ctrl+D, Ctrl+Z by default). The inbox never keeps
+ * them: pressed while it has the keyboard, it gives the keys back to the prompt and Pi acts on them.
+ */
+export const PI_LEAVE_ACTIONS = ["app.clear", "app.exit", "app.suspend"] as const;
 
 export interface InboxHost {
   ui: PiUI;
@@ -42,7 +47,13 @@ export class PiInbox {
   private visible = false;
   private focus = 0;
   private shape = "";
+  /** The focus is still where the view put it, not the person: it moves to the first card when the list arrives. */
+  private seeding = false;
   private columns = 120;
+  private keybindings: PiKeybindings | null = null;
+  /** What had the keyboard when the inbox took it (the prompt, or a dialog), so Esc gives it back there. */
+  private returnTo: unknown = undefined;
+  private readonly unlisten: () => void;
 
   constructor(private readonly host: InboxHost) {
     const { fetcher, sessionId, cwd } = host;
@@ -58,15 +69,22 @@ export class PiInbox {
       now: async () => host.now(),
       redraw: () => this.tui?.requestRender(),
       log: () => undefined,
+      // Pi reads the chords from raw input, before the prompt or a field in the inbox sees them.
+      chordsInFields: true,
     });
     // Pi reads the default chords (`shortcuts.ts`); there is no keybindings file to rebind them in.
     this.controller.setChords(PI_CHORDS);
+    // Read before the focused overlay gets the key, so a leave key lands on the prompt instead.
+    this.unlisten = host.ui.onTerminalInput((data) => {
+      if (this.isFocused() && PI_LEAVE_ACTIONS.some((action) => this.keybindings?.matches(data, action))) this.releaseFocus();
+      return undefined;
+    });
   }
 
   /** `ctrl+x i` from a followed conversation or the sheet: back to the list, with the keys on it. */
   toList(): boolean {
     if (!this.visible || !this.controller.toList()) return false;
-    this.handle?.focus();
+    this.takeFocus();
     this.tui?.requestRender();
     return true;
   }
@@ -77,7 +95,7 @@ export class PiInbox {
     if (outcome.kind === "refused") return outcome.text;
     if (!this.visible) this.show(true);
     this.controller.follow(outcome.target);
-    this.handle?.focus();
+    this.takeFocus();
     this.tui?.requestRender();
     return null;
   }
@@ -109,7 +127,7 @@ export class PiInbox {
     if (!this.handle) this.create(focus);
     else {
       this.handle.setHidden(false);
-      if (focus) this.handle.focus();
+      if (focus) this.takeFocus();
     }
     this.host.changed();
   }
@@ -117,16 +135,38 @@ export class PiInbox {
   /** Puts the keys on the overlay, showing it first. */
   focusIn(): void {
     if (!this.visible) this.show(true);
-    else this.handle?.focus();
+    else this.takeFocus();
   }
 
   hide(): void {
     if (!this.visible) return;
     this.visible = false;
     this.controller.setShown(false);
-    this.handle?.unfocus();
+    this.releaseFocus();
     this.handle?.setHidden(true);
     this.host.changed();
+  }
+
+  /**
+   * Gives the overlay the keyboard, remembering what had it. Pi would otherwise hand the keys back to
+   * whatever was focused when the overlay was created, which another extension may have replaced
+   * since (a custom editor is set at session start too), leaving no prompt to type in.
+   */
+  private takeFocus(): void {
+    const handle = this.handle;
+    if (!handle) return;
+    if (!handle.isFocused()) this.returnTo = this.tui?.getFocusedComponent?.();
+    handle.focus();
+  }
+
+  /** Gives the keyboard back to what had it before the overlay took it. */
+  private releaseFocus(): void {
+    const handle = this.handle;
+    if (!handle?.isFocused()) return;
+    const target = this.returnTo;
+    this.returnTo = undefined;
+    if (target) handle.unfocus({ target });
+    else handle.unfocus();
   }
 
   /** `ctrl+x i` on the list: closed opens and focuses it, open without the keys focuses it, focused closes it. */
@@ -136,7 +176,7 @@ export class PiInbox {
       return "opened";
     }
     if (!this.isFocused()) {
-      this.handle?.focus();
+      this.takeFocus();
       return "focused";
     }
     this.hide();
@@ -144,6 +184,7 @@ export class PiInbox {
   }
 
   stop(): void {
+    this.unlisten();
     this.controller.stop();
     this.visible = false;
     const done = this.done;
@@ -152,26 +193,45 @@ export class PiInbox {
     done?.();
   }
 
-  private overlayOptions(): PiOverlayOptions {
-    const full = this.controller.following() || this.columns < NARROW_BELOW;
-    return { anchor: "right-center", width: full ? "100%" : "45%", maxHeight: "100%" };
+  /** Full width while following a session, or in a terminal under `NARROW_BELOW` columns; 45% otherwise. */
+  overlayWidth(): "100%" | "45%" {
+    const columns = this.tui?.terminal.columns ?? this.columns;
+    return this.controller.following() || columns < NARROW_BELOW ? "100%" : "45%";
+  }
+
+  /**
+   * The overlay's placement. Pi reads an overlay's options on every render but resolves an
+   * `overlayOptions` function only when the overlay opens, so the width is a getter: it follows the
+   * terminal's width and a followed session for the life of the overlay. The overlay is
+   * non-capturing, so it takes the keyboard only from `takeFocus`: never when a quiet open or Pi
+   * shows it, and never when a dialog above it closes.
+   */
+  overlayOptions(): PiOverlayOptions {
+    const width = () => this.overlayWidth();
+    return {
+      anchor: "right-center",
+      maxHeight: "100%",
+      nonCapturing: true,
+      get width() { return width(); },
+    };
   }
 
   private create(focus: boolean): void {
     const component = new InboxOverlay(this);
-    void this.host.ui.custom<void>((tui, theme, _keys, done) => {
+    void this.host.ui.custom<void>((tui, theme, keybindings, done) => {
       this.tui = tui;
+      this.keybindings = keybindings;
       this.columns = tui.terminal.columns;
       this.done = () => done(undefined);
       component.attach(tui, theme);
       return component;
     }, {
       overlay: true,
-      overlayOptions: () => this.overlayOptions(),
+      overlayOptions: this.overlayOptions(),
       onHandle: (handle) => {
         this.handle = handle;
         if (!this.visible) handle.setHidden(true);
-        else if (!focus) handle.unfocus();
+        else if (focus) this.takeFocus();
       },
     }).catch(() => {
       this.handle = null;
@@ -209,11 +269,20 @@ export class PiInbox {
     const nodes = inboxNodes(snapshot, inner, this.actions());
     if (shape !== this.shape) {
       this.shape = shape;
-      // A new tab or a followed session starts at its first control, or the composer while following.
+      this.seeding = true;
+    }
+    if (this.seeding) {
+      // A new tab starts at its first card and a followed session at its composer, which keeps the
+      // latest of the conversation in sight. Until that has drawn (the list or the conversation is
+      // still on its way) the focus waits on the first control, or on the tab itself, so Enter there
+      // stays put, and moves once it has.
       const drawnOnce = drawInboxNodes(nodes, inner, theme, -1);
       const composer = drawnOnce.focusables.findLastIndex((f) => f.kind === "input");
       const first = drawnOnce.focusables.findIndex((f) => !isTab(f));
-      this.focus = snapshot.chat && composer >= 0 ? composer : Math.max(0, first);
+      const openTab = drawnOnce.focusables.findIndex((f) => f.kind === "button" && isTab(f) && f.button.open === true);
+      const wanted = snapshot.chat ? composer : first;
+      this.focus = wanted >= 0 ? wanted : first >= 0 ? first : Math.max(0, openTab);
+      this.seeding = wanted < 0;
     }
     const drawn = drawInboxNodes(nodes, inner, theme, this.focus);
     this.focus = Math.min(this.focus, Math.max(0, drawn.focusables.length - 1));
@@ -235,11 +304,13 @@ export class PiInbox {
   key(data: string, focusables: readonly Focusable[]): void {
     const key = parseKey(data);
     if (!key) return;
+    // Whatever the person presses, the focus is theirs from here.
+    this.seeding = false;
     const focused = focusables[this.focus];
     if (key.name === "escape") {
       // Esc goes back from a followed session first, then returns the keys to the prompt.
       if (this.controller.following()) this.controller.back();
-      else this.handle?.unfocus();
+      else this.releaseFocus();
       this.host.changed();
       return;
     }

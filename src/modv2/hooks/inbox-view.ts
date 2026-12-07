@@ -90,6 +90,8 @@ export interface ShortcutsSnapshot {
   chords: ReadonlyMap<string, string>;
   /** Whether the shortcut sheet shows in place of the list. */
   sheet: boolean;
+  /** Whether a chord runs from a text field too (Pi); absent or false where it does not (Claude Code). */
+  chordsInFields?: boolean;
 }
 
 /** A conversation the pane follows: a task's session or a resident's. */
@@ -491,6 +493,6 @@ export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, action
   if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
   out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
   // Claude Code runs no chord while a text field holds the keyboard, and a jump lands in one.
-  out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
+  if (shortcuts.chordsInFields !== true) out.push(text([span("While you type a message, press Esc or Shift+Tab before a shortcut.", "meta")]));
   return out;
 }

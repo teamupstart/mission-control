@@ -324,8 +324,11 @@ async function main() {
 
   const env = stackEnv(process.env, port, paths);
   const tsx = join(repoRoot, "node_modules", ".bin", "tsx");
-  say("building the native addon, the v2 mod and the Pi extension");
+  say("building the native addon, the MCP bundle, the v2 mod and the Pi extension");
   runStep("build:native", "npm", ["run", "build:native"], { cwd: repoRoot, env, log: join(paths.logsDir, "build-native.log") });
+  // The daemon runs from source, but hands every agent it launches the built MCP bundle. Without a
+  // current one a started task fails to launch (`dispatch_failed`: the required Mission MCP tools).
+  runStep("build:mcp", "npm", ["run", "build:mcp"], { cwd: repoRoot, env, log: join(paths.logsDir, "build-mcp.log") });
   // Built once before Claude opens, so `--plugin-dir` names a folder that exists; the watcher keeps it current.
   runStep("build:modv2", process.execPath, ["--import", "tsx", "scripts/build-modv2.ts"], { cwd: repoRoot, env, log: join(paths.logsDir, "build-modv2.log") });
   // Built once before Pi opens, so `-e` names a file that exists. Pi reads it at start; after a

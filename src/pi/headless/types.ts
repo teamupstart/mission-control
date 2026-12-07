@@ -23,6 +23,8 @@ export interface PiComponent {
 export interface PiTui {
   requestRender(force?: boolean): void;
   terminal: { readonly columns: number; readonly rows: number };
+  /** The component that has the keyboard now: the prompt, a dialog or an overlay. */
+  getFocusedComponent?(): unknown;
 }
 
 export type PiWidgetFactory = (tui: PiTui, theme: PiTheme) => PiComponent;
@@ -42,6 +44,11 @@ export interface PiOverlayOptions {
   minWidth?: number;
   maxHeight?: number | `${number}%`;
   margin?: number;
+  /**
+   * Never takes the keyboard by itself: not when shown, not when un-hidden, and not when another
+   * overlay closes. Only `handle.focus()` gives it the keys.
+   */
+  nonCapturing?: boolean;
 }
 
 export interface PiKeybindings {

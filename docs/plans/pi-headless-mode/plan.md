@@ -294,6 +294,15 @@ UI, so each phase also has engine-style tests that drive the extension against a
 - Pi adopted modv2's `ctrl+x` shortcuts in place of `alt+m` (decision 8 is superseded): the same
   table, read from raw input, behind `pi-headless`. `ctrl+x` alone, Pi's copy key, becomes
   `ctrl+x ctrl+x`.
+- Nothing wakes, the chords included, until the daemon answers this session that Pi headless mode
+  is on, because the extension is linked for every Pi integration user.
+- The inbox overlay is non-capturing, so only an explicit focus gives it the keys: pi-tui otherwise
+  refocuses a capturing overlay when it is un-hidden and hands it the keys when an overlay above it
+  closes. Esc returns the keys to the component that had them, not to the overlay's creation-time
+  focus, which a custom editor set at session start replaces.
+- Pi 1.5 resolves a function `overlayOptions` once, when the overlay opens, but reads the options
+  object on every render, so the inbox's width is a getter.
+- A Task details row scrolls with its choice, so a long After work list never hides the chosen one.
 
 ## Risks and open items
 

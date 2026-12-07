@@ -55,6 +55,11 @@ export interface InboxControllerDeps {
   /** Asks the engine to draw the pane again. */
   redraw: () => void;
   log: (line: string) => void;
+  /**
+   * Whether a chord runs while a text field has the keyboard. Claude Code runs none there, so the
+   * sheet tells the person to leave the field first; Pi reads chords before any field sees a key.
+   */
+  chordsInFields?: boolean;
 }
 
 export const POLL = {
@@ -354,7 +359,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       changing,
       changeDrafts: new Map(changeDrafts),
       acting,
-      shortcuts: shortcuts ? { chords, sheet } : null,
+      shortcuts: shortcuts ? { chords, sheet, ...(deps.chordsInFields === true ? { chordsInFields: true } : {}) } : null,
     }),
     selectTab: (next) => {
       if (tab === next) return;

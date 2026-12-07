@@ -42,12 +42,12 @@ function deps(over: Partial<RequiredSkillCommandDeps> = {}): RequiredSkillComman
 }
 
 test("a required workflow skill uses each harness's native invocation", () => {
-  const expected: Record<AgentType, string> = {
+  const expected: Partial<Record<AgentType, string>> = {
     claude: "/pull-request",
     codex: "$pull-request - run this skill now.",
     pi: "/skill:pull-request",
   };
-  for (const agent of Object.keys(expected) as AgentType[]) {
+  for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const result = requiredSkillCommand(
       mkSession({ agent, startedAt: config.generationAt }),
       "pull-request",
@@ -55,6 +55,12 @@ test("a required workflow skill uses each harness's native invocation", () => {
     );
     assert.deepEqual(result, { ok: true, command: expected[agent] }, agent);
   }
+  const geminiResult = requiredSkillCommand(
+    mkSession({ agent: "gemini", startedAt: config.generationAt }),
+    "pull-request",
+    deps(),
+  );
+  assert.equal(geminiResult.ok, false, "gemini has no skills capability in Phase 1");
 });
 
 test("a required skill can be invoked from the catalog default without a row override", () => {

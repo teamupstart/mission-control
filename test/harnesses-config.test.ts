@@ -35,6 +35,7 @@ test("new installations default supported harnesses to the Agent SDK", () => {
     claude: "sdk",
     codex: "sdk",
     pi: "terminal",
+    gemini: "terminal",
   });
 });
 
@@ -43,6 +44,7 @@ test("new installations select terminal backends automatically", () => {
     claude: null,
     codex: null,
     pi: null,
+    gemini: null,
   });
 });
 
@@ -123,5 +125,6 @@ test("a config saved before runtime selection keeps its terminal behavior", () =
     claude: "terminal",
     codex: "terminal",
     pi: "terminal",
+    gemini: "terminal",
   });
 });

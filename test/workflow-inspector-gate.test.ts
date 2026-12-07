@@ -734,13 +734,13 @@ test("the Inspector gate leaves the action's PR unpinned when its repository, he
 });
 
 test("preparePr emits each harness's native pull-request invocation in the real handoff", async () => {
-  const expected: Record<AgentType, string> = {
+  const expected: Partial<Record<AgentType, string>> = {
     claude: "/pull-request",
     codex: "$pull-request - run this skill now.",
     pi: "/skill:pull-request",
   };
 
-  for (const agent of Object.keys(expected) as AgentType[]) {
+  for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const seeded = await seed({
       agent,
       withHint: false,
@@ -755,7 +755,7 @@ test("preparePr emits each harness's native pull-request invocation in the real 
       assert.equal(handoff.value.kind, "pr_handoff", agent);
       assert.match(
         handoff.value.payload,
-        new RegExp(`^${expected[agent].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`),
+        new RegExp(`^${expected[agent]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\n`),
         agent,
       );
       assert.equal(

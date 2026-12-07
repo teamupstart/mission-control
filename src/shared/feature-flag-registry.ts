@@ -49,6 +49,13 @@ export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 /**
+ * The one owner of the Gemini CLI and SDK preview's id. Persisted schemas and registries
+ * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
+ * dispatches, Setup checks, and dashboard pickers gate on this flag live.
+ */
+export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+
+/**
  * The one owner of the Achievements preview's id. The daemon's tracker, `GET /api/achievements`
  * and the dashboard's achievements store gate on it. See `docs/achievements.md`.
  */
@@ -263,6 +270,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["achievements", "levels", "goals", "progress"],
+  },
+  {
+    id: GEMINI_INTEGRATION_FLAG_ID,
+    label: "Gemini CLI and SDK",
+    description: "Enable Google Gemini CLI sessions across Setup, Harnesses, Dispatch, and backlog pickers.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Gemini CLI integration.",
+    keywords: ["gemini", "google", "harness", "agent", "sdk", "cli"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

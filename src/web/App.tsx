@@ -30,11 +30,11 @@ import { featureVisit, endFeatureVisit } from "./lib/experience.ts";
 import type { FeatureId } from "@shared/telemetry-sources/experience.ts";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AGENT_TYPES,
   type Session,
   type Task,
 } from "@shared/types.ts";
 import { agentList } from "@shared/agent.ts";
+import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import {
   activePaneDialog,
   backlogTasks,
@@ -57,7 +57,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -6015,7 +6015,7 @@ export function App(): React.JSX.Element {
                   agent this build can discover but this sentence never mentioned would
                   read it as "that one isn't supported" and stop looking. */}
               <p className="empty-sub">
-                Start a {agentList(AGENT_TYPES)} session in a terminal pane and it will appear
+                Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
               {/* The stream can be reconnecting behind this screen, which looks identical to

@@ -40,11 +40,12 @@ export async function listProcesses(): Promise<Proc[]> {
   if (process.env.MC_E2E_RESUME_TOOLS === "1") {
     try { wrapper = JSON.parse(readFileSync(join(dirname(state.argv[1]!), "terminal-launch.json"), "utf8")); } catch { /* The guard has not claimed yet. */ }
   }
+  const terminalAgent = (process.env.MC_E2E_TERMINAL_AGENT ?? "claude") as Proc["agent"] & string;
   return [
     { ...base, pid: GUI_PID, ppid: 1, tty: null, command: "ghostty", agent: null, agentNative: false },
     { ...base, ...wrapper, ppid: GUI_PID, tty: "ttysfixture", command: "-" + state.argv.join(" "), agent: null, agentNative: false },
-    { ...base, pid: AGENT_PID, ppid: wrapper.pid, tty: "ttysfixture", command: "claude",
-      agent: "claude", agentNative: true },
+    { ...base, pid: AGENT_PID, ppid: wrapper.pid, tty: "ttysfixture", command: terminalAgent,
+      agent: terminalAgent, agentNative: true },
   ];
 }
 

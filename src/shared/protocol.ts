@@ -2805,8 +2805,9 @@ export const ForemanConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * The ceiling on how many agents may be running at once before the backlog autopilot
    * stops launching new ones.
@@ -2865,6 +2866,7 @@ export const ForemanConfigPatchSchema = partialPatch(ForemanConfigSchema)
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
   })
@@ -3525,6 +3527,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
+  gemini: "terminal",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3532,6 +3535,7 @@ export const DEFAULT_HARNESSES_TERMINAL_BACKENDS = {
   claude: null,
   codex: null,
   pi: null,
+  gemini: null,
 } as const satisfies Record<AgentType, null>;
 
 /**
@@ -3668,16 +3672,18 @@ export const HarnessesConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /** Launch-time reasoning effort per harness; null leaves the harness in control. */
   defaultEffort: z
     .object({
       claude: harnessEffortSchema("claude").nullable().default(null),
       codex: harnessEffortSchema("codex").nullable().default(null),
       pi: harnessEffortSchema("pi").nullable().default(null),
+      gemini: harnessEffortSchema("gemini").nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * How a dispatched session of each harness is DRIVEN: through a terminal pane, or
    * embedded through the harness's own programmatic interface.
@@ -3697,6 +3703,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.claude),
       codex: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.codex),
       pi: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.pi),
+      gemini: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini),
     })
     .prefault(DEFAULT_HARNESSES_SESSION_RUNTIMES),
   /**
@@ -3710,6 +3717,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredTerminalBackendSchema.default(null),
       codex: StoredTerminalBackendSchema.default(null),
       pi: StoredTerminalBackendSchema.default(null),
+      gemini: StoredTerminalBackendSchema.default(null),
     })
     .prefault(DEFAULT_HARNESSES_TERMINAL_BACKENDS),
   /**
@@ -3739,6 +3747,7 @@ export const HarnessesConfigSchema = z.object({
       claude: HarnessAdvisorDefaultsSchema,
       codex: HarnessAdvisorDefaultsSchema,
       pi: HarnessAdvisorDefaultsSchema,
+      gemini: HarnessAdvisorDefaultsSchema,
     })
     .prefault({}),
 });
@@ -4117,6 +4126,7 @@ export const HarnessesConfigPatchSchema = z
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
     defaultEffort: z
@@ -4124,6 +4134,7 @@ export const HarnessesConfigPatchSchema = z
         claude: harnessEffortSchema("claude").nullable().optional(),
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
+        gemini: harnessEffortSchema("gemini").nullable().optional(),
       })
       .optional(),
     sessionRuntime: z
@@ -4131,6 +4142,7 @@ export const HarnessesConfigPatchSchema = z
         claude: SessionRuntimeSchema.optional(),
         codex: SessionRuntimeSchema.optional(),
         pi: SessionRuntimeSchema.optional(),
+        gemini: SessionRuntimeSchema.optional(),
       })
       .optional(),
     terminalBackend: z
@@ -4138,6 +4150,7 @@ export const HarnessesConfigPatchSchema = z
         claude: TerminalBackendSchema.nullable().optional(),
         codex: TerminalBackendSchema.nullable().optional(),
         pi: TerminalBackendSchema.nullable().optional(),
+        gemini: TerminalBackendSchema.nullable().optional(),
       })
       .optional(),
     /**
@@ -4153,6 +4166,7 @@ export const HarnessesConfigPatchSchema = z
         claude: HarnessAdvisorPatchSchema.optional(),
         codex: HarnessAdvisorPatchSchema.optional(),
         pi: HarnessAdvisorPatchSchema.optional(),
+        gemini: HarnessAdvisorPatchSchema.optional(),
       })
       .strict()
       .optional(),
@@ -4189,6 +4203,7 @@ export const HarnessAdvisorEnvironmentsSchema = z.object({
   claude: AdvisorEnvironmentSchema.nullable(),
   codex: AdvisorEnvironmentSchema.nullable(),
   pi: AdvisorEnvironmentSchema.nullable(),
+  gemini: AdvisorEnvironmentSchema.nullable(),
 });
 export type HarnessAdvisorEnvironments = z.infer<typeof HarnessAdvisorEnvironmentsSchema>;
 

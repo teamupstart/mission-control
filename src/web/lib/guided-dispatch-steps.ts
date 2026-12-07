@@ -227,6 +227,7 @@ export const GUIDED_HARNESS_KEYS: Record<AgentType, string> = {
   claude: "c",
   codex: "x",
   pi: "i",
+  gemini: "g",
 };
 
 /**

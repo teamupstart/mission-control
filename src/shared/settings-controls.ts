@@ -1,5 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
@@ -130,16 +131,20 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
  * its cards from `AGENT_TYPES`. Each points at that card's `harnesses/<agent>` anchor.
  */
-const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => ({
-  id: `harness-${agent}`,
-  label: `${AGENT_IDENTITY[agent].label} defaults`,
-  description: "What a dispatch of this harness launches with - default model and effort.",
-  category: "harnesses",
-  anchor: `harnesses/${agent}`,
-  keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
-  kind: "jump",
-  backup: backupDomains("harnesses"),
-}));
+const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
+  const previewFlag = capabilitiesFor(agent).previewFlag;
+  return {
+    id: `harness-${agent}`,
+    label: `${AGENT_IDENTITY[agent].label} defaults`,
+    description: "What a dispatch of this harness launches with - default model and effort.",
+    category: "harnesses",
+    anchor: `harnesses/${agent}`,
+    keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
+    kind: "jump",
+    backup: backupDomains("harnesses"),
+    ...(previewFlag ? { featureFlag: previewFlag } : {}),
+  };
+});
 
 const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map(flag => ({
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,

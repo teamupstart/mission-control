@@ -1,4 +1,5 @@
 import { AGENT_IDENTITY } from "../../shared/agent.ts";
+import { capabilitiesFor } from "../../shared/harness-capabilities.ts";
 import { sessionWorkspaceRoot } from "../../shared/session.ts";
 import { TASK_KIND_INFO, taskHasRepository } from "../../shared/task.ts";
 import type { RestoringSession, Session } from "../../shared/types.ts";
@@ -58,9 +59,13 @@ export function sessionSearchFields(session: Session): string[] {
     session.meta?.thinkingLevel,
     session.meta?.nativeEffort,
     // The permission-mode chip, under the condition `ModePicker` draws it (a harness with
-    // permission modes) and with the text it prints: the mode's label ("auto", "plan"), or
-    // "permissions" while the mode has not been observed yet.
-    pickableModes(session.agent).length > 0
+    // permission modes that either has an observed mode or live control) and with the text
+    // it prints: the mode's label ("auto", "plan"), or "permissions" while the mode has not
+    // been observed yet.
+    pickableModes(session.agent).length > 0 &&
+    (session.permissionMode !== null ||
+      session.runtime === "sdk" ||
+      capabilitiesFor(session.agent).permissionModes?.liveControl !== null)
       ? permissionModeDisplay(session.permissionMode)?.label ?? "permissions"
       : null,
     session.meta?.contextPct != null ? `${session.meta.contextPct}%` : null,

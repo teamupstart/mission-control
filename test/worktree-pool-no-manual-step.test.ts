@@ -244,3 +244,22 @@ test("a failed setup rerun leaves the slot available to retry instead of quarant
   assert.equal(readFileSync(join(recovered.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
   assert.equal(manager.store.slot(recovered.lease.slotId)?.setupStale, false);
 });
+
+test("a failed setup rerun that leaves unignored files holds that slot with them, and the lease moves on", async () => {
+  const outage = join(tempDir("registry-outage-"), "down");
+  const partialInit = [process.execPath, "-e", [
+    'const fs = require("node:fs");',
+    `if (fs.existsSync(${JSON.stringify(outage)})) { fs.writeFileSync("setup.tmp", "partial"); process.exit(3); }`,
+    'fs.mkdirSync(".terraform/providers", { recursive: true });',
+    'fs.appendFileSync(".terraform/providers/runs", "run\\n");',
+  ].join(" ")];
+  const { manager, acquire, leases } = await pool(1, { setupArgv: partialInit });
+  const [lease] = leases;
+  assert.deepEqual(await manager.release(lease!), { outcome: "released" });
+  writeFileSync(outage, "");
+  const blocked = await acquire("task", "partial:0");
+  assert.equal(blocked.outcome, "notAcquired", JSON.stringify(blocked));
+  assert.match(blocked.reason, /left changes Git does not ignore/);
+  assert.equal(manager.store.slot(lease!.slotId)?.state, "quarantined");
+  assert.equal(readFileSync(join(lease!.path, "setup.tmp"), "utf8"), "partial");
+});

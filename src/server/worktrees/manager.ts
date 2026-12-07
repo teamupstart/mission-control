@@ -1457,10 +1457,16 @@ export class WorktreeManager {
               ? redactClaimValues(setup.reason, received)
               : setup.outcomeUnknown ? "setup outcome could not be proven" : "setup failed";
             if (setupStale) {
-              // A rerun can fail transiently (a registry outage). The slot stays available and
-              // stale, so its next lease retries setup; occupancy screening still guards reuse.
-              return skipOrFail(this.cancelledReservation(reservation, leaseId,
-                `Setup argv failed on a swept slot; it will run again at the slot's next lease. ${reason}`, input.baseSha));
+              // A rerun can fail transiently (a registry outage). A slot it left clean stays
+              // available and stale, so its next lease retries setup.
+              const left = await this.deps.git.inspect(reservation.path, sweepPolicy?.preservePaths);
+              if (left.ok && !left.value.dirty) {
+                return skipOrFail(this.cancelledReservation(reservation, leaseId,
+                  `Setup argv failed on a swept slot; it will run again at the slot's next lease. ${reason}`, input.baseSha));
+              }
+              // Files the failed run left that Git tracks or does not ignore are kept in place.
+              const held = `Setup argv failed on a swept slot and left changes Git does not ignore; the slot is held with them. ${reason}`;
+              return skipOrFail({ reason: held, settled: this.quarantine(reservation, "state", held, reason, input.baseSha) });
             }
             this.quarantine(
               reservation,

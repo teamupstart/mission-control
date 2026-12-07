@@ -948,7 +948,7 @@ function InboxItem({
     case "launch_failure":
       // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
       // the failure itself and the board and `did not start` clear with it.
-      return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} />;
+      return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} onLeave={onLeave} />;
     case "agent_reports":
       // No Dismiss: Mark read is a report's dismissal, and a report waits to be read rather
       // than to be answered.

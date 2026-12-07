@@ -1114,6 +1114,14 @@ test("each outcome's Did not start row says what Mission Control will do next", 
   const kept = await drawLaunchFailures([failedLaunch("k", 1, { sessionId: "s-kept" })]);
   assert.match(kept, /Its session was kept, so nothing will retry it/);
   assert.match(kept, />Open<\/button>/);
+  // Kept with no bound session: no Open button, so the next step must not ask for one.
+  const unbound = await drawLaunchFailures([failedLaunch("u", 1, {
+    launchFailure: { at: 1, phase: "launch", dismissedAt: null, reportTaskId: null, residentProfileId: null, sessionKept: true },
+  })]);
+  assert.match(unbound, /Wait for its session to appear on the board, or dismiss this/);
+  assert.doesNotMatch(unbound, /Open the session/);
+  assert.doesNotMatch(unbound, />Open<\/button>/);
+  assert.doesNotMatch(unbound, />Retry<\/button>/);
   const resident = await drawLaunchFailures([failedLaunch("w", 1, {
     kind: "resident", workspaceKind: "resident-workspace", title: "Agent Wrangler",
     launchFailure: { at: 1, phase: "launch", dismissedAt: null, reportTaskId: null, residentProfileId: "p1", sessionKept: false },

@@ -413,7 +413,8 @@ let db: DatabaseSync | undefined;
 //      `achievement_meta`), four new empty tables written only while the `achievements` flag is on.
 // 119: `achievement_pr_observations`, the per-pull-request CI and Inspector observations the live
 //      craft achievements read, written only by the achievements store while the flag is on.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 119;
+// 120: `worktree_slots.setup_stale`, set when the ignored-file sweep moves output out of a slot.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 120;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };

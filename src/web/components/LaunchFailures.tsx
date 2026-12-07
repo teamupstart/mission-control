@@ -250,7 +250,9 @@ function launchFailureNextStep(group: LaunchFailureGroup): string {
         ? "Nothing will launch it again until you press Launch again or launch its profile."
         : "Nothing will retry it until you press Retry. Fix the cause first, or it fails the same way.";
     case "kept":
-      return "Its session was kept, so nothing will retry it: a retry would reclaim the worktree its agent may still be using. Open the session before you retry or cancel the task.";
+      return latest.sessionId
+        ? "Its session was kept, so nothing will retry it: a retry would reclaim the worktree its agent may still be using. Open the session before you retry or cancel the task."
+        : "Its agent may still be starting, so nothing will retry it: a retry would reclaim the worktree it may be using. Wait for its session to appear on the board, or dismiss this once you know the agent stopped.";
     case "worktree-kept":
       return "Its worktree was kept, so nothing will retry it: a retry would discard that checkout. Look at the checkout before you retry or cancel the task.";
   }
@@ -272,12 +274,22 @@ export function LaunchFailureInboxCard({
   group,
   subject,
   onShow,
+  onLeave,
 }: {
   group: LaunchFailureGroup;
   subject: React.ReactNode;
   /** Close the inbox and show the failure where the fleet draws it. */
   onShow?: (taskId: string) => void;
+  /** Close the inbox. Run before an action that navigates, so its destination is not hidden. */
+  onLeave?: () => void;
 }): React.JSX.Element {
+  const controls = useContext(LaunchFailureContext);
+  // Only the actions that navigate leave the inbox; Retry and Dismiss keep it open.
+  const leaving = useMemo(() => controls && onLeave ? {
+    ...controls,
+    openSession: (sessionId: string) => { onLeave(); controls.openSession(sessionId); },
+    openProfile: (profileId: string) => { onLeave(); controls.openProfile(profileId); },
+  } : controls, [controls, onLeave]);
   const latest = latestLaunchFailure(group);
   const phase = latest.launchFailure ? LAUNCH_FAILURE_PHASE_COPY[latest.launchFailure.phase] : null;
   return (
@@ -300,7 +312,9 @@ export function LaunchFailureInboxCard({
       <p className="inbox-line inbox-error">{latest.error ?? "The dispatch failed without a reason."}</p>
       <p className="inbox-line">{attemptsLine(group)}</p>
       <p className="inbox-line">{launchFailureNextStep(group)}</p>
-      <LaunchFailureActions group={group} />
+      <LaunchFailureContext.Provider value={leaving}>
+        <LaunchFailureActions group={group} />
+      </LaunchFailureContext.Provider>
     </section>
   );
 }

@@ -120,3 +120,40 @@ test("a dispatch that did not start is a Did not start row in the inbox, and its
     restore();
   }
 });
+
+test("a Did not start row's Open report session closes the inbox before it opens the session", async ({
+  dashboard,
+  daemon,
+}) => {
+  await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
+  await api(daemon, "/api/feature-flags", { kind: "flag", id: FLAG, enabled: true }, "PUT");
+  await dashboard.reload();
+  const restore = breakOrigin(daemon);
+  const title = "Plan the cache work";
+  try {
+    await api(daemon, "/api/tasks", {
+      repoRoot: daemon.repo, title, intent: `${title}, then report back.`, kind: "chat", agent: "claude", workflowId: null,
+    });
+    const count = dashboard.getByRole("button", { name: /1\s*did not start/ });
+    await expect(count).toBeVisible();
+    restore();
+    const inbox = dashboard.getByRole("dialog", { name: "Attention inbox" });
+    await count.click();
+    await expect(inbox).toBeVisible();
+    const row = inbox.getByRole("region", { name: `${title} did not start`, exact: true });
+    await row.getByRole("button", { name: "Report bug" }).click();
+    const confirm = dashboard.getByRole("dialog", { name: "Report this launch failure" });
+    await confirm.getByRole("button", { name: "Start report session" }).click();
+    await expect(confirm).toBeHidden();
+    if (!(await inbox.isVisible())) await count.click();
+    const open = row.getByRole("button", { name: "Open report session" });
+    await expect(open).toBeVisible({ timeout: 60_000 });
+    // Retry and Dismiss keep the inbox open; an action that navigates leaves it first.
+    await open.click();
+    await expect(inbox).toHaveCount(0);
+    await expect(dashboard.getByRole("tab", { name: "Conversation" })).toBeVisible();
+    await expect(dashboard.getByText(`Report: ${title} did not start`).first()).toBeVisible();
+  } finally {
+    restore();
+  }
+});

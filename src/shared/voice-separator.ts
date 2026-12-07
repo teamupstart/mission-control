@@ -11,7 +11,7 @@ export const VOICE_SEPARATOR_DEFAULT = "bagel";
 export const VOICE_SEPARATOR_MAX_CHARS = 32;
 
 /** Words the router already gives a meaning to. A separator with one of these would erase it. */
-export const VOICE_SEPARATOR_RESERVED = ["cancel", "stop", "reply", "submit"] as const;
+export const VOICE_SEPARATOR_RESERVED = ["cancel", "stop", "reply", "submit", "send", "resend"] as const;
 
 const WORD = /^[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*$/u;
 export const VOICE_SEPARATOR_FORMAT_MESSAGE = "Use one word of letters, numbers, apostrophes or hyphens.";

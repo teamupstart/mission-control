@@ -1,6 +1,9 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
-import { editDistance, keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenName } from "./voice-names.ts";
+import { editDistance, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
+import { heardForm, matchHeardName, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
+import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
+
 
 const WordTiming = z.object({
   text: z.string().min(1),
@@ -53,6 +56,8 @@ export interface VoiceCard {
   openQuestions: number;
   questionTitle?: string;
   detail?: string;
+  /** A resend card (reason `resend` or `resend-recipient`): where its words came from. */
+  resend?: VoiceCardResend;
 }
 
 export interface HeardEntry {
@@ -71,6 +76,12 @@ export interface HeardEntry {
   suggested?: string[];
   pauseMs: number | null;
   detail: string;
+  /** Memory only: the words this entry holds as a message or a stop. Only these entries can be resent. */
+  message?: HeardMessage;
+  /** Memory only, on a source: the resend that is choosing, counting down or delivered. */
+  resentBy?: ResentBy;
+  /** Memory only, on a resend command: the message it resends. */
+  resendOf?: ResendOf;
 }
 
 export function voiceCardCanExpire(card: VoiceCard): boolean {
@@ -158,22 +169,12 @@ type Decision =
    * confirms the recipient on an unsure card; nothing is sent and no model is asked.
    */
   | { kind: "suggest"; candidates: SpokenName[]; text: string; prefix: string; command?: VoiceAddressedCommand; pauseMs: number | null }
-  | { kind: "ignored"; reason: "near-miss" | "no-name" | "no-message" | "ambiguous-pick"; closest?: string; closestReferenceName?: true } & Recovered;
+  | { kind: "ignored"; reason: "near-miss" | "no-name" | "no-message" | "ambiguous-pick"; closest?: string; closestReferenceName?: true } & Recovered
+  /** "Send that to Luna": resend the last undelivered voice message (`recognizeResend`). No model reads it. */
+  | { kind: "resend"; recipient: ResendRecipient };
 
-const BOUNDARY_PUNCTUATION = /^[\p{P}\s]+|[\p{P}\s]+$/gu;
-
-function normalized(text: string): string {
-  return normalizeSpokenName(text).replace(BOUNDARY_PUNCTUATION, "").trim();
-}
-
-/** An identical spoken name can identify its sole running owner. Sound-alikes stay distinct. */
-function preferRunning(candidates: SpokenName[]): SpokenName[] {
-  if (candidates.length < 2) return candidates;
-  const name = normalizeSpokenName(candidates[0]!.name);
-  if (!candidates.every(candidate => normalizeSpokenName(candidate.name) === name)) return candidates;
-  const running = candidates.filter(candidate => candidate.state === "running");
-  return running.length === 1 ? running : candidates;
-}
+const normalized = heardForm;
+const preferRunning = preferRunningName;
 
 function barePhrase(text: string): string {
   return normalizeSpokenName(text).replace(/[\p{Sentence_Terminal}…]+$/u, "").trimEnd();
@@ -300,6 +301,13 @@ function messageAfterAddress(text: string, start: number, end: number): { body: 
   return { body, offset: text.length - body.length, wrappersClosed: wrappers.length === 0 };
 }
 
+/** The words after an utterance's first word, as a near miss on that word leaves them. */
+export function messageAfterOpeningWord(text: string, roster: readonly SpokenName[]): string {
+  const boundary = wrappedAddressBoundary(text, roster);
+  const first = tokensIn(text.slice(0, boundary), 0)[0] ?? tokensIn(text.slice(boundary), boundary)[0];
+  return first ? messageAfterAddress(text, 0, first.index + first.raw.length).body : text;
+}
+
 export interface VoiceRouteContext {
   roster: readonly SpokenName[];
   unsureCards?: readonly VoiceCard[];
@@ -347,6 +355,10 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   const phrase = bodyAfter(tokens.at(-1)!).body ? null : normalized(text);
   const controlPhrase = barePhrase(text);
   if (controlPhrase === "cancel") return { kind: "control", command: "cancel" };
+  // Read before every name rule: prefix recovery, the push-to-talk picker and the sound-alike
+  // opening rule would each mishandle it. It yields only to an exact roster name as the first word.
+  const resend = recognizeResend(text, context.roster);
+  if (resend) return { kind: "resend", ...resend };
   const pickName = phrase !== null ? controlPhrase : null;
   if (pickName && context.priorPickNames?.some(name => normalized(name) === pickName)) {
     return { kind: "ignored", reason: "ambiguous-pick" };
@@ -362,39 +374,11 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
   const names = context.roster.map((target) => ({ target, name: normalized(target.name) }));
   if (names.some(({ name }) => name === phrase)) return { kind: "ignored", reason: "no-message" };
   const leadingNames = namesStartingAt(text, firstToken, secondToken);
-  let count = 1;
-  let match: "exact" | "phonetic" = "exact";
-  let candidates: SpokenName[] = [];
-  // The first exact match wins. For phonetic matches, retain the longest matching name.
-  for (const kind of ["exact", "phonetic"] as const) {
-    for (const [index, heard] of leadingNames.entries()) {
-      const length = index + 1;
-      // Internal punctuation may belong to a literal roster name such as "Dr. Ada".
-      // A phonetic key would erase it and could cross a sentence boundary.
-      if (kind === "phonetic" && /\p{P} | \p{P}/u.test(heard)) continue;
-      const heardKey = kind === "phonetic" ? phoneticKey(heard) : "";
-      const matches = names.filter(({ name }) => {
-        if (name.split(" ").length !== length) return false;
-        if (kind === "exact") return heard === name;
-        // Will and Willow can even have identical phonetic keys. A partial name is
-        // never an address, but the complete "Steven" may still sound like Steve.
-        const nameKey = phoneticKey(name);
-        const possessive = heard.replace(/[’']s$/u, "");
-        // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
-        if (context.prefixRecovery && possessive !== heard) return false;
-        if (possessive === name) return true;
-        if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
-        return keysSoundAlike(heardKey, nameKey);
-      }).map(({ target }) => target);
-      if (matches.length) {
-        candidates = preferRunning(matches);
-        count = length;
-        match = kind;
-        if (kind === "exact") break;
-      }
-    }
-    if (candidates.length) break;
-  }
+  // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
+  const found = matchHeardName(leadingNames, context.roster, { possessiveTalksAbout: context.prefixRecovery });
+  const candidates = found?.candidates ?? [];
+  const count = found?.length ?? 1;
+  const match = found?.match ?? "exact";
   if (!candidates.length) {
     const first = leadingNames[0];
     const near = names.filter(({ name }) => Math.abs(name.length - first.length) <= 1 && editDistance(first, name) === 1);
@@ -492,16 +476,7 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
 /** How many opening words the address window searches for a call sign. */
 export const VOICE_ADDRESS_WINDOW_WORDS = 5;
 
-/** Non-lexical fillers: "Um, cancel." */
-export const VOICE_PREFIX_FILLERS: ReadonlySet<string> = new Set([
-  "um", "umm", "uh", "uhh", "er", "erm", "ah", "hmm", "hm", "mm", "mmm", "mhm", "mm-hmm", "uh-huh", "huh", "eh",
-]);
-/** Discourse openers: "Okay, cancel." */
-export const VOICE_PREFIX_OPENERS: ReadonlySet<string> = new Set([
-  "oh", "okay", "ok", "so", "hey", "hi", "hello", "yo", "yeah", "right", "well", "and", "alright",
-]);
-/** Function words a recognizer writes for a cough or a knock: "The. Cancel." */
-export const VOICE_PREFIX_NOISE_WORDS: ReadonlySet<string> = new Set(["the", "a", "an", "you", "i"]);
+// The filler, opener and noise word lists are in `voice-heard-words.ts`, shared with the resend grammar.
 /** Before a name in its own phrase these report or relay speech ("Tell Steve, check the build"): never an address. */
 const RELAY_WORDS: ReadonlySet<string> = new Set([
   "tell", "told", "ask", "asked", "say", "said", "says", "let", "have", "get", "make", "ping", "message", "remind",

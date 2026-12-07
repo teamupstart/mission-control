@@ -22,7 +22,26 @@ const ruleLabels: Record<string, string> = {
   "separator-only": "separator word only",
   "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",
   "unaddressed-hold": "push-to-talk without a clear recipient",
+  resend: "resend command", "resend-nothing": "nothing to resend", "resend-expired": "too old to resend",
+  "resend-delivered": "already delivered", "resend-in-flight": "still on its way", "resend-duplicate": "already resent",
+  "resend-stop": "a stop is not resent", "resend-two-parts": "two unsent parts", "resend-no-recipient": "no such recipient",
 };
+
+/** "40s", "3m", "2h", "1d": how long ago, as the Ago column reads it. */
+function agoText(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m"
+    : seconds < 86_400 ? Math.floor(seconds / 3600) + "h" : Math.floor(seconds / 86_400) + "d";
+}
+
+/** The link between a resend command and its source, from either side. Rows offer no actions. */
+function resendLine({ resendOf, resentBy }: HeardEntry, now: number): string | null {
+  if (resendOf) return `Resends “${resendOf.words}”, heard ${agoText(now - resendOf.heardAt)} ago`;
+  if (!resentBy) return null;
+  if (resentBy.state === "choosing") return "Resending: choosing a recipient";
+  if (resentBy.state === "pending") return `Resending to ${resentBy.recipient}`;
+  return `Resent to ${resentBy.recipient} ${agoText(now - resentBy.at)} ago`;
+}
 const outcomes: Record<HeardEntry["outcome"], string> = {
   pending: "Pending", resolving: "Resolving", unsure: "Unsure", cancelled: "Cancelled", sent: "Routed",
   queued: "Queued", held: "Held", "not-running": "Not running", failed: "Failed", control: "Control", ignored: "Not routed",
@@ -42,9 +61,8 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   const start = offset + (words[0]?.index ?? 0);
   const end = last ? offset + last.index + last[0].length : 0;
   const dropped = entry.prefix?.trim() ? "dropped: " + entry.prefix.trim() : "";
-  const seconds = Math.max(0, Math.floor((now - entry.time) / 1000));
-  const ago = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m"
-    : seconds < 86_400 ? Math.floor(seconds / 3600) + "h" : Math.floor(seconds / 86_400) + "d";
+  const ago = agoText(now - entry.time);
+  const resend = resendLine(entry, now);
   const color = roster.find(agent => agent.name === matchedName && agent.isReferenceName === entry.matchedReferenceName)?.colorId;
   const name = <strong className={color ? "agent-name-resident" : undefined} style={color ? residentAccentStyle(color) : undefined}>{entry.matchedReferenceName && matchedName ? quotedReferenceName(matchedName) : matchedName}</strong>;
   const tone = outcome === "sent" || outcome === "queued" ? "routed" : outcome === "cancelled" || outcome === "failed" ? "cancel" : "not";
@@ -52,6 +70,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
     <span className={`rh-pop-icon is-${tone}`} aria-label={outcomes[outcome]}>{tone === "routed" ? "✓" : tone === "cancel" || outcome === "ignored" ? "×" : "·"}</span>
     <q>{text}</q><time>{ago}</time>
     {dropped && <span className="rh-pop-dropped">{dropped}</span>}
+    {resend && <span className="rh-pop-resend">{resend}</span>}
     <span className="rh-pop-reason">{tone === "routed" && matchedName ? <>To {name}</> : outcomes[outcome]} · {miss && matchedName
       ? <>near miss: {name} is only a weak match</> : rule === "phonetic" ? <>{words[0]?.[0]} sounds like {name}</>
       : detail || (outcome === "cancelled" ? "cancelled before delivery" : ruleLabels[rule] ?? rule)}</span>
@@ -59,12 +78,14 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   return <tr>
     <td className="rh-mono">{ago}</td>
     <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
-      {dropped && <div className="rh-dropped">{dropped}</div>}</td>
+      {dropped && <div className="rh-dropped">{dropped}</div>}
+      {entry.resendOf && <div className="rh-resend">{resend}</div>}</td>
     <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
     <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
     <td><span className={`rh-out is-${tone}`}>{outcomes[outcome]}{outcome === "sent" && matchedName && <> to {name}</>}</span>
       {detail && outcome !== "control" && detail !== "picked" && <div>{detail}</div>}
+      {entry.resentBy && <div className="rh-resend">{resend}</div>}
     </td>
   </tr>;
 }

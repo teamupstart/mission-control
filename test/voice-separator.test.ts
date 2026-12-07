@@ -104,6 +104,16 @@ test("the setting accepts one word and refuses phrases, punctuation and voice co
   assert.equal(VoiceConfigSchema.parse({}).separatorWord, "bagel");
 });
 
+test("send and resend are reserved for resending a message, and a config saved with either before the upgrade reads as bagel", () => {
+  for (const command of ["send", "Resend", "RESEND"]) assert.equal(separatorWordProblem(command), `“${command}” is already a voice command. Choose another word.`);
+  for (const word of ["send", "resend"]) {
+    assert.equal(VoiceConfigPatchSchema.safeParse({ separatorWord: word }).success, false);
+    assert.equal(VoiceConfigSchema.parse({ separatorWord: word }).separatorWord, "bagel");
+  }
+  // Only the exact words: a separator that merely contains one is still a word of its own.
+  assert.equal(separatorWordProblem("sender"), null);
+});
+
 // ---- the router ----
 
 const agent = (name: string): SpokenName => ({ key: `task:${name.toLowerCase()}`, name, kind: "session", sessionId: name.toLowerCase(),

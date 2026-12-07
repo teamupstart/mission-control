@@ -127,6 +127,25 @@ test("the row takes what the routing step set after recording, then every card c
   assert.deepEqual([row?.outcome, row?.matchedName, row?.detail], ["sent", "Steve", "delivered"]);
 });
 
+test("a resend's memory-only fields never reach disk: the row keeps its fixed columns and the command's rule", () => {
+  const log = makeLog();
+  const heard = heardWith(log);
+  const source = entry("check the build", { message: { parts: [{ words: "check the build", recipient: null, outcome: "ignored" }] } });
+  heard.record(source);
+  clock += 1000;
+  const command = entry("send that to Steve", { outcome: "pending", rule: "resend", matchedName: "Steve",
+    resendOf: { id: source.id, heardAt: source.time, words: "check the build" } });
+  heard.record(command);
+  source.resentBy = { id: command.id, recipient: "Steve", state: "pending", at: command.time };
+  heard.save(source);
+  heard.save(command);
+  const columns = (openDb().prepare("PRAGMA table_info(voice_heard_log)").all() as { name: string }[]).map(column => column.name);
+  assert.deepEqual(columns.filter(name => /message|resen/u.test(name)), []);
+  const rows = log.list().entries;
+  assert.deepEqual(rows.map(row => [row.text, row.rule]), [["send that to Steve", "resend"], ["check the build", "no-name"]]);
+  for (const row of rows) for (const field of ["message", "resentBy", "resendOf"]) assert.equal(field in row, false, field);
+});
+
 test("a queued entry that settles hours later, long after Recently heard let it go, still updates its row", () => {
   const log = makeLog();
   const heard = heardWith(log);

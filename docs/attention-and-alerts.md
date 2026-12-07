@@ -850,6 +850,14 @@ beneath it ("1 stuck · 3 finished"), and the per-event lines with what needs yo
 first. Repeats coalesce, so a session that finished twice is one line with a count,
 not two notifications. A quiet window produces nothing at all.
 
+With the [Achievements](achievements.md) preview on, achievements earned while you were away are
+lines in the same card, before the event lines, and no celebration follows: a level reached leads
+on a gold band, the rollup gains "2 achievements · 1 level", and **Open achievements** opens your
+track. Unlike the rest of the digest these lines are not read once: the daemon rebuilds them from
+the achievements store on every read until a dashboard has shown them, so a lost response or a
+restart never loses them, and a dashboard opened after you came back still shows them (see
+[Celebrations](achievements.md#celebrations)).
+
 Away state lives in the daemon, not the browser, so it survives closing the tab -
 which is the case it exists for. The digest is read once; a refresh won't re-announce
 it. If the provider is missing or logged out, the narrative is simply absent and the

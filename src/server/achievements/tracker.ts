@@ -11,6 +11,11 @@
 // While a guided tour runs in any dashboard (`tour-window.ts`), every hands-on key is dropped at
 // the moment it is reported, whichever source reported it; Tour guide, ladders and outcomes still
 // count. The window is memory only, so the tracker announces each of its transitions itself.
+//
+// While Away mode is on, every new batch, whatever its kind, is `digest` rather than `pending`:
+// its lines wait for the "While you were away" card and no celebration follows. The off switch
+// wins over Away. A flip of Away is announced when it changes `awayDigestWaiting`, so every
+// dashboard learns that lines are waiting for a card.
 
 import type { DatabaseSync } from "node:sqlite";
 import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
@@ -19,12 +24,14 @@ import type { ServerEvent, Session, Task } from "@shared/types.ts";
 import { openDb } from "../db.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "../feature-flags/index.ts";
 import { getUiConfig, onUiConfigChanged } from "../ui-config.ts";
+import { getAwayConfig } from "../away/config.ts";
 import { onAchievementActivity } from "./activity.ts";
 import { achievementsDemoMode } from "./exclusions.ts";
 import { ACHIEVEMENT_SOURCES } from "./sources/index.ts";
 import { onTourWindowChanged, tourWindowOpen } from "./tour-window.ts";
 import {
   achievementsView,
+  awayDigestWaiting,
   backfilledSources,
   commitUnlocks,
   createBackOnBatch,
@@ -94,6 +101,8 @@ export interface AchievementTrackerOptions {
   /** The off switch: false holds new batches quiet. */
   offSwitchOn?: () => boolean;
   onOffSwitchChanged?: (listener: () => void) => () => void;
+  /** Away mode: true routes new batches to the digest. */
+  awayOn?: () => boolean;
 }
 
 export interface AchievementTracker {
@@ -135,6 +144,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
   const onFlagChanged = options.onFlagChanged ?? ((listener: () => void) => onFeatureFlagsChanged(() => listener()));
   const offSwitchOn = options.offSwitchOn ?? (() => getUiConfig(false).achievementsEnabled);
   const onOffSwitchChanged = options.onOffSwitchChanged ?? onUiConfigChanged;
+  const awayOn = options.awayOn ?? (() => getAwayConfig().away);
 
   if (achievementsDemoMode(options.env)) {
     return { active: false, flush() {}, unlock() {}, reportLadder() {}, stop() {} };
@@ -151,11 +161,15 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
 
   /** The off switch's state in the last view the dashboards were sent, so a flip is announced. */
   let publishedEnabled: boolean | null = null;
+  /** `awayDigestWaiting` in the last view sent, so a return from Away that changes it is announced. */
+  let publishedWaiting: boolean | null = null;
 
   const emit = (batch: AchievementBatchView | null) => {
     const enabled = offSwitchOn();
-    options.registry.emitAchievements(achievementsView(enabled), batch);
+    const view = achievementsView(enabled);
+    options.registry.emitAchievements(view, batch);
     publishedEnabled = enabled;
+    publishedWaiting = view.awayDigestWaiting;
   };
 
   let timerDueAt = 0;
@@ -205,7 +219,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
         }
       }
       if (keys.size === 0 && Object.keys(ladders).length === 0) return;
-      const result = commitUnlocks({ kind: "live", source: "live", keys, ladders, quiet: !offSwitchOn(), now: now() });
+      const result = commitUnlocks({ kind: "live", source: "live", keys, ladders, quiet: !offSwitchOn(), away: awayOn(), now: now() });
       if (result.changed) emit(result.batch);
     } catch (error) {
       console.warn("[achievements] an evaluation pass failed; the next one retries it:", error);
@@ -240,7 +254,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
     }
     if (succeeded.length === 0) return;
     const result = inAchievementsTransaction((d) => {
-      const committed = commitUnlocks({ kind: "backfill", source: "backfill", keys, ladders, quiet: !offSwitchOn(), now: now() }, d);
+      const committed = commitUnlocks({ kind: "backfill", source: "backfill", keys, ladders, quiet: !offSwitchOn(), away: awayOn(), now: now() }, d);
       markSourcesBackfilled(succeeded, d);
       return committed;
     });
@@ -249,7 +263,7 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
 
   function reconcileOffSwitch(): void {
     if (!active || !offSwitchOn()) return;
-    const batch = createBackOnBatch(now());
+    const batch = createBackOnBatch(now(), undefined, awayOn());
     if (batch) emit(batch);
   }
 
@@ -291,9 +305,20 @@ export function startAchievementTracker(options: AchievementTrackerOptions): Ach
     }
   }
 
+  /** Announce the view when Away mode flipped in a way that changes `awayDigestWaiting`. */
+  function reconcileAway(): void {
+    try {
+      if (awayDigestWaiting(offSwitchOn()) !== publishedWaiting) emit(null);
+    } catch (error) {
+      console.warn("[achievements] could not announce a return from Away mode:", error);
+    }
+  }
+
   function follow(): void {
+    publishedWaiting = awayDigestWaiting(offSwitchOn());
     teardown.push(options.registry.subscribe((event) => {
       if (event.type === "achievements") return;
+      if ((event.type === "settings_config_changed" && event.domain === "away") || event.type === "settings_restored") reconcileAway();
       let any = false;
       for (const watch of watches) {
         // A watch already waiting still schedules a pass: after a failed one it has no timer.

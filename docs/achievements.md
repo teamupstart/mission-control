@@ -5,9 +5,9 @@ feature (a locked achievement always says how to unlock it) or rewards a real ou
 merged pull request. Together they raise the user's Mission Control level from 0 to 4.
 
 Achievements are behind the `achievements` preview flag in Settings > Feature flags. This release
-ships the tracker, the catalogue, storage and a read API, and the dashboard's achievements page,
-its ✦ title-bar glyph and Settings > Achievements (see [Page and settings](#page-and-settings)).
-Celebrations are not drawn yet.
+ships the tracker, the catalogue, storage and a read API, the dashboard's achievements page,
+its ✦ title-bar glyph and Settings > Achievements (see [Page and settings](#page-and-settings)), and
+the celebrations that greet an unlock (see [Celebrations](#celebrations)).
 
 ## The catalogue
 
@@ -239,7 +239,73 @@ several unlocks earned together are one celebration. A batch is `live`, `backfil
 (the batches held while the off switch was off, folded together). Each records the level before it
 and, when the level rose, the level reached. A batch is waiting to be delivered while its status is
 `pending`; one created while the off switch is off is `quiet` until it is merged into a `back-on`
-batch.
+batch. A dashboard that shows a `pending` batch's celebration marks it `celebrated`. One created
+during Away mode is `digest` until a "While you were away" card has shown its lines, then
+`digest-claimed`; no path turns either back into `pending`.
+
+## Celebrations
+
+Unlocks are celebrated inside the dashboard and never interrupt work. There is no macOS
+notification, ever.
+
+- **An ordinary unlock is a ribbon** directly under the title bar, across the content and below
+  any dialog. It shows the emblem, an eyebrow ("Achievement unlocked · Discovery", or "Ladder tier ·
+  gates level 3"), the name, what you did and "Nicely done.", a mini 0 to 4 track and "+n more"
+  when several arrived together. For an unlock a level needs it says how far that level is now:
+  "That's 1 of 3 for Fleet; Ten at once and Standing orders are still needed." **View on your
+  track** opens `#/achievements?item=<key>`, where the item glows once. The ribbon is a status
+  region and never takes focus; it goes after 7 seconds with a draining bar, waits while a pointer
+  or keyboard focus rests on it, and under reduced motion keeps its timer but drops the animation.
+- **A level reached is a centred dialog**: "Level n · Yegge level m", the level's name, what earned
+  it, the compact level track with its marker sliding to the new station, the next stop with its
+  gates and how to meet them (at level 4, the note that it is the highest level for now), and what
+  else unlocked with it. **View your track** opens the page; Close or Escape dismisses it.
+- **The first enable and a return from the off switch each show one summary dialog.** The backfill
+  says "You've already earned n achievements and reached level m, Name.", fills the track from 0,
+  breaks the count down by group, and names what counts only from today. It says nothing about the
+  level cap. Back on says "n earned while they were off", lists them, and names the level reached
+  when one was. **Later** dismisses it; **See your track** opens the page.
+
+`src/web/achievements/celebrations.ts` is the queue. It reads the store's undelivered (`pending`)
+batches and merges everything pending into **one** celebration led by the biggest: a backfill or
+back-on batch makes it that summary, listing the live unlocks pending with it; otherwise a level
+reached makes it the level-up dialog, then a ladder tier, then a one-off leads a ribbon. It
+acknowledges every merged batch as it is shown (`POST /api/achievements/batches/:id/ack`, which
+turns `pending` into `celebrated` and tells every other dashboard window to drop it), and plays one
+chime, `achievement-level` for a level-up and `achievement` otherwise, unless **Play a chime when
+you unlock something** is off. The chime keeps the `unlockAudio()` gesture rule: a browser that has
+not allowed sound yet stays silent rather than queueing it.
+
+**When a celebration waits.** Nothing plays while a spoken reply is playing (the speech job of
+`voice_state` is `speaking`) or push-to-talk is held (`voice_state.mode === "push-to-talk"`;
+`pushToTalkSession` only says push-to-talk is configured), while Away mode is on, while a guided
+tour runs in any dashboard window (the view's `tourActive`), while achievements are off, or while
+the "While you were away" card is open. The voice hold has no time limit: it ends when the daemon
+clears `voice_state`. What piles up meanwhile plays as one celebration once all are clear. Away and
+back, earned by opening the digest, therefore plays after you close the card.
+
+**Away mode.** Nothing earned during Away mode is ever celebrated. While Away is on, every new
+batch, whatever its kind, is `digest` rather than `pending` (the off switch still wins: while it is
+off a batch is `quiet`). Its unlocks become lines in the "While you were away" card: one per unlock
+for a live batch, the summary lines for a backfill or back-on batch, and a level reached as the
+highlighted lead line. A backfill's headline already names the level it reached, so it leads the
+card without a level line of its own. The rollup gains "n achievements · n level", and the foot gains **Open
+achievements**. While away, the Away watcher folds one `achievement` alert per unlock into the open
+window, only so the away card's count includes them; these never notify.
+
+The achievement lines are durable. The watcher's own digest is memory only and handed over once,
+so it is never their record: every `GET /api/away/digest` while Away is off rebuilds them from the
+batches still `digest`, whether or not the watcher has a window to hand over, and names those
+batches in `achievementBatchIds`. Reading changes nothing. A digest of achievement lines alone is
+not empty. After the card has rendered them, the dashboard posts the receipt,
+`POST /api/achievements/digest/ack` with those ids, which marks each batch still `digest` as
+`digest-claimed`; other ids change nothing, so a repeat is harmless. A lost response, a failed
+build or a restart sends no receipt, so the next read shows the lines again. The view's
+`awayDigestWaiting` is true while Away is off and a batch is still `digest`, and a dashboard reads
+the digest whenever it is, not only on a return it saw: one opened after the return, or after a
+restart, still shows the lines, and the receipt's event turns it false in every window. A second
+window reading before the receipt lands may show the same lines once; that is a duplicate card,
+never a celebration. An agent's digest read carries no achievement lines.
 
 ## The tracker
 
@@ -257,9 +323,12 @@ the merge stamps in `src/server/db.ts`, a spoken delivery in `src/server/db.ts` 
 `GET /api/achievements` answers the achievements view, and 404 while the flag is off or to any
 caller carrying an agent's credentials. The view holds the off switch's state, the level, every
 unlock with its time and source (`backfill` or `live`), each ladder's value, the undelivered
-batches (oldest first, each with its kind, keys and the level it reached), `firstEnabledAt`, and
-`tourActive` (see [the tour window](#the-tour-window)). `POST /api/achievements/tour` is the
-dashboard's tour signal, behind the same flag and refused to agents the same way.
+batches (oldest first, each with its kind, keys and the level it reached), `firstEnabledAt`,
+`tourActive` (see [the tour window](#the-tour-window)) and `awayDigestWaiting` (see
+[Celebrations](#celebrations)). `POST /api/achievements/tour` is the dashboard's tour signal,
+`POST /api/achievements/batches/:id/ack` acknowledges a celebration shown, and
+`POST /api/achievements/digest/ack` (`{ batchIds }`) is the Away card's receipt; all three are
+behind the same flag and refused to agents the same way.
 
 Every change emits one `achievements` server event carrying the whole view and the batch that
 unlocked, or `null` when only a ladder moved. It is not in the reconnect snapshot: the dashboard's

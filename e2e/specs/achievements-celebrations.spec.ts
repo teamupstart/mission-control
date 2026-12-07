@@ -231,6 +231,8 @@ test("reaching Squad is the Level up dialog, and its content clears the border",
   await expect(dialog).toBeVisible({ timeout: 20_000 });
   await expect(dialog.getByRole("heading", { name: "Squad" })).toBeVisible();
   await expect(dialog).toContainText("Level 2 · Yegge level 6");
+  // What earned it is named from Squad's gates in the catalogue.
+  await expect(dialog).toContainText("You earned Three at once, PRs shipped · 50 and On the calendar: about 3 to 5 agents in parallel.");
   await expect(dialog).toContainText("Next stop · 3 Fleet");
   await expect(dialog).toContainText("Also unlocked: On the calendar");
   await expect(ribbon(page)).toHaveCount(0);

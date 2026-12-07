@@ -165,14 +165,6 @@ export function useAwayMode(awayDigestWaiting = false): {
   const awayEpoch = useRef(0);
 
   /**
-   * Claim the digest when away goes true -> false.
-   *
-   * Driven off the observed transition rather than off the toggle handler, so a
-   * return triggered from another dashboard window (or later, a tray toggle) still
-   * surfaces the digest here. The daemon drops it as it hands it over, so whichever
-   * window asks first is the one that shows it - exactly once, never twice.
-   */
-  /**
    * A digest read or a receipt in flight: a waiting read stands down until it lands. A read that
    * failed is tried again on the next Away poll while lines are still waiting, never in a loop.
    */
@@ -186,6 +178,14 @@ export function useAwayMode(awayDigestWaiting = false): {
       busy.current = false;
     });
   }, []);
+  /**
+   * Claim the digest when away goes true -> false.
+   *
+   * Driven off the observed transition rather than off the toggle handler, so a
+   * return triggered from another dashboard window (or later, a tray toggle) still
+   * surfaces the digest here. The daemon drops it as it hands it over, so whichever
+   * window asks first is the one that shows it - exactly once, never twice.
+   */
   const claimIfReturned = useCallback((cfg: AwayConfig) => {
     const returned = wasAway.current && !cfg.away;
     wasAway.current = cfg.away;

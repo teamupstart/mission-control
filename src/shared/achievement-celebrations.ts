@@ -116,19 +116,21 @@ export function gatingProgress(key: string, unlocked: ReadonlySet<string>, level
   return `That's ${done.length} of ${def.gates.length} for ${def.name}; ${listJoin(remaining)} ${remaining.length === 1 ? "is" : "are"} still needed.`;
 }
 
-/** What earned each level, for the level-up dialog's sentence and the digest's level line. */
-const LEVEL_EARNED: Record<number, string> = {
-  1: "A pull request from a ship task merged",
-  2: "You ran three sessions at once, shipped 50 pull requests and put a mission on the calendar",
-  3: "You ran ten sessions at once, shipped 250 pull requests and set standing orders",
-  4: "You ran a command deck, made a resident of your own and published a workflow you wrote",
-};
+/**
+ * What earned a level, named from its gates in `LEVELS`, so a changed gate or threshold changes
+ * this too: "You earned Ten at once, PRs shipped · 250 and Standing orders". For the level-up
+ * dialog's sentence and the digest's level line. Empty for level 0, which has no gates.
+ */
+export function levelEarned(level: number): string {
+  const gates = LEVELS[level]?.gates ?? [];
+  return gates.length === 0 ? "" : `You earned ${listJoin(gates.map(unlockName))}`;
+}
 
 /** The level-up dialog's sentence: what earned it, and Yegge's description of the level. */
 export function levelSentence(level: number): string {
   const def = LEVELS[level];
   if (!def || level === 0) return "";
-  return `${LEVEL_EARNED[level] ?? "You reached it"}: ${def.yeggeLine.charAt(0).toLowerCase()}${def.yeggeLine.slice(1)}.`;
+  return `${levelEarned(level)}: ${def.yeggeLine.charAt(0).toLowerCase()}${def.yeggeLine.slice(1)}.`;
 }
 
 /** "Level 3 · Yegge level 7". */
@@ -234,7 +236,7 @@ export function achievementDigestLines(batches: readonly AchievementBatchView[])
       // A backfill's headline already names the level it reached, so it leads the card itself.
       if (batch.kind !== "backfill") levels.push({
         level: batch.levelReached,
-        line: { title: levelReachedTitle(batch.levelReached), text: `${LEVEL_EARNED[batch.levelReached] ?? ""}.`, level: true },
+        line: { title: levelReachedTitle(batch.levelReached), text: `${levelEarned(batch.levelReached)}.`, level: true },
       });
     }
     if (batch.kind === "live") {

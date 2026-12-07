@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { AchievementBatchView, AchievementsView } from "../src/shared/achievements.ts";
+import { LEVELS, type AchievementBatchView, type AchievementsView } from "../src/shared/achievements.ts";
 import type { AwayDigest } from "../src/shared/away-buffer.ts";
 import type { VoiceState } from "../src/shared/voice.ts";
 import {
@@ -9,7 +9,9 @@ import {
   backfillHeadline,
   countsFromTodayLine,
   gatingProgress,
+  levelEarned,
   levelSentence,
+  listJoin,
   ribbonEyebrow,
   unlockDid,
   unlockName,
@@ -86,7 +88,13 @@ test("the summaries: the backfill headline, its breakdown and what counts from t
   const today = countsFromTodayLine();
   assert.match(today, /^Three at once, Ten at once, Command deck and \d+ more count only from today/);
   assert.doesNotMatch(today, /cap/i, "the summary never explains the level cap");
-  assert.equal(levelSentence(3), "You ran ten sessions at once, shipped 250 pull requests and set standing orders: 10 or more agents, managed by hand.");
+  assert.equal(levelSentence(3), "You earned Ten at once, PRs shipped · 250 and Standing orders: 10 or more agents, managed by hand.");
+  // Named from the catalogue's gates, so a changed gate or threshold changes the sentence with it.
+  for (const def of LEVELS.slice(1)) {
+    assert.equal(levelEarned(def.level), `You earned ${listJoin(def.gates.map(unlockName))}`);
+    assert.ok(levelSentence(def.level).startsWith(`${levelEarned(def.level)}: `));
+  }
+  assert.equal(levelEarned(0), "", "Newcomer has no gates");
 });
 
 test("digest lines: a level leads, each live unlock is a line, and the rollup counts both", () => {
@@ -94,7 +102,7 @@ test("digest lines: a level leads, each live unlock is a line, and the rollup co
     batch({ keys: ["ten-at-once", "prs-shipped:250", "standing-orders"], levelBefore: 2, levelReached: 3 }),
   ]);
   assert.equal(rollup, "3 achievements · 1 level");
-  assert.deepEqual(lines[0], { title: "Level 3 reached: Fleet.", text: "You ran ten sessions at once, shipped 250 pull requests and set standing orders.", level: true });
+  assert.deepEqual(lines[0], { title: "Level 3 reached: Fleet.", text: "You earned Ten at once, PRs shipped · 250 and Standing orders.", level: true });
   assert.deepEqual(lines.slice(1).map((line) => [line.title, line.key, line.level]), [
     ["Ten at once.", "ten-at-once", false],
     ["PRs shipped · 250.", "prs-shipped:250", false],

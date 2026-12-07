@@ -99,7 +99,7 @@ test("an empty buffer never reaches the model at all", async () => {
 
 const ACHIEVEMENT_LINES = {
   lines: [
-    { title: "Level 1 reached: Solo.", text: "A pull request from a ship task merged.", level: true },
+    { title: "Level 1 reached: Solo.", text: "You earned First ship.", level: true },
     { title: "First ship.", text: "A pull request from a ship task merged.", key: "first-ship", level: false },
   ],
   rollup: "1 achievement · 1 level",

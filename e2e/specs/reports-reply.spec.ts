@@ -85,7 +85,7 @@ async function startSession(daemon: DaemonHandle, title: string): Promise<{ task
   return { task, session };
 }
 
-test("a report is answered from its card: a reply reaches the agent, and a follow-up starts a new task once the session has ended", async ({ dashboard: page, daemon }) => {
+test("Command+Enter sends a report reply, and a follow-up starts a new task once the session has ended", async ({ dashboard: page, daemon }) => {
   test.setTimeout(240_000);
   const title = "Diagnose the flaky build";
   const { task, session } = await startSession(daemon, title);
@@ -109,14 +109,20 @@ test("a report is answered from its card: a reply reaches the agent, and a follo
 
   // The inbox shows the same report open (one open report on screen), with a reply box.
   let inbox = await openInbox(page);
+  await inbox.getByRole("tab", { name: /To read/ }).click();
   let card = inbox.getByRole("article", { name: "Report: Build failure diagnosed" });
   const box = card.getByRole("textbox", { name: `Reply to ${title}` });
   await expect(box).toBeVisible();
   await expect(card.getByRole("button", { name: "Start a follow-up task" })).toHaveCount(0);
   await expect(card.getByRole("button", { name: "Send reply" })).toBeDisabled();
-  await box.fill("Good find. Key the cache on the lockfile hash and open a PR.");
+  await box.press("Meta+Enter");
+  await expect(box).toHaveValue("");
+  await box.fill("Good find.");
+  await box.press("Enter");
+  await expect(box).toHaveValue("Good find.\n");
+  await page.keyboard.insertText("Key the cache on the lockfile hash and open a PR.");
   await capture(card, "02-inbox-reply-box", page);
-  await card.getByRole("button", { name: "Send reply" }).click();
+  await box.press("Meta+Enter");
 
   // It leaves to read, and the agent receives the operator's message naming the report.
   await expect(toRead(page)).toHaveCount(0, { timeout: 30_000 });

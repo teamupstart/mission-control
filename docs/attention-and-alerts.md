@@ -156,7 +156,8 @@ nothing waits on it.
 An open report offers the answer its agent can take now, read from the live sessions and resident
 runs:
 
-- **The agent is running.** A reply box with **Send reply**. The reply is delivered through the
+- **The agent is running.** Use **Send reply** or press **Cmd+Enter** (**Ctrl+Enter** also works).
+  Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
   report it answers and restates it, then gives your words:

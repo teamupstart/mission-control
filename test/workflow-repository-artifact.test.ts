@@ -148,7 +148,7 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
     // A detached-directory removal can still be changing modes under the root, and a restart test
     // may leave one pending for good. Wait a bounded moment, then make the tree writable before rm.
     let timer: NodeJS.Timeout | undefined;
-    await Promise.race([Promise.allSettled([...service["removals"].values()]),
+    await Promise.race([Promise.allSettled(service["removals"].values()),
       new Promise(resolve => { timer = setTimeout(resolve, 5_000); timer.unref(); })]);
     clearTimeout(timer);
     for (let attempt = 1; ; attempt++) {

@@ -19,6 +19,9 @@ const { buildApp } = await import("../src/server/routes.ts");
 const { setUiConfig } = await import("../src/server/ui-config.ts");
 const { startAchievementTracker } = await import("../src/server/achievements/tracker.ts");
 const { ACHIEVEMENT_SOURCES } = await import("../src/server/achievements/sources/index.ts");
+// This file tests the tracker through the outcome source alone; each later source list has its own
+// test file (`achievements-record-sources.test.ts`), and `harness` uses all of them only on request.
+const { OUTCOME_SOURCES } = await import("../src/server/achievements/sources/outcomes.ts");
 const { ACHIEVEMENTS_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
 const { overrideFeatureFlag } = await import("./helpers/feature-flag-override.ts");
 type Tracker = ReturnType<typeof startAchievementTracker>;
@@ -144,7 +147,7 @@ function harness(t: TestContext, options: { flag?: boolean; env?: NodeJS.Process
   let clock = 10_000;
   const start = () => {
     const tracker = startAchievementTracker({
-      registry, debounceMs: 0, now: () => ++clock, env: options.env ?? {}, ...(options.sources && { sources: options.sources }),
+      registry, debounceMs: 0, now: () => ++clock, env: options.env ?? {}, sources: options.sources ?? OUTCOME_SOURCES,
     });
     trackers.push(tracker);
     return tracker;
@@ -211,7 +214,7 @@ test("a restart re-runs nothing, keeps undelivered batches whole, and a newly re
     keys: ["tour-guide"],
     backfill: () => ({ keys: ["tour-guide", "first-ship"] }),
   };
-  const withExtra = harness(t, { sources: [...ACHIEVEMENT_SOURCES, extra] });
+  const withExtra = harness(t, { sources: [...OUTCOME_SOURCES, extra] });
   withExtra.start().flush();
   const after = batches();
   assert.equal(after.length, 2);
@@ -384,7 +387,7 @@ test("a source that fails is isolated: the others commit, it stays unmarked, and
       context.watch(() => { liveReads += 1; throw new Error("live read failed"); }, () => true);
     },
   };
-  const sources = [...ACHIEVEMENT_SOURCES, flaky];
+  const sources = [...OUTCOME_SOURCES, flaky];
   const first = harness(t, { sources });
   const tracker = first.start();
   tracker.flush();
@@ -511,7 +514,7 @@ function failingTracker(t: TestContext, failing: boolean, retryMs?: number) {
   const failure = { on: failing };
   let announceFlag = () => {};
   const tracker = startAchievementTracker({
-    registry: sink, env: {}, debounceMs: 0, ...(retryMs !== undefined && { retryMs }),
+    registry: sink, env: {}, debounceMs: 0, sources: OUTCOME_SOURCES, ...(retryMs !== undefined && { retryMs }),
     flagEnabled: () => true,
     onFlagChanged: (listener) => { announceFlag = listener; return () => {}; },
     offSwitchOn: () => { if (failure.on) throw new Error("database is locked"); return true; },

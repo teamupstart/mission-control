@@ -103,7 +103,8 @@ function planTaskApprovals(db: DatabaseSync): { firstPlan: boolean; approvedPlan
   return { firstPlan, approvedPlans: plans.size };
 }
 
-function approvesFinalBundle(selections: string): boolean {
+/** Whether a plan review's selections approve its final bundle outright. */
+export function approvesFinalBundle(selections: string): boolean {
   try {
     const parsed = JSON.parse(selections) as PlanDecisionAnswer[];
     return Array.isArray(parsed) && parsed.some((answer) => answer?.decisionId === PLAN_APPROVAL_DECISION

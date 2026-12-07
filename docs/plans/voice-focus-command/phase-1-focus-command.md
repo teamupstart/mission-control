@@ -84,7 +84,9 @@ numbers; the ones this phase edits are:
      phonetic (one target), ask (candidates: a single near miss or several matches) or unknown.
      It returns null when a roster name is spelled "focus".
    - `couldStart(text)` is true while the words so far put the verb within the first five words
-     with at most four words after it.
+     and the words after it could still complete the grammar: a name of up to four words and a
+     closing "please", "thanks", "thank you" or "now", so at most six words ("on" in "focus on" is
+     part of the verb).
    - `unknownNameNotice(parse, localHold)` applies D10 and reading 5: always in a push-to-talk
      hold; in Always-on only when `leadOnlyFillers` and the name is one word not in
      `VOICE_COMMON_WORDS`.
@@ -127,11 +129,20 @@ numbers; the ones this phase edits are:
      `completeInbox`. A result updates the entry's outcome and detail, publishes the matching
      notice as a `state: "cancelled"`, reason `focus-notice` card (like `holdNotice`), and on
      `focused` or `background` calls the speech port's new `focused(target, background)`.
+   - The dictated phrase's owner (source plan, "The dictation exception"): until `claimFocus`
+     succeeds the router owns it. When a request carrying a phrase settles unclaimed (its timer,
+     a replacing request, its window's stream closing), dictate the phrase into its field with
+     `questions.dictate(windowId, target, text, capture, false)` and mark the request taken back,
+     so a later claim answers 409. After a successful claim the window owns it.
    - `pick`: for an item with `focusPick`, take the item and run the request for the picked target;
      no cancel window.
-   - `accept`: in the dictation branch, when the registry parses the final phrase as a focus command,
+   - `accept`: in the dictation branch, when the registry parses the final phrase as a focus command
+     that `routeFocus` will send as a request (an exact or sound-alike match to a running agent),
      do not dictate; route it with the field's window as the owner and `dictation` set to the
-     phrase's capture key, field target and text.
+     phrase's capture key, field target and text. For every other outcome of the command's shape
+     (unknown name, hibernated or stopped agent, an ask), dictate the phrase as today and still run
+     `routeFocus` for its notice or unsure card. Decide this from the same parse and roster
+     `routeFocus` uses, so the two cannot disagree.
    - `probeDictationCapture`: when the preview satisfies `couldStart`, bind the field as today but
      do not send the preview.
    - Clearing actions and turning Voice off drop every focus request.
@@ -160,7 +171,9 @@ numbers; the ones this phase edits are:
     hook used by `App` that claims the request, runs the steps with `openSessionOnFleet`,
     `openResidentDetail`, `navigate`, `requestComposerFocus` and `revealVoiceDashboard`, retracts or
     types back the dictated phrase (a `voice-dictation` event with the final text), and completes
-    the request. Add the two calls to `src/web/lib/api.ts`.
+    the request. A refused claim does nothing with the phrase, because the router has already typed
+    it back. Requests for one window run one at a time: a newer request waits until the older one's
+    phrase is retracted or typed back. Add the two calls to `src/web/lib/api.ts`.
 16. `VoiceCardView.tsx`: render `focus-notice` cards from their `detail`, title an unsure card with
     reason `focus-unsure` "Focus which?" with the hint "Say the name again, or click a row. Nothing
     is sent.", and keep Relaunch on a stopped resident's notice.
@@ -211,10 +224,14 @@ Unit tests (`test/`):
 - `test/voice-router-focus.test.ts`: request, claim and complete, each result's notice and Recently
   heard entry, both timeouts, one request per window, a separated capture, a push-to-talk hold, the
   unsure card and a spoken pick, the dictation exception for any field with the phrase carried to the
-  owning window, the preview hold, no model call, Voice off mid-request, and the spoken line only
-  with its setting and speech available.
+  owning window, the phrase dictated as today for every outcome that sends no request (unknown
+  name, hibernated, stopped, an ask), the router typing the phrase back when a request times out
+  unclaimed, is replaced before its claim or loses its window, and a 409 for a claim after that,
+  the preview hold (held through a four-word name and "thank you"), no model call, Voice off
+  mid-request, and the spoken line only with its setting and speech available.
 - `test/voice-focus-dashboard.test.ts`: `voiceFocusStep` for each layout, overlay, session state,
-  `activate` and result, including typing the phrase back on a refusal.
+  `activate` and result, including typing the phrase back on a refusal, doing nothing with the
+  phrase on a refused claim, and a newer request waiting for the older one's phrase.
 - A `DictationEditor.retract` test beside the existing dictation tests; `test/voice-focus-lines.test.ts`
   for the ten lines (no line starts with a roster name, the verb or a control word; never the same
   line twice in a row; within the spoken-line budget).
@@ -224,7 +241,7 @@ Unit tests (`test/`):
 - `test/fixtures/voice-focus-corpus.ts`: the development cases listed in the source plan's
   "The labeled corpus", with labels and the scoring helper.
 
-End-to-end: `e2e/specs/voice-focus-command.spec.ts` with the eighteen cases in the source plan's
+End-to-end: `e2e/specs/voice-focus-command.spec.ts` with the twenty cases in the source plan's
 "End-to-end" list, using `runningAgent`, `say()`, `startSpeech()`, `submitDirectHold()` and
 `beSpeaker()`, and `toBeFocused()` on the box found by its placeholder or label.
 
@@ -265,3 +282,8 @@ holdout cases to the corpus file and a measurement section to `docs/voice.md`.
 - Written first. The daemon sets `activate` from the setting because the dashboard does not hold
   the Voice config (index finding 2); the source plan's data section was updated to match.
 - The audio measurement and the listener guard stay in Phase 2; nothing in Phase 1 depends on them.
+- Revision 4, after pull request review and at the operator's direction (question `efe51428`):
+  the dictation exception holds a phrase back only for an outcome that sends a focus request, the
+  router types a phrase back when its request is never claimed, the window settles one request's
+  phrase before the next, and `couldStart` covers a four-word name plus a closing phrase. Phase 2's
+  contracts are unchanged: the grammar itself, the corpus format, the rule names and the roster.

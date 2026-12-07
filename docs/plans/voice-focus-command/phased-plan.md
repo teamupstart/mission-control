@@ -18,6 +18,11 @@ requirements. In short:
 - D8 the command works from any editor; D9 ordinary dictation after a focus; D10 the unknown-name
   notice rule; D11 no card on success and a spoken line, on by default, with ten phrasings.
 - D12 the macOS listener never rewrites the verb; D13 two phases.
+- Revision 4, after pull request review and at the operator's direction (question `efe51428`):
+  the dictation exception holds a phrase back only while a focus request is on its way to the
+  window, the router types it back when that request is never claimed, and the live-words hold
+  covers a four-word name plus a closing phrase. Phase 1 owns all of it; the cross-phase contracts
+  below are unchanged.
 
 ## Findings from the investigation
 

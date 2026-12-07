@@ -3,6 +3,9 @@
 Status: decisions adopted from the operator's review of 2026-12-07 (review `75a8f64f`); phased in
 `phased-plan.md`. Planning only: no product code changes here. The planner's readings of the review,
 listed under [Readings of the review](#readings-of-the-review), are confirmed at final approval.
+Revision 4 repairs the dictation exception after pull request review, at the operator's direction
+(question `efe51428`, 2026-12-07): a phrase is held back from its field only while a focus request is
+on its way to the window, and the live-words hold covers the whole grammar.
 
 ## Goal
 
@@ -47,7 +50,7 @@ Each requirement has an id so a phase can own it.
 | F2 | Words before the verb, within the first five words, do not stop it: fillers and openers ("um", "hey"), and phrases such as "we need to". |
 | F3 | The names are the roster names routing uses: a session's call sign, a resident's reference name or else its profile name. |
 | F4 | Speech that carries more than a name after the verb ("we need to focus Steve on the build") is not the command, and keeps today's outcome. |
-| F5 | The command sends nothing, and it never clears or replaces a draft. When it cannot move, its words are typed into the field as dictation would have typed them. |
+| F5 | The command sends nothing, and it never clears or replaces a draft. Whenever no focus happens, its words are typed into the field as dictation would have typed them. |
 | F6 | It works while the caret is in any text field, so voice can move from one conversation to the next. |
 | F7 | After a focus, speech dictates into the draft; nothing is sent until the operator sends it. |
 | F8 | No card on success; a spoken confirmation, on by default, with at least eight phrasings; clear notices for failures; a Recently heard rule for every focus command. |
@@ -175,6 +178,10 @@ Each is presented for confirmation at final approval.
 4. **D8 never loses words.** When the window cannot move (an open dialog, a held navigation, a
    missing session), the phrase is typed into the field as dictation would have typed it, and a
    notice says why. So inside a dialog the command does not move the caret.
+   Revision 4 extends this, at the operator's direction (question `efe51428`), to every case in
+   which no focus request reaches the window: an unknown name, an agent that is not running, a
+   "Focus which?" card, a request that times out or is replaced before the window claims it. See
+   [The dictation exception](#the-dictation-exception).
 5. **D10 under D2: the Always-on notice also needs nothing but fillers and openers before the
    verb.** With any words allowed before the verb, ambient speech such as "We should focus on
    testing." would otherwise show "No agent answers to “testing”" (finding 15). It stays a Recently
@@ -191,8 +198,9 @@ else does.
 
 - An utterance of the command's shape (below) focuses the named agent, or asks, or shows a notice,
   instead of today's outcome (ignored, `no-message`, or a message sent).
-- With the caret in any editor, a phrase of the command's shape is not dictated. Its live preview
-  stops at the verb, and the window either moves or types the phrase as before (reading 4).
+- With the caret in any editor, a phrase of the command's shape shows its live preview only up to
+  the verb. When it sends a focus request, the window either moves or types the phrase as before;
+  every other outcome types the phrase as before (reading 4).
 - With "Say who you focused" on, a successful focus speaks one short line.
 - Two new Voice settings appear: "Bring Mission Control forward" and "Say who you focused".
 
@@ -275,6 +283,9 @@ flowchart LR
 - One live focus request per window. A newer one replaces an older one in the same window; the older
   settles quietly with "Replaced by a later focus" in Recently heard. So the request map is bounded
   by the connected windows, and nothing still refers to a replaced request.
+- A request that carries a dictated phrase follows the ownership rule in
+  [The dictation exception](#the-dictation-exception) whenever it times out, is replaced or is
+  refused, so its words reach the field.
 - Requests live in memory only. A reconnecting window never replays one, a daemon restart drops
   them, and the reconnect snapshot carries none. Only the Recently heard row and its heard-log copy
   outlive the request.
@@ -286,25 +297,41 @@ spoken "focus Luna" ends up as text in that field. With `voice` on:
 
 ```mermaid
 flowchart TB
-  P[Phrase spoken while a field holds the caret] --> Q{Verb within the first five words, and at most four words after it?}
+  P[Phrase spoken while a field holds the caret] --> Q{Verb within the first five words, and at most six words after it?}
   Q -->|no| D[Preview typed, as today]
   Q -->|yes| H[Preview stops at the verb]
   H --> F{Final phrase}
-  F -->|not the command| T[Whole phrase dictated, as today]
-  F -->|the command| W[Window decides]
+  F -->|not the command, or a command that sends no request| T[Whole phrase dictated, as today; any notice or card still shows]
+  F -->|a command that sends a focus request| W[Window decides once it claims]
   W -->|can move| X[Preview removed; the named agent is focused]
   W -->|cannot move| K[Phrase typed into the field; notice says why]
 ```
 
 - The hold reads only the words so far. Once the verb appears within the first five words, the
-  preview stops updating while at most four words follow it. A dictated phrase with "focus" near
-  its start therefore shows its later words a pass late, or only at the final. That is the whole
-  cost of the hold.
-- When the final is the command, the router does not dictate it. The `voice_focus_session` event
-  carries the phrase's capture key and final text to the window that owns the field. That window
-  decides: if it can move, it removes the phrase's live preview (the lead words it showed) and
-  moves; if it cannot, it types the final phrase into the field as dictation would have, and reports
-  why. Words are never lost (reading 4).
+  preview stops updating while the words after it could still complete the grammar: a name of up
+  to four words and a closing "please", "thanks", "thank you" or "now", so at most six words ("on"
+  in "focus on" is part of the verb). A dictated phrase with "focus" near its start therefore shows
+  its later words a pass late, or only at the final. That is the whole cost of the hold.
+- The router holds a final phrase back from its field only when it sends a focus request for it:
+  an exact or sound-alike match to a running agent, with the field's window to send to. Every other
+  outcome of the command's shape (an unknown name, a hibernated or stopped agent, a "Focus which?"
+  card) dictates the whole phrase into the field as today, and its notice or card still appears. A
+  pick on that card later focuses the agent; the dictated words stay where they were typed.
+- When the router sends a request, the `voice_focus_session` event carries the phrase's capture
+  key and final text to the window that owns the field. The phrase then has exactly one owner at a
+  time:
+  - **Until the window's claim succeeds, the router owns it.** If the request is never claimed
+    (it times out, is replaced by a newer request, or its window disconnects), the router dictates
+    the phrase into the field itself, as it would have without the exception, and refuses any later
+    claim of that request. A window that has gone took its field with it; the phrase is still in
+    the Recently heard entry.
+  - **Once the claim succeeds, the window owns it.** If it can move, it removes the phrase's live
+    preview (the lead words it showed) and moves. If it cannot, it types the final phrase into the
+    field as dictation would have, and reports why. A newer request arriving before this one
+    completes waits until the window has settled this phrase, so a replaced request's words are
+    typed back too.
+  - Turning Voice off drops a request and its phrase, as it drops any capture still in flight.
+- Words are never lost while the field and Voice are still there (reading 4).
 - Removing a preview is a new `DictationEditor.retract(capture)`: it deletes that phrase's span and
   the space it added. A span the operator edited is already protected (`null`) and stays as edited.
 - Any editor qualifies (D8): message boxes, search, settings fields and rename fields. Leaving a
@@ -323,7 +350,8 @@ the confirmation surfaces.
 
 In `src/web/lib/voice-focus.ts`, with the decision as a pure function, as `conversationReveal` is:
 
-1. Claim the request. A refused claim (stale, or voice is off) stops here.
+1. Claim the request. A refused claim (stale, already taken back by the router, or voice is off)
+   stops here, and the window does nothing with its phrase.
 2. If an overlay is open (`OverlayHost.anyOpen`), the result is `dialog-open`.
 3. Find the session among the window's sessions, or the resident's open session. Missing:
    `unavailable`.
@@ -339,7 +367,8 @@ In `src/web/lib/voice-focus.ts`, with the decision as a pure function, as `conve
 8. If the page is hidden or not focused (another app in front, or a browser tab behind others), the
    result is `background`.
 9. If the request carried a dictated phrase: on `focused` or `background`, retract its preview; on
-   any other result, type the final phrase into the field.
+   any other result, type the final phrase into the field. A newer request for this window waits
+   until this step has run.
 10. Complete the request with the result.
 
 ### Outcomes and copy
@@ -366,6 +395,10 @@ Every outcome, what the operator sees or hears, and what Recently heard records.
 | Unconfirmed (timeout) | Notice "Mission Control could not confirm Steve's message box opened." | Outcome Failed |
 | Replaced | Nothing | Detail "Replaced by a later focus" |
 
+- With the caret in a field, the rows that send no focus request (name in doubt, unknown name,
+  hibernated, stopped) also type the phrase into the field as dictation does today. The rows that
+  come back from the window follow its result (step 9), and an unconfirmed or replaced request
+  follows the ownership rule in [The dictation exception](#the-dictation-exception).
 - A focus has no cancel window and no chime. Notices are `state: "cancelled"` cards with the
   `focus-notice` reason and the sentence as `detail`, like the Push-to-talk "Not sent" notices; the
   unsure card is an ordinary unsure card with the `focus-unsure` reason. No card is published for a
@@ -468,7 +501,8 @@ share these files:
 - `POST /api/voice/focus-requests/:id/claim` and `POST /api/voice/focus-requests/:id/complete
   { result }`, behind the voice gate. `result` is one of `focused`, `background`, `dialog-open`,
   `stayed`, `box-unavailable` (with `reason`) and `unavailable`. Request bodies parse through
-  `parseBody` with a Zod schema.
+  `parseBody` with a Zod schema. A claim of a request the router has already settled (timed out,
+  replaced, or its phrase taken back) answers 409, as a stale inbox action does.
 - `VoiceConfig` and its patch schema gain `focusBringsForward` (default false) and `focusSpoken`
   (default true). A stored config without them reads the defaults.
 - `VoiceSpeechJob.purpose` gains `confirmation`.
@@ -511,16 +545,21 @@ measurement for F14. Depends on Phase 1.
 
 - `test/voice-focus-command.test.ts`: the grammar against every row of the corpus, the five-word
   bound, the relay guard, the closing words, the four-word name bound, a roster name spelled
-  "focus", `couldStart` for the preview hold, and the unknown-name rule with reading 5.
+  "focus", `couldStart` for the preview hold (still holding after a four-word name and "thank
+  you", released at the seventh word after the verb), and the unknown-name rule with reading 5.
 - `test/voice-routing.test.ts`: `matchSpokenName` returns what `routeOpening` decided before, on the
   existing cases; the address window's outcomes are unchanged.
 - `test/voice-router-focus.test.ts`: the router path with a fake dashboard: the request event, claim
   and complete, each result's notice and Recently heard entry, the 5-second timeouts, one request per
   window, a separated capture, a Push-to-talk hold, the unsure card and a spoken pick, the dictation
-  exception for any field with the phrase carried to the window, the model never called, voice off
-  mid-request, and the spoken line queued only with its setting and speech available.
+  exception for any field with the phrase carried to the window, the phrase dictated as today for
+  every outcome that sends no request (unknown name, hibernated, stopped, "Focus which?"), the
+  phrase dictated by the router when a request times out unclaimed, is replaced before its claim or
+  loses its window, a refused claim after that, the model never called, voice off mid-request, and
+  the spoken line queued only with its setting and speech available.
 - `test/voice-focus-dashboard.test.ts`: the dashboard's pure decision for each layout, overlay,
-  session state, setting and result, including typing the phrase back on a refusal.
+  session state, setting and result, including typing the phrase back on a refusal, and a newer
+  request waiting until the older one's phrase is settled.
 - `test/voice-dictation-editor.test.ts` (or the existing dictation test): `retract` removes a span
   and its space, and leaves an edited span alone.
 - `test/voice-focus-lines.test.ts`: ten lines, none starting with a roster name, the verb or a
@@ -593,6 +632,12 @@ the caret with `toBeFocused()` on the box found by its placeholder or label.
 17. Spoken line: with a speaker fixture, a focus queues one `confirmation` job whose text is one of
     the ten lines; with "Say who you focused" off, none.
 18. Settings: both rows appear in Settings > Voice and are found by Settings search.
+19. Words kept when nothing is sent: with the fleet search focused, "focus Orion" (no such agent)
+    and "focus Steven" (Steve and Stevie running) each leave the whole phrase in the search, and the
+    notice or the "Focus which?" card still appears.
+20. A long name with a closing phrase: with Steve's box focused and "Release Captain" running, the
+    previews of "focus Release Captain, thank you" never show any of it in Steve's draft, and the
+    final focuses Release Captain.
 
 ### Desktop
 

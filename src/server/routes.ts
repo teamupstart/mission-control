@@ -118,7 +118,9 @@ import {
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
 import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { achievementsView } from "./achievements/store.ts";
+import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
+import { readAchievementDigest } from "./achievements/digest.ts";
+import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
 import { achievementOperatorRequest, foremanDeclaredRequest } from "./achievements/requests.ts";
 import { noteAchievementSignal } from "./achievements/signals.ts";
 import { isTourDemoTask } from "./achievements/exclusions.ts";
@@ -476,7 +478,7 @@ import {
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
-import { summarizeBuffer } from "@shared/away-buffer.ts";
+import { emptyBuffer, summarizeBuffer } from "@shared/away-buffer.ts";
 import type { AwayWatcher } from "./away/watcher.ts";
 import {
   getHarnessesConfig,
@@ -8366,11 +8368,28 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * The return digest, read once. 204 when there is nothing to report - either you
    * were never away, or nothing happened while you were, and a digest that says "0
    * finished" is a notification that says nothing.
+   *
+   * Achievements earned while away are the exception to "read once". Their lines are rebuilt
+   * from the achievements store on every read while Away is off, whether or not the watcher
+   * has a window to hand over, and the response names their batches; only the dashboard's
+   * receipt (`POST /api/achievements/digest/ack`) settles them, so a lost response or a
+   * restart never hides them. A digest of achievement lines alone is still a digest. An agent's
+   * read gets none of them: agents see nothing about achievements.
    */
   app.get("/api/away/digest", async (c) => {
-    const buf = away?.takePending();
-    if (!buf) return c.body(null, 204);
-    const digest = await buildDigest(buf, Date.now());
+    const buf = away?.takePending() ?? null;
+    const operator = achievementOperatorRequest(c);
+    let achievements: ReturnType<typeof readAchievementDigest> = null;
+    if (operator && !getAwayConfig().away) {
+      try {
+        achievements = readAchievementDigest();
+      } catch (error) {
+        console.warn("[away] could not read the achievements waiting for the digest:", error);
+      }
+    }
+    if (!buf && !achievements) return c.body(null, 204);
+    const now = Date.now();
+    const digest = await buildDigest(buf ?? emptyBuffer(now), now, { achievements });
     if (digest.empty) return c.body(null, 204);
     // Away and back: the dashboard claiming the return digest once the operator is back.
     if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "away-and-back" });
@@ -10284,6 +10303,28 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     applyTourSignal(parsed.data);
     if (parsed.data.state === "finished") noteAchievementSignal({ type: "achieved", key: "tour-guide" });
     return c.body(null, 204);
+  });
+
+  // A dashboard showed a celebration: its batch, `pending`, becomes `celebrated`, and the event
+  // tells every other dashboard window to drop it. A batch no longer `pending` (another window
+  // got there first, or it went to the Away digest) changes nothing, so a repeat is harmless.
+  app.post("/api/achievements/batches/:id/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    const changed = acknowledgeBatch(c.req.param("id"));
+    if (changed) registry.emitAchievements(achievementsView(getUiConfig(false).achievementsEnabled), null);
+    return c.json({ ok: true, changed });
+  });
+
+  // The "While you were away" card rendered these batches' achievement lines: each still
+  // `digest` becomes `digest-claimed`, which turns `awayDigestWaiting` false in every window.
+  // Nothing else sets `digest-claimed`; ids in any other status change nothing.
+  app.post("/api/achievements/digest/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), async (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    const parsed = await parseBody(c, AchievementDigestReceiptSchema);
+    if (!parsed.ok) return parsed.res;
+    const claimed = claimDigestBatches(parsed.data.batchIds);
+    if (claimed > 0) registry.emitAchievements(achievementsView(getUiConfig(false).achievementsEnabled), null);
+    return c.json({ ok: true, claimed });
   });
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----

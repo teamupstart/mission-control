@@ -50,6 +50,74 @@ export function bufferReadIsCurrent({
 }
 
 /**
+ * Whether to read the digest because achievement lines are waiting for a card
+ * (`AchievementsView.awayDigestWaiting`), not because this dashboard saw the return. A dashboard
+ * opened after the return, or after a daemon restart, still shows them. Not while away (the
+ * lines are not ready), not while a card is showing or a read or receipt is in flight (one card at
+ * a time; a receipt's event turns `waiting` false), and not before Away's first read.
+ */
+export function shouldReadWaitingDigest({
+  waiting,
+  away,
+  showing,
+  busy,
+}: {
+  waiting: boolean;
+  away: AwayConfig | null;
+  showing: boolean;
+  busy: boolean;
+}): boolean {
+  return waiting && away !== null && !away.away && !showing && !busy;
+}
+
+/**
+ * The card to show after a read lands while `showing` is up. A read that brings nothing but
+ * achievement lines the card already shows (a second read racing the receipt) keeps the card;
+ * anything else replaces it, as a return always has.
+ */
+export function nextDigest(showing: AwayDigest | null, read: AwayDigest): AwayDigest {
+  if (!showing || read.lines.length > 0) return read;
+  const shown = new Set(showing.achievementBatchIds ?? []);
+  const ids = read.achievementBatchIds ?? [];
+  return ids.length > 0 && ids.every((id) => shown.has(id)) ? showing : read;
+}
+
+/** The batches a digest's achievement lines came from: what its receipt names. */
+export function digestReceiptIds(digest: AwayDigest | null): string[] {
+  return digest?.achievements?.length ? [...(digest.achievementBatchIds ?? [])] : [];
+}
+
+/**
+ * Read the digest, or null when there is none or the read failed. A failed read shows no card,
+ * so no receipt is sent and the achievement lines stay waiting for the next read.
+ */
+export async function readDigest(read: () => Promise<AwayDigest | null>): Promise<AwayDigest | null> {
+  try {
+    const digest = await read();
+    return digest && !digest.empty ? digest : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Tell the daemon a card rendered these achievement lines (`POST /api/achievements/digest/ack`).
+ * A plain request: achievements record no telemetry action. Resolves either way.
+ */
+export async function sendDigestReceipt(batchIds: readonly string[]): Promise<void> {
+  if (batchIds.length === 0) return;
+  try {
+    await fetch("/api/achievements/digest/ack", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ batchIds }),
+    });
+  } catch {
+    // The batches stay `digest`: the next read shows their lines again, and its receipt settles them.
+  }
+}
+
+/**
  * Away mode's durable state, read from the daemon rather than localStorage.
  *
  * Polled rather than pushed: away state changes when a human flips it, which is
@@ -60,12 +128,17 @@ export function bufferReadIsCurrent({
  * `null` until the first read lands - callers should treat that as "not away yet"
  * rather than guessing, so a slow daemon can't silently buffer alerts nobody sees.
  */
-export function useAwayMode(): {
+export function useAwayMode(awayDigestWaiting = false): {
   away: AwayConfig | null;
   setAway: (patch: Partial<AwayConfig>) => Promise<void>;
   /** The digest for the window you just ended, until dismissed. */
   digest: AwayDigest | null;
   dismissDigest: () => void;
+  /**
+   * Called once the card has rendered `digest`: sends the receipt for its achievement lines, so
+   * their batches are settled and no other read shows them again. Once per digest.
+   */
+  digestShown: (digest: AwayDigest) => void;
   /**
    * What is piling up in the window still open, for the away card. Null when you are
    * not away, which is also when nothing asks for it.
@@ -99,12 +172,42 @@ export function useAwayMode(): {
    * surfaces the digest here. The daemon drops it as it hands it over, so whichever
    * window asks first is the one that shows it - exactly once, never twice.
    */
+  /**
+   * A digest read or a receipt in flight: a waiting read stands down until it lands. A read that
+   * failed is tried again on the next Away poll while lines are still waiting, never in a loop.
+   */
+  const busy = useRef(false);
+  const claim = useCallback(() => {
+    if (busy.current) return;
+    busy.current = true;
+    void readDigest(fetchAwayDigest).then((d) => {
+      if (d) setDigest((showing) => nextDigest(showing, d));
+    }).finally(() => {
+      busy.current = false;
+    });
+  }, []);
   const claimIfReturned = useCallback((cfg: AwayConfig) => {
     const returned = wasAway.current && !cfg.away;
     wasAway.current = cfg.away;
     if (!returned) return;
-    void fetchAwayDigest().then((d) => {
-      if (d && !d.empty) setDigest(d);
+    claim();
+  }, [claim]);
+
+  // Achievement lines waiting for a card, whether or not this dashboard saw the return: it was
+  // opened afterwards, the daemon restarted, or an earlier read's response was lost.
+  useEffect(() => {
+    if (shouldReadWaitingDigest({ waiting: awayDigestWaiting, away, showing: digest !== null, busy: busy.current })) claim();
+  }, [awayDigestWaiting, away, digest, claim]);
+
+  const receipted = useRef(new WeakSet<AwayDigest>());
+  const digestShown = useCallback((shown: AwayDigest) => {
+    if (receipted.current.has(shown)) return;
+    receipted.current.add(shown);
+    const ids = digestReceiptIds(shown);
+    if (ids.length === 0) return;
+    busy.current = true;
+    void sendDigestReceipt(ids).finally(() => {
+      busy.current = false;
     });
   }, []);
 
@@ -180,5 +283,5 @@ export function useAwayMode(): {
 
   const dismissDigest = useCallback(() => setDigest(null), []);
 
-  return { away, setAway, digest, dismissDigest, buffered, returning };
+  return { away, setAway, digest, dismissDigest, digestShown, buffered, returning };
 }

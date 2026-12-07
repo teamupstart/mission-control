@@ -33,6 +33,7 @@ const VIEW: AchievementsView = {
   batches: [],
   firstEnabledAt: NOW - 86_400_000,
   tourActive: false,
+  awayDigestWaiting: false,
 };
 Object.defineProperty(globalThis, "fetch", {
   configurable: true,

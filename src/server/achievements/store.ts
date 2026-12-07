@@ -21,6 +21,7 @@ import {
   type AchievementsView,
 } from "@shared/achievements.ts";
 import { openDb } from "../db.ts";
+import { getAwayConfig } from "../away/config.ts";
 import { tourWindowOpen } from "./tour-window.ts";
 
 const KEY_ORDER = new Map(ALL_UNLOCK_KEYS.map((key, index) => [key, index]));
@@ -113,7 +114,18 @@ export interface CommitUnlocksInput {
   ladders: Readonly<Record<string, number>>;
   /** True while the off switch is off: the batch is held `quiet` rather than `pending`. */
   quiet: boolean;
+  /**
+   * True while Away mode is on: the batch is `digest` rather than `pending`, so its lines wait for
+   * the "While you were away" card and no celebration follows. `quiet` wins over it.
+   */
+  away?: boolean;
   now: number;
+}
+
+/** The status a new batch is born with: the off switch wins, then Away mode. */
+export function newBatchStatus(quiet: boolean, away: boolean): AchievementBatchStatus {
+  if (quiet) return "quiet";
+  return away ? "digest" : "pending";
 }
 
 export interface CommitUnlocksResult {
@@ -162,7 +174,7 @@ export function commitUnlocks(input: CommitUnlocksInput, d: DatabaseSync = openD
       levelBefore,
       levelReached: levelAfter > levelBefore ? levelAfter : null,
     };
-    const status: AchievementBatchStatus = input.quiet ? "quiet" : "pending";
+    const status = newBatchStatus(input.quiet, input.away ?? false);
     d.prepare(`INSERT INTO achievement_batches (id, kind, status, created_at, level_before, level_reached, merged_into)
       VALUES (?, ?, ?, ?, ?, ?, NULL)`).run(batch.id, batch.kind, status, batch.createdAt, batch.levelBefore, batch.levelReached);
     const insert = d.prepare(`INSERT OR IGNORE INTO achievement_unlocks (key, unlocked_at, source, batch_id) VALUES (?, ?, ?, ?)`);
@@ -175,8 +187,9 @@ export function commitUnlocks(input: CommitUnlocksInput, d: DatabaseSync = openD
  * The off switch was turned back on: fold every `quiet` batch into one `back-on` batch, so what
  * unlocked meanwhile arrives as one summary. Its `level_before` is the earliest quiet batch's, so
  * its `level_reached` covers the whole time the switch was off. With no quiet batch, none is made.
+ * Turned back on during Away mode, the batch is `digest`: its summary becomes digest lines.
  */
-export function createBackOnBatch(now: number, d: DatabaseSync = openDb()): AchievementBatchView | null {
+export function createBackOnBatch(now: number, d: DatabaseSync = openDb(), away = false): AchievementBatchView | null {
   return inAchievementsTransaction(() => {
     const quiet = d.prepare(`SELECT id, level_before FROM achievement_batches WHERE status = 'quiet'
       ORDER BY created_at, rowid`).all() as Array<{ id: string; level_before: number }>;
@@ -186,7 +199,7 @@ export function createBackOnBatch(now: number, d: DatabaseSync = openDb()): Achi
     const id = randomUUID();
     const levelReached = level > levelBefore ? level : null;
     d.prepare(`INSERT INTO achievement_batches (id, kind, status, created_at, level_before, level_reached, merged_into)
-      VALUES (?, 'back-on', 'pending', ?, ?, ?, NULL)`).run(id, now, levelBefore, levelReached);
+      VALUES (?, 'back-on', ?, ?, ?, ?, NULL)`).run(id, newBatchStatus(false, away), now, levelBefore, levelReached);
     const merge = d.prepare(`UPDATE achievement_batches SET status = 'merged', merged_into = ? WHERE id = ? AND status = 'quiet'`);
     for (const batch of quiet) merge.run(id, batch.id);
     return batchView(d, { id, kind: "back-on", created_at: now, level_before: levelBefore, level_reached: levelReached });
@@ -221,10 +234,57 @@ function batchView(d: DatabaseSync, row: BatchRow): AchievementBatchView {
   };
 }
 
+function batchesWithStatus(status: AchievementBatchStatus, d: DatabaseSync): AchievementBatchView[] {
+  return (d.prepare(`SELECT id, kind, created_at, level_before, level_reached FROM achievement_batches
+    WHERE status = ? ORDER BY created_at, rowid`).all(status) as unknown as BatchRow[]).map((row) => batchView(d, row));
+}
+
 /** Batches still waiting to be delivered (`pending`), oldest first, each with its keys. */
 export function undeliveredBatches(d: DatabaseSync = openDb()): AchievementBatchView[] {
-  return (d.prepare(`SELECT id, kind, created_at, level_before, level_reached FROM achievement_batches
-    WHERE status = 'pending' ORDER BY created_at, rowid`).all() as unknown as BatchRow[]).map((row) => batchView(d, row));
+  return batchesWithStatus("pending", d);
+}
+
+/**
+ * A dashboard showed this batch's celebration: `pending` becomes `celebrated`. A batch in any
+ * other status, or one that does not exist, is left alone. Returns whether it changed.
+ */
+export function acknowledgeBatch(id: string, d: DatabaseSync = openDb()): boolean {
+  return Number(d.prepare("UPDATE achievement_batches SET status = 'celebrated' WHERE id = ? AND status = 'pending'")
+    .run(id).changes) > 0;
+}
+
+/**
+ * Batches created during Away mode whose lines no dashboard has shown yet (`digest`), oldest
+ * first. Every digest read rebuilds its achievement lines from these, and reading changes nothing.
+ */
+export function digestBatches(d: DatabaseSync = openDb()): AchievementBatchView[] {
+  return batchesWithStatus("digest", d);
+}
+
+/**
+ * A dashboard rendered a digest card holding these batches' lines: each named batch still
+ * `digest` becomes `digest-claimed`. Nothing else sets `digest-claimed`. Ids in any other status
+ * change nothing, so a repeated receipt is harmless. Returns how many changed.
+ */
+export function claimDigestBatches(ids: readonly string[], d: DatabaseSync = openDb()): number {
+  return inAchievementsTransaction(() => {
+    const claim = d.prepare("UPDATE achievement_batches SET status = 'digest-claimed' WHERE id = ? AND status = 'digest'");
+    let changed = 0;
+    for (const id of new Set(ids)) changed += Number(claim.run(id).changes);
+    return changed;
+  });
+}
+
+function anyDigestBatch(d: DatabaseSync): boolean {
+  return d.prepare("SELECT 1 FROM achievement_batches WHERE status = 'digest' LIMIT 1").get() !== undefined;
+}
+
+/**
+ * Whether a batch's digest lines are waiting for a card: Away mode is off, the off switch is on
+ * (while it is off the digest carries no achievement lines), and a batch is still `digest`.
+ */
+export function awayDigestWaiting(enabled: boolean, d: DatabaseSync = openDb()): boolean {
+  return enabled && !getAwayConfig().away && anyDigestBatch(d);
 }
 
 /** The whole achievements view, as `GET /api/achievements` and the `achievements` event carry it. */
@@ -238,5 +298,6 @@ export function achievementsView(enabled: boolean, d: DatabaseSync = openDb()): 
     batches: undeliveredBatches(d),
     firstEnabledAt: firstEnabledAt(d),
     tourActive: tourWindowOpen(),
+    awayDigestWaiting: awayDigestWaiting(enabled, d),
   };
 }

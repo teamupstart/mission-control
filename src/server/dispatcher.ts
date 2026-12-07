@@ -1,3 +1,5 @@
+import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
+import { currentOwnedRuntime } from "./owned-runtime.ts";
 import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -1020,7 +1022,7 @@ export class Dispatcher {
           : { args: [] as string[], instrumented: true, missionMcp: false };
         // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
         const geminiLaunch = task.agent === "gemini"
-          ? prepareGeminiLaunch(stateHome)
+          ? prepareGeminiLaunch(stateHome, process.env, resolveOwnedRuntime(currentOwnedRuntime()))
           : { args: [] as string[], env: {} as Record<string, string>, instrumented: true };
         const launchEnv = { ...advisorEnv, ...geminiLaunch.env };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);

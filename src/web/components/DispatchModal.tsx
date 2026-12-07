@@ -21,7 +21,12 @@ import {
   taskKindEffort,
   taskKindModel,
 } from "@shared/kind-defaults.ts";
-import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
+import {
+  capabilitiesFor,
+  harnessAvailable,
+  pickableAgentTypes,
+  visibleAgentTypes,
+} from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
@@ -1728,9 +1733,12 @@ function DispatchModal({
   const usesHarness = kindBehavior.launch === "harness";
   const managedPipeline = draft.kind === "pipeline" && pipelineLaunchRuntime === "agent-sdk";
   const advisorSpec = capabilitiesFor(draft.agent).advisor;
+  const baseSelectableAgents = editing
+    ? pickableAgentTypes(geminiEnabled, draft.agent)
+    : visibleAgentTypes(geminiEnabled);
   const selectableAgents = managedPipeline
-    ? pickableAgentTypes(geminiEnabled, draft.agent).filter(supportsManagedPipelineHost)
-    : pickableAgentTypes(geminiEnabled, draft.agent);
+    ? baseSelectableAgents.filter(supportsManagedPipelineHost)
+    : baseSelectableAgents;
   const kindAvailable = (kind: TaskKind): boolean => {
     const behavior = TASK_KIND_BEHAVIOR[kind];
     if (behavior.repoAvailability === "workspace") return true;
@@ -1945,10 +1953,27 @@ function DispatchModal({
   const switchDraftAgent = useEffectEvent((agent: AgentType) => {
     update({ agent, ...overridesForAgent(agent) });
   });
+  const resetUnavailableAgent = useEffectEvent((agent: AgentType) => {
+    update({ agent, agentPinned: false, ...overridesForAgent(agent) });
+  });
   const agentSelectable = useEffectEvent((agent: AgentType) => selectableAgents.includes(agent));
   // The Agent label wraps its select through a Tooltip, which hides the nesting from a
   // static check; the explicit id says the same association outright.
   const agentSelectId = useId();
+
+  // If a preview harness is turned off while a new-dispatch draft holds it, clear it back
+  // to an available harness rather than leaving a disabled choice in the new-dispatch picker.
+  // Saved backlog tasks (`editing`) keep their stored agent intact.
+  useEffect(() => {
+    if (editing || tourDemo || !usesHarness) return;
+    if (harnessAvailable(draft.agent, geminiEnabled)) return;
+    const kindDefault = defaults ? taskKindAgent(defaults, draft.kind) : null;
+    const fallback =
+      kindDefault && harnessAvailable(kindDefault, geminiEnabled)
+        ? kindDefault
+        : visibleAgentTypes(geminiEnabled)[0] ?? "claude";
+    resetUnavailableAgent(fallback);
+  }, [defaults, draft.agent, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // Pipeline host constraints can change while this modal stays open. Kind selection applies
   // the same rule immediately, while this effect preserves it when a live config refresh moves
@@ -1992,7 +2017,7 @@ function DispatchModal({
     const wanted = taskKindAgent(defaults, draft.kind);
     if (wanted === draft.agent || !agentSelectable(wanted)) return;
     switchDraftAgent(wanted);
-  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, tourDemo, usesHarness]);
+  }, [defaults, draft.agent, draft.agentPinned, draft.kind, editing, geminiEnabled, tourDemo, usesHarness]);
 
   // ---- the guided pass ----------------------------------------------------------------
   //

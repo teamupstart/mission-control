@@ -1,16 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
 import type { Page } from "@playwright/test";
 import type { Session, Task } from "../../src/shared/types.ts";
 import { test, expect } from "../fixtures/test.ts";
 import { openSetupFamily, setupRow } from "../fixtures/setup-panel.ts";
-
-const GEMINI_HOOK_BUNDLE = fileURLToPath(
-  new URL("../../dist/satellites/gemini-hook.mjs", import.meta.url),
-);
 
 test.use({
   daemonEnv: {
@@ -178,15 +173,37 @@ test("enabling gemini-integration lets an operator dispatch a terminal Gemini se
         type: "gemini",
         model: "gemini-3.1-pro-preview",
         content: "Health module summary: exports healthStatus and HEALTH_CAPABILITIES.",
-        tokens: { input: 104_858, output: 85, cached: 12_000, thought: 20, total: 104_963 },
+        tokens: { input: 104_858, output: 85, cached: 12_000, thoughts: 20, total: 104_963 },
       }),
     ].join("\n") + "\n",
     "utf8",
   );
 
+  // Verify the dispatch-produced wrapper forwards GEMINI_CLI_SYSTEM_DEFAULTS_PATH and
+  // execute the exact hook commands generated into gemini-system-defaults.json.
+  const boundary = JSON.parse(
+    readFileSync(join(daemon.home, "terminal-boundary.json"), "utf8"),
+  ) as { argv: string[] };
+  const wrapperPath = boundary.argv.find((arg) => arg.endsWith("launch-and-cleanup.sh"));
+  expect(wrapperPath, "terminal dispatch must launch through launch-and-cleanup.sh").toBeTruthy();
+  const stateHome = dirname(wrapperPath!);
+  const settingsPath = join(stateHome, "gemini-system-defaults.json");
+  expect(existsSync(settingsPath), "dispatch must write gemini-system-defaults.json").toBe(true);
+  const wrapperScript = readFileSync(wrapperPath!, "utf8");
+  expect(wrapperScript).toContain("GEMINI_CLI_SYSTEM_DEFAULTS_PATH");
+  expect(wrapperScript).toContain(settingsPath);
+
+  const dispatchedSettings = JSON.parse(readFileSync(settingsPath, "utf8")) as {
+    hooks: Record<string, Array<{ hooks: Array<{ type: string; command: string }> }>>;
+  };
+
   const daemonPort = new URL(daemon.baseURL).port;
-  const runHook = (event: string, payload: Record<string, unknown>) => {
-    const res = spawnSync(process.execPath, [GEMINI_HOOK_BUNDLE, event], {
+  const runDispatchedHook = (event: string, payload: Record<string, unknown>) => {
+    const hookCommand = dispatchedSettings.hooks[event]?.[0]?.hooks[0]?.command;
+    expect(hookCommand, `missing dispatched hook command for ${event}`).toBeTruthy();
+    expect(hookCommand).toContain("dist/satellites/gemini-hook.mjs");
+    expect(hookCommand).toContain(process.execPath);
+    const res = spawnSync("/bin/sh", ["-c", hookCommand!], {
       input: JSON.stringify(payload),
       encoding: "utf8",
       env: {
@@ -196,17 +213,17 @@ test("enabling gemini-integration lets an operator dispatch a terminal Gemini se
       },
       timeout: 5_000,
     });
-    expect(res.status).toBe(0);
+    expect(res.status, res.stderr).toBe(0);
     expect(JSON.parse(res.stdout.trim())).toEqual({});
   };
 
-  runHook("BeforeAgent", {
+  runDispatchedHook("BeforeAgent", {
     session_id: "gem-e2e-session-1",
     transcript_path: transcriptPath,
     cwd: running.worktreePath,
     prompt: task.intent,
   });
-  runHook("AfterAgent", {
+  runDispatchedHook("AfterAgent", {
     session_id: "gem-e2e-session-1",
     transcript_path: transcriptPath,
     cwd: running.worktreePath,

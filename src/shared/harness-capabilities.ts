@@ -58,7 +58,8 @@ export interface PermissionModeSpec {
    */
   pickable: readonly PermissionMode[];
   /**
-   * How a live session changes modes.
+   * How a live terminal session changes modes, or null when the harness only supports
+   * launch-time mode flags (or SDK driver changes) without verified live TUI control.
    *
    * Claude exposes a one-way Shift+Tab cycle with a readable footer. Codex exposes a
    * numbered `/permissions` menu instead. Keeping the mechanism here lets the shared
@@ -72,7 +73,8 @@ export interface PermissionModeSpec {
         composerReady(paneText: string): boolean;
         labels: Partial<Record<PermissionMode, string>>;
         confirmations?: Partial<Record<PermissionMode, string>>;
-      };
+      }
+    | null;
   /**
    * The mode a freshly dispatched session is driven to when "auto mode on dispatch" is
    * on, or null when this harness has modes but none that mean "proceed autonomously".
@@ -1171,7 +1173,9 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       "Gemini CLI only lists models available to your signed-in Google account or API key. Run gemini in a terminal to sign in, or set GEMINI_API_KEY, and try again.",
     permissionModes: {
       pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
-      liveControl: { kind: "cycle" },
+      // Phase 1 has no verified live terminal TUI mode control (`geminiTui` is null);
+      // launch-time `--approval-mode` stays active while ModePicker stays non-interactive.
+      liveControl: null,
       onDispatch: "acceptEdits",
       launchArgs: (mode) => {
         switch (mode) {
@@ -1283,8 +1287,7 @@ export function launchEffortLevels(
 export function portableEffortLevels(
   agents: readonly AgentType[] = visibleAgentTypes(false),
 ): readonly ThinkingLevel[] {
-  const effortAgents = agents.filter((agent) => HARNESS_CAPABILITIES[agent].effort !== null);
-  const [first, ...rest] = effortAgents;
+  const [first, ...rest] = agents;
   if (!first) return [];
   return launchEffortLevels(first, null).filter((level) =>
     rest.every((agent) => launchEffortLevels(agent, null).includes(level)),

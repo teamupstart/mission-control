@@ -81,7 +81,8 @@ function nonNegativeInt(value: unknown, optional = false): number | null {
 /**
  * Normalize either Google GenAI API fields (`promptTokenCount`, `candidatesTokenCount`,
  * `thoughtsTokenCount`, `cachedContentTokenCount`) or Gemini CLI transcript fields
- * (`input`, `output`, `thought`, `cached`) into usage_ledger's non-overlapping convention:
+ * (`input`, `output`, `thoughts` or legacy `thought`, `cached`) into usage_ledger's
+ * non-overlapping convention:
  * - `input` excludes `cacheRead` (rejected if cached exceeds prompt tokens)
  * - `output` includes `reasoningOutput` (`candidates + thoughts`) so pricing and ledger
  *   totals match Google's billing rules without double-counting.
@@ -91,7 +92,8 @@ export function normalizeGeminiTokenUsage(raw: Record<string, unknown>): GeminiT
   const fullInput = nonNegativeInt(hasApiFields ? raw.promptTokenCount : raw.input);
   const cacheRead = nonNegativeInt(hasApiFields ? raw.cachedContentTokenCount : raw.cached, true);
   const candidates = nonNegativeInt(hasApiFields ? raw.candidatesTokenCount : raw.output, true);
-  const reasoningOutput = nonNegativeInt(hasApiFields ? raw.thoughtsTokenCount : raw.thought, true);
+  const cliThoughts = "thoughts" in raw ? raw.thoughts : raw.thought;
+  const reasoningOutput = nonNegativeInt(hasApiFields ? raw.thoughtsTokenCount : cliThoughts, true);
   if (
     fullInput === null ||
     cacheRead === null ||

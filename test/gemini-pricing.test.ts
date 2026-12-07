@@ -133,7 +133,22 @@ test("normalizeGeminiTokenUsage converts both GenAI API and CLI transcript envel
     },
   );
 
-  // Gemini CLI transcript tokens convention:
+  // Gemini CLI transcript tokens convention (`thoughts` and legacy `thought` compatibility):
+  assert.deepEqual(
+    normalizeGeminiTokenUsage({
+      input: 12_000,
+      cached: 4_000,
+      output: 800,
+      thoughts: 250,
+    }),
+    {
+      input: 8_000,
+      cacheRead: 4_000,
+      cacheWrite: 0,
+      output: 1_050,
+      reasoningOutput: 250,
+    },
+  );
   assert.deepEqual(
     normalizeGeminiTokenUsage({
       input: 12_000,
@@ -150,8 +165,21 @@ test("normalizeGeminiTokenUsage converts both GenAI API and CLI transcript envel
     },
   );
 
+  // Valid boundary envelopes with omitted optional counters resolve to all zeroes.
+  const allZero = {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    reasoningOutput: 0,
+  };
+  assert.deepEqual(normalizeGeminiTokenUsage({ input: 0 }), allZero);
+  assert.deepEqual(normalizeGeminiTokenUsage({ promptTokenCount: 0 }), allZero);
+
   // Reject impossible envelopes (cacheRead > fullInput, negative, non-numeric).
   assert.equal(normalizeGeminiTokenUsage({ promptTokenCount: 100, cachedContentTokenCount: 200 }), null);
   assert.equal(normalizeGeminiTokenUsage({ input: -1, output: 10 }), null);
+  assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: -1 }), null);
+  assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: null }), null);
   assert.equal(normalizeGeminiTokenUsage({ output: 10 }), null);
 });

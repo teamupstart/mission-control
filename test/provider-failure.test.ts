@@ -64,6 +64,9 @@ test("capacity wording from each harness is recognized, and account limits are n
     "Invalid API key",
     "prompt is too long",
     "RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
+    "RESOURCE_EXHAUSTED: Quota exceeded for metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
+    "RESOURCE_EXHAUSTED: You exceeded your current quota, please check your plan and billing details.",
+    "RESOURCE_EXHAUSTED: daily quota limit reached",
   ]) {
     assert.equal(isProviderCapacityMessage(message), false, message);
   }
@@ -75,4 +78,6 @@ test("Gemini authentication and token exhaustion strings classify cleanly", () =
   assert.equal(new ProviderFailure("auth error", "API_KEY_INVALID").kind, "authentication");
   assert.equal(isTokenExhaustion("The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)."), true);
   assert.equal(isTokenExhaustion("Quota exceeded for quota metric 'requests'"), true);
+  assert.equal(isTokenExhaustion("Quota exceeded for metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'"), true);
+  assert.equal(isTokenExhaustion("You exceeded your current quota, please check your plan and billing details."), true);
 });

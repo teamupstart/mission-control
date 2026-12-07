@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -25,11 +26,13 @@ import {
 import { geminiDetect } from "../src/server/harness/gemini/detect.ts";
 import { discoverGeminiModels } from "../src/server/harness/gemini/model-catalog.ts";
 import {
+  computeGeminiSessionActivity,
   geminiPassiveRead,
   geminiProjectHash,
   geminiTranscript,
   parseGeminiMessages,
 } from "../src/server/harness/gemini/transcript.ts";
+import { resolveOwnedRuntime } from "../src/shared/owned-runtime.mjs";
 import {
   HARNESSES,
   geminiResumeModeArgs,
@@ -38,6 +41,7 @@ import {
   capabilitiesFor,
   harnessUnavailableWhy,
   pickableAgentTypes,
+  portableEffortLevels,
   visibleAgentTypes,
 } from "../src/shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
@@ -142,7 +146,57 @@ test("Gemini transcript locates by project hash, .project_root slug, and convers
       hashFile,
     );
 
-    // 5. Cache retention prunes unreferenced keys without throwing
+    // 5. Concurrent sessions in the same cwd with no agentSessionId never cross-bind or cache
+    const concurrentA = geminiTranscript.locate({
+      id: "sess-concurrent-a",
+      agent: "gemini",
+      cwd: cwdHash,
+      agentSessionId: null,
+      transcriptPath: null,
+      startedAt: Date.now(),
+    });
+    const concurrentB = geminiTranscript.locate({
+      id: "sess-concurrent-b",
+      agent: "gemini",
+      cwd: cwdHash,
+      agentSessionId: null,
+      transcriptPath: null,
+      startedAt: Date.now(),
+    });
+    assert.equal(concurrentA, null, "must not guess a transcript from cwd and recency alone");
+    assert.equal(concurrentB, null, "second concurrent session must not cross-bind either");
+
+    // Once a native session id arrives, the session binds cleanly to its own file.
+    const secondFile = join(hashChats, "session-2026-12-07T03-00-gem002.jsonl");
+    writeFileSync(
+      secondFile,
+      JSON.stringify({ kind: "session_metadata", sessionId: "gem-sess-2002" }) + "\n",
+      "utf8",
+    );
+    assert.equal(
+      geminiTranscript.locate({
+        id: "sess-concurrent-a",
+        agent: "gemini",
+        cwd: cwdHash,
+        agentSessionId: "gem-sess-1001",
+        transcriptPath: null,
+        startedAt: Date.now(),
+      }),
+      hashFile,
+    );
+    assert.equal(
+      geminiTranscript.locate({
+        id: "sess-concurrent-b",
+        agent: "gemini",
+        cwd: cwdHash,
+        agentSessionId: "gem-sess-2002",
+        transcriptPath: null,
+        startedAt: Date.now(),
+      }),
+      secondFile,
+    );
+
+    // 6. Cache retention prunes unreferenced keys without throwing
     geminiTranscript.retain?.(new Set(["sess-hash"]));
   } finally {
     if (prevGeminiHome === undefined) delete process.env.GEMINI_CLI_HOME;
@@ -167,11 +221,93 @@ test("Gemini JSONL transcript reads messages, tool calls, paging windows, append
 
   const smallWindow = reader.window(file, 1, 1);
   assert.equal(smallWindow.messages.length, 5, "small file fits in head+tail byte budget");
-  const forwardPage = reader.after(file, 0, 2);
-  assert.ok(forwardPage.messages.length >= 2);
-  assert.ok(forwardPage.end > 0);
-  const backwardPage = reader.before(file, forwardPage.end, 2);
-  assert.ok(backwardPage.messages.length >= 1);
+  assert.deepEqual(
+    initial.messages.map((m) => m.id),
+    ["u-1", "g-1", "g-2", "u-2", "g-3"],
+  );
+
+  // Split at an exact mid-file line boundary (just before `u-2`) and assert non-overlapping
+  // forward/backward pages and exact cursor boundaries.
+  const rawContent = readFileSync(file, "utf8");
+  const splitByte = Buffer.byteLength(rawContent.slice(0, rawContent.indexOf('{"type":"user","id":"u-2"')), "utf8");
+  const beforeMid = reader.before(file, splitByte, 10);
+  assert.equal(beforeMid.start, 0);
+  assert.equal(beforeMid.end, splitByte);
+  assert.equal(beforeMid.atStart, true);
+  assert.deepEqual(beforeMid.messages.map((m) => m.id), ["u-1", "g-1", "g-2"]);
+
+  const afterMid = reader.after(file, splitByte, 10);
+  assert.equal(afterMid.start, splitByte);
+  assert.equal(afterMid.end, reader.size(file));
+  assert.equal(afterMid.atEnd, true);
+  assert.deepEqual(afterMid.messages.map((m) => m.id), ["u-2", "g-3"]);
+
+  // Multi-page >512KB JSONL transcript exercises true multi-page cursor progression in both directions.
+  const largeFile = join(root, "large-paging-session.jsonl");
+  const pad = "x".repeat(40_000);
+  const largeLines: string[] = [
+    JSON.stringify({ kind: "session_metadata", sessionId: "gem-large-page" }),
+  ];
+  const expectedIds: string[] = [];
+  for (let i = 0; i < 18; i += 1) {
+    const id = `large-${i}`;
+    expectedIds.push(id);
+    largeLines.push(
+      JSON.stringify({
+        type: i % 2 === 0 ? "user" : "gemini",
+        id,
+        timestamp: new Date(Date.UTC(2026, 11, 7, 3, 0, i)).toISOString(),
+        content: `turn-${i}:${pad}`,
+      }),
+    );
+  }
+  writeFileSync(largeFile, largeLines.join("\n") + "\n", "utf8");
+
+  const page1 = reader.after(largeFile, 0, 2);
+  assert.equal(page1.atEnd, false, "large file must paginate across >512KB boundary");
+  assert.equal(page1.start, 0);
+  assert.ok(page1.end > 0);
+  const page2 = reader.after(largeFile, page1.end, 2);
+  assert.equal(page2.start, page1.end, "second page starts exactly where first page ended");
+  assert.ok(page2.end > page1.end);
+  const page1Ids = new Set(page1.messages.map((m) => m.id));
+  for (const msg of page2.messages) {
+    assert.equal(page1Ids.has(msg.id), false, `duplicate message ${msg.id} across forward pages`);
+  }
+  const allForwardIds = [...page1.messages, ...page2.messages].map((m) => m.id);
+  let cursor = page2.end;
+  let atEnd = page2.atEnd;
+  while (!atEnd) {
+    const next = reader.after(largeFile, cursor, 2);
+    assert.equal(next.start, cursor);
+    assert.ok(next.end > cursor);
+    allForwardIds.push(...next.messages.map((m) => m.id));
+    cursor = next.end;
+    atEnd = next.atEnd;
+  }
+  assert.deepEqual(allForwardIds, expectedIds, "chained forward pages must cover every record once");
+
+  const back1 = reader.before(largeFile, cursor, 2);
+  assert.equal(back1.end, cursor);
+  assert.equal(back1.atStart, false);
+  const back2 = reader.before(largeFile, back1.start, 2);
+  assert.equal(back2.end, back1.start);
+  const back1Ids = new Set(back1.messages.map((m) => m.id));
+  for (const msg of back2.messages) {
+    assert.equal(back1Ids.has(msg.id), false, `duplicate message ${msg.id} across backward pages`);
+  }
+  const allBackwardIds = [...back2.messages, ...back1.messages].map((m) => m.id);
+  let backCursor = back2.start;
+  let atStart = back2.atStart;
+  while (!atStart) {
+    const prev = reader.before(largeFile, backCursor, 2);
+    assert.equal(prev.end, backCursor);
+    assert.ok(prev.start < backCursor);
+    allBackwardIds.unshift(...prev.messages.map((m) => m.id));
+    backCursor = prev.start;
+    atStart = prev.atStart;
+  }
+  assert.deepEqual(allBackwardIds, expectedIds, "chained backward pages must cover every record once");
 
   const sizeBefore = reader.size(file)!;
   assert.ok(sizeBefore > 0);
@@ -190,7 +326,7 @@ test("Gemini JSONL transcript reads messages, tool calls, paging windows, append
     type: "gemini",
     model: "gemini-3.1-pro-preview",
     content: "All checks are green.",
-    tokens: { input: 209_715, output: 120, cached: 50_000, thought: 40, total: 209_875 },
+    tokens: { input: 209_715, output: 120, cached: 50_000, thoughts: 40, total: 209_875 },
   });
   appendFileSync(file, `\n${appendedUser}\n${appendedReply}\n`);
 
@@ -221,8 +357,9 @@ test("Gemini JSONL transcript reads messages, tool calls, paging windows, append
   assert.equal(passive.activity?.state, "idle");
 });
 
-test("Gemini legacy .json transcript reads messages and passive metadata", () => {
-  const legacyFile = join(fixturesDir, "session-transcript-legacy.json");
+test("Gemini legacy .json transcript reads messages, passive metadata, and incremental deltas without replay", () => {
+  const legacyFile = join(root, "legacy-growth.json");
+  copyFileSync(join(fixturesDir, "session-transcript-legacy.json"), legacyFile);
   const reader = geminiTranscript.messages!;
   const win = reader.window(legacyFile, 2, 12);
   assert.equal(win.messages.length, 2);
@@ -233,11 +370,141 @@ test("Gemini legacy .json transcript reads messages and passive metadata", () =>
   const init = reader.initial(legacyFile);
   assert.equal(init.messages.length, 2);
   assert.equal(init.atStart, true);
+  const oldSize = reader.size(legacyFile)!;
+  assert.equal(init.pos, oldSize);
+  assert.equal(reader.since(legacyFile, oldSize).messages.length, 0);
+  assert.equal(reader.appended(legacyFile, oldSize).messages.length, 0);
 
-  const passive = geminiPassiveRead(legacyFile);
+  // Grow the legacy JSON snapshot from [u1, g1] to [u1, g1, u2] and verify continuation
+  // yields only the newly appended message without replaying earlier turns.
+  const parsed = JSON.parse(readFileSync(legacyFile, "utf8")) as {
+    lastUpdated: string;
+    messages: Array<Record<string, unknown>>;
+  };
+  parsed.lastUpdated = "2026-12-07T09:01:00.000Z";
+  parsed.messages.push({
+    id: "leg-u-2",
+    timestamp: "2026-12-07T09:01:00.000Z",
+    type: "user",
+    content: "Now check tsconfig.json too.",
+  });
+  writeFileSync(legacyFile, JSON.stringify(parsed, null, 2) + "\n", "utf8");
+
+  const deltaSince = reader.since(legacyFile, oldSize);
+  assert.deepEqual(
+    deltaSince.messages.map((m) => m.id),
+    ["leg-u-2"],
+    "since(oldSize) must return only newly added messages",
+  );
+  const deltaAppended = reader.appended(legacyFile, oldSize);
+  assert.deepEqual(
+    deltaAppended.messages.map((m) => m.id),
+    ["leg-u-2"],
+    "appended(oldSize) must return only newly added messages",
+  );
+  assert.equal(deltaAppended.pos, reader.size(legacyFile));
+
+  const deltaAfter = reader.after(legacyFile, oldSize, 20);
+  assert.deepEqual(
+    deltaAfter.messages.map((m) => m.id),
+    ["leg-u-2"],
+    "after(oldSize) must return only newly added messages",
+  );
+
+  // Whole-document read at cursor 0 still returns all 3 messages.
+  assert.deepEqual(
+    reader.since(legacyFile, 0).messages.map((m) => m.id),
+    ["leg-u-1", "leg-g-1", "leg-u-2"],
+  );
+
+  // Cold caller using raw statSync size without prior watermark still uses byte spans without replay.
+  const coldFile = join(root, "legacy-cold.json");
+  copyFileSync(join(fixturesDir, "session-transcript-legacy.json"), coldFile);
+  const rawOldSize = statSync(coldFile).size;
+  const coldDoc = JSON.parse(readFileSync(coldFile, "utf8")) as {
+    lastUpdated: string;
+    messages: Array<Record<string, unknown>>;
+  };
+  coldDoc.messages.push({
+    id: "cold-u-2",
+    timestamp: "2026-12-07T09:02:00.000Z",
+    type: "user",
+    content: "Cold follow-up prompt.",
+  });
+  writeFileSync(coldFile, JSON.stringify(coldDoc, null, 2) + "\n", "utf8");
+  assert.deepEqual(
+    reader.since(coldFile, rawOldSize).messages.map((m) => m.id),
+    ["cold-u-2"],
+    "cold byte-span continuation must not replay earlier messages",
+  );
+
+  const passive = geminiPassiveRead(join(fixturesDir, "session-transcript-legacy.json"));
   assert.equal(passive?.meta?.modelId, "gemini-2.5-flash");
   assert.equal(passive?.meta?.contextWindow, 1_048_576);
   assert.equal(passive?.activity?.state, "idle");
+});
+
+test("computeGeminiSessionActivity keeps tool-call records working and reports text-only replies idle", () => {
+  // Narration + completed tool call is still awaiting the model's final text answer.
+  const withCompletedTool = computeGeminiSessionActivity([
+    {
+      id: "u-1",
+      type: "user",
+      timestamp: "2026-12-07T10:00:00.000Z",
+      content: "Check health.ts",
+    },
+    {
+      id: "g-1",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:02.000Z",
+      content: "Let me read health.ts first.",
+      toolCalls: [{ id: "tc-1", name: "read_file", status: "success" }],
+    },
+  ]);
+  assert.equal(withCompletedTool?.state, "working");
+
+  // Pending tool call stays working.
+  const withPendingTool = computeGeminiSessionActivity([
+    {
+      id: "g-1",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:03.000Z",
+      content: "",
+      toolCalls: [{ id: "tc-1", name: "run_shell_command", status: "executing" }],
+    },
+  ]);
+  assert.equal(withPendingTool?.state, "working");
+
+  // Subsequent text-only Gemini record without tool calls transitions to idle.
+  const finalReply = computeGeminiSessionActivity([
+    {
+      id: "g-1",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:02.000Z",
+      content: "Reading health.ts...",
+      toolCalls: [{ id: "tc-1", name: "read_file", status: "success" }],
+    },
+    {
+      id: "g-2",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:05.000Z",
+      content: "health.ts exports healthStatus.",
+    },
+  ]);
+  assert.equal(finalReply?.state, "idle");
+
+  // Cancelled/aborted turn reports idle even if tool calls were attached.
+  const aborted = computeGeminiSessionActivity([
+    {
+      id: "g-3",
+      type: "gemini",
+      timestamp: "2026-12-07T10:00:06.000Z",
+      content: "Partial text",
+      status: "cancelled",
+      toolCalls: [{ id: "tc-2", name: "read_file", status: "pending" }],
+    },
+  ]);
+  assert.equal(aborted?.state, "idle");
 });
 
 test("parseGeminiMessages handles error/info system records cleanly", () => {
@@ -338,8 +605,26 @@ test("prepareGeminiLaunch writes launch-scoped system defaults and preserves exi
       assert.ok(mcEntry.hooks[0]?.command.includes(event));
     }
 
-    const built = buildGeminiHooksConfig("/path/with 'quote'/gemini-hook.mjs", "/node's/bin");
-    assert.match(built.AfterAgent![0]!.hooks[0]!.command, /'\/node'"'"'s\/bin'/);
+    const electronRuntime = resolveOwnedRuntime({
+      executable: "/Applications/Mission Control.app/Contents/MacOS/Mission Control",
+      kind: "electron",
+    });
+    const builtElectron = buildGeminiHooksConfig("/path/with \"quote\"/gemini-hook.mjs", electronRuntime);
+    assert.match(
+      builtElectron.AfterAgent![0]!.hooks[0]!.command,
+      /^ELECTRON_RUN_AS_NODE="1" "\/Applications\/Mission Control\.app\/Contents\/MacOS\/Mission Control" "\/path\/with \\"quote\\"\/gemini-hook\.mjs" "AfterAgent"$/,
+    );
+
+    const nodeRuntime = resolveOwnedRuntime({
+      executable: "/usr/local/bin/node",
+      kind: "node",
+    });
+    const builtNode = buildGeminiHooksConfig("/opt/mission/gemini-hook.mjs", nodeRuntime);
+    assert.equal(
+      builtNode.BeforeAgent![0]!.hooks[0]!.command,
+      '"/usr/local/bin/node" "/opt/mission/gemini-hook.mjs" "BeforeAgent"',
+    );
+    assert.doesNotMatch(builtNode.BeforeAgent![0]!.hooks[0]!.command, /ELECTRON_RUN_AS_NODE/);
   } finally {
     if (prevHookEnv === undefined) delete process.env.MISSION_GEMINI_HOOK;
     else process.env.MISSION_GEMINI_HOOK = prevHookEnv;
@@ -464,4 +749,28 @@ test("preview flag capability gate hides Gemini when off and retains saved value
   assert.match(harnessUnavailableWhy("gemini", false) ?? "", /gemini-integration/);
   assert.equal(harnessUnavailableWhy("gemini", true), null);
   assert.equal(harnessUnavailableWhy("claude", false), null);
+
+  assert.deepEqual(portableEffortLevels(visibleAgentTypes(false)), ["low", "medium", "high", "xhigh"]);
+  assert.deepEqual(
+    portableEffortLevels(visibleAgentTypes(true)),
+    [],
+    "portableEffortLevels returns empty when Gemini (which has no effort control) is enabled",
+  );
+});
+
+test("scripts/probe-gemini-harness.ts preserves subprocess startup error code and message", () => {
+  const scriptPath = fileURLToPath(new URL("../scripts/probe-gemini-harness.ts", import.meta.url));
+  const res = spawnSync(
+    process.execPath,
+    ["--import", "tsx", scriptPath, "--bin", join(root, "does-not-exist-gemini-bin")],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  assert.equal(res.status, 0, res.stderr);
+  const summary = JSON.parse(res.stdout) as {
+    versionExit: number | null;
+    errors?: Record<string, { code: string | null; message: string }>;
+  };
+  assert.equal(summary.versionExit, null);
+  assert.equal(summary.errors?.version?.code, "ENOENT");
+  assert.match(summary.errors?.version?.message ?? "", /ENOENT/);
 });

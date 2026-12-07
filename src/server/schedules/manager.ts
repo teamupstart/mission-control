@@ -22,8 +22,10 @@ import type {
   ScheduleTemplate,
   ScheduleValidationError,
 } from "@shared/schedules.ts";
+import { supportsEffort } from "@shared/harness-capabilities.ts";
 import type { TaskRepoRoot } from "../repos.ts";
 import { resolveTaskRepoRoot } from "../repos.ts";
+import { resolveTaskAgent } from "../harnesses.ts";
 import type { CreateTaskInput, InternalCreateOptions } from "../tasks.ts";
 import { TaskIdCollisionError } from "../tasks.ts";
 import { getTask as getDurableTask } from "../db.ts";
@@ -1069,6 +1071,16 @@ export class ScheduleManager implements ScheduleService {
     }
 
     try {
+      // When the template inherits its agent from the task kind, a previously-stored effort
+      // that the resolved harness does not support (for example a kind later pointed at
+      // Gemini) falls back to that harness's default instead of failing the scheduled run.
+      const inheritedEffortSupported =
+        revision.template.effort === null ||
+        revision.template.agent !== null ||
+        supportsEffort(
+          resolveTaskAgent(revision.template.kind),
+          revision.template.effort,
+        );
       const task = this.tasks.create(
         {
           repoRoot: repo.repoRoot,
@@ -1085,7 +1097,7 @@ export class ScheduleManager implements ScheduleService {
           ...(revision.template.model !== null
             ? { model: revision.template.model }
             : {}),
-          ...(revision.template.effort !== null
+          ...(revision.template.effort !== null && inheritedEffortSupported
             ? { effort: revision.template.effort }
             : {}),
           // Always passed, never omitted - the opposite of `agent` two fields up. `create`

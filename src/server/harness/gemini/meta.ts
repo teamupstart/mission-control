@@ -134,14 +134,16 @@ export function computeGeminiSessionActivity(records: readonly Record<string, un
     if (rec.type === "user") {
       return { state: "working", lastActivity: ts, turnStartedAt: ts };
     }
-    const hasPendingTool = Array.isArray(rec.toolCalls) && rec.toolCalls.some((tc) => {
-      if (!tc || typeof tc !== "object") return false;
-      const status = String((tc as Record<string, unknown>).status ?? "").toLowerCase();
-      return status === "pending" || status === "executing" || status === "validating" || status === "scheduled";
-    });
-    const hasText = extractGeminiText(rec.content).trim().length > 0;
     const status = typeof rec.status === "string" ? rec.status.toLowerCase() : "";
-    const done = !hasPendingTool && (hasText || status === "cancelled" || status === "aborted");
+    if (status === "cancelled" || status === "aborted" || status === "error") {
+      return { state: "idle", lastActivity: ts };
+    }
+    const hasToolCalls = Array.isArray(rec.toolCalls) && rec.toolCalls.length > 0;
+    const hasText = extractGeminiText(rec.content).trim().length > 0;
+    // A Gemini record carrying tool calls (even completed ones alongside narration) is still
+    // awaiting the model's subsequent reply; only a text-only Gemini record without tool calls
+    // closes the turn as idle.
+    const done = !hasToolCalls && hasText;
     return { state: done ? "idle" : "working", lastActivity: ts };
   }
   return null;

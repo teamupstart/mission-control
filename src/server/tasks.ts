@@ -3760,10 +3760,6 @@ export class TaskManager {
     // follow-up, an ensemble member - inherits the kind default without any of them
     // learning that kind defaults exist. A caller that named an agent keeps it verbatim.
     const agent = resolveTaskAgent(input.kind, input.agent);
-    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
-    if (unavailableHarness) {
-      throw new TaskHarnessUnavailableError(unavailableHarness);
-    }
     // The half of `DispatchSchema`'s effort refinement that a browser-safe schema cannot run:
     // with the agent omitted there, the harness the level was chosen for is not known until
     // this line.
@@ -3857,6 +3853,13 @@ export class TaskManager {
         throw new Error(`internally created task ${id} must be backlog`);
       }
       if (!explicitTitle) throw new Error(`internally created task ${id} must carry a title`);
+    }
+    // Checked after durable reserved-id replay so crash-recovery retries of an already-saved
+    // task still return that row when the preview flag is off, while fresh creation refuses
+    // before writing anything to SQLite.
+    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    if (unavailableHarness) {
+      throw new TaskHarnessUnavailableError(unavailableHarness);
     }
     const { planPolicy, workflowId, grillFirst } = creationPolicy ?? this.prepareCreationPolicy(input);
     const planInputs = input.planInputs ?? [];

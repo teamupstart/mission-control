@@ -14,9 +14,16 @@ execFileSync("git", ["init", "-q"], { cwd: repoDir });
 
 const { Registry } = await import("../src/server/registry.ts");
 const { ReviewManager } = await import("../src/server/reviews.ts");
-const { TaskManager } = await import("../src/server/tasks.ts");
+const { TaskHarnessUnavailableError, TaskIdCollisionError, TaskManager } = await import("../src/server/tasks.ts");
 const { QueueManager } = await import("../src/server/queue.ts");
+const { ScheduleManager } = await import("../src/server/schedules/manager.ts");
+const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
 const { buildApp } = await import("../src/server/routes.ts");
+
+function setGeminiFlag(enabled: boolean): void {
+  applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled });
+}
 
 after(() => {
   rmSync(home, { recursive: true, force: true });
@@ -105,4 +112,149 @@ test("GET /api/setup/checks hides gemini-cli while gemini-integration is off and
   const row = onBody.rows.find((r) => r.rowId.source === "dependency" && r.rowId.id === "gemini-cli");
   assert.ok(row, "gemini-cli row must appear when gemini-integration is enabled");
   assert.equal(row.label, "Gemini CLI");
+});
+
+test("TaskManager.create replays a saved reserved-id Gemini task when flag is off while refusing fresh creates", () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const reservedId = "00000000-0000-4000-8000-000000002040";
+  const scheduleMeta = {
+    scheduleId: "sched-gemini-replay",
+    scheduleOccurrenceId: "occ-gemini-replay-1",
+    scheduledFor: 1_700_000_000_000,
+  };
+
+  setGeminiFlag(true);
+  const saved = tasks.create(
+    {
+      title: "Scheduled Gemini task",
+      intent: "Summarize repository health",
+      kind: "ship",
+      repoRoot: repoDir,
+      agent: "gemini",
+      backlog: true,
+      workflowId: null,
+    },
+    { id: reservedId, schedule: scheduleMeta },
+  );
+  assert.equal(saved.id, reservedId);
+  assert.equal(saved.agent, "gemini");
+
+  // Turn the flag off: crash-recovery replay of the saved row must succeed, while colliding
+  // provenance still fails closed and fresh creation is refused before writing.
+  setGeminiFlag(false);
+  const replayed = tasks.create(
+    {
+      title: "Scheduled Gemini task",
+      intent: "Summarize repository health",
+      kind: "ship",
+      repoRoot: repoDir,
+      agent: "gemini",
+      backlog: true,
+      workflowId: null,
+    },
+    { id: reservedId, schedule: scheduleMeta },
+  );
+  assert.equal(replayed.id, saved.id);
+  assert.equal(replayed.agent, "gemini");
+
+  assert.throws(
+    () =>
+      tasks.create(
+        {
+          title: "Scheduled Gemini task",
+          intent: "Summarize repository health",
+          kind: "ship",
+          repoRoot: repoDir,
+          agent: "gemini",
+          backlog: true,
+          workflowId: null,
+        },
+        {
+          id: reservedId,
+          schedule: { ...scheduleMeta, scheduleOccurrenceId: "occ-different" },
+        },
+      ),
+    TaskIdCollisionError,
+  );
+
+  const freshId = "00000000-0000-4000-8000-000000002041";
+  assert.throws(
+    () =>
+      tasks.create(
+        {
+          title: "Fresh Gemini task while off",
+          intent: "Should be refused",
+          kind: "ship",
+          repoRoot: repoDir,
+          agent: "gemini",
+          backlog: true,
+          workflowId: null,
+        },
+        {
+          id: freshId,
+          schedule: { ...scheduleMeta, scheduleOccurrenceId: "occ-fresh" },
+        },
+      ),
+    TaskHarnessUnavailableError,
+  );
+  assert.equal(tasks.list().some((row) => row.id === freshId), false);
+});
+
+test("ScheduleManager drops inherited effort when a kind resolves to Gemini instead of failing the occurrence", async () => {
+  const registry = new Registry();
+  const tasks = new TaskManager(registry);
+  const now = Date.UTC(2026, 11, 7, 12, 0, 0);
+  const schedules = new ScheduleManager({
+    tasks,
+    resolveRepoRoot: async (raw) => ({ ok: true as const, repoRoot: raw }),
+    now: () => now,
+  });
+
+  setGeminiFlag(true);
+  setHarnessesConfig({
+    kindDefaults: {
+      ship: { agent: "gemini", model: null, effort: null },
+    },
+  });
+  try {
+    const created = await schedules.create({
+      name: "Inherited effort schedule",
+      expression: "0 * * * *",
+      timezone: "UTC",
+      overlapPolicy: "skip-active",
+      missedPolicy: "coalesce-latest",
+      completionPolicy: "manual",
+      template: {
+        repoRoot: repoDir,
+        title: "Hourly health check",
+        intent: "Inspect daemon health",
+        kind: "ship",
+        agent: null,
+        model: null,
+        effort: "high",
+        priority: null,
+        labels: [],
+        workflowId: null,
+      },
+    });
+    assert.equal(created.ok, true, JSON.stringify(created));
+    if (!created.ok) return;
+
+    const run = await schedules.runNow(created.schedule.id);
+    assert.equal(run.ok, true, JSON.stringify(run));
+    if (!run.ok) return;
+    assert.equal(run.occurrence.status, "created", run.occurrence.error ?? "expected occurrence to file");
+    const filed = tasks.list().find((row) => row.id === run.occurrence.taskId);
+    assert.ok(filed);
+    assert.equal(filed.agent, "gemini");
+    assert.equal(filed.effort, null, "unsupported inherited effort falls back to Gemini default");
+  } finally {
+    setHarnessesConfig({
+      kindDefaults: {
+        ship: { agent: null, model: null, effort: null },
+      },
+    });
+    setGeminiFlag(false);
+  }
 });

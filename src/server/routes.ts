@@ -1302,7 +1302,10 @@ function noPermissionModes(session: Session): string | null {
 function noPermissionModeCycle(session: Session): string | null {
   const modes = harnessFor(session.agent).permissionModes;
   if (!modes) return `${AGENT_IDENTITY[session.agent].label} has no permission modes`;
-  if (modes.liveControl.kind === "cycle") return null;
+  if (modes.liveControl?.kind === "cycle") return null;
+  if (!modes.liveControl) {
+    return `${AGENT_IDENTITY[session.agent].label} does not support live terminal permission mode changes`;
+  }
   return `${AGENT_IDENTITY[session.agent].label} changes permission modes through its picker`;
 }
 

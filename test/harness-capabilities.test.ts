@@ -286,6 +286,32 @@ test("a Codex session gets the shared picker before its first mode observation",
   assert.match(html, />permissions</);
 });
 
+test("a launch-only permission-mode harness (terminal Gemini) never renders a broken live picker", async () => {
+  const noModeHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: null }),
+    }),
+  );
+  assert.equal(noModeHtml, "", "terminal Gemini with no observed mode and null liveControl renders no picker");
+
+  const observedHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: "plan" }),
+    }),
+  );
+  assert.match(observedHtml, /mode-plan/, "observed mode still renders as a read-only badge");
+  assert.doesNotMatch(observedHtml, /mode-btn/, "must not render an interactive button when liveControl is null");
+
+  const session = mkSession({ id: "mode-gemini-cycle", agent: "gemini" });
+  SESSIONS.set(session.id, session);
+  const cycleRes = await app.request(`/api/sessions/${session.id}/mode/cycle`, {
+    method: "POST",
+    headers: { ...HEADERS, "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(cycleRes.status, 400);
+});
+
 test("Codex permission rows match their identity without depending on description copy", () => {
   assert.equal(
     permissionRowMatches(

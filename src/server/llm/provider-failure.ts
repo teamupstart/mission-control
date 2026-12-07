@@ -21,7 +21,7 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
   return /\b(?:context_length_exceeded|insufficient_quota|credits_required|max_output_tokens|prompt_too_long|usage_limit_reached)\b/i.test(message)
     || /\b(?:context window|prompt|input) (?:is )?(?:too long|exceeds? (?:the )?(?:model )?(?:token|context) limit)\b/i.test(message)
     || /\b(?:maximum context length|too many input tokens|input exceeds? (?:the )?context window|input token count .* exceeds? the maximum number of tokens)\b/i.test(message)
-    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|quota exceeded for quota metric)\b/i.test(message);
+    || /\b(?:usage limit reached|hit your usage limit|out of credits|credits exhausted|exceeded your (?:current )?quota|quota exceeded for (?:quota )?metric)\b/i.test(message);
 }
 
 /**
@@ -35,6 +35,9 @@ export function isTokenExhaustion(message: string, code?: string | null): boolea
  */
 export function isProviderCapacityMessage(message: string): boolean {
   if (isTokenExhaustion(message)) return false;
+  if (/\b(?:quota exceeded|exceeded your (?:current )?quota|daily quota|billing)\b/i.test(message)) {
+    return false;
+  }
   return /\b(?:at capacity|overloaded(?:_error)?|model is overloaded|resource_exhausted|repeated 529|529 overloaded|experiencing high load|temporarily limiting requests)\b/i.test(message);
 }
 

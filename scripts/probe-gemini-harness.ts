@@ -35,11 +35,17 @@ function parseArgs(argv: readonly string[]): ProbeArgs {
   return { bin, outDir };
 }
 
-function safeExec(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): {
+interface ProbeExecResult {
   status: number | null;
   stdout: string;
   stderr: string;
-} {
+  error?: {
+    code: string | null;
+    message: string;
+  };
+}
+
+function safeExec(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: string): ProbeExecResult {
   const res = spawnSync(bin, args, {
     cwd,
     env,
@@ -47,10 +53,19 @@ function safeExec(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
     timeout: 15_000,
     maxBuffer: 512 * 1024,
   });
+  const err = res.error as NodeJS.ErrnoException | undefined;
   return {
     status: res.status,
     stdout: res.stdout ?? "",
     stderr: res.stderr ?? "",
+    ...(err
+      ? {
+          error: {
+            code: typeof err.code === "string" ? err.code : null,
+            message: err.message,
+          },
+        }
+      : {}),
   };
 }
 
@@ -131,12 +146,24 @@ function main(): void {
     const version = safeExec(bin, ["--version"], env, workDir);
     const help = safeExec(bin, ["--help"], env, workDir);
     const listSessions = safeExec(bin, ["--list-sessions"], env, workDir);
+    const startupErrors = Object.fromEntries(
+      (
+        [
+          ["version", version.error],
+          ["help", help.error],
+          ["listSessions", listSessions.error],
+        ] as const
+      ).filter(
+        (entry): entry is readonly [string, NonNullable<ProbeExecResult["error"]>] => Boolean(entry[1]),
+      ),
+    );
 
     const summary = {
       probedAt: new Date().toISOString(),
       bin,
       version: version.stdout.trim() || version.stderr.trim() || null,
       versionExit: version.status,
+      ...(Object.keys(startupErrors).length > 0 ? { errors: startupErrors } : {}),
       flagsObserved: {
         approvalMode: /--approval-mode\b/.test(help.stdout),
         resume: /--resume\b/.test(help.stdout),

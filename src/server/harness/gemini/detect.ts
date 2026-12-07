@@ -13,7 +13,7 @@ import type { DetectSpec } from "../types.ts";
  */
 export const geminiDetect: DetectSpec = {
   commands: ["gemini"],
-  argvSignatures: ["@google/gemini-cli", "gemini-cli/dist/index.js"],
+  argvSignatures: ["gemini-cli/dist/index.js"],
   background: {
     subcommands: ["mcp"],
     flags: ["--acp", "--experimental-acp"],

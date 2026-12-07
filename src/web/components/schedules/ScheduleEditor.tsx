@@ -9,7 +9,12 @@ import type {
 } from "@shared/schedules.ts";
 import { SCHEDULE_CATCHUP_CREATE_CAP } from "@shared/schedules.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { capabilitiesFor, pickableAgentTypes, portableEffortLevels } from "@shared/harness-capabilities.ts";
+import {
+  capabilitiesFor,
+  pickableAgentTypes,
+  portableEffortLevels,
+  visibleAgentTypes,
+} from "@shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
@@ -345,10 +350,10 @@ export function ScheduleEditor({
 
   const labels = parseLabelInput(draft.labels);
   // With no agent chosen the harness is not known until the run fires, so only the levels
-  // every harness offers are selectable - see `portableEffortLevels`.
+  // every available harness offers are selectable - see `portableEffortLevels`.
   const effortLevels = draft.agent
     ? capabilitiesFor(draft.agent).effort?.levels ?? []
-    : portableEffortLevels();
+    : portableEffortLevels(visibleAgentTypes(geminiEnabled));
   // A level this mission STORES that the list above does not offer - a template saved on
   // Claude at `max` and later moved to Inherit, whose portable list has no `max`. Kept and
   // shown rather than dropped: a `<select>` whose value matches no option draws its first

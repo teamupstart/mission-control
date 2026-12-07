@@ -4731,7 +4731,7 @@ export class Registry extends EventEmitter {
     if (!mode) return;
     const s = this.sessions.get(sessionId);
     if (!s) return;
-    if (capabilitiesFor(s.agent).permissionModes?.liveControl.kind === "menu") {
+    if (capabilitiesFor(s.agent).permissionModes?.liveControl?.kind === "menu") {
       this.permissionModeFreshnessGuards.set(sessionId, {
         agentSessionId: s.agentSessionId,
         transcriptPath: s.transcriptPath,

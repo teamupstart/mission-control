@@ -16,7 +16,7 @@ From the operator's review `bd66fba6` of 2026-12-07 and the conversation that fo
 | D3 | Two minutes from capture |
 | D4 | The tolerant deterministic grammar, no model ("Lets ship A+ tolerant for now and see how it goes") |
 | D5 | Reuse the pending card; always count down; no new speech |
-| D6 | No note: the words alone; no schema change |
+| D6 | No resend note or marker ("No note: the words alone"); the ordinary spoken notes still apply; no schema change |
 | D7 | One notice card per case, plus a Recently heard rule |
 | D8a | Voice only; clicks later |
 | D8b | Under the existing `voice` preview, no flag of its own |

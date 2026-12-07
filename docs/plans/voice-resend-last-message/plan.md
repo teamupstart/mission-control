@@ -1,8 +1,8 @@
 # Resend a lost voice message
 
-Status: revision 4, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
+Status: revision 5, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
 conversation that settled decision 4), phased in `phased-plan.md`, and with the source rules made
-exact after the planning pull request's first review (see "Review record"). Planning only: no product code changes here. Code references
+exact after the planning pull request's first reviews (see "Review record"). Planning only: no product code changes here. Code references
 were checked at `355402a6b`, the head of `main` on 2026-12-07.
 
 ## Goal
@@ -38,7 +38,7 @@ Out of scope, by decision or by design:
 | Id | Requirement |
 | --- | --- |
 | R1 | A whole-utterance command in the grammar of decision 4 ("send that to Luna" and its variants) sends the words of the last undelivered voice message to the named agent. |
-| R2 | The words sent are the original message words, verbatim, with the spoken address removed, and nothing else is added for the agent. |
+| R2 | The words sent are the original message words, verbatim, with the spoken address removed. No resend-specific note or marker is added for the agent; the ordinary spoken notes (open questions, unseen reports) apply as for any spoken message. |
 | R3 | Delivery is the ordinary spoken path: pending card, cancel window, Cancel and Send now, spoken "cancel", outbox spoken turn, receipts, Foreman hold, question conversion, hibernation resume, not-running card. |
 | R4 | The resend card shows the words, when they were heard and what happened to them first, and always counts down, even with the Cancel window Off (decision 5). |
 | R5 | A source has at most one resend that is choosing a recipient, pending, queued, held or sent. A retried capture and a second command start no second one. Whenever a resend becomes cancelled, failed or not running, at any point in its life, the source is free for another try. |
@@ -315,6 +315,11 @@ accepted and applied in this revision; none changes an adopted decision.
   source card's detail no longer needs a name that is not chosen, and every later transition into
   cancelled, failed or not running frees the source, including a held resend recalled.
 
+CodeRabbit's review then found that R2 ("nothing else is added for the agent") and the D6 row read as
+if the ordinary spoken notes were dropped, while "Delivery and replay safety" keeps them. Revision 5
+words both as decision 6 meant them: no resend-specific note or marker, the ordinary notes as for
+any spoken message.
+
 ## Adopted decisions
 
 The operator's choices from review `bd66fba6` (2026-12-07). Alternatives they replaced are not kept
@@ -328,7 +333,7 @@ here; the review record holds them.
 | D3. Age limit | Two minutes from capture |
 | D4. Grammar and recognition | Discussed in conversation after the review; the operator chose the tolerant deterministic grammar: "Lets ship A+ tolerant for now and see how it goes". No model step |
 | D5. Confirmation | Reuse the pending card; always count down; no new speech |
-| D6. What the agent is told | No note: the words alone. No schema change |
+| D6. What the agent is told | "No note: the words alone": no resend note or marker, so the agent gets the words plus the ordinary spoken notes any spoken message gets. No schema change |
 | D7. Failure wording | One notice card per case with a specific sentence, plus a Recently heard rule |
 | D8a. Click parity | Voice only; clicks later |
 | D8b. Flag | Under the existing `voice` preview, no flag of its own |

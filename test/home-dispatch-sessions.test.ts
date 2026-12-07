@@ -523,9 +523,12 @@ test("a Pi session registers only while pi-headless is on; off, it is the flag-o
     assert.equal((await register(registration())).status, 200);
 
     setPi(true);
-    const answer = await (await register(pi)).json() as { offerLauncher: boolean; launcherMenu: boolean };
-    // Pi's one flag offers its menu; the Claude launcher flag plays no part.
+    const answer = await (await register(pi)).json() as { offerLauncher: boolean; launcherMenu: boolean; keyboardShortcuts: boolean };
+    // Pi's one flag offers its menu and its shortcuts; the Claude launcher and keys flags play no part.
     assert.equal(answer.launcherMenu, true);
+    assert.equal(answer.keyboardShortcuts, true, "modv2-keys is off, and Pi's shortcuts follow pi-headless");
+    const inboxRead = await app.request(`/dispatch/inbox?session=pi-session-1`, { headers });
+    assert.equal((await inboxRead.json() as { keyboardShortcuts: boolean }).keyboardShortcuts, true, "the inbox route answers Pi's flag for a Pi session");
     assert.equal(answer.offerLauncher, true);
     const row = openDb().prepare("SELECT harness FROM home_dispatch_sessions WHERE session_id = ?").get("pi-session-1") as { harness: string };
     assert.equal(row.harness, "pi");

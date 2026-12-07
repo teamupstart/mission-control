@@ -140,13 +140,27 @@ export class FakePi implements PiHeadlessApi {
     await command.handler(args, ctx);
   }
 
-  /** A raw key at the prompt: the first listener that consumes it takes it; otherwise it is typed. */
+  /** What reached Pi itself after the listeners: each key, or the replacement a listener gave. */
+  readonly passed: string[] = [];
+
+  /**
+   * A raw key: the listeners see it in order; one that consumes it takes it, one that rewrites it
+   * passes the rewrite on. Whatever is left reaches the focused overlay, or is typed at the prompt.
+   */
   key(data: string): boolean {
+    let current = data;
     for (const listener of Array.from(this.inputListeners)) {
-      const answer = listener(data);
+      const answer = listener(current);
       if (answer?.consume) return true;
+      if (answer?.data !== undefined) current = answer.data;
     }
-    if (data.length === 1 && data >= " ") this.editorText += data;
+    this.passed.push(current);
+    const focused = this.customs.find((custom) => custom.overlay && custom.handle.focused && !custom.handle.hidden);
+    if (focused) {
+      focused.component.handleInput?.(current);
+      return true;
+    }
+    if (current.length === 1 && current >= " ") this.editorText += current;
     return false;
   }
 

@@ -41,15 +41,15 @@ test("a start is fresh only on startup with no conversation; /new is a clear, an
   assert.equal(hasMessages(ctx()), true, "an unreadable history fails safe");
 });
 
-test("the banner draws modv2's three rows in a card, with Pi's inbox key", () => {
+test("the banner draws modv2's three rows in a card, with the inbox chord", () => {
   const lines = bannerLines(healthy, 100, PLAIN_THEME, false).map(stripAnsi);
   assert.equal(lines.length, 6);
   for (const line of lines) assert.equal(cells(line), 100, line);
   assert.match(lines[1]!, /Mission Control\s+3 running · 1 needs you/);
   assert.match(lines[3]!, /■ ship 2 {3}■ scout 0 {3}■ plan 0 {3}■ bugfix 1 {3}■ backlog 4 {3}◆ residents 2/);
   assert.match(lines[4]!, /Health {2}● Daemon {2}● Foreman {2}Open app ↗/);
-  assert.ok(lines[4]!.includes(PI_TOGGLE_OPEN), "the toggle names alt+m");
-  assert.match(stripAnsi(bannerLines(healthy, 100, PLAIN_THEME, true)[4]!), /alt\+m Close inbox/);
+  assert.ok(lines[4]!.includes(PI_TOGGLE_OPEN), "the toggle names ctrl+x i, as modv2's does");
+  assert.match(stripAnsi(bannerLines(healthy, 100, PLAIN_THEME, true)[4]!), /⌃x i Close inbox/);
 });
 
 test("the banner says why it has no counts, and draws nothing with the flag off", () => {

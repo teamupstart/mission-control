@@ -18,7 +18,6 @@ import { isTerminalTask } from "@shared/task-status.ts";
 import { registrationCounts, registrationGlobal } from "./inbox.ts";
 import { launcherPromptSetting, shouldOfferLauncher } from "./launcher.ts";
 import { disabledFeatureResponse, featureEnabled } from "../feature-flags/index.ts";
-import { MODV2_KEYS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { homeClientPolicy } from "../harness/home-client.ts";
 import type { HomeDispatchDeps, HomeDispatchHandler } from "./stub.ts";
 
@@ -335,7 +334,7 @@ export const registerSessionHandler: HomeDispatchHandler = (deps): Handler => as
     created,
     offerLauncher: offered,
     launcherMenu: featureEnabled(policy.launcher),
-    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
+    keyboardShortcuts: featureEnabled(policy.shortcuts),
     counts,
     global,
     daemonVersion: SERVICE_VERSION,

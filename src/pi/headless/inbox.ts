@@ -5,6 +5,7 @@ import { inboxNodes, type InboxActions } from "../../modv2/hooks/inbox-view.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { drawInboxNodes, windowed, type Focusable } from "./inbox-render.ts";
 import { parseKey } from "./keys.ts";
+import { PI_CHORDS } from "./shortcuts.ts";
 import { cells, fit } from "./text.ts";
 import type { PiComponent, PiOverlayHandle, PiOverlayOptions, PiTheme, PiTui, PiUI } from "./types.ts";
 
@@ -58,6 +59,38 @@ export class PiInbox {
       redraw: () => this.tui?.requestRender(),
       log: () => undefined,
     });
+    // Pi reads the default chords (`shortcuts.ts`); there is no keybindings file to rebind them in.
+    this.controller.setChords(PI_CHORDS);
+  }
+
+  /** `ctrl+x i` from a followed conversation or the sheet: back to the list, with the keys on it. */
+  toList(): boolean {
+    if (!this.visible || !this.controller.toList()) return false;
+    this.handle?.focus();
+    this.tui?.requestRender();
+    return true;
+  }
+
+  /** `ctrl+x 1` to `9`, `ctrl+x r 1` to `9`, `]` and `[`: the session or resident to follow, as modv2 picks it. */
+  async jump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<string | null> {
+    const outcome = target.kind === "step" ? await this.controller.step(target.delta) : await this.controller.slot(target.kind, target.slot);
+    if (outcome.kind === "refused") return outcome.text;
+    if (!this.visible) this.show(true);
+    this.controller.follow(outcome.target);
+    this.handle?.focus();
+    this.tui?.requestRender();
+    return null;
+  }
+
+  /** `ctrl+x /`: shows or hides the shortcut sheet, opening and focusing the inbox to show it. */
+  toggleSheet(): void {
+    if (this.controller.toggleSheet()) this.focusIn();
+    this.tui?.requestRender();
+  }
+
+  /** Whether the shortcuts are on, as the daemon last answered; the banner names `ctrl+x i` only then. */
+  shortcutsOn(): boolean {
+    return this.controller.snapshot().shortcuts !== null;
   }
 
   isOpen(): boolean {
@@ -96,7 +129,7 @@ export class PiInbox {
     this.host.changed();
   }
 
-  /** `alt+m`: closed opens and focuses it, open without the keys focuses it, focused closes it. */
+  /** `ctrl+x i` on the list: closed opens and focuses it, open without the keys focuses it, focused closes it. */
   cycle(): "opened" | "focused" | "closed" {
     if (!this.visible) {
       this.show(true);

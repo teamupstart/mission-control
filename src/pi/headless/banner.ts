@@ -4,6 +4,7 @@ import {
   OPEN_LABEL,
   STILL_DOT,
   bannerModel,
+  paneToggleLabel,
   type BannerModel,
   type KindStat,
   type Totals,
@@ -16,13 +17,13 @@ import type { PiTheme } from "./types.ts";
 /**
  * The banner above Pi's prompt. What it says is modv2's (`bannerModel`: the same three rows, words,
  * order and thresholds), so the two clients never disagree; only the drawing is Pi's, as lines a
- * widget returns. The toggle names Pi's key (`alt+m`) instead of the band's `i`.
+ * widget returns. The toggle names the `ctrl+x i` chord, as modv2's does while its shortcuts are on.
  */
 
-/** The key that cycles the inbox overlay in Pi (`keys.ts` binds it). */
-export const INBOX_KEY = "alt+m";
-export const PI_TOGGLE_OPEN = `${INBOX_KEY} Open inbox`;
-export const PI_TOGGLE_CLOSE = `${INBOX_KEY} Close inbox`;
+/** The chord that opens and closes the inbox, modv2's (`HEADLESS_SHORTCUTS`), as its keycap reads. */
+export const INBOX_CHORD = "ctrl+x i";
+export const PI_TOGGLE_OPEN = paneToggleLabel({ open: false, chord: INBOX_CHORD });
+export const PI_TOGGLE_CLOSE = paneToggleLabel({ open: true, chord: INBOX_CHORD });
 
 /** Rows a widget may take above the prompt: enough for the card, as modv2's `ROWS_CARD`. */
 const WIDGET_ROWS = 6;

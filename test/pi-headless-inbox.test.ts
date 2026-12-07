@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { BANNER_WIDGET } from "../src/pi/headless/session.ts";
-import { INBOX_KEY } from "../src/pi/headless/banner.ts";
 import { stripAnsi } from "../src/pi/headless/text.ts";
 import type { HomeDispatchInbox } from "../src/shared/home-dispatch.ts";
 import { settle } from "./helpers/fake-pi.ts";
@@ -51,37 +50,44 @@ function inboxRig(start: () => HomeDispatchInbox = () => inbox([RUNNING])) {
 
 const overlayText = (rig: ReturnType<typeof piRig>, width = 60) => rig.pi.overlay()!.component.render(width).map(stripAnsi).join("\n");
 
-test("alt+m opens and focuses the inbox, and pressed again while focused closes it; the banner's toggle follows", async () => {
+const CTRL_X = "\u0018";
+/** Presses a chord from modv2's table, as raw keys, and lets its shortcut run. */
+async function chord(rig: ReturnType<typeof piRig>, ...keys: string[]) {
+  for (const key of [CTRL_X, ...keys]) rig.pi.key(key);
+  await settle(20);
+}
+
+test("ctrl+x i opens and focuses the inbox, and pressed again while focused closes it; the banner's toggle names the chord", async () => {
   const rig = inboxRig();
   await rig.start("resume");
-  assert.match(stripAnsi(rig.pi.widget(BANNER_WIDGET)[4]!), /alt\+m Open inbox/);
-  const cycle = rig.pi.shortcuts.get(INBOX_KEY)!;
-  await cycle(rig.pi.context());
+  assert.match(stripAnsi(rig.pi.widget(BANNER_WIDGET)[4]!), /⌃x i Open inbox/);
+  const cycle = () => chord(rig, "i");
+  await cycle();
   await settle(10);
   const overlay = rig.pi.overlay();
   assert.ok(overlay, "the inbox is an overlay");
   assert.equal(overlay.handle.focused, true);
   assert.match(overlayText(rig), /Mission Control/);
   assert.match(overlayText(rig), /Running.*Backlog.*Needs you.*Residents/s);
-  assert.match(stripAnsi(rig.pi.widget(BANNER_WIDGET)[4]!), /alt\+m Close inbox/);
+  assert.match(stripAnsi(rig.pi.widget(BANNER_WIDGET)[4]!), /⌃x i Close inbox/);
   assert.deepEqual(rig.store.saved.at(-1), { inbox: true }, "opening it by hand is remembered");
-  await cycle(rig.pi.context());
+  await cycle();
   assert.equal(overlay.handle.hidden, true);
   assert.deepEqual(rig.store.saved.at(-1), { inbox: false });
 });
 
-test("Esc in the inbox gives the keys back to the prompt and leaves it open; alt+m then focuses it", async () => {
+test("Esc in the inbox gives the keys back to the prompt and leaves it open; ctrl+x i then focuses it", async () => {
   const rig = inboxRig();
   await rig.start("resume");
-  const cycle = rig.pi.shortcuts.get(INBOX_KEY)!;
-  await cycle(rig.pi.context());
+  const cycle = () => chord(rig, "i");
+  await cycle();
   await settle(10);
   const overlay = rig.pi.overlay()!;
   overlay.component.render(60);
   overlay.component.handleInput!(ESC);
   assert.equal(overlay.handle.focused, false);
   assert.equal(overlay.handle.hidden, false);
-  await cycle(rig.pi.context());
+  await cycle();
   assert.equal(overlay.handle.focused, true);
 });
 
@@ -170,4 +176,51 @@ test("the Residents tab lists each resident with its loop state, by its digit", 
   overlay.component.handleInput!("4");
   await settle(20);
   assert.match(overlayText(rig), /Librarian/);
+});
+
+test("ctrl+x 1 follows running session 1 with the keys on it, and ctrl+x i steps back to the list", async () => {
+  const rig = inboxRig(() => inbox([{ ...RUNNING, startedAt: 1 } as typeof RUNNING]));
+  await rig.start("resume");
+  await chord(rig, "1");
+  assert.ok(rig.daemon.callsTo("/dispatch/tasks/").length > 0, "the session is followed");
+  assert.equal(rig.pi.overlay()?.handle.focused, true);
+  assert.match(overlayText(rig), /Found it: the backoff resets twice\./);
+  await chord(rig, "i");
+  assert.match(overlayText(rig), /Running.*Backlog/s, "back on the list, not closed");
+  assert.equal(rig.pi.overlay()?.handle.hidden, false);
+});
+
+test("ctrl+x 2 with one running session says why, and changes nothing", async () => {
+  const rig = inboxRig();
+  await rig.start("resume");
+  await chord(rig, "2");
+  assert.ok(rig.pi.notices.length > 0);
+  assert.equal(rig.pi.overlay(), undefined);
+});
+
+test("ctrl+x / shows the shortcut sheet with modv2's chords", async () => {
+  const rig = inboxRig();
+  await rig.start("resume");
+  await chord(rig, "/");
+  const sheet = overlayText(rig, 70);
+  assert.match(sheet, /⌃x d/);
+  assert.match(sheet, /⌃x r 1/);
+});
+
+test("ctrl+x d opens the launcher menu at any time", async () => {
+  const rig = inboxRig();
+  await rig.start("resume");
+  await chord(rig, "d");
+  assert.match(rig.pi.widget("mission-control-launcher").map(stripAnsi).join("\n"), /What's next\?/);
+});
+
+test("a key that continues no chord reaches Pi with the ctrl+x before it, and ctrl+x ctrl+x is one copy", async () => {
+  const rig = inboxRig();
+  await rig.start("resume");
+  rig.pi.key(CTRL_X);
+  rig.pi.key("q");
+  assert.deepEqual(rig.pi.passed, [`${CTRL_X}q`]);
+  rig.pi.key(CTRL_X);
+  rig.pi.key(CTRL_X);
+  assert.deepEqual(rig.pi.passed.at(-1), CTRL_X);
 });

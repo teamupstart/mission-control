@@ -46,7 +46,7 @@ test("keys: legacy bytes and the kitty protocol read the same, and a chord is le
   assert.deepEqual(parseKey(`${ESC}[13;2u`), { name: "return", shift: true });
   assert.deepEqual(parseKey(`${ESC}[27u`), { name: "escape" });
   assert.deepEqual(parseKey(`${ESC}[50u`), { name: "char", char: "2" });
-  assert.equal(parseKey(`${ESC}[109;3u`), null, "alt+m is a chord");
+  assert.equal(parseKey(`${ESC}[109;3u`), null, "a modified key is a chord");
   assert.deepEqual(parseKey(`${ESC}OB`), { name: "down" });
   assert.deepEqual(parseKey("x"), { name: "char", char: "x" });
 });

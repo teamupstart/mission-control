@@ -17,6 +17,7 @@ export function registrationAnswer(over: Partial<HomeSessionRegistrationAnswer> 
     created: true,
     offerLauncher: false,
     launcherMenu: true,
+    keyboardShortcuts: true,
     counts: { running: 0, waiting: 0 },
     global: { running: 0, waiting: 0, blocked: 0, queued: 0, ready: 0, slots: { used: 0, ceiling: 4 } },
     daemonVersion: MOD_VERSION,

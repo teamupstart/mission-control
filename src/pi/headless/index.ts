@@ -13,7 +13,9 @@ import { intentNudge } from "../../mod/flows/tool.ts";
 import { LAUNCHER_COMMAND, parseLauncherCommand } from "../../modv2/hooks/launcher-command.ts";
 import { LAUNCHER_TOOL, LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA } from "../../modv2/hooks/launcher-tool.ts";
 import { createDaemonFetcher } from "./daemon.ts";
-import { INBOX_KEY } from "./banner.ts";
+import type { ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { registrationFailedLine } from "../../modv2/hooks/launcher-command.ts";
+import { createChordReader } from "./shortcuts.ts";
 import { PiInbox } from "./inbox.ts";
 import { PiLauncher, RECEIPT_ENTRY, TOOL_UNAVAILABLE } from "./launcher.ts";
 import { HeadlessSession, homeSessionEligible, type HeadlessDeps, type PiStartReason } from "./session.ts";
@@ -55,6 +57,10 @@ export interface HeadlessControl {
 
 const NONE: HeadlessControl = { tookInput: () => false };
 
+/** Said when a shortcut is pressed while the shortcuts are off, in modv2's words for Pi's flag. */
+export const SHORTCUTS_FLAG_OFF = "Mission Control keyboard shortcuts are part of Pi headless mode, which is turned off. Turn on Pi headless mode in Mission Control under Settings > Feature flags, or run `mctl setup`.";
+export const SHORTCUTS_UNAVAILABLE = "Mission Control keyboard shortcuts need an interactive session.";
+
 /** The custom message type the dispatch nudge travels in; Pi shows it to the model, not the person. */
 export const NUDGE_MESSAGE = "mission-control-dispatch-nudge";
 
@@ -67,6 +73,7 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
   let session: HeadlessSession | null = null;
   let launcher: PiLauncher | null = null;
   let inbox: PiInbox | null = null;
+  let stopChords: () => void = () => undefined;
   let toolRegistered = false;
   let nudge: DispatchIntent | null = null;
   const after = deps.after ?? ((ms: number, fn: () => void) => {
@@ -93,6 +100,8 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
   };
 
   const stopSession = () => {
+    stopChords();
+    stopChords = () => undefined;
     inbox?.stop();
     inbox = null;
     launcher?.stop();
@@ -138,6 +147,10 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     });
     launcher = next;
     current.onRegistered((answer) => next.registered(answer));
+    // The chords are read first, so a chord's keys never reach the launcher or the inbox.
+    const chords = createChordReader((shortcut) => void runShortcut(shortcut.target, ctx.ui).catch(() => undefined), after);
+    const unlisten = ctx.ui.onTerminalInput((data) => chords.feed(data));
+    stopChords = () => { chords.reset(); unlisten(); };
     current.start();
     next.start(current.fresh);
     if (current.visibility.inbox) box.show(false);
@@ -218,16 +231,44 @@ export function startHeadless(pi: PiApi, options: HeadlessOptions = {}): Headles
     handler: async (_args, ctx) => focusInbox(ctx),
   });
 
-  // One key cycles the inbox: open and focus it, focus it, close it. Pi delivers chords to an
-  // extension, so Pi needs none of the band workarounds modv2 has.
-  api.registerShortcut(INBOX_KEY, {
-    description: "Open, focus or close the Mission Control inbox",
-    handler: (ctx) => {
-      if (!session || !inbox) return notAvailable(ctx);
-      const result = inbox.cycle();
-      if (result !== "focused") rememberInbox(result === "opened");
-    },
-  });
+  /**
+   * One of modv2's shortcuts, from its chord. The flag is read fresh from a registration, because
+   * flags apply live, and a shortcut that cannot go anywhere says why in a toast.
+   */
+  async function runShortcut(target: ShortcutTarget, ui: PiUiContext["ui"]): Promise<void> {
+    const current = session;
+    const box = inbox;
+    const menu = launcher;
+    if (!current || !box || !menu) return ui.notify(SHORTCUTS_UNAVAILABLE, "warning");
+    const answer = await current.register();
+    if (answer.kind !== "ok") return ui.notify(registrationFailedLine(answer), "warning");
+    if (answer.value.keyboardShortcuts !== true) return ui.notify(SHORTCUTS_FLAG_OFF, "warning");
+    switch (target.kind) {
+      case "pane": {
+        // A conversation or the sheet steps back to the list first; only the list closes.
+        if (box.toList()) return;
+        const result = box.cycle();
+        if (result !== "focused") rememberInbox(result === "opened");
+        return;
+      }
+      case "dispatch": {
+        if (menu.state.phase === "menu") return menu.event({ type: "typed" });
+        const refused = await menu.summon({});
+        if (refused) ui.notify(refused, "warning");
+        return;
+      }
+      case "sheet":
+        box.toggleSheet();
+        return;
+      case "session":
+      case "resident":
+      case "step": {
+        const refused = await box.jump(target);
+        if (refused) ui.notify(refused, "warning");
+        else rememberInbox(true);
+      }
+    }
+  }
 
   api.registerCommand(ALL_COMMAND.name, {
     description: ALL_COMMAND.description,

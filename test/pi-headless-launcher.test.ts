@@ -149,30 +149,36 @@ test("/mission-dispatch opens the chip for a named kind with the words in the pr
   assert.equal(rig.pi.editorText, "why the e2e shard flakes");
 });
 
-test("start_dispatch opens the chip with Pi's proposal, Enter files it, and the tool answers with the receipt", async () => {
+test("start_dispatch proposes without filing, refuses a confirm before the person replies, then files inside the call", async () => {
   const rig = launcherRig();
   await rig.start();
   const tool = rig.pi.tools.get("start_dispatch");
   assert.ok(tool, "the tool is registered once the daemon says the launcher is on");
-  const answered = tool.execute("call-1", { brief: "fix the flaky test", title: "Flaky test", kind: "bugfix", context: "seen in CI" });
-  await settle(10);
-  const chip = launcherText(rig);
-  assert.match(chip, /Flaky test/);
-  assert.match(chip, /"fix the flaky test"/);
-  assert.match(chip, /\+ context Pi added \(1 line\)/);
-  assert.equal(rig.pi.key("\r"), true);
-  const result = await answered;
-  assert.deepEqual(result.content, [{ type: "text", text: 'Started "Flaky test": Fix a bug in repo.' }]);
+  const text = async (args: Record<string, unknown>) => ((await tool.execute("call", args)).content[0] as { text: string }).text;
+
+  const proposed = await text({ brief: "fix the flaky test", title: "Flaky test", kind: "bugfix", context: "seen in CI" });
+  const code = /mc-\d+/.exec(proposed)?.[0];
+  assert.ok(code, `the proposal carries a confirmation code: ${proposed}`);
+  assert.equal(rig.daemon.callsTo("/dispatch/drafts").length, 0, "the first call files nothing");
+  assert.match(await text({ confirm: code }), /has not replied to the proposal yet/, "Pi cannot approve its own proposal");
+
+  await rig.pi.fire("input", { text: "yes, go ahead", source: "interactive" });
+  assert.equal(await text({ confirm: code }), 'Started "Flaky test": Fix a bug in repo.');
+  assert.deepEqual(rig.daemon.callsTo("/dispatch/drafts").map((c) => (c.body as { kind: string }).kind), ["bugfix"]);
   assert.equal(rig.pi.entries.length, 0, "the tool's receipt goes to Pi, not the transcript");
+  assert.match(await text({ confirm: code }), /not the latest proposal/, "a code files once");
 });
 
-test("Esc on a proposed chip answers the tool cancelled", async () => {
+test("a slash command is not the person's reply to a proposal", async () => {
   const rig = launcherRig();
-  await rig.start();
-  const answered = rig.pi.tools.get("start_dispatch")!.execute("call-1", { brief: "ship it" });
-  await settle(10);
-  rig.pi.key(ESC);
-  assert.deepEqual((await answered).content, [{ type: "text", text: "cancelled" }]);
+  await rig.start("resume");
+  const tool = rig.pi.tools.get("start_dispatch") ?? null;
+  // The tool registers once the daemon answers; a resumed session registers on its first poll.
+  assert.ok(tool);
+  const proposed = ((await tool.execute("call", { brief: "ship it" })).content[0] as { text: string }).text;
+  const code = /mc-\d+/.exec(proposed)![0];
+  await rig.pi.fire("input", { text: "/model", source: "interactive" });
+  assert.match(((await tool.execute("call", { confirm: code })).content[0] as { text: string }).text, /has not replied/);
 });
 
 test("words that ask for Mission Control nudge Pi to its tool for that turn only", async () => {

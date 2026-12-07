@@ -33,8 +33,17 @@ import {
   type LauncherState,
   type TaskProposal,
 } from "../../modv2/hooks/launcher-model.ts";
-import { NO_FACTS, fileTask, loadChipFacts, type ChipFacts, type Filed } from "../../modv2/hooks/launcher-routes.ts";
-import { LAUNCHER_TOOL, NEEDS_BRIEF, proposalFrom } from "../../modv2/hooks/launcher-tool.ts";
+import { NEEDS_REPO_TOOL_LINE, NO_FACTS, OPTIONS_UNAVAILABLE, fetchChipFacts, fileTask, loadChipFacts, type ChipFacts, type Filed } from "../../modv2/hooks/launcher-routes.ts";
+import {
+  LAUNCHER_TOOL,
+  NEEDS_BRIEF,
+  confirmCodeFrom,
+  confirmRefusal,
+  confirmationText,
+  proposalFrom,
+  resolveAfterWork,
+  type PendingProposal,
+} from "../../modv2/hooks/launcher-tool.ts";
 import type { DaemonFetcher } from "./daemon.ts";
 import { parseKey } from "./keys.ts";
 import { cells, fit, truncate } from "./text.ts";
@@ -59,6 +68,8 @@ export const LAUNCHER_WIDGET = "mission-control-launcher";
 export const RECEIPT_ENTRY = "mission-control-receipt";
 export const MENU_WAIT_MS = 1500;
 export const TOOL_UNAVAILABLE = "Mission Control is not connected in this session, so nothing was created.";
+/** modv2's line for a confirm whose session changed before the daemon answered. */
+export const TOOL_ENDED = "The session changed before Mission Control answered, so whether the task was created is unknown. Tell the person to check Mission Control.";
 /** The chip's "taken" line when a submitted prompt holds a collapsed paste Pi has not expanded. */
 export const PASTE_NOT_EXPANDED = "Paste the description as text, then press Enter.";
 /** Task details' key line: Pi moves between fields with ↑↓ and changes one with ←→. */
@@ -88,7 +99,9 @@ export class PiLauncher {
   private factsKind: string | null = null;
   private generation = 0;
   private waitTimer: { cancel: () => void } | null = null;
-  private toolWaiter: ((line: string) => void) | null = null;
+  /** The latest `start_dispatch` proposal, which a confirm may file once the person has replied. */
+  private pending: PendingProposal | null = null;
+  private proposals = 0;
   private pickerOpen = false;
   private pickerClose: (() => void) | null = null;
   private tui: PiTui | null = null;
@@ -151,10 +164,6 @@ export class PiLauncher {
         case "clearPrompt":
           if (this.host.ui.getEditorText().trim() === effect.text.trim()) this.host.ui.setEditorText("");
           break;
-        case "answerTool":
-          this.toolWaiter?.(effect.line);
-          this.toolWaiter = null;
-          break;
         case "log":
           this.host.appendEntry(RECEIPT_ENTRY, { text: effect.text });
           break;
@@ -213,11 +222,7 @@ export class PiLauncher {
       this.event({ type: "cancel" });
       return true;
     }
-    // Enter on a chip Claude proposed files it; one from the menu is the prompt's submit (`submit`).
-    if (key.name === "return" && !("shift" in key) && state.origin === "tool") {
-      this.event({ type: "submit", words: "" });
-      return true;
-    }
+    // Enter on a chip is the prompt's submit (`submit`), which carries the description.
     return false;
   }
 
@@ -227,6 +232,9 @@ export class PiLauncher {
    */
   submit(text: string): "handled" | null {
     const state = this.state;
+    // The person's own message after a proposal is their reply to it, which a confirm needs; a slash
+    // command is not one. Whether they approved or asked for a change is Pi's to read.
+    if (this.pending && !text.trimStart().startsWith("/")) this.pending.replied = true;
     if (state.phase === "chip" && state.origin === "menu" && !state.picker) {
       if (!takesPromptText(text)) {
         this.event({ type: "refused", line: PASTE_NOT_EXPANDED });
@@ -265,16 +273,50 @@ export class PiLauncher {
     return null;
   }
 
-  /** `start_dispatch`: opens the chip with Pi's proposal and answers once the person files or drops it. */
+  /**
+   * `start_dispatch`, as modv2 runs it: a first call proposes and answers at once with the summary
+   * Pi tells the person; a confirm files the proposal the person replied to, inside the call, and
+   * answers with the receipt. Nothing waits on a key, and Pi cannot approve its own proposal.
+   */
   async tool(input: Record<string, unknown>): Promise<string> {
+    const code = confirmCodeFrom(input);
+    return code === undefined ? this.propose(input) : this.confirm(code);
+  }
+
+  private async propose(input: Record<string, unknown>): Promise<string> {
     const proposal = proposalFrom(input);
     if (!proposal) return NEEDS_BRIEF;
+    const offered = await fetchChipFacts(this.host.fetcher, this.host.session, proposal.kind).catch(() => null);
+    if (offered === null) return OPTIONS_UNAVAILABLE;
+    const resolved = resolveAfterWork(input.afterWork, proposal.kind, offered);
+    if ("refusal" in resolved) return resolved.refusal;
+    const task: TaskProposal = { ...proposal, afterWork: resolved.afterWork };
+    this.proposals += 1;
+    this.pending = { code: `mc-${this.proposals}`, task, replied: false };
+    return confirmationText(task, offered, this.repoName, this.pending.code);
+  }
+
+  private async confirm(code: string): Promise<string> {
+    const refused = confirmRefusal(this.pending, code);
+    if (refused !== null) return refused;
     if (chipOwnsKeys(this.state)) return TOOL_BUSY;
-    const answer = new Promise<string>((resolve) => {
-      this.toolWaiter = resolve;
-    });
-    this.event({ type: "propose", task: proposal });
-    return answer;
+    const task = this.pending!.task;
+    if (task.repo === null && this.outsideRepo) return NEEDS_REPO_TOOL_LINE;
+    this.pending = null;
+    const mine = this.generation;
+    this.event({ type: "toolFiling", task });
+    const progressed = (line: string): void => {
+      if (mine === this.generation) this.event({ type: "progress", line });
+    };
+    const filed: Filed = await fileTask(this.host.fetcher, this.host.session, task, task.words ?? "", undefined, progressed, "tool").catch((error: unknown) => ({
+      ok: false as const,
+      line: `Mission Control could not file the task: ${error instanceof Error ? error.message : String(error)}`,
+    }));
+    if (mine !== this.generation) return TOOL_ENDED;
+    this.event(filed.ok
+      ? { type: "filed", line: filed.line }
+      : { type: "refused", line: filed.line, ...(filed.draftId === undefined ? {} : { draftId: filed.draftId }) });
+    return filed.line;
   }
 
   private async fileInBackground(task: TaskProposal, words: string, draftId: string | undefined): Promise<void> {
@@ -334,24 +376,17 @@ export class PiLauncher {
   private chipLines(state: Extract<LauncherState, { phase: "chip" | "filing" }>, theme: PiTheme): string[] {
     const task = state.task;
     const out = [`${theme.fg("accent", "● ")}${theme.bold(chipSummary(task, this.facts, this.repoName))}`];
-    if (state.origin === "tool") {
-      if (task.title) out.push(`  ${theme.bold(task.title)}`);
-      if (task.words) out.push(theme.fg("dim", `  "${task.words}"`));
-      if (task.context) {
-        const count = task.context.split("\n").filter((line) => line.trim() !== "").length;
-        out.push(theme.fg("dim", `  + context Pi added (${count} line${count === 1 ? "" : "s"}) · ⇥ view`));
-      }
-    }
     if (state.phase === "filing") {
-      if (state.origin === "menu") out.push(theme.fg("dim", `  "${state.words}"`));
+      // Pi's confirmed task carries its title; either way the chip shows the words sent.
+      if (state.origin === "tool" && task.title) out.push(`  ${theme.bold(task.title)}`);
+      if (state.words !== "") out.push(theme.fg("dim", `  "${state.words}"`));
       out.push(`  ${theme.fg("accent", WORKING_STILL)} ${state.progress ?? CHIP_FILING}`);
       return out;
     }
     if (state.error) out.push(theme.fg("warning", `  ${state.error}`));
     const chosen = task.when === "backlog" ? CHIP_KEYS_BACKLOG : CHIP_KEYS_NOW;
     const keys = state.from === undefined ? chosen : chosen.replace(ESC_CANCEL, ESC_BACK);
-    const ask = state.origin === "menu" ? `${describePrompt(task.kind)} · ` : "";
-    out.push(theme.fg("dim", `  ${ask}${keys}`));
+    out.push(theme.fg("dim", `  ${describePrompt(task.kind)} · ${keys}`));
     return out;
   }
 
@@ -465,9 +500,6 @@ class TaskDetails implements PiComponent {
         .join(theme.fg("dim", " · "));
       return `${mark}${row.field.label.padEnd(labelWidth)}  ${options}`;
     });
-    const state = this.launcher.state;
-    const context = state.phase === "chip" && state.origin === "tool" ? state.task.context : undefined;
-    if (context) body.push("", theme.fg("dim", "Context Pi added"), ...context.split("\n"));
     body.push("", theme.fg("dim", PI_PICKER_HINT));
     const border = (text: string) => theme.fg("border", text);
     const title = ` ${PICKER_TITLE} `;

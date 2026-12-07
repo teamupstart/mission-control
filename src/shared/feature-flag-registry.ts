@@ -17,6 +17,12 @@ export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
  */
 export const MODV2_LAUNCHER_FLAG_ID = "modv2-launcher" as const;
 /**
+ * The one owner of the modv2 keyboard shortcuts' id: the `ctrl+x` chords that open the pane, the
+ * launcher, and a numbered session or resident, in the modv2 plugin. The daemon reports it in the
+ * registration answer (`keyboardShortcuts`). See `docs/headless-mode.md`.
+ */
+export const MODV2_KEYS_FLAG_ID = "modv2-keys" as const;
+/**
  * The one owner of Pi headless mode's id: every Mission Control surface a hand-run Pi session draws
  * (banner, launcher, `start_dispatch`, inbox), in the Mission Control Pi extension. It needs Headless
  * mode. The daemon refuses a Pi session's registration while it is off, so the extension draws
@@ -197,6 +203,15 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Changes how terminal sessions dispatch work.",
     keywords: ["launcher", "menu", "terminal", "claude code", "dispatch", "plugin"],
+  },
+  {
+    id: MODV2_KEYS_FLAG_ID,
+    label: "Claude Code keyboard shortcuts",
+    description:
+      "Adds ctrl+x shortcuts to Claude Code that open the inbox pane, the launcher, and a running session or resident by its number. Needs Headless mode and the mission-controller plugin; mctl setup binds the keys.",
+    stage: "preview",
+    sessionSetting: "Changes how terminal sessions open Mission Control work.",
+    keywords: ["keyboard", "shortcuts", "keybindings", "terminal", "claude code", "plugin", "sessions", "residents"],
   },
   {
     id: PI_HEADLESS_FLAG_ID,

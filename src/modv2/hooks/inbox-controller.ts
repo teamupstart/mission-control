@@ -22,7 +22,7 @@ import {
   type InboxTab,
   type ResidentAction,
 } from "./inbox-model.ts";
-import type { AnswerTarget, ChatSnapshot, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
+import type { AnswerTarget, ChatSnapshot, FollowTarget, Health, InboxSnapshot, PlanTarget, ResidentTarget } from "./inbox-view.ts";
 import { isModApiRefusal } from "./version.ts";
 
 type PaneDecision = Extract<HomeDispatchAnswerRequest, { action: "answer" | "approve_plan" | "request_changes" }>;
@@ -92,8 +92,34 @@ export interface InboxController {
   requestChanges: (plan: PlanTarget, text: string) => Promise<void>;
   /** Runs, pauses or resumes a resident, when its state as last read still allows the action. */
   residentAction: (run: ResidentTarget, action: ResidentAction) => Promise<void>;
+  /**
+   * Whether the `modv2-keys` flag is on, as a registration just answered. The pane numbers its cards
+   * and orders Running by launch only while it is. Each registration sets it, so a flag turned off
+   * applies at the next read.
+   */
+  setShortcuts: (on: boolean) => void;
+  /** The chord each shortcut command is bound to in the person's keybindings file (`boundChords`). */
+  setChords: (chords: ReadonlyMap<string, string>) => void;
+  /** Shows or hides the shortcut sheet, and says whether it now shows. */
+  toggleSheet: () => boolean;
+  /**
+   * `ctrl+x i` while the shortcuts are on: leaves a followed conversation, or the sheet, for the list,
+   * and says it did. False when the list already shows or the flag is off, so the chord shows or hides
+   * the pane as `/mission-control-inbox` always has.
+   */
+  toList: () => boolean;
+  /** Session (or resident) `slot`, from 1, to follow; read fresh first when the last read is old. */
+  slot: (kind: "session" | "resident", slot: number) => Promise<JumpOutcome>;
+  /**
+   * The next (`1`) or previous (`-1`) of whatever is followed, a session or a resident, wrapping at
+   * either end. With nothing followed, the first or last session.
+   */
+  step: (delta: 1 | -1) => Promise<JumpOutcome>;
   stop: () => void;
 }
+
+/** Where a shortcut goes: the conversation to follow, or the one line that says why there is none. */
+export type JumpOutcome = { kind: "follow"; target: FollowTarget } | { kind: "refused"; text: string };
 
 /** What a resident action did, in v1's words for its notice. */
 const RESIDENT_DONE: Readonly<Record<ResidentAction, string>> = {
@@ -148,6 +174,10 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   const changeDrafts = new Map<string, string>();
   /** The resident (`runId`) whose action is on its way. One at a time, as v1's pane sends them. */
   let acting: string | null = null;
+  /** The `modv2-keys` flag as the last registration answered it. */
+  let shortcuts = false;
+  let chords: ReadonlyMap<string, string> = new Map();
+  let sheet = false;
 
   const listLoop = loop(deps, () => listDelay(), readList);
   const chatLoop = loop(deps, () => POLL.chatMs, readChat);
@@ -163,6 +193,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       if (answer.kind !== "ok") return failed(answer);
       registered = true;
       dashboardUrl = answer.value.dashboardUrl;
+      shortcuts = answer.value.keyboardShortcuts === true;
     }
     const [inbox, residents, at] = await Promise.all([deps.inbox(), deps.residents(), deps.now()]);
     if (inbox.kind !== "ok") return failed(inbox);
@@ -179,7 +210,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
   }
 
   function regroup(): void {
-    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs), answered) : null;
+    sections = read ? withoutAnswered(groupInbox(read.inbox, read.runs, { launchOrder: shortcuts }), answered) : null;
   }
 
   /** Once the daemon stops listing an ask, what was answered or typed for it is let go. */
@@ -280,6 +311,18 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
     deps.redraw();
   }
 
+  /** The list as read at most one poll ago: a shortcut pressed with the pane hidden reads it first. */
+  async function freshSections(): Promise<InboxSections | null> {
+    if (!sections || (await deps.now()) - readAt > POLL.listMs) {
+      try {
+        await readList();
+      } catch (error) {
+        deps.log(`mission-controller inbox: a read for a shortcut failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    return sections;
+  }
+
   function leaveChat(): void {
     if (chat) drafts.set(chat.taskId, chat.draft);
     chat = null;
@@ -300,6 +343,7 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       changing,
       changeDrafts: new Map(changeDrafts),
       acting,
+      shortcuts: shortcuts ? { chords, sheet } : null,
     }),
     selectTab: (next) => {
       if (tab === next) return;
@@ -319,7 +363,8 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
       }
     },
     follow: (target) => {
-      if (chat?.taskId === target.taskId) return;
+      sheet = false;
+      if (chat?.taskId === target.taskId) return deps.redraw();
       leaveChat();
       notice = null;
       chat = {
@@ -456,6 +501,40 @@ export function createInboxController(deps: InboxControllerDeps): InboxControlle
         deps.redraw();
       }
     },
+    setShortcuts: (on) => {
+      if (shortcuts === on) return;
+      shortcuts = on;
+      if (!on) sheet = false;
+      regroup();
+      deps.redraw();
+    },
+    setChords: (next) => {
+      chords = next;
+      deps.redraw();
+    },
+    toggleSheet: () => {
+      sheet = !sheet;
+      deps.redraw();
+      return sheet;
+    },
+    toList: () => {
+      if (!shortcuts || (chat === null && !sheet)) return false;
+      sheet = false;
+      leaveChat();
+      notice = null;
+      deps.redraw();
+      return true;
+    },
+    slot: async (kind, slot) => {
+      const current = await freshSections();
+      if (!current) return { kind: "refused", text: NOT_READ };
+      return slotOutcome(current, kind, slot);
+    },
+    step: async (delta) => {
+      const current = await freshSections();
+      if (!current) return { kind: "refused", text: NOT_READ };
+      return stepOutcome(current, chat?.taskId ?? null, delta);
+    },
     stop: () => {
       stopped = true;
       listLoop.stop();
@@ -505,4 +584,41 @@ function loop(deps: Pick<InboxControllerDeps, "after" | "log">, delay: () => num
       void tick();
     },
   };
+}
+
+/** What a shortcut says when the daemon has not answered a list read yet. */
+export const NOT_READ = "Mission Control has not answered yet, so there is nothing to open. Try again in a moment.";
+
+const KIND_WORDS = {
+  session: { noun: "running session", many: (n: number) => (n === 1 ? "1 is running" : `${n} are running`) },
+  resident: { noun: "resident", many: (n: number) => (n === 1 ? "1 is looping" : `${n} are looping`) },
+} as const;
+
+function numberedOf(sections: InboxSections, kind: "session" | "resident"): FollowTarget[] {
+  return kind === "session"
+    ? sections.numbered.sessions.map((item) => ({ taskId: item.taskId, title: item.title }))
+    : sections.numbered.residents.map((run) => ({ taskId: run.taskId, title: run.name }));
+}
+
+/** Session (or resident) `slot`, from 1, in the numbering the cards show. Pure. */
+export function slotOutcome(sections: InboxSections, kind: "session" | "resident", slot: number): JumpOutcome {
+  const list = numberedOf(sections, kind);
+  const target = list[slot - 1];
+  if (target) return { kind: "follow", target };
+  const words = KIND_WORDS[kind];
+  return { kind: "refused", text: list.length === 0 ? `No ${words.noun}s right now.` : `No ${words.noun} ${slot}: ${words.many(list.length)}.` };
+}
+
+/**
+ * The next or previous of whatever `followed` is, a session or a resident, wrapping at either end.
+ * Something followed that has left the numbering (it finished) steps from the end it would wrap to.
+ * Nothing followed starts on the sessions. Pure.
+ */
+export function stepOutcome(sections: InboxSections, followed: string | null, delta: 1 | -1): JumpOutcome {
+  const kind = followed !== null && sections.numbered.residents.some((run) => run.taskId === followed) ? "resident" : "session";
+  const list = numberedOf(sections, kind);
+  if (list.length === 0) return { kind: "refused", text: `No ${KIND_WORDS[kind].noun}s right now.` };
+  const at = followed === null ? -1 : list.findIndex((target) => target.taskId === followed);
+  const next = at === -1 ? (delta === 1 ? 0 : list.length - 1) : (at + delta + list.length) % list.length;
+  return { kind: "follow", target: list[next]! };
 }

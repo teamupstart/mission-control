@@ -70,6 +70,8 @@ export const command: CommandSpec = {
       io.stdout(`Live delivery: ${trust.liveEnabled ? "on" : "off"}\n`);
       io.stdout(`Auto-trust: ${trust.autoTrustRepos === true ? "on, repositories Claude Code starts in are trusted" : "off"}\n`);
       if (repoRoot) io.stdout(`${repoRoot}: ${here ? "trusted" : "not trusted"} for workflows\n`);
+      // A named path that is no repository (often a misspelled action) is said, never silently dropped.
+      else if (paths[0] !== undefined) io.stdout(`${paths[0]}: not in a git repository\n`);
       io.stdout(trust.repoAllowlist.length > 0 ? `Trusted for workflows:\n${trust.repoAllowlist.map((entry) => `  ${entry}`).join("\n")}\n` : "No repository is trusted for workflows\n");
       return 0;
     } catch (error) {

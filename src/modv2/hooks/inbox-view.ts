@@ -3,7 +3,7 @@ import { span, type PaneSpan } from "../../mod/pane/roles.ts";
 import { clip, plain } from "../../mod/pane/text.ts";
 import type { PaneButton, PaneInput, PaneNode } from "../../mod/pane/types.ts";
 import type { HomeDispatchInboxItem, HomeDispatchResident } from "@shared/home-dispatch.ts";
-import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, type InboxCard } from "./inbox-card.ts";
+import { backlogCard, cardColumns, needsYouCard, residentCard, sessionCard, waitingOn, withKeycap, type InboxCard } from "./inbox-card.ts";
 import {
   INBOX_TABS,
   answerable,
@@ -20,6 +20,7 @@ import {
 import { activityLine, activityTurns, followedActivity, type ChatLive } from "./inbox-activity.ts";
 import { transcriptBlocks, type TranscriptBlock } from "./inbox-transcript.ts";
 import { SETUP_COMMAND } from "./version.ts";
+import { HEADLESS_SHORTCUTS, keycap, slotCommand, type HeadlessShortcut } from "@shared/headless-shortcuts.ts";
 
 /**
  * What the inbox pane draws, as plain data: the tabbed list of cards, or one followed session. Pure,
@@ -80,6 +81,21 @@ export interface InboxSnapshot {
   changeDrafts: ReadonlyMap<string, string>;
   /** The resident (`runId`) whose run now, pause or resume is on its way, if any. */
   acting: string | null;
+  /** The keyboard shortcuts, or null while the `modv2-keys` flag is off: no keycaps and no sheet. */
+  shortcuts: ShortcutsSnapshot | null;
+}
+
+export interface ShortcutsSnapshot {
+  /** The chord each shortcut command is bound to, as the person bound it; a command bound nowhere is absent. */
+  chords: ReadonlyMap<string, string>;
+  /** Whether the shortcut sheet shows in place of the list. */
+  sheet: boolean;
+}
+
+/** A conversation the pane follows: a task's session or a resident's. */
+export interface FollowTarget {
+  taskId: string;
+  title: string;
 }
 
 /** A resident an action is for, by its run, and its name for the notice. */
@@ -113,6 +129,8 @@ export interface InboxActions {
   setChangesDraft: (plan: PlanTarget, text: string) => void;
   requestChanges: (plan: PlanTarget, text: string) => void | Promise<void>;
   residentAction: (run: ResidentTarget, action: ResidentAction) => void | Promise<void>;
+  /** Shows or hides the shortcut sheet. */
+  toggleSheet: () => void;
 }
 
 /** Cards a tab draws at most; the engine scrolls the pane body, so this only bounds the work. */
@@ -123,6 +141,7 @@ const button = (b: PaneButton): PaneNode => ({ kind: "button", button: b });
 const rule = (width: number): PaneNode => text([span("─".repeat(Math.max(8, Math.min(width, 80))), "meta")]);
 
 export function inboxNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActions): InboxNode[] {
+  if (snapshot.shortcuts?.sheet) return sheetNodes(snapshot.shortcuts, columns, actions);
   return snapshot.chat ? followNodes(snapshot, snapshot.chat, columns, actions) : listNodes(snapshot, columns, actions);
 }
 
@@ -202,7 +221,9 @@ function listNodes(snapshot: InboxSnapshot, columns: number, actions: InboxActio
   if (cards.length === 0) out.push(text([span(TAB_EMPTY[snapshot.tab], "meta")]));
   // A backlog task has no session, so its card is only read: there is no conversation to follow.
   const followable = snapshot.tab !== "backlog";
-  for (const card of cards) {
+  for (const plain of cards) {
+    const chord = followable ? slotChord(snapshot, sections, plain.follow.taskId) : null;
+    const card = chord ? withKeycap(plain, keycap(chord), columns) : plain;
     const waiting = snapshot.tab === "needs-you" ? sections.needsYou.find((item) => item.taskId === card.follow.taskId) : undefined;
     const controls = waiting ? [...answerNodes(snapshot, waiting, columns, actions), ...planNodes(snapshot, waiting, actions)] : [];
     out.push({ kind: "card", card, press: followable ? () => actions.follow(card.follow) : null, ...(controls.length > 0 ? { controls } : {}) });
@@ -400,4 +421,69 @@ function composerNodes(chat: ChatSnapshot, actions: InboxActions): InboxNode[] {
       },
     },
   ];
+}
+
+// ── Keyboard shortcuts ──────────────────────────────────────────────────────
+
+/**
+ * The chord that opens the card for `taskId`, as the person bound it, or null: the flag is off, the
+ * card is past the ninth, or its slot's command is bound nowhere. A session's number is looked up
+ * first, so a session that needs you shows the same keycap on Needs you as it did on Running.
+ */
+export function slotChord(snapshot: Pick<InboxSnapshot, "shortcuts">, sections: InboxSections, taskId: string): string | null {
+  if (!snapshot.shortcuts) return null;
+  const session = sections.numbered.sessions.findIndex((item) => item.taskId === taskId);
+  const resident = session === -1 ? sections.numbered.residents.findIndex((run) => run.taskId === taskId) : -1;
+  const slot = session !== -1 ? { kind: "session" as const, n: session + 1 } : resident !== -1 ? { kind: "resident" as const, n: resident + 1 } : null;
+  if (!slot) return null;
+  return snapshot.shortcuts.chords.get(slotCommand(slot.kind, slot.n)) ?? null;
+}
+
+/** The sheet's rows: one per shortcut, with the nine session slots and the nine resident slots as one row each. */
+type SheetRow = { label: string; shortcuts: HeadlessShortcut[] };
+
+function sheetRows(): SheetRow[] {
+  const rows: SheetRow[] = [];
+  for (const shortcut of HEADLESS_SHORTCUTS) {
+    const kind = shortcut.target.kind;
+    if (kind === "session" || kind === "resident") {
+      const label = kind === "session" ? "Open running session 1 to 9" : "Open resident chat 1 to 9";
+      const row = rows.find((candidate) => candidate.label === label);
+      if (row) row.shortcuts.push(shortcut);
+      else rows.push({ label, shortcuts: [shortcut] });
+    } else rows.push({ label: shortcut.description, shortcuts: [shortcut] });
+  }
+  return rows;
+}
+
+/** A row's chords as bound: one chord, or the first and last of a run of slots; null when none is bound. */
+function rowChord(row: SheetRow, chords: ReadonlyMap<string, string>): string | null {
+  const bound = row.shortcuts.flatMap((shortcut) => {
+    const chord = chords.get(shortcut.command);
+    return chord ? [keycap(chord)] : [];
+  });
+  if (bound.length === 0) return null;
+  if (row.shortcuts.length === 1) return bound[0]!;
+  return bound.length === row.shortcuts.length ? `${bound[0]} … ${bound[bound.length - 1]}` : `${bound[0]} … (${bound.length} of ${row.shortcuts.length})`;
+}
+
+/**
+ * The shortcut sheet (`ctrl+x /`): every shortcut with the chord the person bound it to, read from
+ * their keybindings file, so a rebinding shows as they made it. A shortcut bound nowhere says so, and
+ * the sheet names `mctl setup`, which binds it.
+ */
+export function sheetNodes(shortcuts: ShortcutsSnapshot, columns: number, actions: Pick<InboxActions, "toggleSheet">): InboxNode[] {
+  const rows = sheetRows().map((row) => ({ row, chord: rowChord(row, shortcuts.chords) }));
+  const width = Math.max(...rows.map(({ chord }) => (chord ?? "not bound").length));
+  const out: InboxNode[] = [
+    button({ key: "nav:sheet-back", label: "← Back to inbox", group: "nav", plain: true, press: () => actions.toggleSheet() }),
+    text([span("Keyboard shortcuts", "strong")]),
+    rule(columns),
+  ];
+  for (const { row, chord } of rows) {
+    out.push(text([span((chord ?? "not bound").padEnd(width + 2), chord ? "strong" : "meta"), span(clip(row.label, Math.max(8, columns - width - 2)), chord ? "plain" : "meta")]));
+  }
+  if (rows.some(({ chord }) => chord === null)) out.push(text([span(`Run \`${SETUP_COMMAND}\` to bind the missing ones.`, "waiting")]));
+  out.push(text([span("Esc returns to your prompt. A session you open keeps its chat here.", "meta")]));
+  return out;
 }

@@ -3,6 +3,7 @@ import * as codex from "./codex.ts";
 import * as daemon from "./daemon.ts";
 import * as doctor from "./doctor.ts";
 import * as flag from "./flag.ts";
+import * as keys from "./keys.ts";
 import * as mod from "./mod.ts";
 import * as pi from "./pi.ts";
 import * as trust from "./trust.ts";
@@ -15,4 +16,4 @@ export type { SetupStep, SetupStepId, SetupStepOptions, SetupStepOwner, SetupSte
  * file; P7 replaces `codex.ts` and P15 replaces `agents.ts`. A stub has `implemented: false`
  * and the runner skips it.
  */
-export const SETUP_STEPS: readonly SetupStep[] = [daemon, flag, trust, mod, pi, agents, codex, doctor];
+export const SETUP_STEPS: readonly SetupStep[] = [daemon, flag, trust, mod, keys, pi, agents, codex, doctor];

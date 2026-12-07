@@ -2,9 +2,10 @@ import type { EngineInterface, RenderElement } from "claude-code";
 import type { HomeSessionRegistrationAnswer } from "@shared/home-dispatch.ts";
 import { fetchInbox, fetchResidents, fetchTranscript, postAnswer, postResidentAction, postSend, type DaemonResult } from "../../mod/client.ts";
 import type { DaemonFetcher } from "./daemon.ts";
-import { createInboxController, type InboxController } from "./inbox-controller.ts";
+import { createInboxController, type InboxController, type JumpOutcome } from "./inbox-controller.ts";
 import { drawInbox, type InboxElements } from "./inbox-draw.ts";
-import { inboxNodes, type InboxActions } from "./inbox-view.ts";
+import { inboxNodes, type FollowTarget, type InboxActions } from "./inbox-view.ts";
+import { readBoundChords } from "./shortcuts.ts";
 
 /**
  * The inbox pane's wiring: the engine's pane in, the controller and the drawing out. What to fetch
@@ -51,6 +52,13 @@ export function startInbox($: EngineInterface, session: InboxSession): void {
     redraw: () => $.ui.invalidate("ui.render"),
     log: (line) => $.ui.log(line, { to: "debug" }),
   });
+  void refreshInboxChords($);
+}
+
+/** Reads the person's keybindings again, so the keycaps and the sheet show the chords bound now. */
+export async function refreshInboxChords($: EngineInterface): Promise<void> {
+  const chords = await readBoundChords($);
+  controller?.setChords(chords);
 }
 
 export function stopInbox(): void {
@@ -97,6 +105,55 @@ export async function focusInbox($: EngineInterface): Promise<void> {
   if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
 }
 
+/**
+ * A keyboard shortcut's jump: follow `target` full width with the keyboard in its composer. Opened
+ * without `closeOnEscape`, so Esc hands the keys back to the prompt and the pane returns to its dock
+ * still showing that conversation, where a card pressed in the list goes back to the list on Esc.
+ * The pane must already be shown (`register.ts` shows it first), or showing it would go back.
+ */
+export async function followInboxFocused($: EngineInterface, target: FollowTarget): Promise<void> {
+  const ctl = controller;
+  if (!ctl) return;
+  ctl.follow(target);
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, placement: "full", focus: true });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+}
+
+/**
+ * The inbox command while the pane shows a conversation or the sheet and the shortcuts are on: back
+ * to the docked list with the keyboard on it, so `ctrl+x i` steps back before it closes. False when
+ * there was nothing to step back from, and the command shows or hides the pane instead.
+ */
+export async function inboxToList($: EngineInterface): Promise<boolean> {
+  const ctl = controller;
+  if (!ctl || !(await inboxShown($)) || !ctl.toList()) return false;
+  const opened = await $.ui.open({ id: INBOX_PANE_ID, title: PANE_TITLE, columns: DOCK_COLUMNS, focus: true });
+  if (!opened.isPlaced) $.ui.log(`mission-controller inbox: the pane is waiting to be placed (${opened.reason})`, { to: "debug" });
+  return true;
+}
+
+/** The session or resident a shortcut opens, from the controller (`slot`, `step`). */
+export async function inboxJump(target: { kind: "session" | "resident"; slot: number } | { kind: "step"; delta: 1 | -1 }): Promise<JumpOutcome | null> {
+  const ctl = controller;
+  if (!ctl) return null;
+  return target.kind === "step" ? ctl.step(target.delta) : ctl.slot(target.kind, target.slot);
+}
+
+/** Shows or hides the shortcut sheet; whether it now shows, or null with no inbox in this session. */
+export function toggleInboxSheet(): boolean | null {
+  return controller?.toggleSheet() ?? null;
+}
+
+/** Tells the pane the `modv2-keys` flag as a registration just answered it. */
+export function setInboxShortcuts(on: boolean): void {
+  controller?.setShortcuts(on);
+}
+
+/** The chord bound to `command`, while the shortcuts are on; the banner's toggle names it. */
+export function inboxChord(command: string): string | undefined {
+  return controller?.snapshot().shortcuts?.chords.get(command);
+}
+
 function logFailure($: EngineInterface, what: string): (error: unknown) => void {
   return (error) => $.ui.log(`mission-controller inbox: ${what} failed: ${error instanceof Error ? error.message : String(error)}`, { to: "debug" });
 }
@@ -136,6 +193,7 @@ function actionsFor($: EngineInterface, ctl: InboxController): InboxActions {
     setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
     requestChanges: (plan, text) => ctl.requestChanges(plan, text),
     residentAction: (run, action) => ctl.residentAction(run, action),
+    toggleSheet: () => void ctl.toggleSheet(),
   };
 }
 

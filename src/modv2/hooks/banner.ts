@@ -1,4 +1,5 @@
 import type { BoxProps, ButtonProps, ClientProps, Color, ElementConstructor, LinkProps, RenderElement, TextProps } from "claude-code";
+import { keycap } from "@shared/headless-shortcuts.ts";
 import { TASK_KIND_INFO } from "@shared/task.ts";
 import { type CountedKind, type DaemonHealth, type DegradedBy, type ForemanState, type KindCounts, type MissionStatus } from "./status.ts";
 import { SETUP_COMMAND } from "./version.ts";
@@ -290,6 +291,17 @@ export const PANE_TOGGLE_CLOSE = `${PANE_TOGGLE_HOTKEY} Close inbox`;
 export interface PaneToggle {
   open: boolean;
   onToggle: () => void;
+  /**
+   * The chord bound to the pane toggle from the prompt (`ctrl+x i`), while the keyboard shortcuts
+   * are on. The label then names it in place of the bare hotkey, which still works in the band.
+   */
+  chord?: string;
+}
+
+/** The toggle's label: the chord when one is bound from the prompt, else the band's own hotkey. */
+export function paneToggleLabel(pane: Pick<PaneToggle, "open" | "chord">): string {
+  if (!pane.chord) return pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
+  return `${keycap(pane.chord)} ${pane.open ? "Close" : "Open"} inbox`;
 }
 
 /** The dot before the daemon: its color says how the daemon is, and a ring says it has not answered yet. */
@@ -390,8 +402,7 @@ function daemonRow(model: BannerModel, els: BannerElements, pane: PaneToggle | u
     parts.push(els.Link ? els.Link({ href: model.open.url, label: OPEN_LABEL }) : els.Text({ dimColor: true, children: model.open.url }));
   }
   if (pane && els.Button) {
-    const label = pane.open ? PANE_TOGGLE_CLOSE : PANE_TOGGLE_OPEN;
-    parts.push(els.Button({ key: "inbox-toggle", label, hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));
+    parts.push(els.Button({ key: "inbox-toggle", label: paneToggleLabel(pane), hotkey: PANE_TOGGLE_HOTKEY, onPress: pane.onToggle }));
   }
   return parts;
 }

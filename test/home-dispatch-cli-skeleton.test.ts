@@ -63,13 +63,28 @@ test("help lists every command, and an unknown or missing command is a usage err
   assert.equal(findCommand("frobnicate"), undefined);
 });
 
+test("mctl <command> --help prints that command's usage and exits 0 without running it", async () => {
+  for (const command of COMMANDS) {
+    for (const flag of ["--help", "-h"]) {
+      const { io, out, err } = capture();
+      assert.equal(await runCli([command.name, flag], io), 0, `${command.name} ${flag}`);
+      assert.equal(out.join(""), `usage: ${command.usage}\n\n${command.summary}\n`);
+      assert.deepEqual(err, [], `${command.name} ${flag} ran nothing`);
+    }
+  }
+  // Help among other arguments belongs to the command, which refuses what it does not know.
+  const mixed = capture();
+  assert.equal(await runCli(["status", "--json", "--help"], mixed.io), 2);
+  assert.match(mixed.err.join(""), /unexpected argument --help/);
+});
+
 // P2's handoff: P14 owns the step bodies except `agents` (P15) and `codex` (P7).
-const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", mod: "P14", pi: "pi-headless", agents: "P15", codex: "P7", doctor: "P14" };
+const STEP_OWNERS = { daemon: "P14", flag: "P14", trust: "P14", mod: "P14", keys: "P14", pi: "pi-headless", agents: "P15", codex: "P7", doctor: "P14" };
 
 test("the setup steps are the spec 7.14 list in order; only agents and codex are still stubs", async () => {
   assert.deepEqual(SETUP_STEPS.map((s) => s.id), [...SETUP_STEP_IDS]);
   assert.deepEqual(Object.fromEntries(SETUP_STEPS.map((s) => [s.id, s.owner])), STEP_OWNERS);
-  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "trust", "mod", "pi", "agents", "codex", "doctor"]);
+  assert.deepEqual([...SETUP_STEP_IDS], ["daemon", "flag", "trust", "mod", "keys", "pi", "agents", "codex", "doctor"]);
   for (const step of SETUP_STEPS) {
     assert.equal(step.implemented, step.owner !== "P7" && step.owner !== "P15", `${step.id} is a stub only while P7 or P15 owns it`);
     if (step.implemented) continue;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { DaemonResult } from "../src/mod/client.ts";
 import type { HomeDispatchTranscript } from "../src/shared/home-dispatch.ts";
-import { POLL, createInboxController, type InboxControllerDeps } from "../src/modv2/hooks/inbox-controller.ts";
+import { NOT_READ, POLL, createInboxController, type InboxControllerDeps } from "../src/modv2/hooks/inbox-controller.ts";
 import { MOD_API_REFUSED_STATUS } from "../src/modv2/hooks/version.ts";
 import { inbox, item, resident } from "./helpers/modv2-inbox-fixtures.ts";
 
@@ -538,4 +538,78 @@ test("A second press while a resident action is on its way is not a second actio
   await first;
   assert.deepEqual(sent, ["r1:run-now"]);
   assert.equal(ctl.snapshot().acting, null);
+});
+
+/** An inbox of two running sessions, the later-launched one changed last. */
+const launched = () => ok(inbox([item({ taskId: "late", title: "late", startedAt: 200, changedAt: 9 }), item({ taskId: "early", title: "early", startedAt: 100, changedAt: 1 })]));
+
+test("The shortcuts flag numbers Running by launch and carries the chords; off, the pane is as it was", async () => {
+  const { ctl } = harness({ inbox: async () => launched() });
+  ctl.setShown(true);
+  await settle();
+  assert.equal(ctl.snapshot().shortcuts, null);
+  assert.deepEqual(ctl.snapshot().sections?.sessions.map((s) => s.taskId), ["late", "early"]);
+  ctl.setShortcuts(true);
+  ctl.setChords(new Map([["mission-session-1", "ctrl+x 1"]]));
+  assert.deepEqual(ctl.snapshot().sections?.sessions.map((s) => s.taskId), ["early", "late"]);
+  assert.deepEqual(ctl.snapshot().shortcuts, { chords: new Map([["mission-session-1", "ctrl+x 1"]]), sheet: false });
+  assert.equal(ctl.toggleSheet(), true);
+  ctl.setShortcuts(false);
+  assert.equal(ctl.snapshot().shortcuts, null, "turning the flag off closes the sheet with it");
+  ctl.setShortcuts(true);
+  assert.equal(ctl.snapshot().shortcuts?.sheet, false);
+});
+
+test("Following a session closes the sheet, so a jump always lands on the chat", async () => {
+  const { ctl } = harness({ inbox: async () => launched() });
+  ctl.setShown(true);
+  await settle();
+  // After the registration, which sets the flag from the daemon's answer, as the plugin does.
+  ctl.setShortcuts(true);
+  ctl.toggleSheet();
+  ctl.follow({ taskId: "early", title: "early" });
+  assert.equal(ctl.snapshot().shortcuts?.sheet, false);
+  assert.equal(ctl.snapshot().chat?.taskId, "early");
+});
+
+test("A shortcut pressed with the pane hidden reads the list first, and steps from what is followed", async () => {
+  let reads = 0;
+  let clock = 50_000;
+  const { ctl } = harness({ inbox: async () => (reads++, launched()), now: async () => clock });
+  ctl.setShortcuts(true);
+  assert.deepEqual(await ctl.slot("session", 1), { kind: "follow", target: { taskId: "early", title: "early" } });
+  assert.equal(reads, 1, "the list was read for the shortcut");
+  assert.deepEqual(await ctl.slot("session", 2), { kind: "follow", target: { taskId: "late", title: "late" } });
+  assert.equal(reads, 1, "a read under a poll old is used as it is");
+  clock += POLL.listMs + 1;
+  await ctl.slot("session", 1);
+  assert.equal(reads, 2, "an older one is read again");
+  ctl.follow({ taskId: "late", title: "late" });
+  assert.deepEqual(await ctl.step(1), { kind: "follow", target: { taskId: "early", title: "early" } }, "] from the last wraps to the first");
+});
+
+test("A shortcut while the daemon has never answered says so instead of opening nothing", async () => {
+  const { ctl } = harness({ inbox: async () => ({ kind: "down" }) as DaemonResult<never> });
+  ctl.setShortcuts(true);
+  assert.deepEqual(await ctl.slot("resident", 1), { kind: "refused", text: NOT_READ });
+  assert.deepEqual(await ctl.step(-1), { kind: "refused", text: NOT_READ });
+});
+
+test("ctrl+x i steps back from a conversation or the sheet to the list, and only the list lets the pane close", async () => {
+  const { ctl } = harness({ inbox: async () => launched() });
+  ctl.setShown(true);
+  await settle();
+  ctl.follow({ taskId: "early", title: "early" });
+  assert.equal(ctl.toList(), false, "with the flag off the chord is the plain show-and-hide");
+  assert.equal(ctl.snapshot().chat?.taskId, "early");
+  ctl.setShortcuts(true);
+  ctl.setDraft("half a thought");
+  assert.equal(ctl.toList(), true);
+  assert.equal(ctl.snapshot().chat, null);
+  assert.equal(ctl.toList(), false, "on the list there is nothing to step back from");
+  ctl.toggleSheet();
+  assert.equal(ctl.toList(), true);
+  assert.equal(ctl.snapshot().shortcuts?.sheet, false);
+  ctl.follow({ taskId: "early", title: "early" });
+  assert.equal(ctl.snapshot().chat?.draft, "half a thought", "the draft waits for the conversation");
 });

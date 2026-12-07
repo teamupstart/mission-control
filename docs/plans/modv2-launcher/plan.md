@@ -56,10 +56,14 @@ with one menu, one task chip, and one picker card, drawn in the `AbovePrompt` ba
 9. **Not ready means no menu.** The menu shows only if the daemon answers registration within
    about 1.5 seconds with the launcher offered. A slow or down daemon, or the flag off, gives
    plain chat. The fetch carries on, so the banner still fills in.
-10. **The conversation path uses the same chip.** `start_dispatch` opens the task chip filled with
-    Claude's proposal: a short title, the person's words unchanged, and an expandable "Context
-    Claude added". The worker receives the words and the context as separate fields
-    (`briefText`). Esc answers the tool `cancelled`.
+10. **The conversation path confirms in the conversation.** `start_dispatch` takes two calls. The
+    first files nothing and answers with the kind, repository, After work (its default and the
+    other choices) and when, for Claude to tell the person and ask. The second, carrying the
+    first's code, files it once the person has replied, and the chip shows only the filing's
+    progress. The worker receives the words and the context as separate fields (`briefText`).
+    Revised after beta testing: the first version held the tool call open behind the chip until
+    Enter, and Claude Code ends a `tool.run` hook past its 10-second budget, so a person who took
+    longer got `no hook answered this call` and Claude fell back to `create_task`.
 11. **The chip stays inline.** The person asked for the task and is at the terminal, so this is a
     direct confirmation, not a session-initiated request for an absent operator. The change
     contracts gain a sentence saying so, so the attention inbox rule is not read as covering it.

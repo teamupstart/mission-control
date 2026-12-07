@@ -1,10 +1,40 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { HOME_DISPATCH_OFFERED_KINDS } from "../src/shared/dispatch-options.ts";
-import { LAUNCHER_TOOL_DESCRIPTION, LAUNCHER_TOOL_SCHEMA, proposalFrom } from "../src/modv2/hooks/launcher-tool.ts";
+import type { TaskProposal } from "../src/modv2/hooks/launcher-model.ts";
+import type { ChipFacts } from "../src/modv2/hooks/launcher-routes.ts";
+import {
+  CONFIRM_TOO_SOON,
+  CONFIRM_UNKNOWN,
+  LAUNCHER_TOOL_DESCRIPTION,
+  LAUNCHER_TOOL_SCHEMA,
+  confirmCodeFrom,
+  confirmRefusal,
+  confirmationText,
+  isPersonReply,
+  proposalFrom,
+  resolveAfterWork,
+} from "../src/modv2/hooks/launcher-tool.ts";
 
-test("the tool promises the person confirms first, and is called only when asked", () => {
-  assert.match(LAUNCHER_TOOL_DESCRIPTION, /confirms or changes it on a card above the prompt before anything is created/);
+const SHIP_FACTS: ChipFacts = {
+  afterWork: [
+    { value: "builtin-workflow:no-mistakes-review", label: "No Mistakes Review" },
+    { value: "wf-light", label: "Light Review" },
+    { value: "none", label: "None" },
+  ],
+  repos: [],
+  agents: [],
+  defaultAgent: null,
+};
+const SHIP: TaskProposal = { kind: "ship", repo: null, afterWork: null, when: "now", words: "add a hello banner", title: "Hello banner" };
+
+test("the tool promises a summary the person confirms in the conversation before anything is created", () => {
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /It takes two calls/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /The first call creates nothing/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /After work \(the workflow that reviews the work, with the kind's default and the other choices\)/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /end your turn to wait for their reply/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never confirm without their reply/);
+  assert.match(LAUNCHER_TOOL_DESCRIPTION, /never create the task another way/, "a failure must not fall back to create_task, which skips the person's confirmation");
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /only when the person asks/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /Never offer it unprompted/);
   assert.match(LAUNCHER_TOOL_DESCRIPTION, /words about the task unchanged as `brief`/);
@@ -12,9 +42,16 @@ test("the tool promises the person confirms first, and is called only when asked
   assert.doesNotMatch(LAUNCHER_TOOL_DESCRIPTION, /\/mission-dispatch/, "Claude never sends the person to a command; the tool is its own way in");
 });
 
-test("the schema offers exactly the kinds the launcher can file", () => {
+test("the schema offers exactly the kinds the launcher can file, and requires nothing a confirm leaves out", () => {
   assert.deepEqual(LAUNCHER_TOOL_SCHEMA.properties.kind.enum, [...HOME_DISPATCH_OFFERED_KINDS]);
-  assert.deepEqual(LAUNCHER_TOOL_SCHEMA.required, ["brief"]);
+  assert.equal("required" in LAUNCHER_TOOL_SCHEMA, false, "a confirm carries only `confirm`; a first call's brief is checked by proposalFrom");
+  assert.deepEqual(Object.keys(LAUNCHER_TOOL_SCHEMA.properties), ["brief", "context", "title", "kind", "intent", "repo", "afterWork", "confirm"]);
+});
+
+test("a call is a confirm only when it carries a code", () => {
+  assert.equal(confirmCodeFrom({ confirm: " mc-2 " }), "mc-2");
+  assert.equal(confirmCodeFrom({ confirm: "  " }), undefined);
+  assert.equal(confirmCodeFrom({ brief: "do it" }), undefined);
 });
 
 test("a proposal keeps the person's words as typed and the context apart", () => {
@@ -29,4 +66,59 @@ test("an unknown or missing kind falls back to the recommendation, and no brief 
   assert.equal(proposalFrom({ brief: "do it", intent: "later" })?.when, "now");
   assert.equal(proposalFrom({ brief: "   " }), null);
   assert.equal(proposalFrom({}), null);
+});
+
+test("a named After work is matched by name or id, and an unknown one is refused with the choices", () => {
+  assert.deepEqual(resolveAfterWork(undefined, "ship", SHIP_FACTS), { afterWork: null }, "none named keeps the kind's default");
+  assert.deepEqual(resolveAfterWork("light review", "ship", SHIP_FACTS), { afterWork: "wf-light" });
+  assert.deepEqual(resolveAfterWork("none", "ship", SHIP_FACTS), { afterWork: "none" });
+  assert.deepEqual(resolveAfterWork("wf-light", "ship", SHIP_FACTS), { afterWork: "wf-light" });
+  assert.deepEqual(resolveAfterWork("Deep Review", "ship", SHIP_FACTS), {
+    refusal: "\"Deep Review\" is not an After work choice for Ship a change. The choices are: No Mistakes Review, Light Review, None. Nothing was created.",
+  });
+  assert.deepEqual(resolveAfterWork("x", "scout", { afterWork: [], repos: [], agents: [], defaultAgent: null }), { refusal: "\"x\" is not an After work choice for Scout it out, which has none to choose. Nothing was created." });
+});
+
+test("the first call's summary names the kind, the repo, the default After work and its alternatives, and the code", () => {
+  assert.equal(confirmationText(SHIP, SHIP_FACTS, "mission-control", "mc-1"), [
+    "Not created yet. Tell the person this and ask them to go ahead or change it, then wait for their reply:",
+    "Kind: Ship a change (ship)",
+    "Repo: mission-control",
+    "After work: No Mistakes Review (the default for ship); other choices: Light Review, None",
+    "When: start now",
+    "Title: Hello banner",
+    "When they approve, call start_dispatch with only confirm: \"mc-1\".",
+  ].join("\n"));
+});
+
+test("the summary says when After work is a change from the default, and when nothing is chosen", () => {
+  const changed = confirmationText({ ...SHIP, afterWork: "none", when: "backlog" }, SHIP_FACTS, "mission-control", "mc-2");
+  assert.match(changed, /^After work: None; other choices: No Mistakes Review, Light Review$/m);
+  assert.match(changed, /^When: save to the backlog$/m);
+  const scout = confirmationText({ ...SHIP, kind: "scout", title: undefined }, { afterWork: [], repos: [], agents: [], defaultAgent: null }, "web", "mc-3");
+  assert.match(scout, /^After work: none for this kind$/m);
+  assert.doesNotMatch(scout, /Title:/);
+});
+
+test("outside a repository the summary asks which one, listing the daemon's", () => {
+  const outside = confirmationText(SHIP, { ...SHIP_FACTS, repos: [{ value: "/w/web", label: "web" }, { value: "/w/api", label: "api" }] }, null, "mc-4");
+  assert.match(outside, /^Repo: none chosen; ask which one \(web, api\)$/m);
+  assert.match(confirmationText({ ...SHIP, repo: "/w/api" }, { ...SHIP_FACTS, repos: [{ value: "/w/api", label: "api" }] }, null, "mc-5"), /^Repo: api$/m);
+});
+
+test("a confirm files only the latest proposal, and only after the person replied to it", () => {
+  const pending = { code: "mc-3", task: SHIP, replied: false };
+  assert.equal(confirmRefusal(null, "mc-3"), CONFIRM_UNKNOWN, "nothing proposed");
+  assert.equal(confirmRefusal({ ...pending, replied: true }, "mc-2"), CONFIRM_UNKNOWN, "a replaced proposal");
+  assert.equal(confirmRefusal(pending, "mc-3"), CONFIRM_TOO_SOON, "Claude cannot approve its own proposal in the same turn");
+  assert.equal(confirmRefusal({ ...pending, replied: true }, "mc-3"), null);
+});
+
+test("only the person's own message counts as a reply", () => {
+  assert.equal(isPersonReply({ origin: { kind: "composer" } }), true);
+  assert.equal(isPersonReply({ origin: { kind: "bridge" } }), true, "Remote Control is the person too");
+  assert.equal(isPersonReply({ origin: { kind: "composer" }, command: { name: "clear" } }), false, "a slash command is not a reply");
+  assert.equal(isPersonReply({ origin: { kind: "composer" }, isMeta: true }), false);
+  for (const kind of ["sdk", "notification", "peer", "plugin", "unclassified"]) assert.equal(isPersonReply({ origin: { kind } }), false, kind);
+  assert.equal(isPersonReply({}), false);
 });

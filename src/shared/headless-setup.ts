@@ -8,7 +8,7 @@ import { z } from "zod";
  */
 
 /** The steps of `mctl setup`, in the order it runs them. */
-export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "pi", "agents", "codex", "doctor"] as const;
+export const SETUP_STEP_IDS = ["daemon", "flag", "trust", "mod", "keys", "pi", "agents", "codex", "doctor"] as const;
 export type SetupStepId = (typeof SETUP_STEP_IDS)[number];
 
 export const HEADLESS_SETUP_ROUTES = {
@@ -46,7 +46,7 @@ export type HeadlessReadiness = z.infer<typeof HeadlessReadinessSchema>;
 /** The shim action takes no fields; the body is still parsed so a malformed one is refused before anything is written. */
 export const HeadlessSetupShimRequestSchema = z.object({});
 export const HeadlessSetupStepRequestSchema = z.object({ id: z.enum(SETUP_STEP_IDS) });
-/** `off` is `mctl setup --off`: only the daemon and flag steps run, with the flag turned off. */
+/** `off` is `mctl setup --off`: only the daemon, flag and keys steps run, turning the flags off and unbinding the keys. */
 export const HeadlessSetupRunRequestSchema = z.object({ off: z.boolean().optional() });
 
 export const HeadlessSetupLineSchema = z.object({

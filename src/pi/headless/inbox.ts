@@ -162,6 +162,8 @@ export class PiInbox {
       setChangesDraft: (plan, text) => ctl.setChangesDraft(plan, text),
       requestChanges: (plan, text) => ctl.requestChanges(plan, text),
       residentAction: (run, action) => ctl.residentAction(run, action),
+      // modv2's shortcut sheet is drawn only behind its Claude keyboard flag, which Pi does not read.
+      toggleSheet: () => void ctl.toggleSheet(),
     };
   }
 

@@ -289,6 +289,9 @@ UI, so each phase also has engine-style tests that drive the extension against a
 - A Pi task's brief still labels added context "Context Claude added" (`briefText` in the daemon);
   naming the agent that added it is a follow-up for both clients.
 - The shared modules stay under `src/modv2/hooks/`; the follow-up move is unchanged.
+- `start_dispatch` follows modv2's two-call flow (a proposal, then a confirm after the person's
+  reply) since `feat/modv2-redesign` replaced the held tool call. Pi opens no chip for it.
+- modv2's `ctrl+x` shortcuts (`modv2-keys`) are Claude-only for now; Pi keeps `alt+m`.
 
 ## Risks and open items
 

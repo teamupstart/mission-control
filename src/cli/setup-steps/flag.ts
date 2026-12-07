@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { daemonBaseUrl, readDaemonToken } from "../../mod/daemon-link.ts";
-import { MODV2_LAUNCHER_FLAG_ID } from "../../shared/feature-flag-registry.ts";
+import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "../../shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagsConfig } from "../../shared/feature-flags.ts";
 import { DEFAULT_MOD } from "../../shared/mod-plugins.ts";
 import { checkDaemon, checkFlag, fetchHealth } from "./checks.ts";
@@ -13,8 +13,9 @@ export const implemented = true;
 
 /**
  * Turns on the preview flags the chosen mod needs: `headless-mode` always, and for v2 the launcher
- * (`modv2-launcher`), so a new Claude Code session opens on the launcher menu. `--off` turns both
- * off. With `--mod v1` the launcher flag is left as it is: v1 has no launcher to show.
+ * (`modv2-launcher`), so a new Claude Code session opens on the launcher menu, and the keyboard
+ * shortcuts (`modv2-keys`). `--off` turns them all off. With `--mod v1` the v2 flags are left as they
+ * are: v1 has no launcher or shortcuts to show.
  */
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
@@ -36,10 +37,12 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       const config = await readFlags(deps);
       if (resolveFeatureFlag(MODV2_LAUNCHER_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_LAUNCHER_FLAG_ID, wanted);
       messages.push(`the Claude Code launcher is ${wanted ? "on" : "off"}`);
+      if (resolveFeatureFlag(MODV2_KEYS_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_KEYS_FLAG_ID, wanted);
+      messages.push(`the Claude Code keyboard shortcuts are ${wanted ? "on" : "off"}`);
     }
     return { id, status: "ok", message: messages.join("; "), ...(wanted && current.status === "ok" ? { checks: [current] } : {}) };
   } catch (error) {
-    return { id, status: "failed", message: `could not change the preview flags (headless-mode and the launcher): ${error instanceof Error ? error.message : String(error)}` };
+    return { id, status: "failed", message: `could not change the preview flags (headless-mode, the launcher and the keyboard shortcuts): ${error instanceof Error ? error.message : String(error)}` };
   }
 }
 

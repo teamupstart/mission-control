@@ -3,13 +3,14 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
-import { daemonBaseUrl } from "../../mod/daemon-link.ts";
+import { daemonBaseUrl, readDaemonToken, tokenFileCandidates, type DaemonEnv } from "../../mod/daemon-link.ts";
 import { MOD_NAME } from "../../mod/constants.ts";
 import { DEFAULT_MOD, MOD_PLUGIN_NAMES, MOD_VERSIONS, modPluginId, type ModVersion } from "@shared/mod-plugins.ts";
 import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
 import type { SetupDeps } from "./context.ts";
+import { checkKeys } from "./keys.ts";
 import { checkForemanLaunchAgent, checkModsCanLoad } from "./mods-checks.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -212,6 +213,35 @@ export function checkFlag(health: unknown): DoctorCheck {
   return { name: "flag", status: "fail", message: "the headless-mode preview flag is off", fix: "Turn on `headless-mode` under Settings, Preview features, in Mission Control." };
 }
 
+/**
+ * Whether the daemon accepts the token the mod will send. The health read is unauthenticated, so
+ * a mod reading the wrong state directory passed every other check and then showed "refused the
+ * token" in Claude. This asks a `/dispatch/` route, which is the one place the token is checked.
+ */
+export async function checkToken(health: unknown, deps: SetupDeps): Promise<DoctorCheck> {
+  if (daemonHealthCompatibility(health, DAEMON_PROTOCOL_CAPABILITIES.homeDispatch) !== "compatible") {
+    return { name: "token", status: "fail", message: "cannot be checked until the daemon answers with the flag on", fix: "Fix the daemon and flag checks first." };
+  }
+  const env: DaemonEnv = { ...deps.env, MISSION_HOME: deps.stateDir };
+  const token = await readDaemonToken(env, (path) => readFile(path, "utf8"));
+  const source = env.MISSION_API_TOKEN?.trim() ? "MISSION_API_TOKEN" : tokenFileCandidates(env).join(" or ");
+  const pointHere = "Point MISSION_HOME at the state directory the running Mission Control uses, then run `mctl doctor` again.";
+  if (!token) return { name: "token", status: "fail", message: `no daemon token in ${source}`, fix: pointHere };
+  let reply: Awaited<ReturnType<SetupDeps["fetch"]>>;
+  try {
+    reply = await deps.fetch(`${daemonBaseUrl(deps.env)}/dispatch/inbox?repo=*`, {
+      headers: { "x-harness-token": token, "x-harness-surface": "cli" },
+      signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+    });
+  } catch (error) {
+    const detail = isTimeout(error) ? `no answer within ${HEALTH_TIMEOUT_MS / 1000} s` : error instanceof Error ? error.message : String(error);
+    return { name: "token", status: "fail", message: `the token could not be checked (${detail})`, fix: "Run `mctl doctor` again once Mission Control answers." };
+  }
+  if (reply.ok) return { name: "token", status: "ok", message: "the daemon accepts the token the mod sends" };
+  if (reply.status === 401) return { name: "token", status: "fail", message: `the daemon refused the token in ${source}`, fix: pointHere };
+  return { name: "token", status: "fail", message: `the token could not be checked (HTTP ${reply.status})`, fix: "Run `mctl doctor` again; if it repeats, restart Mission Control." };
+}
+
 /** `mod-enabled` and `mod-current`, from one listing and the staged `plugin.json`. */
 export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing?: Promise<Awaited<ReturnType<typeof readInstalledMod>>>): Promise<DoctorCheck[]> {
   // Inside `mctl setup` the mod step has just read this listing after installing; reuse it.
@@ -347,7 +377,7 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
       ? Promise.resolve(deps.runCache.installed)
       : readInstalledMod(claude, deps).catch((error: unknown) => ({ error: error instanceof Error ? error.message : String(error) }))
     : null;
-  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), ...(await checkModsCanLoad(claude, deps, listing))];
+  const checks: DoctorCheck[] = [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...(await checkModsCanLoad(claude, deps, listing))];
   if (claude) checks.push(...(await checkInstalled(claude, deps, listing!)));
   else {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
@@ -355,7 +385,9 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
   }
   // mod-calls judges the same mod the listing selected: setup's choice, or the one installed.
   const listed = listing ? await listing : null;
-  checks.push(await checkModCalls(claude, deps, listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD)));
+  const judged = listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD);
+  checks.push(await checkModCalls(claude, deps, judged));
+  checks.push(await checkKeys(deps, judged));
   checks.push(checkForemanLaunchAgent(deps));
   checks.push(...(await checkPi(deps)));
   return checks;
@@ -369,5 +401,5 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
-  return [check, checkDaemon(health, deps), checkFlag(health.body), ...canRun, await checkDevPlugin(pluginDir), checkForemanLaunchAgent(deps), ...(await checkPi(deps))];
+  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps, deps.mod ?? DEFAULT_MOD), checkForemanLaunchAgent(deps), ...(await checkPi(deps))];
 }

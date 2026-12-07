@@ -101,10 +101,14 @@ const CHECK_LABELS: Record<string, string> = {
   "mod-calls": "Mods can load: the staged mod is valid",
   "mod-enabled": "Mod installed and enabled",
   "mod-current": "Mod is the current build",
+  keys: "Keyboard shortcuts bound in Claude Code",
   "pi-flag": "Pi headless mode is on",
   "pi-extension": "Pi integration installed",
   "pi-dev": "Pi loads the dev extension",
 };
+
+/** Doctor checks the app answers by being the daemon, so readiness never shows them as rows. */
+export const APP_KNOWN_CHECKS: ReadonlySet<string> = new Set(["daemon", "flag", "token"]);
 
 function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   const state = check.status === "ok" ? "ok" : check.status === "warn" ? "unknown" : "missing";
@@ -112,8 +116,9 @@ function checkRow(check: DoctorCheck): HeadlessReadinessRow {
   if (state === "ok") return { id: check.name, label, state, detail: oneLine(check.message), fix: { kind: "none" } };
   // A check that could not run says to fix another one first; running the mod step would not help.
   const blocked = check.message.startsWith("cannot be checked");
-  // The setup step that fixes a check, when running it would: `mod` for the mod's checks, `pi` for Pi's.
-  const step = check.name.startsWith("mod-") ? "mod" : check.name.startsWith("pi-") ? "pi" : null;
+  // The step that fixes the check, when running one would: the mod step for the `mod-` checks, the keys
+  // step for `keys`, the pi step for Pi's.
+  const step = check.name.startsWith("mod-") ? "mod" as const : check.name === "keys" ? "keys" as const : check.name.startsWith("pi-") ? "pi" as const : null;
   const fix: HeadlessReadinessRow["fix"] = step && !blocked
     ? { kind: "step", step }
     : check.fix ? { kind: "manual", text: check.fix } : { kind: "none" };
@@ -127,9 +132,10 @@ export async function headlessReadiness(deps: HeadlessSetupDeps): Promise<Headle
     mctlCommandState({ home: deps.home(), loginPath: deps.loginPath(), ...(deps.appSearch ? { app: deps.appSearch } : {}) }),
     runChecks(setupDeps),
   ]);
-  // Every doctor check except the two the app already knows (the daemon answered, the flag is on) is a
-  // row, in doctor's order, so a check added to doctor shows up here without another list to edit.
-  const rows = checks.filter((check) => check.name !== "daemon" && check.name !== "flag").map(checkRow);
+  // Every doctor check except the three the app already knows (the daemon answered, the flag is on, and
+  // the daemon owns its token) is a row, in doctor's order, so a check added to doctor shows up here
+  // without another list to edit.
+  const rows = checks.filter((check) => !APP_KNOWN_CHECKS.has(check.name)).map(checkRow);
   return { rows: [mctlRow(command), ...rows] };
 }
 

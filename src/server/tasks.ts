@@ -80,7 +80,8 @@ import {
 } from "@shared/pipeline.ts";
 import { isAnnotationOnlyUpdate, TASK_ANNOTATION_FIELDS } from "@shared/protocol.ts";
 import { bulkTaskPatch } from "@shared/task-bulk.ts";
-import { capabilitiesFor, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessUnavailableWhy, supportsAdvisor, supportsEffort } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { canMessage, canRename, innermostPane, paneToken } from "@shared/pane.ts";
 import { foremanConcludedMission } from "@shared/schedules.ts";
 import { declaredBlockers, type BacklogBlocker } from "@shared/backlog.ts";
@@ -556,6 +557,7 @@ export function withCurrentAnnotation(stale: Task, current: Task | undefined): T
 
 /** A launch effort named for a harness that cannot be launched with it. */
 export class TaskEffortUnsupportedError extends Error {}
+export class TaskHarnessUnavailableError extends Error {}
 
 /** A Persona the task cannot launch with: missing, archived, or on a kind that cannot carry one. */
 export class TaskPersonaError extends Error {}
@@ -3758,6 +3760,10 @@ export class TaskManager {
     // follow-up, an ensemble member - inherits the kind default without any of them
     // learning that kind defaults exist. A caller that named an agent keeps it verbatim.
     const agent = resolveTaskAgent(input.kind, input.agent);
+    const unavailableHarness = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    if (unavailableHarness) {
+      throw new TaskHarnessUnavailableError(unavailableHarness);
+    }
     // The half of `DispatchSchema`'s effort refinement that a browser-safe schema cannot run:
     // with the agent omitted there, the harness the level was chosen for is not known until
     // this line.

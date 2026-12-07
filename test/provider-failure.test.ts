@@ -53,6 +53,7 @@ test("capacity wording from each harness is recognized, and account limits are n
     "Opus is experiencing high load, please use /model to switch to Sonnet",
     'API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}',
     "Server is temporarily limiting requests (not your usage limit)",
+    "RESOURCE_EXHAUSTED: model is overloaded, try again shortly",
   ]) {
     assert.equal(isProviderCapacityMessage(message), true, message);
   }
@@ -62,7 +63,16 @@ test("capacity wording from each harness is recognized, and account limits are n
     "HTTP 429 from provider",
     "Invalid API key",
     "prompt is too long",
+    "RESOURCE_EXHAUSTED: Quota exceeded for quota metric 'generativelanguage.googleapis.com/generate_content_free_tier_requests'",
   ]) {
     assert.equal(isProviderCapacityMessage(message), false, message);
   }
+});
+
+test("Gemini authentication and token exhaustion strings classify cleanly", () => {
+  assert.equal(new ProviderFailure("API_KEY_INVALID: API key not valid").kind, "authentication");
+  assert.equal(new ProviderFailure("UNAUTHENTICATED: request missing valid credentials").kind, "authentication");
+  assert.equal(new ProviderFailure("auth error", "API_KEY_INVALID").kind, "authentication");
+  assert.equal(isTokenExhaustion("The input token count (1200000) exceeds the maximum number of tokens allowed (1048576)."), true);
+  assert.equal(isTokenExhaustion("Quota exceeded for quota metric 'requests'"), true);
 });

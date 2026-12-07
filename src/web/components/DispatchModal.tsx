@@ -5,7 +5,6 @@ import { dependencyInputKey, dependencyInputOf } from "@shared/task-bulk.ts";
 import { STACKING_SHIPPED_DEFAULT, type StackingMode } from "@shared/stacking.ts";
 import { useCallback, useContext, useEffect, useEffectEvent, useId, useMemo, useRef, useState, type MutableRefObject } from "react";
 import {
-  AGENT_TYPES,
   TASK_KINDS,
   type Task,
   type Session,
@@ -22,7 +21,8 @@ import {
   taskKindEffort,
   taskKindModel,
 } from "@shared/kind-defaults.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, pickableAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { modelLabel, providerModelDefault } from "@shared/model.ts";
 import { ADVISOR_CHOICE_LABELS, resolveLaunchAdvisor, type AdvisorResolution } from "@shared/advisor.ts";
 import {
@@ -1582,6 +1582,7 @@ function DispatchModal({
   });
   // Voice addressing: the Advanced fold's call sign, checked against who else answers to a name.
   const voiceNames = useFeatureFlag(VOICE_FLAG);
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const voiceRoster = useContext(VoiceRosterContext);
   const callSignRoster = useMemo(
     () => rosterWithout(voiceRoster, editing ? taskSpokenNameKey(editing.id) : null),
@@ -1728,8 +1729,8 @@ function DispatchModal({
   const managedPipeline = draft.kind === "pipeline" && pipelineLaunchRuntime === "agent-sdk";
   const advisorSpec = capabilitiesFor(draft.agent).advisor;
   const selectableAgents = managedPipeline
-    ? AGENT_TYPES.filter(supportsManagedPipelineHost)
-    : AGENT_TYPES;
+    ? pickableAgentTypes(geminiEnabled, draft.agent).filter(supportsManagedPipelineHost)
+    : pickableAgentTypes(geminiEnabled, draft.agent);
   const kindAvailable = (kind: TaskKind): boolean => {
     const behavior = TASK_KIND_BEHAVIOR[kind];
     if (behavior.repoAvailability === "workspace") return true;

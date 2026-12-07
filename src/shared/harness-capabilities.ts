@@ -12,6 +12,8 @@ import type {
 // `AGENT_IDENTITY`'s job - a second register on a capability object is the exact defect
 // Phase 0 collapsed.
 import { AGENT_IDENTITY } from "./agent.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "./feature-flag-registry.ts";
+import type { FeatureFlagId } from "./feature-flags.ts";
 import type { StandingInstructionsMechanism } from "./standing-instructions.ts";
 
 // The Harness axis' PURE half: what an agent can do, spelled as data, with no `node:`
@@ -597,6 +599,8 @@ interface HarnessCapabilitiesBase {
   residentCompaction: { betweenIterations: boolean; nativeBackstop: boolean } | null;
   /** Matches this entry's key in `HARNESS_CAPABILITIES`. */
   id: AgentType;
+  /** Preview flag gating visibility and new dispatches for this harness, or null when generally available. */
+  previewFlag: FeatureFlagId | null;
   /**
    * The runtimes this harness can be driven over, in preference order.
    *
@@ -697,6 +701,7 @@ export const CLAUDE_SKILLS: SkillsSpec & { reloadCommand: string } = {
 export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   claude: {
     id: "claude",
+    previewFlag: null,
     sdkDriverStoppable: true,
     // The list declares what the harness supports; dispatch takes the configured runtime.
     // `"sdk"` here and `HARNESSES.claude.sdk` are one fact in two files
@@ -848,6 +853,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   },
   codex: {
     id: "codex",
+    previewFlag: null,
     sdkDriverStoppable: true,
     // `codex app-server` JSON-RPC, behind `HARNESSES.codex.sdk` - one fact in two files
     // (`harness-sdk.test.ts`). This list declares support, not a preference order.
@@ -1015,6 +1021,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
   },
   pi: {
     id: "pi",
+    previewFlag: null,
     // Pi's `AgentSessionRuntime` runs inside the daemon (`SdkSupervisor.driverProcessId` is null).
     sdkDriverStoppable: false,
     // Both, since Pi's own SDK landed behind `HARNESSES.pi.sdk`. ONE fact in two files
@@ -1149,7 +1156,87 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
     },
     artifactPublishing: { publishes: false, unavailable: "Pi has no tool for publishing a file as a shareable page." },
   },
+  gemini: {
+    id: "gemini",
+    previewFlag: GEMINI_INTEGRATION_FLAG_ID,
+    // Embedded ACP driver (Phase 2) will run as a daemon-owned child process.
+    sdkDriverStoppable: true,
+    residentCompaction: null,
+    // Phase 1 ships terminal-only; Phase 2 promotes this to `["terminal", "sdk"]` alongside `HARNESSES.gemini.sdk`.
+    runtimes: ["terminal"],
+    // `gemini --resume <sessionId>` reopens a saved conversation in a terminal.
+    resumes: true,
+    discoversModels: true,
+    modelProviderSignIn:
+      "Gemini CLI only lists models available to your signed-in Google account or API key. Run gemini in a terminal to sign in, or set GEMINI_API_KEY, and try again.",
+    permissionModes: {
+      pickable: ["default", "acceptEdits", "plan", "bypassPermissions"],
+      liveControl: { kind: "cycle" },
+      onDispatch: "acceptEdits",
+      launchArgs: (mode) => {
+        switch (mode) {
+          case "acceptEdits":
+            return ["--approval-mode", "auto_edit"];
+          case "plan":
+            return ["--approval-mode", "plan"];
+          case "bypassPermissions":
+            return ["--approval-mode", "yolo"];
+          default:
+            return ["--approval-mode", "default"];
+        }
+      },
+    },
+    skills: null,
+    skillSelection: null,
+    mcpSelection: null,
+    extensions: null,
+    workQueue: null,
+    clearContext: { command: "/clear" },
+    mcp: null,
+    missionTools: null,
+    effort: null,
+    advisor: null,
+    multiRepoDispatch: null,
+    interrupt: { runtimes: ["terminal"] },
+    steering: null,
+    standingInstructions: { outOfBand: {} },
+    artifactPublishing: {
+      publishes: false,
+      unavailable: "Gemini CLI has no tool for publishing a file as a shareable page.",
+    },
+  },
 };
+
+/** Whether this harness is available for new selections and launches under the current flag state. */
+export function harnessAvailable(agent: AgentType, geminiEnabled: boolean): boolean {
+  const flag = HARNESS_CAPABILITIES[agent].previewFlag;
+  if (!flag) return true;
+  return flag === GEMINI_INTEGRATION_FLAG_ID ? geminiEnabled : true;
+}
+
+/** Harnesses offered for fresh selection, hiding preview harnesses while their flag is off. */
+export function visibleAgentTypes(geminiEnabled: boolean): readonly AgentType[] {
+  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled));
+}
+
+/**
+ * Harnesses selectable in a picker that may already hold a saved choice.
+ * Keeps `current` retained in declaration order even while its preview flag is off so editing
+ * unrelated fields never silently overwrites a stored agent choice.
+ */
+export function pickableAgentTypes(
+  geminiEnabled: boolean,
+  current?: AgentType | null,
+): readonly AgentType[] {
+  return AGENT_TYPES.filter((agent) => harnessAvailable(agent, geminiEnabled) || agent === current);
+}
+
+/** Refusal sentence when a preview harness is requested while its feature flag is off, or null. */
+export function harnessUnavailableWhy(agent: AgentType, geminiEnabled: boolean): string | null {
+  if (harnessAvailable(agent, geminiEnabled)) return null;
+  const flag = HARNESS_CAPABILITIES[agent].previewFlag;
+  return `${AGENT_IDENTITY[agent].label} is currently behind the ${flag} preview feature flag. Enable it in Settings > Feature flags first.`;
+}
 
 /**
  * One agent's capabilities. Total by construction - the record cannot have a hole.
@@ -1193,9 +1280,11 @@ export function launchEffortLevels(
  * back on another, and offering the whole vocabulary would do it more often. The intersection
  * is the set that survives whichever harness the kind resolves to.
  */
-export function portableEffortLevels(): readonly ThinkingLevel[] {
-  const agents = Object.keys(HARNESS_CAPABILITIES) as AgentType[];
-  const [first, ...rest] = agents;
+export function portableEffortLevels(
+  agents: readonly AgentType[] = visibleAgentTypes(false),
+): readonly ThinkingLevel[] {
+  const effortAgents = agents.filter((agent) => HARNESS_CAPABILITIES[agent].effort !== null);
+  const [first, ...rest] = effortAgents;
   if (!first) return [];
   return launchEffortLevels(first, null).filter((level) =>
     rest.every((agent) => launchEffortLevels(agent, null).includes(level)),

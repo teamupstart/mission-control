@@ -127,10 +127,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // The tour window adds POST /api/achievements/tour, which answers 404 with `achievements` off.
   // Celebrations add POST /api/achievements/batches/:id/ack and POST /api/achievements/digest/ack,
   // which answer 404 with `achievements` off.
+  // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
+  // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 530);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "29c39bb5d6ebee7edd89840c413ab8762ee002781b9840e8e6b6321ec13231b4");
+    "c4afd3226e3a1b8ae37c22c535f1e0cc0a3c45c7e18b96fa741989041921ddab");
 });
 
 function sourceFiles(dir: string): string[] {

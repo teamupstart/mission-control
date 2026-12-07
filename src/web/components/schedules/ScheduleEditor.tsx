@@ -9,8 +9,9 @@ import type {
 } from "@shared/schedules.ts";
 import { SCHEDULE_CATCHUP_CREATE_CAP } from "@shared/schedules.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { AGENT_TYPES } from "@shared/types.ts";
-import { capabilitiesFor, portableEffortLevels } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, pickableAgentTypes, portableEffortLevels } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import type { WorkflowSummary } from "@shared/workflow.ts";
 import type { KindWorkflowDefaults } from "@shared/task.ts";
 import {
@@ -205,6 +206,7 @@ export function ScheduleEditor({
   onBusyChange?: (busy: boolean) => void;
 }): React.JSX.Element {
   const { resolve: resolveModels } = useHarnessModelCatalogs();
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const [draft, setDraft] = useState<EditorDraft>(() =>
     schedule ? draftFromSchedule(schedule) : emptyDraft(),
   );
@@ -569,7 +571,7 @@ export function ScheduleEditor({
                   }
                 >
                   <option value="">Inherit - this kind's agent</option>
-                  {AGENT_TYPES.map((agent) => (
+                  {pickableAgentTypes(geminiEnabled, draft.agent || null).map((agent) => (
                     <option key={agent} value={agent}>
                       {AGENT_IDENTITY[agent].label}
                     </option>

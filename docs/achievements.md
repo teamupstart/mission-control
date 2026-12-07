@@ -5,8 +5,9 @@ feature (a locked achievement always says how to unlock it) or rewards a real ou
 merged pull request. Together they raise the user's Mission Control level from 0 to 4.
 
 Achievements are behind the `achievements` preview flag in Settings > Feature flags. This release
-ships the tracker, the catalogue, storage and a read API. Nothing is drawn in the dashboard yet:
-no title-bar glyph, page or celebration.
+ships the tracker, the catalogue, storage and a read API, and the dashboard's achievements page,
+its ✦ title-bar glyph and Settings > Achievements (see [Page and settings](#page-and-settings)).
+Celebrations are not drawn yet.
 
 ## The catalogue
 
@@ -125,7 +126,49 @@ what it was given and is retried by the next one.
 Tracking carries on quietly: what unlocks meanwhile is held, and turning the switch back on folds
 everything held into one batch, shown as one summary. Every flip of the switch is announced to the
 dashboards, with the view alone when nothing was held. `UiConfig.achievementsChime` (on by default)
-turns the unlock chime off. Neither has a Settings control yet.
+turns the unlock chime off. Both live in Settings > Achievements; during the preview the off switch
+is the flag itself (see [Page and settings](#page-and-settings)). Both keys stay operational state,
+so a settings backup never carries or restores them.
+
+## Page and settings
+
+While the flag is on, these surfaces exist. While it is off, none of them renders: no glyph, no
+route (`#/achievements` lands on the fleet), no Settings category and no palette row.
+
+- **The ✦ glyph** sits in the title bar's tools cluster, before the ⚙ gear, and opens
+  `#/achievements`. It carries no level, count or dot, and takes the gear's tint while its page is
+  open. It is the optional title-bar item `achievements`, so Settings > Display > Title bar can hide
+  it; hiding it keeps achievements on and the page reachable from the palette and Settings. That
+  row is listed only while achievements are shown.
+- **The page**, `#/achievements`, is the Career track: the header ("Your track", the level and how
+  many of the achievements on offer are earned), the level track with each level's gates, the next
+  stop with a card per gate, the ladders with their log-spaced tick rails (◆ marks a tier a level
+  needs), and the First time, Discovery and Craft groups with every offered achievement, locked or
+  unlocked. A locked item shows its how-to; an unlocked one what you did and when ("Before <day>"
+  for one the backfill found, "Just now" or the day for a live one). It reads the achievements store,
+  so it updates live. `#/achievements?item=<key>` scrolls to an achievement (or a tier's ladder),
+  which glows once and settles; under reduced motion it keeps a static highlight. First pipeline is
+  hidden while the pipeline integration is not offered, and Call sign and Speak up say to turn on
+  Voice while it is off. With the off switch off the page shows an off state linking to Settings.
+- **Settings > Achievements** (✦, Sessions) holds the chime row, "Play a chime when you unlock
+  something", with ♪ Hear it, and a note on where to find the page. During the preview a note
+  points to the flag in Settings > Feature flags in place of the "Show achievements" switch, which
+  appears when the flag's stage becomes `default-on`. Both keys are published to `mission_settings`
+  (`ui.achievementsEnabled`, `ui.achievementsChime`), as is the glyph's row
+  (`ui.hiddenTopbarItems.achievements`). That row follows the same rule as its Display checkbox:
+  the `available` predicate on the `achievements` entry in `src/shared/topbar-items-settings.ts`,
+  which both the panel and the server owner read.
+- **The palette** lists an Achievements page row while achievements are shown.
+- **Chimes.** `src/web/lib/chime.ts` has two kinds of its own, `achievement` (a short rising
+  two-note figure) and `achievement-level` (the same opening, a little longer), distinct from the
+  voice routing chime and sharing its rate limit and gesture rule. Hear it plays `achievement`.
+- **Skins.** The tone is `--achievement`, an alias of each skin's `--find`, used for fills, borders,
+  rails and emblems. The few gold words use `--achievement-ink`, which Daylight and Paper darken to
+  clear 4.5:1. Body text stays in `--fg` and `--muted`.
+
+None of these surfaces records a telemetry experience event: App's route effect skips the page and
+the Settings category, and the palette records no selection for a row that leads to either
+(`src/web/achievements/telemetry.ts`).
 
 ## Batches
 
@@ -171,5 +214,6 @@ and the dashboard reads the route with a plain request that records no action.
 Agents see nothing about achievements in prompts, standing instructions, MCP tools or skills. The
 event stream (`/events`) withholds `achievements` events from a caller carrying an agent's marks,
 exactly as `GET /api/achievements` refuses it.
-The one exception is the `mission_settings` listing, which names the Achievements flag.
+The one exception is the `mission_settings` listing, which names the Achievements flag and its
+setting rows: the off switch, the chime and the glyph's title-bar row.
 `test/achievements-agent-invisibility.test.ts` holds that line.

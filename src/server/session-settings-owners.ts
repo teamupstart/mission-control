@@ -25,12 +25,12 @@ import {
 import { DatabaseBackupsConfigPatchSchema } from "@shared/database-backups.ts";
 import { StorageLimitsConfigPatchSchema } from "@shared/storage-limits.ts";
 import { EMULATOR_IDS, MULTIPLEXER_IDS } from "@shared/terminal.ts";
-import { TOPBAR_ITEMS } from "@shared/topbar-items-settings.ts";
+import { TOPBAR_ITEMS, topbarItemAvailable, type TopbarItemContext } from "@shared/topbar-items-settings.ts";
 import { INBOX_CATEGORIES } from "@shared/inbox/categories.ts";
 import { AGENT_TYPES, type AgentType } from "@shared/types.ts";
 import { HARNESS_LAUNCHED_TASK_KINDS, TASK_KIND_INFO } from "@shared/task.ts";
 import { appConfigRevision } from "./db.ts";
-import { RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, RESIDENT_CARD_NAMES_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
 import { getCostConfig } from "./cost.ts";
@@ -54,6 +54,11 @@ import { bindTypedSettings, choices, field } from "./typed-settings.ts";
 const inspectorIsPrivate = () => getInspectorConfig().mode !== "live";
 const residentCardNamesEnabled = () => featureEnabled(RESIDENT_CARD_NAMES_FLAG_ID);
 const voiceEnabled = () => featureEnabled(VOICE_FLAG);
+const achievementsFlagOn = () => featureEnabled(ACHIEVEMENTS_FLAG_ID);
+const serverTopbarContext = (): TopbarItemContext => ({
+  flagOn: featureEnabled,
+  achievementsEnabled: getUiConfig(false).achievementsEnabled,
+});
 
 type Apply<Schema extends z.ZodType, Read extends () => unknown> = (patch: z.output<Schema>) => ReturnType<Read>;
 
@@ -127,7 +132,9 @@ const uiFields = [
   ...RESIDENT_CARD_NAME_STYLES.map(id => membership("residentCardNameStyles", id, "board-card",
     `Resident name: ${RESIDENT_CARD_NAME_COPY[id].label}`, residentCardNamesEnabled)),
   ...TOPBAR_ITEMS.map(item => item.kind === "optional"
-    ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`)
+    // A gated item (the ✦ glyph) is offered exactly when the panel lists its checkbox.
+    ? membership("hiddenTopbarItems", item.id, "topbar", `Hide ${item.label} in the top bar`,
+      item.available ? () => topbarItemAvailable(item, serverTopbarContext()) : undefined)
     : membership("compactTopbarItems", item.id, "topbar", `Compact ${item.label} in the top bar`)),
   ...PAUSE_CARD_CONTROLS.map(id => membership("pauseCardControls", id, "pause-controls", `Show card pause ${id}`)),
   ...PAUSE_CONSOLE_CONTROLS.map(id => membership("pauseConsoleControls", id, "pause-controls", `Show console pause ${id}`)),
@@ -149,6 +156,10 @@ const uiFields = [
     },
   })),
   uiField("keybindingHints", "keyboard-chrome", { label: "Show shortcut hints" }),
+  // Settings > Achievements, offered while the `achievements` preview is on (decision R2 lets
+  // `mission_settings` list them). Off keeps tracking; the chime is the unlock sound.
+  uiField("achievementsEnabled", "achievements-show", { label: "Show achievements", available: achievementsFlagOn }),
+  uiField("achievementsChime", "achievements-chime", { label: "Achievements chime", available: achievementsFlagOn }),
   uiField("residentDrawerPinned", "dashboard-chrome", { label: "Pin the residents drawer" }),
   uiField("conversationRailCollapsed", "dashboard-chrome", { label: "Collapse the conversation rail" }),
   uiField("blockedFrameCollapsed", "dashboard-chrome", { label: "Collapse the blocked frame" }),

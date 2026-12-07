@@ -29,7 +29,7 @@ follow the dashboard's feature and build gates.
 | `format-messages` | 2 | Read/write | UI config `richText` |
 | `board-card` | 2 | Read/write | UI config `hiddenDisplayItems` per `DISPLAY_ITEMS` entry, plus `taskKindCard`, `backgroundAgentsStyle`, `callSignCardStyle` (offered while the `voice` flag is on) and `residentCardNameStyles`. A hidden-item value of true hides it. The seed marker is derived. |
 | `pause-controls` | 2 | Read/write | UI config `pauseCardControls` and `pauseConsoleControls` per shown action. Pause itself is operational. |
-| `topbar` | 2 | Read/write | UI config `hiddenTopbarItems` and `compactTopbarItems` per configurable item. A hidden-item value of true hides it. |
+| `topbar` | 2 | Read/write | UI config `hiddenTopbarItems` and `compactTopbarItems` per configurable item. A hidden-item value of true hides it. The `achievements` item is offered while the `achievements` flag is on. |
 | `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
@@ -88,6 +88,8 @@ follow the dashboard's feature and build gates.
 | `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
 | `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
 | `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
+| `achievements-show` | 2 | Read/write | UI config `ui.achievementsEnabled`, the Achievements off switch, offered while the `achievements` flag is on. Off hides every achievements surface; tracking continues. Operational, so no settings backup carries it. |
+| `achievements-chime` | 2 | Read/write | UI config `ui.achievementsChime`, the unlock chime, offered while the `achievements` flag is on. Operational, so no settings backup carries it. |
 | `cost-track` | 3 | Protected | Cost owner `enabled` affects external export and user-local Claude settings |
 | `cost-interval` | 3 | Read/write | `cost.exportIntervalMs` reconciles the Claude settings file through the cost owner. |
 | `cost-view` | 2 | Read/write | Cost config `view` |

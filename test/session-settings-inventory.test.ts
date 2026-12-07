@@ -75,7 +75,7 @@ const dispositions = {
   away: { away: "Live presence", awaySince: "Derived timestamp" },
   inspector: { localReview: "Operator preference in Inspector settings while the preview is enabled" },
   skills: { defaultSkillEnabled: "Inherited catalog seed", generation: "Derived watermark", generationAt: "Derived timestamp" },
-  ui: { achievementsChime: "Owner lands with Settings > Achievements (achievements Phase 4)", achievementsEnabled: "Owner lands with Settings > Achievements (achievements Phase 4)", announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", trustStaged: "Operator staging" },
+  ui: { announcedTours: "Onboarding state", guidedTour: "Onboarding state", hiddenDisplayItemsSeed: "Migration marker", inboxCategoriesSeeded: "Migration marker", trustStaged: "Operator staging" },
   residents: { skillSources: "Controls instructions loaded by future residents", mcpServers: "Controls executable programs and environment" },
 } as const;
 

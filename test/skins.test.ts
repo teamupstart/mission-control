@@ -77,7 +77,7 @@ function contrast(a: string, b: string): number {
 
 const SURFACES = ["--bg", "--panel", "--panel-2"];
 /** Text and state tones that must read as small text. `--held` aliases `--purple`. */
-const AA_TONES = ["--fg", "--muted", "--dim", "--working", "--idle", "--attention", "--danger", "--held"];
+const AA_TONES = ["--fg", "--muted", "--dim", "--working", "--idle", "--attention", "--danger", "--held", "--achievement-ink"];
 /** `--exited` marks a finished session and is meant to recede: 3:1, not 4.5:1. Default's own
  *  measures 3.94:1 on `--panel-2`, so 4.5:1 would force a change to today's look. */
 const RECEDING_TONES = ["--exited"];

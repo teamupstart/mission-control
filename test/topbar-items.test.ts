@@ -55,8 +55,13 @@ const noop = (): void => {};
 
 /** The bar against the preview's fixture fleet, which populates every optional item. */
 function bar(layout: Layout, scheduleAttentionCount = 0): string {
-  return renderToStaticMarkup(
-    createElement(Topbar, {
+  return renderToStaticMarkup(createElement(Topbar, barProps(layout, scheduleAttentionCount)));
+}
+
+type BarProps = Parameters<typeof Topbar>[0];
+
+function barProps(layout: Layout, scheduleAttentionCount = 0): BarProps {
+  return {
       layout,
       page: "fleet",
       onNavigatePage: noop,
@@ -76,6 +81,8 @@ function bar(layout: Layout, scheduleAttentionCount = 0): string {
       onOpenForemanSettings: noop,
       onOpenDispatch: noop,
       onOpenFeedback: noop,
+      // Present while achievements are shown, which is the only time the ✦ glyph can draw.
+      onOpenAchievements: noop,
       gearDot: null,
       gearPhrase: null,
       onGear: noop,
@@ -84,8 +91,7 @@ function bar(layout: Layout, scheduleAttentionCount = 0): string {
       away: null,
       setAway: async () => {},
       buffered: null,
-    }),
-  );
+  } as BarProps;
 }
 
 /** What each optional item draws on the bar - present by default, absent once hidden. */
@@ -96,6 +102,7 @@ const OPTIONAL_MARKERS: Record<string, RegExp> = {
   search: /class="filter-box"/,
   cost: /class="spend-chip"/,
   feedback: /aria-label="Report product feedback"/,
+  achievements: /aria-label="Achievements"/,
   alerts: /aria-label="Alerts &amp; away mode - muted"/,
   pauseAll: /aria-label="Pause all"/,
 };
@@ -116,7 +123,7 @@ const COMPACT_MARKERS: Record<string, RegExp> = {
 test("the registry is the two lists the request names, and nothing else", () => {
   assert.deepEqual(
     TOPBAR_ITEMS.filter((item) => item.kind === "optional").map((item) => item.id),
-    ["sessions", "needYou", "working", "search", "cost", "feedback", "alerts", "pauseAll"],
+    ["sessions", "needYou", "working", "search", "cost", "feedback", "achievements", "alerts", "pauseAll"],
   );
   assert.deepEqual(
     TOPBAR_ITEMS.filter((item) => item.kind === "compactable").map((item) => item.id),
@@ -206,6 +213,11 @@ test("the panel offers a checkbox per optional item and a size choice per contro
   const html = renderToStaticMarkup(createElement(TopbarPanel));
   assert.match(html, /data-anchor="display\/topbar"/);
   for (const item of TOPBAR_ITEMS) {
+    // Listed only while achievements are shown; the flag is off here. Pinned in its own test.
+    if (item.id === "achievements") {
+      assert.doesNotMatch(html, /aria-label="Achievements"/, "the glyph row is listed while achievements are off");
+      continue;
+    }
     if (item.kind === "optional") {
       const box = html.match(new RegExp(`<input type="checkbox"[^>]*aria-label="${item.label}"[^>]*>`))?.[0];
       assert.ok(box, `no checkbox for ${item.label}`);
@@ -265,3 +277,39 @@ test("minimizing Recurring missions keeps its attention badge in the markup", ()
   }
 });
 
+
+test("the ✦ glyph draws only with a handler, and its Display row only while achievements are shown", async () => {
+  const { FeatureFlagsContext } = await import("../src/web/useFeatureFlag.ts");
+  // No handler (the flag is off, or Settings > Achievements turned them off): no glyph, whatever
+  // the operator's Top bar choice says.
+  const { onOpenAchievements: _omitted, ...withoutAchievements } = barProps(DEFAULT_TOPBAR_LAYOUT);
+  const withoutHandler = renderToStaticMarkup(createElement(Topbar, withoutAchievements));
+  assert.doesNotMatch(withoutHandler, /aria-label="Achievements"/);
+  // On its own page it takes the gear's active tint and says it is the current page.
+  const onPage = renderToStaticMarkup(createElement(Topbar, {
+    ...barProps(DEFAULT_TOPBAR_LAYOUT),
+    page: "achievements",
+  }));
+  assert.match(onPage, /class="ghost-btn glyph-btn achievements-btn is-active"[^>]*aria-label="Achievements"[^>]*aria-current="page"/);
+  // It sits before the gear and carries no level, count or dot.
+  const glyph = onPage.match(/<button class="ghost-btn glyph-btn achievements-btn[^"]*"[^>]*>(?:(?!<\/button>).)*<\/button>/)?.[0] ?? "";
+  assert.equal(glyph.replace(/<[^>]+>/g, ""), "✦");
+  assert.ok(onPage.indexOf("achievements-btn") < onPage.indexOf("gear-btn"));
+
+  const flagsOn = { enableAll: false, overrides: { achievements: true } };
+  const panel = (enabled: boolean): string => {
+    void updateUiConfig({ achievementsEnabled: enabled });
+    return renderToStaticMarkup(createElement(FeatureFlagsContext.Provider, { value: flagsOn }, createElement(TopbarPanel)));
+  };
+  const listed = panel(true);
+  assert.match(listed, /<input type="checkbox"[^>]*aria-label="Achievements"[^>]*checked=""/);
+  assert.match(listed, /The ✦ glyph that opens your achievements\./);
+  // The preview draws the glyph too, between the feedback button and the gear.
+  const preview = listed.slice(listed.indexOf("topbar-preview-stage"));
+  assert.match(preview, /achievements-btn/);
+  // Achievements turned off in Settings: the row and the preview glyph are both gone.
+  const off = panel(false);
+  assert.doesNotMatch(off, /aria-label="Achievements"/);
+  assert.doesNotMatch(off, /achievements-btn/);
+  await updateUiConfig({ achievementsEnabled: true });
+});

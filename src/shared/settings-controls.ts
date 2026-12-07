@@ -988,6 +988,31 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   ...INBOX_CATEGORY_CONTROLS,
+  // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
+  // toggles: the off switch shows a note during the preview, and the chime row sits beside its
+  // Hear it button, which a flip from the palette would leave behind. Both keys stay
+  // `operational` in `app-config-entries.ts` (the Phase 1 contract), so a settings backup never
+  // carries or restores them.
+  {
+    id: "achievements-show",
+    label: "Show achievements",
+    description: "The achievements page, its links and every celebration. Off, progress is still tracked on this machine.",
+    category: "achievements",
+    anchor: "achievements/show",
+    keywords: ["achievements", "off switch", "hide", "level", "goals"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
+  {
+    id: "achievements-chime",
+    label: "Achievements chime",
+    description: "Play a chime when you unlock something, distinct from the voice routing chime.",
+    category: "achievements",
+    anchor: "achievements/chime",
+    keywords: ["achievements", "chime", "sound", "unlock", "hear it", "audio"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
   {
     id: "cost-track",
     label: "Track Claude estimated cost",

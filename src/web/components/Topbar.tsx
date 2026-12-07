@@ -124,6 +124,12 @@ export interface TopbarProps {
   onOpenDispatch: () => void;
   dispatchRef?: Ref<HTMLButtonElement>;
   onOpenFeedback: () => void;
+  /**
+   * Opens `#/achievements`. Present only while achievements are available - the `achievements`
+   * preview flag is on and Settings > Achievements has not turned them off - so an absent
+   * handler draws no ✦ glyph, whatever the operator's Top bar choice says.
+   */
+  onOpenAchievements?: () => void;
   gearDot: SettingsDotTone | null;
   gearPhrase: string | null;
   onGear: () => void;
@@ -334,6 +340,20 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                 aria-label="Report product feedback"
               >
                 <span aria-hidden>☺</span>
+              </button>
+            </Tooltip>
+          )}
+          {/* Before the gear, carrying no level, count or dot: the level never rides persistent
+              chrome. Tinted like the gear while its page is open. */}
+          {props.onOpenAchievements && isTopbarItemShown(layout, "achievements") && (
+            <Tooltip label="Achievements">
+              <button
+                className={`ghost-btn glyph-btn achievements-btn${page === "achievements" ? " is-active" : ""}`}
+                onClick={props.onOpenAchievements}
+                aria-label="Achievements"
+                {...(page === "achievements" ? { "aria-current": "page" as const } : {})}
+              >
+                <span aria-hidden>✦</span>
               </button>
             </Tooltip>
           )}

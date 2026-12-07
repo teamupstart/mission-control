@@ -14,6 +14,7 @@ import { sessionCallSign } from "@shared/display-name.ts";
 import { canMessage } from "@shared/pane.ts";
 import { sessionModelLabel } from "@shared/model.ts";
 import { VOICE_FLAG } from "@shared/voice.ts";
+import { MODV2_KEYS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { taskHasRepository } from "@shared/task.ts";
 import type { ResidentProfile, ResidentRunSummary } from "@shared/residents.ts";
 import { TASK_KINDS, type ReviewItem, type Session, type Task, type TaskKind } from "@shared/types.ts";
@@ -508,5 +509,11 @@ export const inboxHandler: HomeDispatchHandler = (deps): Handler => async (c) =>
   const outcome = await resolveCaller(deps, c, { sessionId: query.data.session, repo: query.data.repo });
   if (!outcome.ok) return c.json({ error: outcome.error }, outcome.status);
   const inbox = buildInbox(deps, outcome.resolved);
-  return c.json({ ...inbox, global: globalOf(inbox), prefs: { idleBandHidden: getUiConfig().idleBandHidden }, foreman: foremanPresence() });
+  return c.json({
+    ...inbox,
+    global: globalOf(inbox),
+    prefs: { idleBandHidden: getUiConfig().idleBandHidden },
+    foreman: foremanPresence(),
+    keyboardShortcuts: featureEnabled(MODV2_KEYS_FLAG_ID),
+  });
 };

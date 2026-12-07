@@ -104,7 +104,8 @@ session stays until that session ends. v1's dialog launcher is not affected.
 
 **Claude Code keyboard shortcuts** (`modv2-keys`) adds the v2 mod's `ctrl+x` shortcuts, which open
 the inbox pane, the launcher, and a numbered session or resident. It needs Headless mode. The daemon
-answers `keyboardShortcuts` with the flag's state at registration. While it is off the mod's
+answers `keyboardShortcuts` with the flag's state at registration and on every inbox read, so the
+pane follows a toggle on its next poll. While it is off the mod's
 shortcut commands say so and run nothing, and the pane draws no keycaps and keeps Running in its
 most recently changed order. `mctl setup` turns it on and binds the chords. A command reads the
 flag again when it runs, so a toggle applies to the next keypress.

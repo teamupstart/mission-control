@@ -1,5 +1,5 @@
 import { DEFAULT_MOD } from "../../shared/mod-plugins.ts";
-import { HEADLESS_SHORTCUTS, SHORTCUT_CONTEXTS, commandAction, keybindingBlocks } from "../../shared/headless-shortcuts.ts";
+import { HEADLESS_SHORTCUTS, SHORTCUT_CONTEXT, commandAction, keybindingBlocks } from "../../shared/headless-shortcuts.ts";
 import { keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings, type SkippedChord } from "../keybindings.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import type { DoctorCheck, SetupStepOptions, SetupStepResult } from "./types.ts";
@@ -31,9 +31,12 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       await writeKeybindings(path, next);
       return { id, status: "ok", message: `removed ${removed} Mission Control keyboard shortcut${removed === 1 ? "" : "s"} from ${path}` };
     }
-    const { next, added, skipped } = mergeShortcuts(file);
+    const { next, added, moved, skipped } = mergeShortcuts(file);
     if (next) await writeKeybindings(path, next);
-    const parts = [next ? `bound ${chordCount(added)} in ${path}` : `the keyboard shortcuts are already bound in ${path}`];
+    const parts: string[] = [];
+    if (added.length > 0) parts.push(`bound ${chordList(added)} in ${path}`);
+    if (moved.length > 0) parts.push(`moved ${chordList(moved)} into the ${SHORTCUT_CONTEXT} context, the one Claude Code runs commands from`);
+    if (parts.length === 0) parts.push(next ? `tidied the keyboard shortcuts in ${path}` : `the keyboard shortcuts are already bound in ${path}`);
     const taken = skippedChords(skipped);
     if (taken.length > 0) parts.push(`left ${taken.join(", ")} as you bound ${taken.length === 1 ? "it" : "them"}`);
     return { id, status: "ok", message: parts.join("; ") };
@@ -42,15 +45,14 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   }
 }
 
-function chordCount(entries: number): string {
-  // Each chord is bound once per context, so a full first run reads as the chords a person presses.
-  const chords = Math.ceil(entries / SHORTCUT_CONTEXTS.length);
-  return entries === HEADLESS_SHORTCUTS.length * SHORTCUT_CONTEXTS.length
-    ? `${chords} chords (ctrl+x i, d, 1-9, r 1-9, ], [, /)`
-    : `${entries} missing chord entr${entries === 1 ? "y" : "ies"}`;
+/** The chords a person presses: the whole set in short on a first run, else each one, the first four named. */
+function chordList(chords: readonly string[]): string {
+  if (chords.length === HEADLESS_SHORTCUTS.length) return `${chords.length} chords (ctrl+x i, d, 1-9, r 1-9, ], [, /)`;
+  const named = chords.slice(0, 4).join(", ") + (chords.length > 4 ? ", …" : "");
+  return chords.length === 1 ? named : `${chords.length} chords (${named})`;
 }
 
-/** The skipped chords once each, whichever contexts they were skipped in. */
+/** The skipped chords once each. */
 function skippedChords(skipped: readonly SkippedChord[]): string[] {
   return [...new Set(skipped.map((s) => s.chord))];
 }
@@ -66,19 +68,22 @@ export async function checkKeys(deps: SetupDeps, mod: string): Promise<DoctorChe
   const read = await readKeybindings(path);
   if (read.kind === "invalid") return { name: "keys", status: "warn", message: `cannot read ${path}: ${read.error}`, fix: "Fix or move that file, then run `mctl setup`." };
   const file = read.kind === "file" ? read.file : null;
-  // Bound from the prompt means a Global entry for the command, on the default chord or one the person chose.
-  const global = new Set(
-    keybindingBlocks(file)
-      .filter((block) => block.context === "Global")
-      .flatMap((block) => Object.values(block.bindings)),
-  );
-  const missing = HEADLESS_SHORTCUTS.filter((shortcut) => !global.has(commandAction(shortcut.command)));
+  // Bound means a Chat entry for the command, on the default chord or one the person chose: Claude
+  // Code runs a command binding from Chat and warns about one anywhere else.
+  const actionsIn = (wanted: (context: string) => boolean) =>
+    new Set(keybindingBlocks(file).filter((block) => wanted(block.context)).flatMap((block) => Object.values(block.bindings)));
+  const chat = actionsIn((context) => context === SHORTCUT_CONTEXT);
+  const elsewhere = actionsIn((context) => context !== SHORTCUT_CONTEXT);
+  const missing = HEADLESS_SHORTCUTS.filter((shortcut) => !chat.has(commandAction(shortcut.command)));
   if (missing.length === 0) return { name: "keys", status: "ok", message: `all ${HEADLESS_SHORTCUTS.length} keyboard shortcuts are bound` };
   const named = missing.slice(0, 4).map((shortcut) => shortcut.chord).join(", ") + (missing.length > 4 ? ", …" : "");
+  // An earlier build bound them in Global and Pane, which Claude Code warns about; say where they must go.
+  const misplaced = missing.some((shortcut) => elsewhere.has(commandAction(shortcut.command)));
+  const where = misplaced ? ` in the ${SHORTCUT_CONTEXT} context, the one Claude Code runs commands from` : "";
   return {
     name: "keys",
     status: "warn",
-    message: `${missing.length} of ${HEADLESS_SHORTCUTS.length} keyboard shortcuts are not bound (${named})`,
-    fix: "Run `mctl setup`, which binds the missing ones and leaves chords you bound yourself.",
+    message: `${missing.length} of ${HEADLESS_SHORTCUTS.length} keyboard shortcuts are not bound${where} (${named})`,
+    fix: "Run `mctl setup`, which binds the missing ones in the Chat context and leaves chords you bound yourself.",
   };
 }

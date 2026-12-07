@@ -53,8 +53,10 @@ test("the flag-off line says the preview is off, where to turn it on, and how to
   assert.match(LAUNCHER_FLAG_OFF, /preview that is turned off/);
   assert.match(LAUNCHER_FLAG_OFF, /Settings > Feature flags/);
   assert.match(LAUNCHER_FLAG_OFF, /Claude Code launcher/);
-  assert.match(LAUNCHER_FLAG_OFF, /run \/mission-dispatch again/);
-  assert.match(LAUNCHER_BUSY, /Press Enter to send it or Esc to drop it/);
+  assert.match(LAUNCHER_FLAG_OFF, /then try again\.$/);
+  assert.match(LAUNCHER_BUSY, /Press Enter to send it or Esc to drop it, then try again\.$/);
+  // The `ctrl+x d` shortcut answers with these too, so neither names a command its presser never ran.
+  assert.doesNotMatch(`${LAUNCHER_FLAG_OFF} ${LAUNCHER_BUSY}`, /\/mission-dispatch/);
 });
 
 test("a registration that did not answer is told in v1's words", () => {

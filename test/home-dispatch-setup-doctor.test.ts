@@ -194,7 +194,7 @@ test("setup on a clean machine stages and installs the mod, runs the other steps
     assert.deepEqual(readdirSync(r.state), ["mod"]);
     // The chords went into the temp home's Claude config, never the operator's own.
     const bound = JSON.parse(readFileSync(join(r.home, ".claude", "keybindings.json"), "utf8")) as { bindings: { context: string; bindings: Record<string, string> }[] };
-    assert.deepEqual(bound.bindings.map((b) => b.context), ["Global", "Pane"]);
+    assert.deepEqual(bound.bindings.map((b) => b.context), ["Chat"]);
     assert.equal(bound.bindings[0]!.bindings["ctrl+x 1"], "command:mission-session-1");
   } finally {
     await r.cleanup();

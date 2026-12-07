@@ -7,7 +7,7 @@ import { createDaemonFetcher } from "./daemon.ts";
 import { dispatchIntentFor } from "@shared/home-dispatch.ts";
 import { intentNudge } from "../../mod/flows/tool.ts";
 import { LAUNCHER_COMMAND, parseLauncherCommand, registrationFailedLine } from "./launcher-command.ts";
-import { HEADLESS_SHORTCUTS, PANE_TOGGLE_COMMAND, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
+import { HEADLESS_SHORTCUTS, PANE_SHORTCUT_COMMAND, type ShortcutTarget } from "@shared/headless-shortcuts.ts";
 import type { LauncherElements } from "./launcher-draw.ts";
 import {
   LAUNCHER_TOOL_ID,
@@ -249,7 +249,7 @@ async function openInboxForAsk($: EngineInterface): Promise<void> {
 /** The banner's toggle: opens or closes the pane, as `/mission-control-inbox` does. */
 function inboxToggle($: EngineInterface, open: boolean): PaneToggle | undefined {
   if (!inboxAvailable()) return undefined;
-  const chord = inboxChord(PANE_TOGGLE_COMMAND);
+  const chord = inboxChord(PANE_SHORTCUT_COMMAND);
   return { open, onToggle: () => void toggleComponent($, "inbox"), ...(chord ? { chord } : {}) };
 }
 
@@ -259,16 +259,6 @@ async function toggleComponent($: EngineInterface, name: Component): Promise<{ t
   const shown = (await currentVisibility($))[name];
   const overrides: VisibilityOverrides = { ...(await readOverrides($)), [name]: !shown };
   return saved(applyOverrides($, overrides, true), `Mission Control ${name} ${shown ? "hidden" : "shown"}.`);
-}
-
-/**
- * `/mission-control-inbox`, which `ctrl+x i` runs: with the shortcuts on, a pane showing a
- * conversation or the sheet goes back to the list first, and only the list closes. The banner's
- * toggle stays a plain show-and-hide (`inboxToggle`), as its label says.
- */
-async function inboxCommand($: EngineInterface): Promise<{ text: string; exitCode?: number }> {
-  if (inboxAvailable() && (await inboxToList($))) return { text: "Mission Control inbox: back to the list." };
-  return toggleComponent($, "inbox");
 }
 
 /** Puts the keyboard on the inbox pane, opening it first when it is hidden. */
@@ -292,11 +282,11 @@ const SHORTCUTS_FLAG_OFF = "Mission Control keyboard shortcuts are a preview tha
 const SHORTCUTS_UNAVAILABLE = "Mission Control keyboard shortcuts need an interactive session.";
 
 /**
- * The shortcut commands this mod registers: every shortcut but the pane's, whose command is the
- * inbox's own show-and-hide (`COMPONENTS.inbox`). Hidden from the typeahead, because a chord runs
- * them, and immediate, so a jump works while Claude is mid-turn.
+ * The shortcut commands this mod registers, the pane's included: hidden from the typeahead, because
+ * a chord runs them, and immediate, so a chord works while Claude is mid-turn and writes nothing into
+ * the conversation.
  */
-const SHORTCUT_COMMANDS = HEADLESS_SHORTCUTS.filter((shortcut) => shortcut.command !== PANE_TOGGLE_COMMAND);
+const SHORTCUT_COMMANDS = HEADLESS_SHORTCUTS;
 
 /**
  * One shortcut, run from its chord. The flag is read fresh from a registration, because flags apply
@@ -310,9 +300,13 @@ async function runShortcut($: EngineInterface, target: ShortcutTarget): Promise<
   if (answer.kind !== "ok") return toastRefusal($, registrationFailedLine(answer));
   if (answer.value.keyboardShortcuts !== true) return toastRefusal($, SHORTCUTS_FLAG_OFF);
   switch (target.kind) {
-    case "pane":
-      // Not reached from its chord, which runs the inbox's own command (`SHORTCUT_COMMANDS`); kept the same.
-      return inboxCommand($);
+    case "pane": {
+      // A conversation or the sheet steps back to the list first; only the list closes. The banner's
+      // toggle and `/mission-control-inbox` stay a plain show-and-hide, as their labels say.
+      if (await inboxToList($)) return {};
+      const toggled = await toggleComponent($, "inbox");
+      return toggled.exitCode ? toastRefusal($, toggled.text) : {};
+    }
     case "dispatch": {
       const refused = await toggleLauncher($);
       return refused === null ? {} : toastRefusal($, refused);
@@ -470,7 +464,7 @@ export function register(on: On, options: PluginOptions): void {
   on("command.run", { command: FOCUS_COMMAND.name }, async ($) => focusInboxCommand($));
 
   for (const name of COMPONENT_NAMES) {
-    on("command.run", { command: COMPONENTS[name].command }, async ($) => (name === "inbox" ? inboxCommand($) : toggleComponent($, name)));
+    on("command.run", { command: COMPONENTS[name].command }, async ($) => toggleComponent($, name));
   }
 
   for (const shortcut of SHORTCUT_COMMANDS) {

@@ -14,8 +14,16 @@
 /** How many sessions, and how many residents, have a chord of their own. Past these, `]` and `[` reach them. */
 export const SHORTCUT_SLOTS = 9;
 
-/** Every chord is bound in both: the `Pane` context reserves the `ctrl+x` prefix while a pane holds the keys. */
-export const SHORTCUT_CONTEXTS = ["Global", "Pane"] as const;
+/**
+ * The one context every chord is bound in. Claude Code runs a `command:` binding only from `Chat`: it
+ * warns about one in any other context ("must be in "Chat" context"), and one bound in `Global` or
+ * `Pane` handed the keyboard back to the prompt as it ran, which dropped a full pane to its dock. A
+ * `Chat` chord fires from the prompt and from the mod's pane alike.
+ *
+ * No context reaches a pane's text field: while one holds the keyboard, Claude Code runs no command
+ * binding at all, so a chord waits until Esc or Shift+Tab moves off the field.
+ */
+export const SHORTCUT_CONTEXT = "Chat";
 
 /** The prefix of a keybinding action that runs a slash command. */
 export const COMMAND_ACTION_PREFIX = "command:";
@@ -40,16 +48,17 @@ export interface HeadlessShortcut {
 }
 
 /**
- * The inbox pane's own show-and-hide command (`COMPONENTS.inbox.command` in the plugin). The plugin
- * already registers it; the shortcut only binds a chord to it. A test pins the two together.
+ * The pane chord's command. Its own, not the inbox's `/mission-control-inbox`: like every shortcut it
+ * is hidden and immediate, so it runs while Claude is mid-turn and writes nothing into the
+ * conversation, where the typed command queues behind the turn and answers in the transcript.
  */
-export const PANE_TOGGLE_COMMAND = "mission-control-inbox";
+export const PANE_SHORTCUT_COMMAND = "mission-key-inbox";
 
 const slots = (make: (slot: number) => HeadlessShortcut): HeadlessShortcut[] =>
   Array.from({ length: SHORTCUT_SLOTS }, (_, i) => make(i + 1));
 
 export const HEADLESS_SHORTCUTS: readonly HeadlessShortcut[] = [
-  { chord: "ctrl+x i", command: PANE_TOGGLE_COMMAND, description: "Open, close, or back to list", target: { kind: "pane" } },
+  { chord: "ctrl+x i", command: PANE_SHORTCUT_COMMAND, description: "Open, close, or back to list", target: { kind: "pane" } },
   { chord: "ctrl+x d", command: "mission-key-dispatch", description: "Open the dispatch launcher", target: { kind: "dispatch" } },
   ...slots((slot) => ({
     chord: `ctrl+x ${slot}`,
@@ -105,14 +114,20 @@ export function keybindingBlocks(file: unknown): KeybindingBlock[] {
   });
 }
 
+/** The actions of the shortcut commands, which a keybindings entry is the mod's by. */
+export function shortcutActions(): Set<string> {
+  return new Set(HEADLESS_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
+}
+
 /**
  * The chord each shortcut command is bound to in a keybindings file, as the person bound it: a
- * rebinding wins over the default, and a command bound nowhere is absent. `Global` is read first,
- * because that is the chord that works from the prompt.
+ * rebinding wins over the default, and a command bound nowhere is absent. `Chat` is read first,
+ * because that is the context Claude Code runs a command binding from.
  */
 export function boundChords(file: unknown): Map<string, string> {
-  const ours = new Set(HEADLESS_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
-  const blocks = keybindingBlocks(file).sort((a, b) => Number(b.context === "Global") - Number(a.context === "Global"));
+  const ours = shortcutActions();
+  const chatFirst = (block: KeybindingBlock) => Number(block.context === SHORTCUT_CONTEXT);
+  const blocks = keybindingBlocks(file).sort((a, b) => chatFirst(b) - chatFirst(a));
   const out = new Map<string, string>();
   for (const block of blocks) {
     for (const [chord, action] of Object.entries(block.bindings)) {

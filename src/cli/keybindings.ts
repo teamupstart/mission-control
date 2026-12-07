@@ -3,9 +3,11 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
   HEADLESS_SHORTCUTS,
-  SHORTCUT_CONTEXTS,
+  PANE_SHORTCUT_COMMAND,
+  SHORTCUT_CONTEXT,
   commandAction,
   keybindingBlocks,
+  shortcutActions,
   type KeybindingBlock,
 } from "../shared/headless-shortcuts.ts";
 
@@ -14,6 +16,13 @@ import {
  * person's own: a chord they bound is never replaced, anything this does not understand is kept as
  * written, and `--off` takes away only the entries whose action is one of the mod's commands.
  */
+
+/**
+ * What an earlier build wrote for the pane chord, before it had a command of its own: the inbox's
+ * typed command. Only this exact chord and action is taken as the mod's, so a person who bound
+ * `/mission-control-inbox` to a chord of their own keeps it.
+ */
+const EARLIER_ENTRIES: Readonly<Record<string, string>> = { "ctrl+x i": "command:mission-control-inbox" };
 
 const SCHEMA_URL = "https://www.schemastore.org/claude-code-keybindings.json";
 const DOCS_URL = "https://code.claude.com/docs/en/keybindings";
@@ -34,7 +43,10 @@ export interface SkippedChord {
 export interface MergeResult {
   /** The file to write, or `null` when nothing changed. */
   next: Record<string, unknown> | null;
-  added: number;
+  /** The default chords newly bound. */
+  added: string[];
+  /** The mod's chords taken out of another context and bound in `Chat` on the chord they had. */
+  moved: string[];
   skipped: SkippedChord[];
 }
 
@@ -70,50 +82,96 @@ function blocksFor(list: unknown[], context: string): KeybindingBlock[] {
   return [made];
 }
 
+/** What an entry of the mod's runs now, or null when the entry is not the mod's. */
+function modAction(chord: string, action: string | null, ours: ReadonlySet<string>): string | null {
+  if (typeof action !== "string") return null;
+  if (ours.has(action)) return action;
+  return EARLIER_ENTRIES[chord] === action ? commandAction(PANE_SHORTCUT_COMMAND) : null;
+}
+
 /**
- * Adds every shortcut's chord, in every context the shortcuts need, where it is not already there.
- * A chord bound to something else (or unbound with `null`) is left as it is and reported. A file may
- * hold two blocks for one context; a chord in either counts, and a new one goes in the first.
+ * Takes the mod's entries out of the file, in file order, and drops a block that leaves empty. With
+ * `keepRight`, an entry already as the mod wants it (a current command, in `Chat`) stays. Returns each
+ * one taken, its action as the mod runs it now.
+ */
+function takeModEntries(list: unknown[], keepRight: boolean): { chord: string; action: string }[] {
+  const ours = shortcutActions();
+  const taken: { chord: string; action: string }[] = [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const read = keybindingBlocks({ bindings: [list[i]] })[0];
+    if (!read) continue;
+    const bindings = (list[i] as KeybindingBlock).bindings;
+    const before = Object.keys(bindings).length;
+    const here: { chord: string; action: string }[] = [];
+    for (const [chord, action] of Object.entries(bindings)) {
+      const now = modAction(chord, action, ours);
+      if (now === null || (keepRight && read.context === SHORTCUT_CONTEXT && now === action)) continue;
+      delete bindings[chord];
+      here.push({ chord, action: now });
+    }
+    taken.unshift(...here);
+    if (before > 0 && Object.keys(bindings).length === 0) list.splice(i, 1);
+  }
+  return taken;
+}
+
+/** What `chord` runs in `blocks`, first block first; `undefined` when none binds it. */
+function boundIn(blocks: readonly KeybindingBlock[], chord: string): string | null | undefined {
+  return blocks.find((block) => chord in block.bindings)?.bindings[chord];
+}
+
+/**
+ * Binds every shortcut in the `Chat` context, where Claude Code runs a command binding.
+ *
+ * - The mod's entries in any other context (an earlier build's `Global` and `Pane`) move to `Chat` on
+ *   the chord they had, so a chord the person moved there stays moved.
+ * - A shortcut whose command `Chat` already binds, on any chord, is bound: a rebinding is the
+ *   person's, and its default chord is not added back beside it.
+ * - A default chord bound to something else in `Chat` or `Global` (or unbound with `null`) is left as
+ *   it is and reported. A file may hold two blocks for one context; a new chord goes in the first.
  */
 export function mergeShortcuts(file: unknown): MergeResult {
   const out = asFile(file);
   const list = copiedBindings(out);
-  let added = 0;
+  const misplaced = takeModEntries(list, true);
+  const chat = blocksFor(list, SHORTCUT_CONTEXT);
+  const global = keybindingBlocks({ bindings: list }).filter((block) => block.context === "Global");
+  const chatActions = () => new Set(chat.flatMap((block) => Object.values(block.bindings)));
+
+  const moved: string[] = [];
+  for (const { chord, action } of misplaced) {
+    if (chatActions().has(action) || boundIn(chat, chord) !== undefined) continue;
+    chat[0]!.bindings[chord] = action;
+    moved.push(chord);
+  }
+
+  const added: string[] = [];
   const skipped: SkippedChord[] = [];
-  for (const context of SHORTCUT_CONTEXTS) {
-    const blocks = blocksFor(list, context);
-    for (const shortcut of HEADLESS_SHORTCUTS) {
-      const wanted = commandAction(shortcut.command);
-      const holder = blocks.find((block) => shortcut.chord in block.bindings);
-      if (!holder) {
-        blocks[0]!.bindings[shortcut.chord] = wanted;
-        added += 1;
-      } else if (holder.bindings[shortcut.chord] !== wanted) {
-        skipped.push({ context, chord: shortcut.chord, action: holder.bindings[shortcut.chord] ?? null });
-      }
+  for (const shortcut of HEADLESS_SHORTCUTS) {
+    const wanted = commandAction(shortcut.command);
+    if (chatActions().has(wanted)) continue;
+    const inChat = boundIn(chat, shortcut.chord);
+    const inGlobal = boundIn(global, shortcut.chord);
+    if (inChat !== undefined) skipped.push({ context: SHORTCUT_CONTEXT, chord: shortcut.chord, action: inChat });
+    else if (inGlobal !== undefined) skipped.push({ context: "Global", chord: shortcut.chord, action: inGlobal });
+    else {
+      chat[0]!.bindings[shortcut.chord] = wanted;
+      added.push(shortcut.chord);
     }
   }
-  return { next: added > 0 ? { ...out, bindings: list } : null, added, skipped };
+  const changed = added.length > 0 || misplaced.length > 0;
+  return { next: changed ? { ...out, bindings: list } : null, added, moved, skipped };
 }
 
-/** Takes away every entry, in any context, whose action runs one of the shortcuts' commands. */
+/**
+ * Takes away every entry, in any context, whose action runs one of the shortcuts' commands (and an
+ * earlier build's pane entry), and a block that leaves empty.
+ */
 export function removeShortcuts(file: unknown): RemoveResult {
   if (file === null || typeof file !== "object" || Array.isArray(file)) return { next: null, removed: 0 };
   const out = asFile(file);
-  const ours = new Set(HEADLESS_SHORTCUTS.map((shortcut) => commandAction(shortcut.command)));
   const list = copiedBindings(out);
-  let removed = 0;
-  for (const block of list) {
-    const read = keybindingBlocks({ bindings: [block] })[0];
-    if (!read) continue;
-    const bindings = (block as KeybindingBlock).bindings;
-    for (const [chord, action] of Object.entries(bindings)) {
-      if (typeof action === "string" && ours.has(action)) {
-        delete bindings[chord];
-        removed += 1;
-      }
-    }
-  }
+  const removed = takeModEntries(list, false).length;
   return { next: removed > 0 ? { ...out, bindings: list } : null, removed };
 }
 

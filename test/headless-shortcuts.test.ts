@@ -2,20 +2,31 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   HEADLESS_SHORTCUTS,
-  PANE_TOGGLE_COMMAND,
+  PANE_SHORTCUT_COMMAND,
+  SHORTCUT_CONTEXT,
   SHORTCUT_SLOTS,
   boundChords,
   commandAction,
   keybindingBlocks,
   keycap,
+  shortcutActions,
   shortcutForCommand,
   slotCommand,
 } from "../src/shared/headless-shortcuts.ts";
 import { COMPONENTS } from "../src/modv2/hooks/visibility.ts";
 
-test("the pane chord runs the inbox pane's own show-and-hide command, so the two never drift", () => {
-  assert.equal(PANE_TOGGLE_COMMAND, COMPONENTS.inbox.command);
-  assert.deepEqual(shortcutForCommand(PANE_TOGGLE_COMMAND)?.target, { kind: "pane" });
+test("the pane chord has a command of its own, apart from the typed inbox command", () => {
+  // The typed `/mission-control-inbox` queues behind a turn and answers in the transcript; the chord
+  // must do neither, so it cannot share that command.
+  assert.notEqual(PANE_SHORTCUT_COMMAND, COMPONENTS.inbox.command);
+  assert.deepEqual(shortcutForCommand(PANE_SHORTCUT_COMMAND), {
+    chord: "ctrl+x i", command: "mission-key-inbox", description: "Open, close, or back to list", target: { kind: "pane" },
+  });
+});
+
+test("every chord is bound in the one context Claude Code runs a command binding from", () => {
+  assert.equal(SHORTCUT_CONTEXT, "Chat");
+  assert.deepEqual(shortcutActions(), new Set(HEADLESS_SHORTCUTS.map((s) => `command:${s.command}`)));
 });
 
 test("every shortcut has its own chord and command, and every slot from 1 to 9 is reachable", () => {
@@ -48,15 +59,15 @@ test("a keybindings file is read defensively: anything that is not a context wit
   );
 });
 
-test("the chord shown for a command is the one the person bound, from the prompt first", () => {
+test("the chord shown for a command is the one the person bound, from Chat first", () => {
   const file = {
     bindings: [
-      { context: "Pane", bindings: { "ctrl+x 1": "command:mission-session-1", "ctrl+x p": "command:mission-keys" } },
+      { context: "Global", bindings: { "ctrl+x 1": "command:mission-session-1", "ctrl+x p": "command:mission-keys" } },
       {
-        context: "Global",
+        context: "Chat",
         bindings: {
           "ctrl+o 1": "command:mission-session-1",
-          "ctrl+x i": "command:mission-control-inbox",
+          "ctrl+x i": "command:mission-key-inbox",
           "ctrl+x d": null,
           "ctrl+x z": "command:someone-elses",
         },
@@ -64,9 +75,9 @@ test("the chord shown for a command is the one the person bound, from the prompt
     ],
   };
   const chords = boundChords(file);
-  assert.equal(chords.get("mission-session-1"), "ctrl+o 1", "the Global rebinding wins over the Pane default");
-  assert.equal(chords.get("mission-control-inbox"), "ctrl+x i");
-  assert.equal(chords.get("mission-keys"), "ctrl+x p", "a chord bound only in Pane still names the command");
+  assert.equal(chords.get("mission-session-1"), "ctrl+o 1", "the Chat rebinding wins over a Global one");
+  assert.equal(chords.get("mission-key-inbox"), "ctrl+x i");
+  assert.equal(chords.get("mission-keys"), "ctrl+x p", "a chord bound only in another context still names the command");
   assert.equal(chords.has("mission-key-dispatch"), false, "an unbound chord binds nothing");
   assert.equal(chords.has("someone-elses"), false, "only the mod's own commands are read");
   assert.deepEqual(boundChords(undefined), new Map());

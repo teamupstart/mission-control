@@ -1,7 +1,8 @@
 # Resend a lost voice message
 
-Status: revision 3, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
-conversation that settled decision 4), and phased in `phased-plan.md`. Planning only: no product code changes here. Code references
+Status: revision 4, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
+conversation that settled decision 4), phased in `phased-plan.md`, and with the source rules made
+exact after the planning pull request's first review (see "Review record"). Planning only: no product code changes here. Code references
 were checked at `355402a6b`, the head of `main` on 2026-12-07.
 
 ## Goal
@@ -40,7 +41,7 @@ Out of scope, by decision or by design:
 | R2 | The words sent are the original message words, verbatim, with the spoken address removed, and nothing else is added for the agent. |
 | R3 | Delivery is the ordinary spoken path: pending card, cancel window, Cancel and Send now, spoken "cancel", outbox spoken turn, receipts, Foreman hold, question conversion, hibernation resume, not-running card. |
 | R4 | The resend card shows the words, when they were heard and what happened to them first, and always counts down, even with the Cancel window Off (decision 5). |
-| R5 | A source has at most one resend that is pending, queued, held or sent. A retried capture and a second command start no second one. A resend that ends cancelled, failed or not running frees the source for another recipient. |
+| R5 | A source has at most one resend that is choosing a recipient, pending, queued, held or sent. A retried capture and a second command start no second one. Whenever a resend becomes cancelled, failed or not running, at any point in its life, the source is free for another try. |
 | R6 | A spoken "that" never selects a message captured more than two minutes before the command (decision 3). |
 | R7 | Only `<name>, stop` interrupts (V18). A stop is never resent. |
 | R8 | An utterance whose first word is exactly a roster name is a message to that agent. "Steve, send that last message to Luna" goes to Steve as today. |
@@ -182,31 +183,49 @@ added: a roster name that is exactly one of the verbs wins the first word, as ab
 
 The source is chosen from the in-memory Recently heard list, among entries heard before the command
 (capture time, the same ordering "cancel" uses). Under decision 1a it is the latest **message
-entry**; entries that are commands are passed over: cancel, picks, answers, "no, A", plan-form
-fills and submits, inbox actions, `nothing-pending`, `no-message`, `separator-only`,
-`capture-limit`, `ambiguous-pick`, `candidate-unavailable` and resend commands with their notices.
+entry**, and a message entry is exactly an entry that carries `message`: the router sets that field,
+in memory only, on every entry it treats as a message or a stop when it decides, with the words one
+per part and each part's recipient and outcome. Every other entry (cancel, picks, answers, "no, A",
+plan-form fills and submits, inbox actions, notices, resend commands) has no `message` and is passed
+over. There is no list of command rules to keep in step: a command added later is passed over
+because it carries no `message`.
 
-| Latest message entry | Resent words | Otherwise |
-| --- | --- | --- |
-| Not routed, `no-name` | the whole utterance | |
-| Not routed, `near-miss` | the utterance after the misheard first word | |
-| Push-to-talk "Not sent" notice | the whole utterance | |
-| Open "Who is this for?" card (`ambiguous-name`, `suggested-prefix`, `unaddressed-hold`) | the message it holds; that card closes as cancelled, detail "Resent to Luna" | |
-| Cancelled, failed, not running, unavailable | the card's message words | |
-| A split with exactly one undelivered part | that part's words | both undelivered: `resend-two-parts` |
-| Pending, resolving, queued, held, or an open split-or-mention card | | `resend-in-flight` |
-| Sent | | `resend-delivered` (decision 1b) |
-| An addressed stop, any outcome | | `resend-stop` |
-| Captured more than two minutes before the command | | `resend-expired` |
-| Already resent, pending or delivered | | `resend-duplicate` |
-| None in memory | | `resend-nothing` |
+The picker judges that one entry in this order and stops at the first rule that applies:
+
+1. Recently heard holds no message entry: `resend-nothing`.
+2. It is an addressed stop, whatever its outcome: `resend-stop`.
+3. A part is still on its way (pending, resolving, queued or held), or it is an open split-or-mention
+   card: `resend-in-flight`.
+4. The source already has a resend (`resentBy`, choosing, pending or delivered): `resend-duplicate`.
+5. No part is undelivered, so every part was sent: `resend-delivered` (decision 1b).
+6. Two parts are undelivered: `resend-two-parts`.
+7. It was captured more than two minutes before the command: `resend-expired`.
+8. Otherwise its one undelivered part is resent.
+
+Age is judged last, so a delivered, in-flight, stopped or already resent message is never reported
+as too old, and `resend-expired` always describes an undelivered message whose words can be said
+again. `resend-nothing` applies only when Recently heard holds no message entry at all. A part is
+undelivered when its outcome is not routed, cancelled, failed or not running, or when it is the
+message of an open "Who is this for?" card. The words resent:
+
+| Undelivered message entry | Resent words |
+| --- | --- |
+| Not routed, `no-name` | the whole utterance |
+| Not routed, `near-miss` | the utterance after the misheard first word |
+| Push-to-talk "Not sent" notice | the whole utterance |
+| Open "Who is this for?" card (`ambiguous-name`, `suggested-prefix`, `unaddressed-hold`) | the message it holds |
+| Cancelled, failed, not running, unavailable | the card's message words |
+| A split with one part sent and one undelivered | the undelivered part's words |
 
 The age check uses the entry's capture time (`HeardEntry.time`) and `VOICE_RESEND_MAX_AGE_MS`, two
-minutes (decision 3). To make the rest computable the router records, in memory only, `message` on
-each message entry when it decides: the words, one per part, with each part's recipient and outcome.
-A resend sets `resentBy { id, recipient, state }` on the source and `resendOf { id, heardAt, words }`
-on the command's entry. `GET /api/voice/heard` returns the three fields. The heard log's columns are
-unchanged, so none of them reach disk (R11).
+minutes (decision 3). Recently heard also remembers when its list last started empty and why,
+`historyStart { at, reason }`, with the reason `daemon-start`, `voice-off` or `cleared`, so
+`resend-nothing` can say which (see the notice wordings). A resend sets
+`resentBy { id, recipient, state }` on the source and `resendOf { id, heardAt, words }` on the
+command's entry, where `state` is `choosing` while a recipient card waits for a pick (recipient
+null), `pending` while the resend card counts down or is being delivered, and `delivered` once it is
+queued, held or sent. `GET /api/voice/heard` returns `message`, `resentBy` and `resendOf`. The heard
+log's columns are unchanged, so none of them reach disk (R11).
 
 The resend card carries its own copy of the words and the source id. If the 50-entry list evicts the
 source while its resend is pending, what is sent does not change, and an evicted source can no
@@ -250,13 +269,20 @@ unseen-reports notes when they apply, composed at the first claim as today. Noth
 words were resent (decision 6), and its conversation shows them with the ordinary Spoken mark.
 Foreman's voice hold applies unchanged, because the hold is the spoken row's existence.
 
+When a resend opens either of its cards (the countdown card, or the recipient card for an
+ambiguous name), an open "Who is this for?" card that is the source closes as cancelled, with the
+detail "Resent to Luna", or "Resending: choose the recipient on the new card" when no recipient is
+chosen yet. The source's words stay eligible, so if the resend later fails nothing is lost.
+
 Idempotency has three layers:
 
 1. The resend turn id is `voice:<command capture id>`, so a retried POST of the command reuses its
    row and `spoken_outbox_ids` refuses it after delivery.
-2. The source's `resentBy` mark refuses a second command while the first is pending or after it
-   delivered (`resend-duplicate`). A resend that ends cancelled, failed or not running removes the
-   mark, so the operator can try another recipient.
+2. The source's `resentBy` mark refuses a second command while the first is choosing, pending or
+   delivered (`resend-duplicate`). Every transition of the resend into cancelled, failed or not
+   running removes the mark, whenever it happens: a recipient card cancelled, replaced by a newer
+   unsure card or closed by Voice off without a pick; a countdown cancelled; a delivery that fails;
+   and a queued or held resend recalled or failed later. The operator can then try again.
 3. Memory ends at restart, Voice off and Clear, so no stale mark can resend after them.
 
 ### Recently heard
@@ -274,6 +300,20 @@ Recently heard entry like any other, so the heard log keeps it under its existin
 words are written once, in the spoken outbox row and the delivered turn, exactly as a routed
 message's words are. No decision model or routing job is asked: the command and its recipient are
 recognized without the model step. The resent words go to the recipient agent, as any message does.
+
+## Review record
+
+GitHub Inspector's first review of the planning pull request raised three findings. All were
+accepted and applied in this revision; none changes an adopted decision.
+
+- **Command entries were a second list.** The picker skipped a hard-coded list of command rules while
+  the router set `message` only on message entries. The presence of `message` is now the only test.
+- **Refusal order and the empty-list sentence were undefined.** The picker now has a fixed evaluation
+  order with age last, `resend-nothing` applies only when no message entry is in memory, and
+  `historyStart` records why the list is empty.
+- **The mark missed the recipient card and later cancels.** `resentBy` gains the `choosing` state, the
+  source card's detail no longer needs a name that is not chosen, and every later transition into
+  cancelled, failed or not running frees the source, including a held resend recalled.
 
 ## Adopted decisions
 
@@ -312,9 +352,11 @@ requires, but it cannot be switched off without switching Voice off.
   this for?" card with the literal words, and no longer sits unrouted. Every other utterance routes
   as today. The two reserved separator words are the only other change.
 - Notice wordings (decision 7):
-  - `resend-nothing`: "Nothing to resend. No unsent voice message since Mission Control started" (or
-    "since Voice was turned on", "since Recently heard was cleared at 14:03", "in the last 2
-    minutes").
+  - `resend-nothing`: "Nothing to resend." followed by the `historyStart` reason when the list has
+    held no message entry since it started: "No unsent voice message since Mission Control started",
+    "since Voice was turned on" or "since Recently heard was cleared at 14:03". When message entries
+    were heard and have since left the 50-entry list, the second sentence is "No unsent voice
+    message in Recently heard".
   - `resend-expired`: "Nothing to resend. Your last unsent message is from 3 minutes ago. Say it
     again." The words stay on the card.
   - `resend-delivered`: "Already delivered. Your last message went to Steve. Nothing was sent to
@@ -322,8 +364,9 @@ requires, but it cannot be switched off without switching Voice off.
   - `resend-in-flight`: "Still on its way. Your last message is counting down to Steve. Say
     “cancel” first, then send it again." Held: "is held for Steve behind a question. Cancel it on
     its card first." Open split card: "is waiting for you to choose on its card."
-  - `resend-duplicate`: "Already resent. That message was sent to Luna 20 seconds ago." (or "is
-    being sent to Luna").
+  - `resend-duplicate`: by the mark's state: "Already resent. That message was resent to Luna 20
+    seconds ago." (delivered), "That message is being sent to Luna." (pending), or "Your resend is
+    waiting for you to choose its recipient on its card." (choosing).
   - `resend-stop`: "Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna."
   - `resend-two-parts`: "Not resent. Your last message had two unsent parts. Say each again."
   - `resend-no-recipient` (push-to-talk only): "Not sent. No agent answers to “Orion”."
@@ -374,15 +417,21 @@ would merge code nothing calls.
   - Scored with prefix recovery off and on, Always-on and push-to-talk.
 - **Unit**, `test/voice-separator.test.ts` gains: "send" and "resend" are refused, and a config
   saved with either before the upgrade reads back as "bagel".
-- **Unit**, `test/voice-resend.test.ts`: every row of the source table, the two-minute limit at 119
-  and 121 seconds, a split with one and two undelivered parts, commands passed over, ordering by
-  capture time, words after a near miss, a stop.
+- **Unit**, `test/voice-resend.test.ts`: every step of the evaluation order and every row of the
+  words table; the precedence cases, a message sent three minutes ago (`resend-delivered`, never
+  `resend-expired`), a stop, an in-flight message and an already resent source each older than two
+  minutes, and a split with one part sent and one in flight (`resend-in-flight`); the two-minute
+  limit at 119 and 121 seconds; a split with one and two undelivered parts; an entry with no
+  `message` passed over whatever its rule; ordering by capture time; words after a near miss; each
+  `historyStart` reason and the evicted-list sentence.
 - **HTTP**, `test/voice-resend-http.test.ts` with the hello fixture: not running then resend to a
   running agent; idle, busy, hibernated, a pending call-mode ask, not running; the delivered text is
   the words plus the ordinary notes and nothing else; a retried command POST makes one row; a second
-  command gets `resend-duplicate`; a cancelled resend unmarks the source; the source evicted from the
-  50-entry list while its resend is pending still delivers the same words, and a later command gets
-  `resend-nothing`; Clear while a resend is pending still delivers it, and Voice off cancels it;
+  command gets `resend-duplicate`, with the sentence for each mark state; a cancelled resend, a
+  recipient card cancelled or replaced without a pick, and a held resend recalled later each free
+  the source for the next command; a source evicted from the 50-entry list by later commands
+  while its resend is pending still delivers the same words, and a later resend command gets
+  `resend-nothing` with the evicted-list sentence; Clear while a resend is pending still delivers it, and Voice off cancels it;
   "cancel" stops the resend card; the window Off still counts down; restart, Voice off and Clear
   give `resend-nothing` with the right sentence; an utterance the grammar does not match routes as
   today.

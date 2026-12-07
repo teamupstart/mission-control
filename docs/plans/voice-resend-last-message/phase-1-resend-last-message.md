@@ -97,18 +97,23 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
 3. **The decision.** Add `{ kind: "resend"; recipient: ... }` to the `Decision` union. `routeOpening`
    calls `recognizeResend` right after the bare "cancel" check and returns its decision when it
    matches. Prefix recovery and the push-to-talk picker are never reached for a match.
-4. **Source picker.** In `voice-resend.ts`, `resendSource(entries, commandTime)` walks the Recently
-   heard entries captured at or before the command, newest first, passes over command entries
-   (cancel, picks, answers, "no, A", plan-form fills and submits, inbox actions, `nothing-pending`,
-   `no-message`, `separator-only`, `capture-limit`, `ambiguous-pick`, `candidate-unavailable`,
-   `resend` and every `resend-*` rule), and judges the first message entry by the source table in
-   the source plan: the words to send, or one refusal rule. `VOICE_RESEND_MAX_AGE_MS = 120_000`,
-   measured from `HeardEntry.time`. The refusal carries what its sentence needs (the first
-   recipient, its state, the age).
+4. **Source picker.** In `voice-resend.ts`, `resendSource(entries, commandTime, historyStart)` walks
+   the Recently heard entries captured at or before the command, newest first, and takes the first
+   entry that carries `message`. That field is the only test: no rule names are listed, so an entry
+   without it (any command or notice, including ones added later) is passed over. It then applies
+   the source plan's evaluation order exactly, stopping at the first rule: no message entry
+   (`resend-nothing`), a stop (`resend-stop`), a part on its way or an open split-or-mention card
+   (`resend-in-flight`), a `resentBy` mark (`resend-duplicate`), every part sent
+   (`resend-delivered`), two undelivered parts (`resend-two-parts`), older than
+   `VOICE_RESEND_MAX_AGE_MS = 120_000` from `HeardEntry.time` (`resend-expired`), and otherwise the
+   one undelivered part's words. The refusal carries what its sentence needs: the first recipient
+   and its state, the age, the mark's state and recipient, or the `historyStart` reason.
 5. **Entry fields.** Add optional, memory-only fields to `HeardEntry`: `message { parts: { words,
-   recipient, recipientKey?, outcome? }[], stop?: true }`, `resentBy { id, recipient, state:
-   "pending" | "delivered" }`, `resendOf { id, heardAt, words }`. The router sets `message` where it
-   decides: no-name (the whole text), near-miss (the text after the first word, through
+   recipient, recipientKey?, outcome? }[], stop?: true }`, `resentBy { id, recipient: string | null,
+   state: "choosing" | "pending" | "delivered" }`, `resendOf { id, heardAt, words }`. `RecentlyHeard`
+   keeps `historyStart { at, reason: "daemon-start" | "voice-off" | "cleared" }`: set when it is
+   constructed, by `clear` (Clear in Recently heard) and by `clearActionsAndHistory` (Voice off).
+   Only message entries and stops get `message`; the router sets it where it decides: no-name (the whole text), near-miss (the text after the first word, through
    `messageAfterAddress`), an unaddressed hold card or notice (the whole text), an unsure or
    suggest card (the message it holds), an addressed message or stop, a split or mention once
    resolved, and a pick. `publishDelivery` and `settleUnsent` update each part's outcome. Leave
@@ -119,20 +124,27 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
    entry's rule to the same reason. For `none`: in a push-to-talk hold (`localHold`) the
    `resend-no-recipient` notice; otherwise rule `resend-no-recipient`, outcome `ignored`, no card.
    For `ask`: an unsure card with reason `resend-recipient`, `pickTargets` and the card's `resend`
-   field. For `one`: a pending card with reason `resend`, one part (target and words) and `resend {
-   sourceId, heardAt, firstRecipient?, firstOutcome }`. On opening either card, cancel an open source
-   unsure card with detail `Resent to <name>`, set the source's `resentBy` to pending and the
-   command entry's `resendOf`. The card takes a slot like any card; at capacity return false as
-   today.
+   field, and the source's `resentBy` is `{ recipient: null, state: "choosing" }`. For `one`: a
+   pending card with reason `resend`, one part (target and words) and `resend { sourceId, heardAt,
+   firstRecipient?, firstOutcome }`, and the source's `resentBy` is `{ recipient, state: "pending" }`.
+   Either way, set the command entry's `resendOf` and cancel an open source unsure card, with the
+   detail `Resent to <name>` for the countdown card or "Resending: choose the recipient on the new
+   card" for the recipient card. The card takes a slot like any card; at capacity return false as
+   today and change nothing.
 7. **Countdown.** `releasePending` gives a `resend` card the configured window, or 4 seconds when the
    window is Off, and never sends it at once. Separated captures keep their held-send ordering.
 8. **Pick.** When `pick` opens the pending card from a `resend-recipient` card, keep reason `resend`
-   and the `resend` field.
-9. **Marks.** When a resend card settles: queued, held or sent sets the source's `resentBy.state` to
-   delivered; cancelled, failed or not running deletes `resentBy`. Look the source up by id; a source
-   the list has evicted needs nothing. `resendSource` refuses a source with `resentBy` as
-   `resend-duplicate`. A held resend restored by `syncQueuedTurns` after a restart stays an ordinary
-   held card.
+   and the `resend` field, and move the source's `resentBy` from choosing to pending with the picked
+   recipient.
+9. **Marks.** On every outcome change of a resend card or of its recipient card, not only the first
+   settlement: queued, held or sent sets the source's `resentBy.state` to delivered; cancelled,
+   failed or not running deletes `resentBy`. That covers a recipient card cancelled, replaced by a
+   newer unsure card or cleared by Voice off without a pick, a countdown cancelled, a delivery that
+   fails, and a queued or held resend recalled or failed later (`settleSpoken` reaches
+   `publishDelivery`). Hook it where the router already writes outcomes (`settleUnsent`,
+   `publishDelivery`). Look the source up by id; a source the list has evicted needs nothing.
+   `resendSource` refuses a marked source as `resend-duplicate`. A held resend restored by
+   `syncQueuedTurns` after a restart stays an ordinary held card; its source is gone with memory.
 10. **Separator.** Add `send` and `resend` to `VOICE_SEPARATOR_RESERVED`, and the refusal text in
     Voice settings follows the list.
 11. **Card view.** `VoiceCard` gains the optional `resend` field. In `VoiceCardView`: the pending
@@ -174,9 +186,13 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
    (`resend:<name>`, `message:<name>`, `ask`, `none`), a development set and a holdout written
    afterwards with other wording and names.
 2. `test/voice-resend.test.ts`: the corpus through `routeUtterance` with prefix recovery off and on,
-   Always-on and push-to-talk; every row of the source table through `resendSource`; the limit at
-   119 and 121 seconds; a split with one and with two undelivered parts; commands passed over;
-   ordering by capture time; near-miss words; a stop.
+   Always-on and push-to-talk; every step of the evaluation order and every row of the words table
+   through `resendSource`, including the precedence cases (a message sent three minutes ago gives
+   `resend-delivered`, never `resend-expired`; a stop, an in-flight message and a marked source older
+   than two minutes keep their own rule; a split with one part sent and one in flight is
+   `resend-in-flight`); the limit at 119 and 121 seconds; a split with one and with two undelivered
+   parts; an entry without `message` passed over whatever its rule; ordering by capture time;
+   near-miss words; each `historyStart` reason and the evicted-list sentence.
 3. `test/voice-routing.test.ts`: a bare "cancel" still wins; an exact first-word name wins over the
    phrase; the Cindy case now resends. The existing cases pass unchanged.
 4. `test/voice-separator.test.ts`: "send" and "resend" are refused, and a config saved with either
@@ -184,7 +200,11 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
 5. `test/voice-resend-http.test.ts` with the hello fixture: the HTTP cases in the source plan's test
    plan, including idle, busy, hibernated, a pending call-mode ask and not running; the delivered
    text is the words plus the ordinary notes and nothing else; a retried command POST makes one
-   outbox row; `resend-duplicate`; a cancelled resend frees the source; eviction while pending;
+   outbox row; `resend-duplicate` with each mark state's sentence; a cancelled countdown, a
+   recipient card cancelled or replaced without a pick, and a held resend recalled later each free
+   the source for the next command; a source evicted by later commands while its resend is
+   pending still delivers the same words, and the next command gets `resend-nothing` with the
+   evicted-list sentence;
    Clear while pending still delivers and Voice off cancels; "cancel" stops the resend card; the
    window Off still counts down 4 seconds; restart, Voice off and Clear each give `resend-nothing`
    with their sentence.
@@ -212,8 +232,9 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
 
 - "send that to Luna" after an undelivered message delivers exactly that message's words to Luna
   after a countdown, and a second command does not send again.
-- Every row of the source table produces its words or its refusal, with the card and Recently heard
-  rule the source plan names.
+- Every step of the source plan's evaluation order and every row of its words table produce the
+  refusal or the words the plan names, with its card and Recently heard rule, and a source is freed
+  on every transition of its resend into cancelled, failed or not running.
 - Utterances outside the grammar route as before; the routing, prefix-recovery, separator and
   heard-log tests pass unchanged apart from the cases this phase adds.
 - No schema, event or setting was added, and the heard log's columns are unchanged.
@@ -235,3 +256,9 @@ rename the rules or reasons: the heard log stores them.
 - The source plan's revision 3 replaced its "Proposed phases" section with a pointer to the index,
   and its mock-up links with local paths, since the repository's standing instruction keeps HTML out
   of Git.
+- Planning pull request, GitHub Inspector round 1 (revision 4): step 4 no longer lists command
+  rules (the presence of `message` is the only test) and applies the source plan's evaluation order
+  with age last; step 5 adds `historyStart` for the `resend-nothing` sentences and the `choosing`
+  mark state; step 6 marks the source for the recipient card and no longer needs a recipient name
+  to close the source card; step 9 frees the source on every later transition into cancelled,
+  failed or not running. Tests 2 and 5 cover each.

@@ -39,6 +39,13 @@ export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
+/**
+ * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
+ * saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start-preview`.
+ */
+export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 
 /**
@@ -55,6 +62,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: INBOX_LAUNCH_FAILURES_FLAG_ID,
+    label: "Did not start in the inbox",
+    description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
   },
   {
     id: WORKFLOW_DECISION_RECORDING_FLAG,

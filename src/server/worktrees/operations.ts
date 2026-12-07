@@ -545,7 +545,6 @@ export class WorktreeOperationsService {
           enabled: pool.policy.enabled,
           maxSlots: pool.policy.maxSlots,
           ...(pool.policy.preservePaths && { preservePaths: [...pool.policy.preservePaths] }),
-          ...(pool.policy.setupPreservationPending && { setupPreservationPending: true }),
           setupArgv: pool.policy.setupArgv ? [...pool.policy.setupArgv] : null,
           claim: pool.policy.claim ?? null,
         },

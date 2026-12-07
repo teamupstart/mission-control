@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ReviewItem, Session, SessionBlocker } from "../src/shared/types.ts";
+import type { ReviewItem, Session, SessionBlocker, Task } from "../src/shared/types.ts";
 import { pipelineRunKeyOf, type PipelineCommission, type PipelineRun } from "../src/shared/pipeline.ts";
 import type { Stall } from "../src/shared/stall.ts";
 import { BLOCKED_PLACEMENTS, UI_CONFIG_DEFAULTS } from "../src/shared/protocol.ts";
@@ -20,10 +20,13 @@ import {
   blockedDrawingOf,
   boardColumnCount,
   boardColumnCounts,
+  attentionDismissalKeys,
   foldAttention,
+  foldWhileDismissalsUnknown,
   INBOX_CATEGORIES,
   INBOX_CATEGORY_OF_KIND,
   inboxFigures,
+  launchFailureItemId,
   orderBoard,
   orderSessions,
   type AttentionFold,
@@ -31,7 +34,7 @@ import {
   type AttentionItem,
   type InboxCategory,
 } from "../src/shared/inbox/index.ts";
-import { mkEnsembleSummary, mkSession, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { mkEnsembleSummary, mkSession, mkTask, mkTaskSummary } from "./helpers/session-fixture.ts";
 import { mkReport } from "./helpers/report-fixture.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -74,6 +77,20 @@ function commission(over: Partial<PipelineCommission> = {}): PipelineCommission 
     },
     ...over,
   };
+}
+
+/** A dispatch that never started, failed at `at` for `error`. */
+function failedLaunch(id: string, at: number, over: Partial<Task> = {}): Task {
+  return mkTask({
+    id,
+    kind: "chat",
+    title: "Plan the skins work",
+    status: "failed",
+    sessionId: null,
+    error: "git fetch origin failed",
+    launchFailure: { at, phase: "prepare", dismissedAt: null, reportTaskId: null, residentProfileId: null, sessionKept: false },
+    ...over,
+  });
 }
 
 function haltedRun(slug: string, updatedAt: number): PipelineRun {
@@ -281,6 +298,8 @@ function everyKind(): AttentionInput {
     pipelineCommissions: [commission()],
     pipelineRuns: [haltedRun("halted", 5)],
     reports: [mkReport({ id: "rep-1", sessionId: "s-amber" }), mkReport({ id: "rep-2", sessionId: "s-amber", createdAt: 2 })],
+    tasks: [failedLaunch("t-failed", 10)],
+    launchFailures: true,
   });
 }
 
@@ -364,10 +383,10 @@ test("each session-owned ask is held by its own session", () => {
   assert.equal(figures.asks, 10);
 });
 
-test("agents' questions are never filtered, even with every category off", () => {
+test("agents' questions and Did not start rows are never filtered, even with every category off", () => {
   const none = Object.fromEntries(INBOX_CATEGORIES.map((category) => [category, false]));
   const fold = foldAttention({ ...everyKind(), categories: none });
-  assert.deepEqual(fold.items.map((item) => item.id), ["reviews:s-ask"]);
+  assert.deepEqual(fold.items.map((item) => item.kind), ["session_reviews", "launch_failure"]);
   assert.equal(fold.total, 2);
   assert.equal(fold.toRead, 0);
   assert.equal(INBOX_CATEGORY_OF_KIND.session_reviews, null);
@@ -590,4 +609,54 @@ test("@shared/inbox and everything it imports reach neither a node: built-in nor
       assert.ok(!specifier.startsWith("@web/") && !specifier.includes("/web/"), `${where} imports ${specifier}`);
     }
   }
+});
+
+// ---- Did not start ----
+
+test("Did not start rows appear only under the preview, one per open group, oldest first", () => {
+  const tasks = [
+    failedLaunch("old", 10),
+    failedLaunch("new-1", 30, { title: "Rename the helper", error: "worktree add failed" }),
+    failedLaunch("new-2", 40, { title: "Rename the helper", error: "worktree add failed" }),
+    failedLaunch("gone", 20, { title: "Other", launchFailure: { at: 20, phase: "launch", dismissedAt: 25, reportTaskId: null, residentProfileId: null, sessionKept: false } }),
+  ];
+  assert.deepEqual(foldAttention(base({ tasks })).items, [], "off: the fold is exactly what it was");
+  const fold = foldAttention(base({ tasks, launchFailures: true }));
+  const rows = fold.items.filter((item) => item.kind === "launch_failure");
+  assert.deepEqual(rows.map((item) => item.group.tasks.map((task) => task.id)), [["old"], ["new-2", "new-1"]]);
+  assert.equal(rows[1]!.id, launchFailureItemId(rows[1]!.group));
+});
+
+test("a Did not start row is counted by did not start, never by to answer or to read", () => {
+  const withFailure = foldAttention(everyKind());
+  const without = foldAttention({ ...everyKind(), launchFailures: false });
+  assert.equal(withFailure.items.length, without.items.length + 1);
+  assert.equal(withFailure.total, without.total);
+  assert.equal(withFailure.toRead, without.toRead);
+  const figures = inboxFigures(withFailure);
+  assertSplit(figures, withFailure);
+  assert.deepEqual(figures.bySession, inboxFigures(without).bySession, "it claims no session");
+});
+
+test("a Did not start row is dismissed through its failure, never through the inbox dismissal store", () => {
+  const input = base({ tasks: [failedLaunch("t-failed", 10)], launchFailures: true });
+  const row = foldAttention(input).items[0]!;
+  assert.equal(row.kind, "launch_failure");
+  assert.deepEqual(attentionDismissalKeys(row), []);
+  // A stored attention dismissal under its id hides nothing: only the failure's own dismissedAt does.
+  assert.equal(foldAttention({ ...input, dismissed: new Map([[row.id, ""]]) }).items.length, 1);
+  const dismissed = failedLaunch("t-failed", 10, {
+    launchFailure: { at: 10, phase: "prepare", dismissedAt: 11, reportTaskId: null, residentProfileId: null, sessionKept: false },
+  });
+  assert.deepEqual(foldAttention({ ...input, tasks: [dismissed] }).items, []);
+});
+
+test("Did not start rows are listed while the inbox dismissals are unknown, and still count nothing", () => {
+  const tasks = [failedLaunch("t-failed", 10)];
+  assert.deepEqual(foldWhileDismissalsUnknown(undefined, []).items, []);
+  const held = foldWhileDismissalsUnknown(undefined, [], undefined, { launchFailureTasks: tasks });
+  assert.deepEqual(held.items.map((item) => item.kind), ["launch_failure"]);
+  assert.equal(held.total, 0);
+  const rules = foldWhileDismissalsUnknown(undefined, [], undefined, { inboxRules: true, launchFailureTasks: tasks });
+  assert.deepEqual(rules.items.map((item) => item.kind), ["launch_failure"]);
 });

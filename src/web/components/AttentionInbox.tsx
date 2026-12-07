@@ -40,6 +40,9 @@ import { PaneDialogPrompt } from "./PaneDialogPrompt.tsx";
 import { InboxSplitView } from "./InboxSplitView.tsx";
 import { inboxSplitEntries, initialQuestionFocusId, initialSplitKey, type InboxSplitEntry } from "../lib/inbox-split.ts";
 import { StuckCard } from "./StuckCard.tsx";
+import { LaunchFailureInboxCard } from "./LaunchFailures.tsx";
+import { latestLaunchFailure } from "@shared/launch-failure.ts";
+import { fullTaskTitle } from "@shared/title.ts";
 import {
   PausedResidentsContext,
   QUESTION_ACTION_COPY,
@@ -92,6 +95,7 @@ const SECTION_TITLES: Record<AttentionItem["kind"], string> = {
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalizations",
+  launch_failure: "Did not start",
   agent_reports: "Reports",
 };
 
@@ -149,6 +153,7 @@ export function AttentionInbox({
   fold,
   focusSessionId,
   focusItemId,
+  focusEntryKey,
   sessionTargeted = false,
   titleBar = false,
   snoozed = [],
@@ -157,6 +162,7 @@ export function AttentionInbox({
   onOpenEnsemble,
   onOpenSession,
   onOpenPipelineCommission = () => undefined,
+  onShowLaunchFailure,
   reports,
   held = false,
   onOpenRun = (runId) => {
@@ -174,6 +180,8 @@ export function AttentionInbox({
   focusSessionId?: string | null;
   /** The review an Answer stands for: a session-targeted open selects its row (`initialSplitKey`). */
   focusItemId?: string;
+  /** The entry to select on open when it is listed (`InboxOpen.focusEntryKey`). */
+  focusEntryKey?: string;
   /** A session-targeted open (`InboxOpen.sessionTargeted`), which selects by that order. */
   sessionTargeted?: boolean;
   /**
@@ -198,6 +206,8 @@ export function AttentionInbox({
   /** Focus a session on the fleet. */
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission?: (commissionId: string) => void;
+  /** Show a Did not start row's failure where the fleet draws it. The inbox closes first. */
+  onShowLaunchFailure?: (taskId: string) => void;
   /**
    * The Reports section's state and actions. Required, with no inert default: a
    * Reports row whose toggle and Mark read did nothing would look like a working inbox.
@@ -370,6 +380,7 @@ export function AttentionInbox({
         onOpenEnsemble={(runId) => leave(() => onOpenEnsemble(runId))()}
         onOpenSession={(sessionId) => leave(() => onOpenSession(sessionId))()}
         onOpenPipelineCommission={(commissionId) => leave(() => onOpenPipelineCommission(commissionId))()}
+        onShowLaunchFailure={onShowLaunchFailure && ((taskId) => leave(() => onShowLaunchFailure(taskId))())}
         onOpenRun={(runId) => leave(() => onOpenRun(runId))()}
         onComplete={onComplete && ((sessionId) => leave(() => onComplete(sessionId))())}
         onReplyBox={onReplyBox}
@@ -397,6 +408,7 @@ export function AttentionInbox({
     />
   );
   const snoozedCount = snoozed.length + (fold.snoozedStuck?.length ?? 0);
+  const didNotStart = fold.items.filter((item) => item.kind === "launch_failure").length;
   const emptyText = snoozedCount > 0
     ? "Nothing needs an answer right now. Snoozed questions come back here on their own at the time you chose."
     : "You are all clear. Agents' questions, ensemble decisions and stuck finalizations collect here as they arrive.";
@@ -433,6 +445,7 @@ export function AttentionInbox({
             {" · answers, decisions, halts, stuck sessions, stuck finalizations and reports"}
           </span>
           {fold.toRead > 0 && <span className="dim"> · {fold.toRead} to read</span>}
+          {didNotStart > 0 && <span className="dim"> · {didNotStart} did not start</span>}
           {snoozedCount > 0 && <span className="dim"> · {snoozedCount} snoozed</span>}
         </div>
         <Tooltip label="Close the inbox - nothing is resolved">
@@ -456,6 +469,7 @@ export function AttentionInbox({
         initialKey={initialSplitKey(splitEntries, focusSessionId ?? null, reports.openReportId, {
           focusReviewId: focusItemId ?? null,
           sessionTargeted,
+          focusEntryKey: focusEntryKey ?? null,
         })}
         focusOnOpen={titleBar}
         openReportId={reports.openReportId}
@@ -605,6 +619,10 @@ function inboxSubject(item: AttentionItem): string {
       return item.run.slug;
     case "agent_reports":
       return item.authorName;
+    case "launch_failure": {
+      const latest = latestLaunchFailure(item.group);
+      return fullTaskTitle(latest.title, latest.intent);
+    }
     case "session_control_request":
     case "session_reviews":
     case "session_dialog":
@@ -658,6 +676,7 @@ function InboxItem({
   onOpenEnsemble,
   onOpenSession,
   onOpenPipelineCommission,
+  onShowLaunchFailure,
   onOpenRun,
   onComplete,
   onDismiss,
@@ -680,6 +699,7 @@ function InboxItem({
   onOpenEnsemble: (runId: string) => void;
   onOpenSession: (sessionId: string) => void;
   onOpenPipelineCommission: (commissionId: string) => void;
+  onShowLaunchFailure?: (taskId: string) => void;
   onOpenRun: (runId: string) => void;
   onComplete?: (sessionId: string) => void;
   /** Dismiss this row, for a card that draws its own Dismiss from the action registry. */
@@ -923,6 +943,10 @@ function InboxItem({
           <p className="inbox-line inbox-error">{item.error}</p>
         </section>
       );
+    case "launch_failure":
+      // Draws the launch failure's own actions, Dismiss included, so dismissing here dismisses
+      // the failure itself and the board and `did not start` clear with it.
+      return <LaunchFailureInboxCard group={item.group} subject={subject} onShow={onShowLaunchFailure} />;
     case "agent_reports":
       // No Dismiss: Mark read is a report's dismissal, and a report waits to be read rather
       // than to be answered.

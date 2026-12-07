@@ -72,7 +72,6 @@ export interface WorktreeInspection {
 export type PreparedWorktreeRemoval = () => Promise<GitResult<void>>;
 
 type SweepResult = Awaited<ReturnType<typeof sweepIgnored>>;
-const UNREVIEWED_OUTPUT = "Pool sweep is paused. Save preservation paths before cleaning ordinary untracked output.";
 class ResetSweepRefusal extends Error {
   constructor(readonly sweep: SweepResult) {
     super(sweep.ok ? "Report-only sweep found output that lost its ignore rule. Cleanup deferred." : sweep.reason);
@@ -90,7 +89,6 @@ export interface SelectiveReset {
   recordCleanup?: (outgoingIgnored: readonly string[]) => void;
   resumeCleanup?: readonly string[];
   beforeResumedCleanup?: () => Promise<string | null>;
-  holdOrdinaryCleanup?: boolean;
 }
 
 type ResetOptions = SelectiveReset | { invalidateLegacyClaim: () => void };
@@ -561,10 +559,6 @@ export class NativeWorktreeGit implements WorktreeGit {
     }
     try {
       if (!selective?.resumeCleanup) {
-        if (selective?.holdOrdinaryCleanup) {
-          const { cleanable } = await untrackedDependencyInventory(path, commit, selective.preservePaths, true, selective.installedProof);
-          if (cleanable.length) return this.beforeCheckoutRefusal(UNREVIEWED_OUTPUT);
-        }
         const checkout = async (): Promise<ResetResult> => {
           const blocker = selective?.policyBlocker?.();
           if (blocker) return this.beforeCheckoutRefusal(blocker);
@@ -651,9 +645,6 @@ export class NativeWorktreeGit implements WorktreeGit {
       return result;
     };
     let { cleanable: paths, displacesInstall } = await inventory();
-    if (paths.length && selective.holdOrdinaryCleanup) {
-      throw new ResetSweepRefusal({ ok: false, category: "capacity", reason: UNREVIEWED_OUTPUT });
-    }
     if (selective.preserveBeforeClean && outgoingIgnored.length && paths.length) {
       const stillAtRisk = (cleanable: string[]) =>
         overlappingEntries(path, outgoingIgnored, cleanable).catch(error => { throw new DependencyInventoryError(String(error)); });

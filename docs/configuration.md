@@ -429,7 +429,7 @@ Electron's installer as the repair instead of manufacturing a payload.
 
 The same lease and pool policy are visible under **Settings > Worktrees**. The panel can set
 default and per-repository native enablement, maximum capacity, and an operator-authored setup
-argv for newly created slots. Capacity reductions are future-only until a separately previewed
+argv for new slots and for slots whose setup output the ignored file sweep archived. Capacity reductions are future-only until a separately previewed
 safe Prune or right-size operation runs. See [Worktree settings and operations](worktrees-and-checks.md#settings--worktrees).
 
 The `make` wrappers for the build and verification commands - `make build`, `make test`,

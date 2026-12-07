@@ -24,7 +24,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { ReviewItem, Session } from "../src/shared/types.ts";
+import type { ReviewItem, Session, Task } from "../src/shared/types.ts";
 import { attentionDismissalKeys, foldAttention, foldWhileDismissalsUnknown, ensembleRunContext, INBOX_SECTION_ORDER } from "../src/web/lib/attention.ts";
 import type { PipelineCommission, PipelineRun } from "../src/shared/pipeline.ts";
 import type { Stall } from "../src/shared/stall.ts";
@@ -35,6 +35,7 @@ import {
   mkEnsembleSummary,
   mkMemberSession,
   mkSession,
+  mkTask,
   mkTaskSummary,
 } from "./helpers/session-fixture.ts";
 
@@ -413,6 +414,7 @@ test("the inbox renders every item kind the fold can produce", () => {
     "session_blocked",
     "session_stuck",
     "parked_finalization",
+    "launch_failure",
     "agent_reports",
   ]) {
     assert.match(inbox, new RegExp(`case "${kind}":`), `${kind} has no arm in the inbox`);
@@ -453,6 +455,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
     "inbox-halt",
     "inbox-runbook",
     "inbox-parked",
+    "inbox-launch-failure",
     "inbox-gate",
     "inbox-head",
     "inbox-spacer",
@@ -483,7 +486,7 @@ test("every class the inbox renders has a rule in the stylesheet", () => {
 
 test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they are derived in", () => {
   // R24: Decisions, Questions from agents, Parked on a menu, Pipeline lifecycle, Pipeline halts,
-  // Waiting on you, Stuck, Stuck finalizations, Reports.
+  // Waiting on you, Stuck, Stuck finalizations, Did not start, Reports.
   assert.deepEqual([...INBOX_SECTION_ORDER], [
     "ensemble_decision",
     "session_reviews",
@@ -494,6 +497,7 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     "session_blocked",
     "session_stuck",
     "parked_finalization",
+    "launch_failure",
     "agent_reports",
   ]);
   const commission: PipelineCommission = {
@@ -535,6 +539,8 @@ test("the fold emits its sections in INBOX_SECTION_ORDER, whatever order they ar
     pipelineCommissions: [commission],
     pipelineRuns: [halted],
     reports: [mkReport({ id: "r-1" })],
+    tasks: [failedLaunch("t-failed", 1)],
+    launchFailures: true,
   });
   assert.deepEqual(result.items.map((item) => item.kind), [...INBOX_SECTION_ORDER]);
 });
@@ -698,10 +704,11 @@ test("a report claims no session: an amber session with a report is still Waitin
   assert.equal(result.toRead, 1);
 });
 
-test("agent_reports is the final fold kind, directly after parked_finalization", () => {
+test("agent_reports is the final fold kind, directly after Did not start, which follows parked_finalization", () => {
   const order: readonly string[] = INBOX_SECTION_ORDER;
   assert.equal(order.at(-1), "agent_reports");
-  assert.equal(order[order.indexOf("agent_reports") - 1], "parked_finalization");
+  assert.equal(order[order.indexOf("agent_reports") - 1], "launch_failure");
+  assert.equal(order[order.indexOf("launch_failure") - 1], "parked_finalization");
   // Whether or not a later phase's `session_stuck` is present, nothing follows Reports in the
   // fold, so the inbox's own Snoozed heading is always the next one.
   assert.ok(!order.slice(order.indexOf("agent_reports") + 1).length);
@@ -1044,4 +1051,87 @@ test("with voice on, an inbox row whose call sign reads the same as its title st
   assert.match(split, badge);
   // Voice off: the title alone.
   assert.doesNotMatch(draw({ voice: false }), /cs-mark/);
+});
+
+// ---- Did not start (`inbox-launch-failures` preview) ----
+
+function failedLaunch(id: string, at: number, over: Partial<Task> = {}): Task {
+  return mkTask({
+    id,
+    kind: "chat",
+    title: "Plan the CSS skins work",
+    intent: "Plan the CSS skins work, then report back.",
+    status: "failed",
+    sessionId: null,
+    error: "git fetch origin failed: no such repository",
+    launchFailure: { at, phase: "prepare", dismissedAt: null, reportTaskId: null, residentProfileId: null, sessionKept: false },
+    ...over,
+  });
+}
+
+async function drawLaunchFailures(tasks: Task[], props: Record<string, unknown> = {}): Promise<string> {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { AttentionInbox } = await import("../src/web/components/AttentionInbox.tsx");
+  const { LaunchFailureProvider } = await import("../src/web/components/LaunchFailures.tsx");
+  const { withOverlayHost } = await import("./helpers/overlay-host.ts");
+  const controls = { tasks, openReport: () => {}, launchResident: () => {}, openProfile: () => {}, openSession: () => {} };
+  return renderToStaticMarkup(createElement(LaunchFailureProvider, { value: controls }, withOverlayHost(createElement(AttentionInbox, {
+    fold: foldAttention({ sessions: [], reviews: [], ensembles: [], tasks, launchFailures: true }),
+    onClose: () => {},
+    onDismiss: async () => null,
+    onOpenEnsemble: () => {},
+    onOpenSession: () => {},
+    onShowLaunchFailure: () => {},
+    reports: mkReportControls().controls,
+    ...props,
+  }))));
+}
+
+test("a Did not start row says what failed, why, how often, and what Mission Control does next", async () => {
+  const tasks = [failedLaunch("a1", Date.now() - 120_000), failedLaunch("a2", Date.now() - 90_000)];
+  const html = await drawLaunchFailures(tasks);
+  assert.match(html, /<strong>Nothing to answer<\/strong>/, "never counted as an answer owed");
+  assert.match(html, / · 1 did not start/);
+  assert.match(html, /<div class="inbox-split-heading"><span aria-hidden="true">Did not start<\/span>/);
+  assert.match(html, /aria-label="Plan the CSS skins work did not start"/);
+  assert.match(html, /chat · stopped while provisioning/);
+  assert.match(html, /git fetch origin failed: no such repository/);
+  assert.match(html, /2 attempts failed the same way, the last 1m ago\./);
+  assert.match(html, /Nothing will retry it until you press Retry\./);
+  // The launch failure's own actions: Dismiss is the failure's, never the inbox's.
+  assert.match(html, />Show<\/button>/);
+  assert.match(html, />Retry<\/button>/);
+  assert.match(html, />Report bug<\/button>/);
+  assert.match(html, />Dismiss<\/button>/);
+  assert.doesNotMatch(html, /from the inbox"/);
+});
+
+test("each outcome's Did not start row says what Mission Control will do next", async () => {
+  const returned = await drawLaunchFailures([failedLaunch("r", 1, { kind: "ship", status: "backlog" })]);
+  assert.match(returned, /It is back in the Backlog and starts again on its next dispatch\./);
+  assert.doesNotMatch(returned, />Retry<\/button>/);
+  const kept = await drawLaunchFailures([failedLaunch("k", 1, { sessionId: "s-kept" })]);
+  assert.match(kept, /Its session was kept, so nothing will retry it/);
+  assert.match(kept, />Open<\/button>/);
+  const resident = await drawLaunchFailures([failedLaunch("w", 1, {
+    kind: "resident", workspaceKind: "resident-workspace", title: "Agent Wrangler",
+    launchFailure: { at: 1, phase: "launch", dismissedAt: null, reportTaskId: null, residentProfileId: "p1", sessionKept: false },
+  })]);
+  assert.match(resident, /Nothing will launch it again until you press Launch again or launch its profile\./);
+  assert.match(resident, />Launch again<\/button>/);
+});
+
+test("the inbox opens on the Did not start row an entry point asks for", async () => {
+  const { launchFailureItemId } = await import("../src/web/lib/attention.ts");
+  const tasks = [failedLaunch("old", 1), failedLaunch("new", 2, { title: "Rename the helper", error: "worktree add failed" })];
+  const newest = foldAttention({ sessions: [], reviews: [], ensembles: [], tasks, launchFailures: true }).items.at(-1)!;
+  assert.equal(newest.kind, "launch_failure");
+  const key = launchFailureItemId((newest as Extract<typeof newest, { kind: "launch_failure" }>).group);
+  const html = await drawLaunchFailures(tasks, { focusEntryKey: key });
+  const selected = /role="option" aria-selected="true"[^>]*data-entry-key="([^"]*)"/.exec(html)?.[1] ?? "";
+  assert.match(selected, /^launch-failure:/);
+  assert.match(selected, /Rename the helper/);
+  assert.doesNotMatch(selected, /Plan the CSS skins work/);
+  assert.match(html, /aria-label="Rename the helper did not start"/);
 });

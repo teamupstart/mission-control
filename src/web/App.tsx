@@ -57,7 +57,7 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
@@ -166,7 +166,7 @@ import { collapsedColumnSessionIds, setColumnWidth } from "./lib/column-width.ts
 import { reviewChordTarget } from "./lib/review-shortcut.ts";
 import { HeldSessionsContext, heldSessionIds, ownBindingBySession } from "./lib/held.ts";
 import { InboxReplyBoxesContext, withInboxReplyBox } from "./lib/inbox-reply-boxes.ts";
-import { foldAttention, foldWhileDismissalsUnknown, stallDismissalKey } from "./lib/attention.ts";
+import { foldAttention, foldWhileDismissalsUnknown, launchFailureItemId, stallDismissalKey } from "./lib/attention.ts";
 import { snoozedQuestions } from "./lib/review-snooze.ts";
 import {
   useKeybindings,
@@ -3115,6 +3115,9 @@ export function App(): React.JSX.Element {
   // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
   // off none of these reach the fold, so it is exactly the fold it was.
   const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  // The `inbox-launch-failures` preview: a Did not start row per open launch failure, and the
+  // `did not start` figure opening the inbox on the newest one instead of the board.
+  const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
   const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
@@ -3419,6 +3422,7 @@ export function App(): React.JSX.Element {
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
+            ...(inboxLaunchFailures ? { launchFailures: true } : {}),
           },
     [
       sessions,
@@ -3437,6 +3441,7 @@ export function App(): React.JSX.Element {
       inboxRules,
       inboxCategories,
       attentionSnoozes.snoozes,
+      inboxLaunchFailures,
     ],
   );
   const attention = useMemo(
@@ -3446,14 +3451,20 @@ export function App(): React.JSX.Element {
         // off lists and counts no report here either, and a muted author's reports are left out.
         // Under the preview the categories decide instead, and mutes hide nothing.
         ? inboxRules
-          ? foldWhileDismissalsUnknown(reports, sessions, undefined, { categories: inboxCategories, inboxRules: true })
+          ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
+            categories: inboxCategories,
+            inboxRules: true,
+            ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+          })
           : foldWhileDismissalsUnknown(
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
+            inboxLaunchFailures ? { launchFailureTasks: tasks } : undefined,
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors],
+    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+      inboxLaunchFailures, tasks],
   );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
@@ -5425,9 +5436,12 @@ export function App(): React.JSX.Element {
           inboxUnavailable={attentionDismissals.dismissed === null && attentionDismissals.unreadable}
           onOpenInbox={() => setInbox({ focusSessionId: null })}
           didNotStart={launchFailureGroups.length}
+          didNotStartOpensInbox={inboxLaunchFailures}
           onShowDidNotStart={() => {
             const first = launchFailureGroups[0];
-            if (first) showLaunchFailure(first.tasks[0]!.id);
+            if (!first) return;
+            if (inboxLaunchFailures) setInbox({ focusSessionId: null, focusEntryKey: launchFailureItemId(first) });
+            else showLaunchFailure(first.tasks[0]!.id);
           }}
           lostTasks={lostTaskCount}
           onOpenLostTasks={() => {
@@ -6095,6 +6109,7 @@ export function App(): React.JSX.Element {
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
+                  {...(inbox.focusEntryKey ? { focusEntryKey: inbox.focusEntryKey } : {})}
                   sessionTargeted={inboxRules && inbox.sessionTargeted === true}
                   titleBar={inboxRules}
                   snoozed={snoozed}
@@ -6103,6 +6118,7 @@ export function App(): React.JSX.Element {
                   onOpenEnsemble={openEnsembleRun}
                   onOpenSession={focusSession}
                   onOpenPipelineCommission={openPipelineCommission}
+                  onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}

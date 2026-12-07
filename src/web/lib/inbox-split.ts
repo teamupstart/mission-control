@@ -1,3 +1,4 @@
+import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
@@ -50,6 +51,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalization",
+  launch_failure: "Did not start",
   agent_reports: "Report",
   snoozed: "Snoozed",
   snoozedStuck: "Snoozed",
@@ -106,9 +108,17 @@ function itemTitle(item: AttentionItem): string {
       return STUCK_RULE_LABELS[item.stall.kind];
     case "parked_finalization":
       return item.error;
+    case "launch_failure":
+      return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
+}
+
+function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
+  return null;
 }
 
 /**
@@ -165,7 +175,7 @@ export function inboxSplitEntries(
       group,
       item,
       title: itemTitle(item),
-      at: item.kind === "session_stuck" ? item.stall.since ?? null : null,
+      at: itemAt(item),
       position: null,
       unread: false,
       aliases: [],
@@ -266,6 +276,8 @@ export interface InboxOpen {
   focusSessionId: string | null;
   focusItemId?: string;
   sessionTargeted?: boolean;
+  /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
+  focusEntryKey?: string;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
@@ -274,6 +286,8 @@ export interface InitialSplitOptions {
   focusReviewId?: string | null;
   /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
   sessionTargeted?: boolean;
+  /** An entry asked for by key (`InboxOpen.focusEntryKey`), selected first when it is listed. */
+  focusEntryKey?: string | null;
 }
 
 /** The kinds of row that hold an action for one session (`item.session`). */
@@ -292,7 +306,8 @@ function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
 }
 
 /**
- * The entry to open first. Every open uses exactly one of two orders.
+ * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * otherwise every open uses exactly one of two orders.
  *
  * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
  * is asked for and listed; then the focused session's first pending item, its first listed row
@@ -309,6 +324,7 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
+  if (options.focusEntryKey && entries.some((entry) => entry.key === options.focusEntryKey)) return options.focusEntryKey;
   if (options.sessionTargeted) {
     const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
     if (asked && entries.some((entry) => entry.key === asked)) return asked;

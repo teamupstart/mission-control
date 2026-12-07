@@ -30,6 +30,7 @@ function view(overrides: Partial<AchievementsView> = {}): AchievementsView {
     batches: [],
     firstEnabledAt: ENABLED_AT,
     tourActive: false,
+    awayDigestWaiting: false,
     ...overrides,
   };
 }

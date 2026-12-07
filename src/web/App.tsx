@@ -61,6 +61,8 @@ import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-f
 import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
 import { achievementsShown } from "@shared/achievements.ts";
 import { isAchievementsRoute } from "./achievements/telemetry.ts";
+import { AchievementCelebrations } from "./achievements/Celebrations.tsx";
+import { useAchievements } from "./achievements/store.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
 import type { InboxOpen } from "./lib/inbox-split.ts";
@@ -473,7 +475,12 @@ export function App(): React.JSX.Element {
   // achievements off.
   const achievementsOn = achievementsShown(achievementsFlag, useUiConfig().achievementsEnabled);
   const [alertSettings, updateAlerts] = useAlertSettings();
-  const { away, setAway, digest, dismissDigest, buffered, returning: returningFromAway } = useAwayMode();
+  // Achievement lines waiting for a "While you were away" card are read even by a dashboard that
+  // never saw the return (opened later, or after a restart).
+  const awayDigestWaiting = useAchievements().view?.awayDigestWaiting ?? false;
+  // The standalone voice card never draws the digest card, so it leaves the claim to a dashboard.
+  const { away, setAway, digest, dismissDigest, digestShown, buffered, returning: returningFromAway } =
+    useAwayMode(awayDigestWaiting, route.page !== "voice-card");
   // Stalls come from the daemon (only it has the clock), but only the browser can
   // raise a notification - so they are polled back in here to give the `stuck` alert
   // a delivery path instead of leaving it to the return digest.
@@ -4652,7 +4659,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog.
+      // never get from Intake to Backlog. The achievement ribbon's View and dismiss buttons are
+      // reached the same way.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -4663,7 +4671,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface") || (inIdleSections && !target?.closest(".rail-row"))
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") || (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
       if (readerSession && !typing) {
@@ -6220,10 +6228,32 @@ export function App(): React.JSX.Element {
                 <AwayDigestCard
                   digest={digest}
                   onDismiss={dismissDigest}
+                  onShown={digestShown}
                   onOpenReport={() => {
                     dismissDigest();
                     setReportOpen(true);
                   }}
+                  {...(achievementsOn
+                    ? {
+                        onOpenAchievements: () => {
+                          dismissDigest();
+                          navigate({ page: "achievements" });
+                        },
+                      }
+                    : {})}
+                />
+              )}
+
+              {/* Unlocks celebrated in the app: the ribbon under the title bar, or a level-up or
+                  summary dialog. Never while a spoken reply plays, push-to-talk is held, Away
+                  mode is on, a tour runs or the digest card is open. */}
+              {achievementsFlag && !standalone && (
+                <AchievementCelebrations
+                  voice={voice}
+                  away={away === null ? null : away.away}
+                  localTourActive={activeTour !== null}
+                  digestShowing={digest !== null}
+                  onOpenTrack={(item) => navigate(item ? { page: "achievements", item } : { page: "achievements" })}
                 />
               )}
 

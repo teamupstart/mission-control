@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Locator, Page } from "@playwright/test";
 import { test, expect } from "../fixtures/test.ts";
-import { enableVoice, say } from "../fixtures/voice.ts";
+import { enableVoice, say, sayAccepted } from "../fixtures/voice.ts";
 import { runningAgent } from "../fixtures/voice-cards.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -73,7 +73,7 @@ test("the heard log keeps what voice heard across a restart, shows it with Show 
     await keep.uncheck();
     await expect.poll(async () => (await readLog()).enabled).toBe(false);
     await expect(history).toContainText("New speech stays in memory only. Saved text stays on this Mac for up to 7 days. Audio is never stored.");
-    for (const phrase of MEMORY_ONLY) expect((await say(daemon, phrase)).ok).toBe(true);
+    for (const phrase of MEMORY_ONLY) await sayAccepted(daemon, phrase);
     for (const phrase of MEMORY_ONLY) await expect(history.getByRole("cell", { name: phrase, exact: true })).toBeVisible();
     await expect(history).toContainText("4 recent · 3 in the heard log");
     expect((await readLog()).entries.map(row => row.text)).toEqual([...DROPPED].reverse());
@@ -121,7 +121,7 @@ test("Show older pages the log by its cursor and hides what the live list shows:
 
   // Fill the live list: Recently heard keeps the newest 50.
   const later = Array.from({ length: 50 }, (_, i) => `Later phrase ${String(i + 1).padStart(2, "0")}`);
-  for (const phrase of later) expect((await say(daemon, phrase)).ok).toBe(true);
+  for (const phrase of later) await sayAccepted(daemon, phrase);
   await expect(history).toContainText("50 recent · 53 in the heard log");
 
   // Two captures that arrive late, dated before the whole live list: memory lets them go at once
@@ -142,7 +142,7 @@ test("Show older pages the log by its cursor and hides what the live list shows:
   for (const phrase of [later[0]!, later[49]!]) await expect(history.getByRole("cell", { name: phrase, exact: true })).toHaveCount(1);
 
   await test.step("new speech while the panel is open joins the live list, and the row it pushes out moves into the older rows", async () => {
-    expect((await say(daemon, "New while the panel is open")).ok).toBe(true);
+    await sayAccepted(daemon, "New while the panel is open");
     await expect(history).toContainText("50 recent · 56 in the heard log");
     await expect(history.getByRole("cell", { name: "New while the panel is open", exact: true })).toHaveCount(1);
     await expect.poll(() => heardIn(older)).toEqual([later[0]!, ...expected]);
@@ -155,7 +155,7 @@ test("Show older pages the log by its cursor and hides what the live list shows:
     // Each heard a millisecond after the last, so the log orders them as spoken.
     const burst = Array.from({ length: 51 }, (_, i) => `Burst phrase ${String(i + 1).padStart(2, "0")}`);
     const base = Date.now();
-    for (const [i, phrase] of burst.entries()) expect((await say(daemon, phrase, { capturedAt: base + i })).ok).toBe(true);
+    for (const [i, phrase] of burst.entries()) await sayAccepted(daemon, phrase, { capturedAt: base + i });
     await expect(history).toContainText("50 recent · 107 in the heard log");
     // The first of the burst entered the live list and left it: it heads the older rows.
     const all = [burst[0]!, "New while the panel is open", ...later, ...expected];
@@ -219,7 +219,7 @@ test("a message queued behind a busy agent reads Routed among the older rows onc
   // so the read from the live list upward no longer reaches it.
   const base = Date.now();
   const burst = Array.from({ length: 51 }, (_, i) => `Pushing phrase ${String(i + 1).padStart(2, "0")}`);
-  for (const [i, text] of burst.entries()) expect((await say(daemon, text, { capturedAt: base + i })).ok).toBe(true);
+  for (const [i, text] of burst.entries()) await sayAccepted(daemon, text, { capturedAt: base + i });
   const older = history.getByRole("rowgroup", { name: "Older, from the heard log" });
   await expect.poll(() => heardIn(older)).toEqual([burst[0]!, phrase]);
   const settling = older.getByRole("row").filter({ has: page.getByRole("cell", { name: phrase, exact: true }) });

@@ -17900,6 +17900,8 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
       d.prepare(`INSERT INTO operator_request_deliveries
         (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
+      // A spoken delivery raises no registry event, and it is what Speak up counts.
+      if (retired.spoken) noteAchievementActivity();
     }
     if (retired && state === "uncertain") discardUnconfirmedSpokenReservation(d, retired.reservationId, deliveredAt, false);
     if (retired?.spoken && retired.generation !== null) {

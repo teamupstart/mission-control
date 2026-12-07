@@ -57,7 +57,10 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
+import { achievementsShown } from "@shared/achievements.ts";
+import { isAchievementsRoute } from "./achievements/telemetry.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
 import type { InboxOpen } from "./lib/inbox-split.ts";
@@ -457,10 +460,18 @@ export function App(): React.JSX.Element {
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
-  const route = disabledVoiceRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  // The Achievements page exists only while its preview flag is on, decided live rather than by
+  // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
+  // instead of redirecting a kept link away.
+  const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
+  const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
+  const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   useEffect(() => {
-    if (disabledVoiceRoute) replace({ page: "fleet" });
-  }, [disabledVoiceRoute, replace]);
+    if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
+  }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
+  // The ✦ glyph and the palette row: the flag is on and Settings > Achievements has not turned
+  // achievements off.
+  const achievementsOn = achievementsShown(achievementsFlag, useUiConfig().achievementsEnabled);
   const [alertSettings, updateAlerts] = useAlertSettings();
   const { away, setAway, digest, dismissDigest, buffered, returning: returningFromAway } = useAwayMode();
   // Stalls come from the daemon (only it has the clock), but only the browser can
@@ -507,11 +518,14 @@ export function App(): React.JSX.Element {
   const { bindings } = useKeybindings();
   useEffect(() => {
     if (route.page === "voice-card") return;
+    // Achievements are kept out of telemetry: their page and Settings category record no visit,
+    // and leaving the previous page here ends its visit without recording anything.
+    if (isAchievementsRoute(route)) { endFeatureVisit("page"); return; }
     const feature: FeatureId = route.page === "fleet" ? "board" : route.page === "scouts" ? "archives"
       : route.page === "settings" ? "settings" : route.page === "library" ? "library"
       : route.page === "ensembles" ? "ensembles" : route.page === "shipped" ? "reports"
       : route.page === "residents" ? "residents"
-      : route.kind === "pipelines" ? "pipelines" : "runs";
+      : route.page === "runs" && route.kind === "pipelines" ? "pipelines" : "runs";
     featureVisit("page", JSON.stringify(route), feature);
   }, [route]);
   const [layout, setLayout] = useLayoutMode();
@@ -1628,8 +1642,10 @@ export function App(): React.JSX.Element {
       residents: paletteResidents,
       settingsBindings: paletteBindings,
       featureFlags,
+      achievements: achievementsOn,
     }),
     [
+      achievementsOn,
       featureFlags,
       paletteResidents,
       workflowSummaries,
@@ -5439,6 +5455,7 @@ export function App(): React.JSX.Element {
           onOpenDispatch={openDispatch}
           dispatchRef={dispatchTourRef}
           onOpenFeedback={openFeedback}
+          {...(achievementsOn ? { onOpenAchievements: () => navigate({ page: "achievements" }) } : {})}
           gearDot={gearDot}
           gearPhrase={gearPhrase}
           onGear={() =>
@@ -5668,6 +5685,9 @@ export function App(): React.JSX.Element {
               />
             ) : null
           }
+          achievements={route.page === "achievements" && achievementsFlag ? (
+            <AchievementsPage {...(route.item ? { item: route.item } : {})} />
+          ) : null}
           shipped={
             // The Ship log owns its own `ExecutionPage` frame, unlike the two above: the
             // header's trailing slot holds its range chips, which are the page's own state,

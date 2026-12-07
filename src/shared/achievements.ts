@@ -462,3 +462,14 @@ export interface AchievementsView {
    */
   tourActive: boolean;
 }
+
+/**
+ * Whether achievements are shown: the `achievements` preview flag is on and Settings >
+ * Achievements has not turned them off (`UiConfig.achievementsEnabled`). The ✦ glyph, its
+ * Display > Title bar row (in the dashboard and in `mission_settings`) and the palette row follow
+ * this. The page and the Settings category follow the flag alone: the page shows its off state,
+ * and the category keeps the switch.
+ */
+export function achievementsShown(flagOn: boolean, enabled: boolean): boolean {
+  return flagOn && enabled;
+}

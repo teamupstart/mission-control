@@ -444,7 +444,7 @@ test("a lost digest response leaves the lines waiting, and the next read shows t
   expect(batchStatuses(daemon).map((batch) => batch.status)).toEqual(["digest"]);
   await page.unroute("**/api/away/digest");
 
-  await page.reload();
+  // No reload: the next Away poll reads the waiting lines again. A restart is its own test above.
   const card = digestCard(page);
   await expect(card).toBeVisible({ timeout: 15_000 });
   await expect(card.locator(".away-digest-achievement")).toContainText("On the calendar");

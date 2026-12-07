@@ -67,9 +67,9 @@ function harness(t: TestContext, backfillKeys: string[] = []) {
 }
 
 /** Seed one batch straight into the store, as the tracker would have written it. */
-function seedBatch(id: string, status: string, keys: string[], over: { kind?: string; levelReached?: number | null } = {}): void {
+function seedBatch(id: string, status: string, keys: string[], over: { kind?: string; levelReached?: number | null; createdAt?: number } = {}): void {
   openDb().prepare(`INSERT INTO achievement_batches (id, kind, status, created_at, level_before, level_reached, merged_into)
-    VALUES (?, ?, ?, ?, 0, ?, NULL)`).run(id, over.kind ?? "live", status, Date.now(), over.levelReached ?? null);
+    VALUES (?, ?, ?, ?, 0, ?, NULL)`).run(id, over.kind ?? "live", status, over.createdAt ?? Date.now(), over.levelReached ?? null);
   const unlock = openDb().prepare("INSERT INTO achievement_unlocks (key, unlocked_at, source, batch_id) VALUES (?, ?, 'live', ?)");
   for (const key of keys) unlock.run(key, Date.now(), id);
 }
@@ -243,8 +243,8 @@ test("only the operator acknowledges: an agent or a Foreman-declared request fin
 
 test("the open window's buffer counts unlocks only for the operator while achievements are shown", async (t) => {
   overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
-  seedBatch("d", "digest", ["first-chat", "tasks-completed:1"]);
   setAwayConfig({ away: true });
+  seedBatch("d", "digest", ["first-chat", "tasks-completed:1"]);
   const watcher = startAwayWatcher({
     subscribe: () => () => undefined,
     awayScopeView: () => ({ sessions: [], tasks: [] }),
@@ -266,10 +266,24 @@ test("the open window's buffer counts unlocks only for the operator while achiev
 
 // ---- the Away watcher ----
 
+test("an earlier window's unreceipted batch is not this window's activity, and still reaches the digest", async (t) => {
+  overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
+  const enteredAt = Date.now();
+  setAwayConfig({ away: true }, enteredAt);
+  seedBatch("earlier", "digest", ["first-chat"], { createdAt: enteredAt - 60_000 });
+  seedBatch("now", "digest", ["tasks-completed:1"], { createdAt: enteredAt });
+  assert.deepEqual(achievementAwayAlerts().map((alert) => alert.id), ["achievement:tasks-completed:1"]);
+
+  setAwayConfig({ away: false });
+  const { call } = app();
+  const digest = await (await call("GET", "/api/away/digest")).json() as AwayDigest;
+  assert.deepEqual(digest.achievementBatchIds, ["earlier", "now"], "the return digest still shows the earlier window's line");
+});
+
 test("a daemon restarted while away counts the unlocks still `digest` in its new window", (t) => {
   overrideFeatureFlag(t, ACHIEVEMENTS_FLAG_ID, true);
-  seedBatch("d", "digest", ["first-chat", "tasks-completed:1"]);
   setAwayConfig({ away: true });
+  seedBatch("d", "digest", ["first-chat", "tasks-completed:1"]);
   const registry = {
     subscribe: () => () => undefined,
     awayScopeView: () => ({ sessions: [], tasks: [] }),

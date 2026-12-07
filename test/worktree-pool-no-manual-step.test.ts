@@ -278,7 +278,7 @@ test("an unanswered inspection after a failed setup rerun is an observation quar
   assert.deepEqual(await manager.release(lease!), { outcome: "released" });
   writeFileSync(outage, "");
   const inspect = NativeWorktreeGit.prototype.inspect;
-  t.mock.method(NativeWorktreeGit.prototype, "inspect", function (this: NativeWorktreeGit, ...args: Parameters<NativeWorktreeGit["inspect"]>) {
+  const unanswered = t.mock.method(NativeWorktreeGit.prototype, "inspect", function (this: NativeWorktreeGit, ...args: Parameters<NativeWorktreeGit["inspect"]>) {
     return existsSync(join(args[0], ".terraform/attempted"))
       ? Promise.resolve({ ok: false as const, reason: "git status timed out after 15 s", outcomeUnknown: true })
       : inspect.apply(this, args);
@@ -290,4 +290,17 @@ test("an unanswered inspection after a failed setup rerun is an observation quar
   assert.equal(slot?.state, "quarantined");
   assert.equal(slot?.quarantineCategory, "observation");
   assert.equal(slot?.quarantineReason, "git status timed out after 15 s");
+
+  // Git answers again: reconciliation recovers the slot, still marked, and the next lease reruns setup.
+  unanswered.mock.restore();
+  rmSync(outage);
+  await manager.reconcile();
+  const recovered = manager.store.slot(lease!.slotId);
+  assert.equal(recovered?.state, "available", recovered?.quarantineReason ?? "");
+  assert.equal(recovered?.setupStale, true);
+  const retried = await acquire("task", "retried:0");
+  assert.equal(retried.outcome, "acquired", JSON.stringify(retried));
+  assert.equal(retried.lease.slotId, lease!.slotId);
+  assert.equal(readFileSync(join(retried.lease.path, ".terraform/providers/runs"), "utf8"), "run\n");
+  assert.equal(manager.store.slot(lease!.slotId)?.setupStale, false);
 });

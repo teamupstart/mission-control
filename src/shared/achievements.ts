@@ -423,7 +423,10 @@ export type AchievementBatchKind = (typeof ACHIEVEMENT_BATCH_KINDS)[number];
 /**
  * Persisted in `achievement_batches.status`, so append-only. A batch is undelivered while it is
  * `pending`. `quiet` was created while the off switch was off; `merged` is a quiet batch folded
- * into a `back-on` batch. The last three belong to the celebrations.
+ * into a `back-on` batch. `celebrated` is a pending batch a dashboard has shown; `digest` was
+ * created during Away mode, so its lines wait for the "While you were away" card rather than a
+ * celebration; `digest-claimed` is a digest batch whose lines a dashboard has shown. No path
+ * turns a `digest` or `digest-claimed` batch back into `pending`.
  */
 export const ACHIEVEMENT_BATCH_STATUSES = ["pending", "quiet", "merged", "celebrated", "digest", "digest-claimed"] as const;
 export type AchievementBatchStatus = (typeof ACHIEVEMENT_BATCH_STATUSES)[number];
@@ -461,6 +464,12 @@ export interface AchievementsView {
    * achievement unlocks (Tour guide excepted) and every window holds its celebrations.
    */
   tourActive: boolean;
+  /**
+   * True while Away mode is off and a batch created during it is still `digest`: its lines are
+   * waiting for a "While you were away" card. A dashboard reads the digest when it sees this,
+   * whether or not it saw the return, and the dashboard's receipt turns it false everywhere.
+   */
+  awayDigestWaiting: boolean;
 }
 
 /**

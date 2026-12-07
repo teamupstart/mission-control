@@ -674,6 +674,17 @@ test("Clean bill and Not a nit: a clean first review earns both; findings earn n
   assert.equal(unlocked().has("not-a-nit"), true);
 });
 
+test("the creation boundary: a pull request created at the moment achievements turned on counts, one a millisecond earlier does not", () => {
+  const clean = { prKey: "k", prUrl: PR(8), firstHeadSha: "h", firstHeadCi: "passed" as const, ciEverFailed: false,
+    latestCi: "passed" as const, inspectorFirstOutcome: "clean" as const, inspectorComments: 0, merged: false };
+  assert.deepEqual(prCraftUnlocks({ ...clean, prCreatedAt: 1_000 }, 1_000), ["green-first-time", "clean-bill", "not-a-nit"]);
+  assert.deepEqual(prCraftUnlocks({ ...clean, prCreatedAt: 999 }, 1_000), []);
+  assert.deepEqual(prCraftUnlocks({ ...clean, prCreatedAt: 1_000 }, null), [], "achievements never turned on");
+  assert.deepEqual(prCraftUnlocks(null, 1_000), []);
+  // Not a nit: no Inspector comments at all, not merely few.
+  assert.deepEqual(prCraftUnlocks({ ...clean, prCreatedAt: 1_000, inspectorComments: 1 }, 1_000), ["green-first-time", "clean-bill"]);
+});
+
 test("a review first seen at a later round is not a first review", () => {
   assert.deepEqual(prCraftUnlocks({ prKey: "k", prUrl: PR(7), prCreatedAt: 10, firstHeadSha: "h", firstHeadCi: null,
     ciEverFailed: false, latestCi: null, inspectorFirstOutcome: "late", inspectorComments: 1, merged: false }, 1), []);

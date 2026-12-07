@@ -206,6 +206,8 @@
   "PATCH /api/workflow-bindings/:id": "503 {\"error\":\"Workflow manager unavailable\"}",
   "PATCH /api/workflows/:id": "503 {\"error\":\"Workflow manager unavailable\"}",
   "PATCH /api/workflows/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"Supply at least one Workflow policy field\\\"\\n  }\\n]\"}",
+  "POST /api/achievements/batches/:id/ack": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"achievements\"}",
+  "POST /api/achievements/digest/ack": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"achievements\"}",
   "POST /api/achievements/tour": "404 {\"error\":\"This feature is disabled.\",\"feature\":\"achievements\"}",
   "POST /api/archives/:archiveKey/artifacts/:artifactId/open": "503 {\"error\":\"archive library unavailable\"}",
   "POST /api/attention/dismissals": "400 {\"error\":\"[\\n  {\\n    \\\"expected\\\": \\\"array\\\",\\n    \\\"code\\\": \\\"invalid_type\\\",\\n    \\\"path\\\": [\\n      \\\"items\\\"\\n    ],\\n    \\\"message\\\": \\\"Invalid input: expected array, received undefined\\\"\\n  }\\n]\"}",

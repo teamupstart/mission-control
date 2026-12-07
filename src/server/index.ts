@@ -100,6 +100,7 @@ import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
 import { startAchievementTracker } from "./achievements/tracker.ts";
+import { achievementAwayAlerts } from "./achievements/digest.ts";
 import { createUnpushedObserver } from "./away/unpushed-observer.ts";
 import { startHeadlessPruner } from "./goal/prune.ts";
 import { buildApp } from "./routes.ts";
@@ -816,6 +817,8 @@ const away = startAwayWatcher(registry, undefined, {
   reportsDigestClaimed: () => reports.digestClaimed(),
   // A stall is no registry event, so a new or cleared one reaches the tray's Inbox figure here.
   stallsChanged: () => registry.invalidateReportCounts(),
+  // Achievements earned while away, counted in the open window's summary.
+  achievementAlerts: achievementAwayAlerts,
 });
 // Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
 // flag itself, backfilling the first time each of its sources is on, and owns every write to the

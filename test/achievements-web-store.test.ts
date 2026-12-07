@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 const view = (level: number): AchievementsView => ({
-  enabled: true, level, unlocks: [], ladders: {}, batches: [], firstEnabledAt: 1, tourActive: false,
+  enabled: true, level, unlocks: [], ladders: {}, batches: [], firstEnabledAt: 1, tourActive: false, awayDigestWaiting: false,
 });
 const batch: AchievementBatchView = { id: "b1", kind: "live", createdAt: 2, keys: ["first-ship"], levelBefore: 0, levelReached: 1 };
 

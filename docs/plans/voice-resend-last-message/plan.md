@@ -1,6 +1,6 @@
 # Resend a lost voice message
 
-Status: revision 5, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
+Status: revision 6, with the operator's decisions of 2026-12-07 adopted (review `bd66fba6`, and the
 conversation that settled decision 4), phased in `phased-plan.md`, and with the source rules made
 exact after the planning pull request's first reviews (see "Review record"). Planning only: no product code changes here. Code references
 were checked at `355402a6b`, the head of `main` on 2026-12-07.
@@ -185,10 +185,13 @@ The source is chosen from the in-memory Recently heard list, among entries heard
 (capture time, the same ordering "cancel" uses). Under decision 1a it is the latest **message
 entry**, and a message entry is exactly an entry that carries `message`: the router sets that field,
 in memory only, on every entry it treats as a message or a stop when it decides, with the words one
-per part and each part's recipient and outcome. Every other entry (cancel, picks, answers, "no, A",
-plan-form fills and submits, inbox actions, notices, resend commands) has no `message` and is passed
-over. There is no list of command rules to keep in step: a command added later is passed over
-because it carries no `message`.
+per part and each part's recipient and outcome. That includes one kind of notice: the push-to-talk
+"Not sent" notice for a hold nobody could be offered (no recipient running, or the cards full) holds
+an undelivered utterance, so it carries `message` with the whole text. Every other entry has no
+`message` and is passed over: cancel, picks, answers, "no, A", plan-form fills and submits, inbox
+actions, question and form notices, the push-to-talk notices for a bare name or an ambiguous pick,
+resend commands and their notices. There is no list of command rules to keep in step: a command
+added later is passed over because it carries no `message`.
 
 The picker judges that one entry in this order and stops at the first rule that applies:
 
@@ -212,15 +215,18 @@ message of an open "Who is this for?" card. The words resent:
 | --- | --- |
 | Not routed, `no-name` | the whole utterance |
 | Not routed, `near-miss` | the utterance after the misheard first word |
-| Push-to-talk "Not sent" notice | the whole utterance |
+| Push-to-talk "Not sent" notice (no recipient running, or the cards full) | the whole utterance |
 | Open "Who is this for?" card (`ambiguous-name`, `suggested-prefix`, `unaddressed-hold`) | the message it holds |
 | Cancelled, failed, not running, unavailable | the card's message words |
 | A split with one part sent and one undelivered | the undelivered part's words |
 
 The age check uses the entry's capture time (`HeardEntry.time`) and `VOICE_RESEND_MAX_AGE_MS`, two
 minutes (decision 3). Recently heard also remembers when its list last started empty and why,
-`historyStart { at, reason }`, with the reason `daemon-start`, `voice-off` or `cleared`, so
-`resend-nothing` can say which (see the notice wordings). A resend sets
+`historyStart { at, reason, messageSeen }`, with the reason `daemon-start`, `voice-off` or
+`cleared`, and `messageSeen` set once any message entry is recorded after that start. A list with
+no message entry left is then either one that never held one (`messageSeen` false) or one whose
+message entries the 50-entry limit evicted (`messageSeen` true), and `resend-nothing` says which
+(see the notice wordings). A resend sets
 `resentBy { id, recipient, state }` on the source and `resendOf { id, heardAt, words }` on the
 command's entry, where `state` is `choosing` while a recipient card waits for a pick (recipient
 null), `pending` while the resend card counts down or is being delivered, and `delivered` once it is
@@ -320,6 +326,11 @@ if the ordinary spoken notes were dropped, while "Delivery and replay safety" ke
 words both as decision 6 meant them: no resend-specific note or marker, the ordinary notes as for
 any spoken message.
 
+CodeRabbit's review of revision 5 found two more gaps, applied in revision 6: `historyStart` alone
+could not tell a list that never held a message from one whose messages were evicted, so it gains
+`messageSeen`; and the rule that notices carry no `message` contradicted the push-to-talk "Not sent"
+row, so the plan now names that notice as the one that carries it.
+
 ## Adopted decisions
 
 The operator's choices from review `bd66fba6` (2026-12-07). Alternatives they replaced are not kept
@@ -357,10 +368,10 @@ requires, but it cannot be switched off without switching Voice off.
   this for?" card with the literal words, and no longer sits unrouted. Every other utterance routes
   as today. The two reserved separator words are the only other change.
 - Notice wordings (decision 7):
-  - `resend-nothing`: "Nothing to resend." followed by the `historyStart` reason when the list has
-    held no message entry since it started: "No unsent voice message since Mission Control started",
-    "since Voice was turned on" or "since Recently heard was cleared at 14:03". When message entries
-    were heard and have since left the 50-entry list, the second sentence is "No unsent voice
+  - `resend-nothing`: "Nothing to resend." followed, when `messageSeen` is false, by the
+    `historyStart` reason: "No unsent voice message since Mission Control started", "since Voice was
+    turned on" or "since Recently heard was cleared at 14:03". When `messageSeen` is true, the
+    message entries were evicted from the 50-entry list, and the second sentence is "No unsent voice
     message in Recently heard".
   - `resend-expired`: "Nothing to resend. Your last unsent message is from 3 minutes ago. Say it
     again." The words stay on the card.
@@ -428,7 +439,9 @@ would merge code nothing calls.
   minutes, and a split with one part sent and one in flight (`resend-in-flight`); the two-minute
   limit at 119 and 121 seconds; a split with one and two undelivered parts; an entry with no
   `message` passed over whatever its rule; ordering by capture time; words after a near miss; each
-  `historyStart` reason and the evicted-list sentence.
+  `historyStart` reason with `messageSeen` false, the evicted-list sentence once `messageSeen` is
+  true, and the push-to-talk "Not sent" notice resent while its bare-name and ambiguous-pick notices
+  are passed over.
 - **HTTP**, `test/voice-resend-http.test.ts` with the hello fixture: not running then resend to a
   running agent; idle, busy, hibernated, a pending call-mode ask, not running; the delivered text is
   the words plus the ordinary notes and nothing else; a retried command POST makes one row; a second

@@ -111,10 +111,14 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
 5. **Entry fields.** Add optional, memory-only fields to `HeardEntry`: `message { parts: { words,
    recipient, recipientKey?, outcome? }[], stop?: true }`, `resentBy { id, recipient: string | null,
    state: "choosing" | "pending" | "delivered" }`, `resendOf { id, heardAt, words }`. `RecentlyHeard`
-   keeps `historyStart { at, reason: "daemon-start" | "voice-off" | "cleared" }`: set when it is
-   constructed, by `clear` (Clear in Recently heard) and by `clearActionsAndHistory` (Voice off).
-   Only message entries and stops get `message`; the router sets it where it decides: no-name (the whole text), near-miss (the text after the first word, through
-   `messageAfterAddress`), an unaddressed hold card or notice (the whole text), an unsure or
+   keeps `historyStart { at, reason: "daemon-start" | "voice-off" | "cleared", messageSeen }`:
+   reset with `messageSeen` false when it is constructed, by `clear` (Clear in Recently heard) and by
+   `clearActionsAndHistory` (Voice off), and `messageSeen` set true by the first entry recorded with
+   `message` after that. Only message entries and stops get `message`; the router sets it where it
+   decides: no-name (the whole text), near-miss (the text after the first word, through
+   `messageAfterAddress`), an unaddressed-hold card, or its "Not sent" notice for no recipient
+   running or the cards full (the whole text; the bare-name and ambiguous-pick notices get none),
+   an unsure or
    suggest card (the message it holds), an addressed message or stop, a split or mention once
    resolved, and a pick. `publishDelivery` and `settleUnsent` update each part's outcome. Leave
    `changing()` in the heard log untouched.
@@ -192,7 +196,9 @@ Read at `355402a6b`. Line numbers drift; find the code by name.
    than two minutes keep their own rule; a split with one part sent and one in flight is
    `resend-in-flight`); the limit at 119 and 121 seconds; a split with one and with two undelivered
    parts; an entry without `message` passed over whatever its rule; ordering by capture time;
-   near-miss words; each `historyStart` reason and the evicted-list sentence.
+   near-miss words; each `historyStart` reason with `messageSeen` false, and the evicted-list
+   sentence once `messageSeen` is true; the push-to-talk "Not sent" notice resent and the bare-name
+   and ambiguous-pick notices passed over.
 3. `test/voice-routing.test.ts`: a bare "cancel" still wins; an exact first-word name wins over the
    phrase; the Cindy case now resends. The existing cases pass unchanged.
 4. `test/voice-separator.test.ts`: "send" and "resend" are refused, and a config saved with either
@@ -262,3 +268,7 @@ rename the rules or reasons: the heard log stores them.
   mark state; step 6 marks the source for the recipient card and no longer needs a recipient name
   to close the source card; step 9 frees the source on every later transition into cancelled,
   failed or not running. Tests 2 and 5 cover each.
+- Planning pull request, CodeRabbit (revision 6): step 5's `historyStart` gains `messageSeen`, so
+  `resend-nothing` can tell a list that never held a message from one whose messages were evicted;
+  step 5 names which push-to-talk notice carries `message`, matching the source plan's words table.
+  Test 2 covers both.

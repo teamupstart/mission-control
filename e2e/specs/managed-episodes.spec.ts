@@ -258,6 +258,7 @@ test.describe("managed terminal", () => {
       await expectContentClearsBorder(dialog);
       await expect(dialog).toContainText(task.title);
       await expect(dialog).toContainText("No observed pull request");
+      await expect(dialog).not.toContainText("leaves the files");
       if (process.env.MC_E2E_EVIDENCE) {
         const root = artifactsDir("managed-episodes");
         mkdirSync(root, {recursive: true});

@@ -211,6 +211,11 @@ export interface PaletteStores {
    * offered exactly while the flag is on - through the same gate the rail reads.
    */
   featureFlags: FeatureFlagsConfig;
+  /**
+   * Whether achievements are shown: the `achievements` preview flag is on and Settings >
+   * Achievements has not turned them off. Absent means not shown, so the page has no row.
+   */
+  achievements?: boolean;
 }
 
 /** One live resident, as the palette names and finds it. */
@@ -247,7 +252,7 @@ const byName = (a: string, b: string): number => a.localeCompare(b, "en-US");
  */
 const pageProvider: PaletteProvider = {
   id: "pages",
-  rows: () => [
+  rows: ({ achievements }) => [
     {
       id: "page:shipped",
       kind: "page",
@@ -298,8 +303,22 @@ const pageProvider: PaletteProvider = {
       glyph: "⌂",
       target: { kind: "route", route: { page: "residents" } },
     },
+    // Offered only while achievements are shown. Hiding the ✦ glyph in Display > Title bar
+    // keeps this row: the palette is one of the ways to the page that remain.
+    ...(achievements ? [{
+      id: ACHIEVEMENTS_PALETTE_ROW_ID,
+      kind: "page" as const,
+      title: "Achievements",
+      detail: "Your level, the next stop, and every achievement, locked or unlocked.",
+      keywords: ["achievement", "level", "career track", "goals", "progress", "ladder", "unlock", "badge"],
+      glyph: "✦",
+      target: { kind: "route" as const, route: { page: "achievements" as const } },
+    }] : []),
   ],
 };
+
+/** The palette's Achievements page row. Selecting it records no telemetry. */
+export const ACHIEVEMENTS_PALETTE_ROW_ID = "page:achievements";
 
 /**
  * Library workflows.
@@ -753,6 +772,8 @@ function routeDestination(route: MissionRoute): string {
       return "the Fleet";
     case "residents":
       return "Residents";
+    case "achievements":
+      return "Achievements";
   }
 }
 

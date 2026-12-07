@@ -37,6 +37,13 @@
      two weights - every hit is a tint of it, the current hit is the solid. */
   --find: #e3b341;
 
+  /* The achievements tone: the gold, aliased once so every skin inherits it with its own
+     --find. Fills, borders and emblems use --achievement; body text stays in --fg and --muted.
+     The few gold words (an eyebrow, a gate tag) use --achievement-ink, which the light skins
+     darken so they clear 4.5:1 (`test/skins.test.ts` measures it). */
+  --achievement: var(--find);
+  --achievement-ink: var(--find);
+
   /* There is deliberately NO per-agent token here. A harness's brand colour is declared
      on the harness (`AGENT_IDENTITY`, `@shared/agent.ts`) and arrives as an inline
      `--agent-accent`, so adding a harness needs no edit to this file. `--claude` and
@@ -1076,6 +1083,14 @@ html[data-mc-tour-dispatch-surface="true"] .driver-overlay path {
 }
 
 .wt-argv-row input { min-width: 0; width: 100%; }
+.wt-argv > .settings-hint { margin: 0 0 10px; }
+.wt-argv > label {
+  color: var(--dim);
+  display: grid;
+  font-size: 11px;
+  gap: 6px;
+  margin-bottom: 8px;
+}
 .wt-argv-actions,
 .wt-maintenance-actions,
 .wt-slot-actions {
@@ -4176,6 +4191,10 @@ body {
    tall enough to use - the same assumption every entry above was added after breaking. Each
    holds a Report bug button. */
 .is-desktop .lf-toasts,
+/* The achievement ribbon sits at `--topbar-h`, directly under the bar, which is the same
+   assumption every entry above was added after breaking. It holds View on your track and its
+   dismiss button. */
+.is-desktop .unlock-ribbon,
 .is-desktop .vi-floating {
   -webkit-app-region: no-drag;
 }
@@ -8058,8 +8077,13 @@ a.btn {
 .inbox-reviews {
   border-left: 3px solid var(--attention);
 }
-.inbox-parked {
+.inbox-parked,
+.inbox-launch-failure {
   border-left: 3px solid var(--danger);
+}
+/* A Did not start row's actions sit under its sentences, like the tile they come from. */
+.inbox-launch-failure .lf-actions {
+  margin-top: 8px;
 }
 /* Rows whose answer is a keystroke at a terminal somewhere else. A neutral rule rather than
    the accent, so the eye lands first on the two that can be settled from this list. */
@@ -18754,6 +18778,10 @@ select.ensemble-judge-persona {
   flex-direction: column;
   gap: 10px;
 }
+.resident-persona-link {
+  align-self: flex-start;
+  font-size: 12px;
+}
 .resident-cards > .resident-editor-card-identity:has(.resident-spoken-identity) {
   gap: 0;
   padding: 11px;
@@ -23176,8 +23204,10 @@ button.wf-carried.is-link:focus-visible {
 .settings-panel-head .settings-scope {
   margin-left: auto;
 }
-/* The gear is a destination now, not a switch that opens something over the page. */
-.gear-btn.is-active {
+/* The gear is a destination now, not a switch that opens something over the page. The ✦
+   achievements glyph is one too, and takes the same tint while its page is open. */
+.gear-btn.is-active,
+.achievements-btn.is-active {
   border-color: color-mix(in oklab, var(--working) 45%, var(--border));
   background: color-mix(in oklab, var(--working) 14%, transparent);
   color: var(--fg);
@@ -44833,6 +44863,7 @@ button.vi { cursor: pointer; }
 .rh-table td.rh-mono { font: 11.5px var(--mono); color: var(--muted); white-space: nowrap; }
 .rh-table mark { background: color-mix(in oklab, var(--working) 20%, transparent); color: var(--fg); border-radius: 3px; padding: 0 3px; }
 .rh-table mark.is-miss { background: color-mix(in oklab, var(--attention) 20%, transparent); }
+.rh-table .rh-dropped { color: var(--muted); font: 11px var(--mono); margin-top: 2px; }
 .rh-dialog-foot { padding: 9px 14px; border-top: 1px solid var(--border-soft); background: var(--bg-2); }
 .rh-table td.rh-empty-cell { padding: 20px 14px; }
 .rh-dialog { margin-top: 24px; }
@@ -44970,4 +45001,515 @@ button.vi { cursor: pointer; }
   margin: 0;
   padding: 4px 0;
   font-size: 12px;
+}
+
+/* ---- Achievements: the Career track (`#/achievements`) and Settings > Achievements ----
+
+   Gold (`--achievement`, the skin's --find) for fills, borders, rails and emblems; body text
+   stays in --fg and --muted, and the few gold words use --achievement-ink, which the light
+   skins darken to clear 4.5:1. Every animation has a reduced-motion fallback below. */
+.achievements-eyebrow { color: var(--achievement-ink); }
+.achievements-loading { color: var(--muted); font-size: 12.5px; }
+.achievements-off-mark { color: var(--achievement); }
+.achievements-off a { color: var(--fg); }
+
+.achievement-emblem {
+  --c: var(--achievement);
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in oklab, var(--c) 45%, transparent);
+  background: color-mix(in oklab, var(--c) 13%, transparent);
+  color: var(--c);
+  font: 600 15px/1 var(--sans);
+}
+.achievement-emblem.is-locked {
+  --c: var(--exited);
+  background: transparent;
+  border-style: dashed;
+}
+
+.achievements-track-card {
+  margin-bottom: 16px;
+  padding: 22px 26px 18px;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--achievement) 6%, var(--panel)), var(--panel));
+}
+.level-track { position: relative; }
+/* The rail runs between the first and last station centres: five equal columns put those at
+   10% and 90%, so the fill is a share of that span. */
+.level-rail {
+  position: relative;
+  height: 4px;
+  margin: 18px 10% 0;
+  border-radius: 2px;
+  background: color-mix(in oklab, var(--exited) 34%, var(--bg-2));
+}
+.level-rail-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 2px;
+  background: var(--achievement);
+  transition: width 0.6s ease-out;
+}
+.level-stations {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: -22px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.level-station {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: center;
+}
+.level-dot {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  background: var(--bg-2);
+  color: var(--dim);
+  font: 650 16px var(--sans);
+}
+.level-station.is-done .level-dot {
+  border-color: var(--achievement);
+  background: color-mix(in oklab, var(--achievement) 18%, var(--bg-2));
+  color: var(--achievement-ink);
+}
+.level-station.is-current .level-dot {
+  border-color: var(--achievement);
+  background: var(--achievement);
+  color: var(--on-find);
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--achievement) 18%, transparent);
+}
+.level-station.is-next .level-dot {
+  border-style: dashed;
+  border-color: var(--achievement);
+  color: var(--fg);
+}
+.level-name { margin-top: 4px; font: 620 13px var(--sans); color: var(--fg); }
+.level-yegge { font: 10px var(--mono); color: var(--dim); }
+.level-yegge-line { max-width: 170px; min-height: 28px; font-size: 10.5px; color: var(--dim); }
+.level-gates {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  max-width: 200px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.level-gate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--bg-2);
+  font-size: 11px;
+  text-align: left;
+  color: var(--muted);
+}
+.level-gate.is-done { color: var(--fg); border-color: color-mix(in oklab, var(--idle) 35%, transparent); }
+.level-gate.is-start { justify-content: center; }
+.level-gate-mark { color: var(--dim); }
+.level-gate.is-done .level-gate-mark { color: var(--idle); }
+.level-gate-name { min-width: 0; overflow-wrap: anywhere; }
+.level-gate-progress { margin-left: auto; font: 10px var(--mono); color: var(--dim); }
+.level-track-caption { margin: 14px 0 0; font-size: 11px; text-align: center; color: var(--dim); }
+.level-track.is-compact .level-rail { margin-top: 14px; }
+
+.next-stop {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 22px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in oklab, var(--achievement) 35%, var(--border));
+  border-radius: 12px;
+  background: var(--panel);
+}
+.next-stop-eyebrow {
+  margin: 0;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.next-stop h3 { margin: 4px 0 0; font: 620 18px var(--sans); }
+.next-stop-yegge { margin: 2px 0 0; font-size: 11.5px; color: var(--dim); }
+.next-stop-gates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.next-stop-gate {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.next-stop-gate.is-done { border-color: color-mix(in oklab, var(--idle) 35%, transparent); }
+.next-stop-gate-body { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.next-stop-gate-name { font: 600 12.5px var(--sans); }
+.next-stop-gate-how { margin-top: 2px; font-size: 11.5px; color: var(--fg); }
+.achievement-how-label { color: var(--dim); }
+.next-stop-bar {
+  display: block;
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--panel-2);
+}
+.next-stop-bar > span { display: block; height: 100%; background: var(--achievement); }
+.next-stop-count { margin-top: 3px; font: 10px var(--mono); color: var(--dim); }
+
+.achievements-columns {
+  display: grid;
+  grid-template-columns: 380px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.achievement-group { margin-bottom: 16px; }
+.achievement-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+}
+.achievement-group-head h3,
+.achievement-group-count {
+  margin: 0;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.achievement-group-count { margin-left: auto; color: var(--dim); }
+.achievement-group-blurb { margin: -4px 0 8px; font-size: 11px; color: var(--dim); }
+
+.ladder-list,
+.achievement-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ladder-card {
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+  scroll-margin: 96px;
+}
+.ladder-card-top { display: flex; align-items: center; gap: 10px; }
+.ladder-card-name { flex: 1; min-width: 0; font: 600 12.5px var(--sans); }
+.ladder-card-name small { display: block; font: 400 10.5px var(--sans); color: var(--dim); }
+.ladder-card-value { font: 640 16px var(--sans); font-variant-numeric: tabular-nums; }
+.ladder-card-value small { font: 400 11px var(--sans); color: var(--dim); }
+.ladder-ticks { position: relative; height: 24px; margin: 8px 6px 0; }
+.ladder-ticks-base {
+  position: absolute;
+  inset: 4px 0 auto;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in oklab, var(--exited) 34%, var(--bg-2));
+}
+.ladder-ticks-base > span { display: block; height: 100%; border-radius: 3px; background: var(--achievement); }
+.ladder-tick {
+  position: absolute;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateX(-50%);
+}
+.ladder-tick b { width: 3px; height: 13px; border-radius: 1px; background: var(--border-strong); }
+.ladder-tick.is-reached b { background: var(--achievement); }
+.ladder-tick span { margin-top: -1px; font: 9px var(--mono); color: var(--dim); }
+.ladder-tick.is-gate span { color: var(--achievement-ink); }
+
+.achievement-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.achievement-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: var(--panel);
+  scroll-margin: 96px;
+}
+.achievement-item-body { display: flex; flex-direction: column; min-width: 0; }
+.achievement-item-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font: 600 12.5px var(--sans);
+  color: var(--fg);
+}
+.achievement-item-text { margin-top: 2px; font-size: 11.5px; color: var(--muted); }
+.achievement-item-when {
+  margin-top: 3px;
+  font: 9.5px var(--mono);
+  text-transform: uppercase;
+  color: var(--idle);
+}
+/* Locked: a dashed outline, and the how-to in --fg so it reads as the instruction it is. */
+.achievement-item.is-locked { background: transparent; border-style: dashed; }
+.achievement-item.is-locked .achievement-item-name { color: var(--muted); font-weight: 540; }
+.achievement-item.is-locked .achievement-item-text { color: var(--fg); }
+.achievement-item.is-locked .achievement-item-when { color: var(--dim); }
+.achievement-item.is-gate { border-color: color-mix(in oklab, var(--achievement) 40%, var(--border-soft)); }
+.achievement-tag {
+  padding: 2px 7px;
+  border: 1px solid color-mix(in oklab, var(--purple) 45%, transparent);
+  border-radius: 20px;
+  background: color-mix(in oklab, var(--purple) 10%, transparent);
+  font: 640 9px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.achievement-tag.is-gate {
+  border-color: color-mix(in oklab, var(--achievement) 45%, transparent);
+  background: color-mix(in oklab, var(--achievement) 10%, transparent);
+  color: var(--achievement-ink);
+}
+/* The item a View link named: it glows once, then settles on a quiet gold outline. */
+.achievement-item.is-target,
+.ladder-card.is-target {
+  border-color: var(--achievement);
+  background: color-mix(in oklab, var(--achievement) 8%, var(--panel));
+  animation: achievement-glow 1.6s ease-out 1;
+}
+@keyframes achievement-glow {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--achievement) 0%, transparent); }
+  30% { box-shadow: 0 0 0 6px color-mix(in oklab, var(--achievement) 35%, transparent); }
+  100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--achievement) 0%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  /* A static highlight instead of the glow, and the rail jumps rather than slides. */
+  .achievement-item.is-target,
+  .ladder-card.is-target {
+    animation: none;
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--achievement) 45%, transparent);
+  }
+  .level-rail-fill { transition: none; }
+}
+@media (max-width: 1100px) {
+  .achievements-columns { grid-template-columns: minmax(0, 1fr); }
+  .next-stop { grid-template-columns: minmax(0, 1fr); }
+}
+
+.achievements-settings-note {
+  padding: 10px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.achievements-settings-note b { color: var(--fg); }
+.achievements-chime-row { display: flex; align-items: flex-start; gap: 12px; }
+.achievements-chime-label { display: flex; flex: 1; gap: 10px; align-items: flex-start; cursor: pointer; }
+
+/* ---- Achievements: celebrations ----
+
+   The unlock ribbon sits full width directly under the title bar, above content and below modals
+   (toasts share z 45; modals are 50). It never takes focus. The level-up and summary dialogs use
+   the shared `.modal` shell. Gold for fills, borders and emblems; text stays in --fg and --muted,
+   and the few gold words use --achievement-ink. Every animation has a reduced-motion fallback. */
+.unlock-ribbon {
+  position: fixed;
+  z-index: 45;
+  top: var(--topbar-h, 48px);
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  background: linear-gradient(90deg, color-mix(in oklab, var(--achievement) 16%, var(--panel)), var(--panel) 60%);
+  border-bottom: 1px solid color-mix(in oklab, var(--achievement) 45%, var(--border));
+  box-shadow: var(--shadow);
+  animation: unlock-ribbon-rise 0.35s ease-out;
+}
+.unlock-ribbon-body { min-width: 0; flex: 1 1 auto; }
+.unlock-ribbon-eyebrow {
+  margin: 0;
+  font: 700 9.5px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.unlock-ribbon-text { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
+.unlock-ribbon-name { font: 600 13px var(--sans); color: var(--fg); }
+.unlock-ribbon-more { flex: none; font: 600 11px var(--mono); color: var(--muted); }
+.unlock-ribbon-track { display: inline-flex; flex: none; align-items: center; }
+.unlock-ribbon-step { display: inline-flex; align-items: center; }
+.unlock-ribbon-dot {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-strong);
+  font: 700 8.5px var(--mono);
+  color: var(--dim);
+}
+.unlock-ribbon-dot.is-on { border-color: var(--achievement); color: var(--achievement-ink); }
+.unlock-ribbon-dot.is-current { border-color: var(--achievement); background: var(--achievement); color: var(--on-find); }
+.unlock-ribbon-join { width: 12px; height: 2px; margin: 0 2px; background: var(--border-strong); }
+.unlock-ribbon-join.is-on { background: var(--achievement); }
+.unlock-ribbon-chime { flex: none; font: 600 11px var(--mono); color: var(--achievement-ink); }
+.unlock-ribbon-view { flex: none; }
+.unlock-ribbon-drain {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 100%;
+  height: 2px;
+  background: var(--achievement);
+  animation: unlock-ribbon-drain 7s linear forwards;
+}
+.unlock-ribbon.is-paused .unlock-ribbon-drain { animation-play-state: paused; }
+@keyframes unlock-ribbon-rise {
+  from { transform: translateY(-8px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes unlock-ribbon-drain {
+  from { width: 100%; }
+  to { width: 0; }
+}
+@media (max-width: 900px) {
+  .unlock-ribbon-track,
+  .unlock-ribbon-chime { display: none; }
+}
+
+.achievement-celebration-dialog { width: min(860px, 100%); }
+.achievement-celebration-dialog.is-summary { width: min(780px, 100%); }
+.achievement-celebration-body { padding: 18px var(--modal-inset, 18px) 16px; }
+.achievement-celebration-eyebrow {
+  margin: 0 0 4px;
+  text-align: center;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--achievement-ink);
+}
+.achievement-celebration-title { margin: 0; text-align: center; font: 640 26px var(--sans); color: var(--fg); }
+.achievement-celebration-headline { margin: 0; text-align: center; font: 620 19px var(--sans); color: var(--fg); }
+.achievement-celebration-lead { margin: 8px 0 0; text-align: center; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+.achievement-celebration-track {
+  margin: 14px 0 0;
+  padding: 6px 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in oklab, var(--achievement) 6%, var(--panel)), var(--panel));
+}
+/* The marker slides from where the level stood to the new station, then the station pops. */
+.achievement-celebration-track .level-rail-fill { animation: achievement-celebration-fill 0.9s ease-out both; }
+.achievement-celebration-track .level-station.is-current .level-dot {
+  animation: achievement-celebration-pop 0.5s 0.75s ease-out both;
+}
+@keyframes achievement-celebration-fill {
+  from { width: var(--fill-from, 0%); }
+}
+@keyframes achievement-celebration-pop {
+  0% { transform: scale(0.85); }
+  60% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}
+.achievement-celebration-label {
+  margin: 14px 0 8px;
+  font: 700 10px var(--mono);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.achievement-celebration-gates {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.achievement-celebration-gate {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.achievement-celebration-gate > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.achievement-celebration-gate-name { font: 600 12.5px var(--sans); color: var(--fg); }
+.achievement-celebration-gate-how { font-size: 11.5px; color: var(--fg); }
+.achievement-celebration-gate-how .achievement-how-label { color: var(--muted); }
+.achievement-celebration-also {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.achievement-celebration-also b { color: var(--fg); }
+.achievement-celebration-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 40vh;
+  margin: 14px 0 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.achievement-celebration-list li { display: flex; gap: 10px; align-items: center; font-size: 12.5px; color: var(--muted); }
+.achievement-celebration-list b { color: var(--fg); }
+
+.away-digest-achievement { display: flex; gap: 10px; align-items: center; color: var(--muted); }
+.away-digest-achievement b { color: var(--fg); }
+.away-digest-achievement .achievement-emblem { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.away-digest-achievement.is-level {
+  margin-inline: -18px;
+  padding-inline: 18px;
+  background: color-mix(in oklab, var(--achievement) 12%, var(--panel));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unlock-ribbon { animation: none; }
+  .unlock-ribbon-drain { animation: none; display: none; }
+  .achievement-celebration-track .level-rail-fill,
+  .achievement-celebration-track .level-station.is-current .level-dot { animation: none; }
 }

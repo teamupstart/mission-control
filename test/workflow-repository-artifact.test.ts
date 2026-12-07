@@ -145,7 +145,21 @@ function fixture(t: TestContext, format = "sha1", storage?: RepositoryArtifactSt
   service.setActiveRequestLookup(lookup);
   t.after(async () => {
     await Promise.all(Array.from(service["releasingLeases"].values(), lease => lease.work));
-    rmSync(temp, { recursive: true, force: true });
+    // A detached-directory removal can still be changing modes under the root, and a restart test
+    // may leave one pending for good. Wait a bounded moment, then make the tree writable before rm.
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([Promise.allSettled(service["removals"].values()),
+      new Promise(resolve => { timer = setTimeout(resolve, 5_000); timer.unref(); })]);
+    clearTimeout(timer);
+    for (let attempt = 1; ; attempt++) {
+      try { execFileSync("chmod", ["-R", "u+rwX", temp], { stdio: "ignore" }); } catch { /* entries can vanish mid-walk */ }
+      try {
+        rmSync(temp, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (attempt === 3 || (error as NodeJS.ErrnoException).code !== "EACCES") throw error;
+      }
+    }
   });
   const write = (name: string, value: string | Buffer) => writeFileSync(join(checkout, name), value);
   function submission() {
@@ -941,11 +955,23 @@ test("repair fills missing files from the sealed candidate within the temporary 
   rmSync(join(published, "manifest.json"));
   rmSync(join(published, f.git("hash-object", "other")));
 
+  // The worker releases the charge before it unlinks its .retired proof. Hold that unlink
+  // so the charge is observed inside the window, then wait for the worker itself.
+  const fsp = (await import("node:fs/promises")).default;
+  const unlink = fsp.unlink.bind(fsp);
+  let releaseProof!: () => void;
+  const proofHeld = new Promise<void>(resolve => { releaseProof = resolve; });
+  t.mock.method(fsp, "unlink", async (path: Parameters<typeof unlink>[0]) => {
+    if (String(path).endsWith(".retired")) await proofHeld;
+    return unlink(path);
+  });
   const incoming = await f.service.promote(candidate, f.submission());
   f.activate(incoming);
   assert.ok(await f.service.verify(holder, signal));
   assert.ok(await f.service.verify(incoming, signal));
   await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
+  releaseProof();
+  await Promise.all(f.service["removals"].values());
   assert.equal(lstatSync(surviving, { bigint: true }).ino, inode);
   assert.equal(lstatSync(surviving).mode & 0o777, 0o400);
   assert.deepEqual(readdirSync(join(f.root, "pending")), []);

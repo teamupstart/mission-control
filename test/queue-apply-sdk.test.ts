@@ -67,7 +67,7 @@ const LIVE_CFG: ForemanConfig = {
   skipReviewArtifactWrapup: true,
   autoBacklog: false,
   backlogRespectOpenPrs: true,
-  backlogDefaultModel: { claude: null, codex: null, pi: null },
+  backlogDefaultModel: { claude: null, codex: null, pi: null, gemini: null },
   maxSessions: 3,
 };
 

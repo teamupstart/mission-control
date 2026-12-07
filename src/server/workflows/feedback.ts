@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { pullRequestPolicyContract } from "../skills/pull-request-policy.ts";
 import { PersonaVerdictSchema, WorkflowContextSnapshotSchema } from "@shared/protocol.ts";
 import { repositoryCitationLabel, type RepositoryEvidenceHandle } from "@shared/repository-access.ts";
-import { WORKFLOW_LIMITS, isVerdictNode, verdictAuthor } from "@shared/workflow.ts";
+import { PERSONA_TURN_LIMIT, WORKFLOW_LIMITS, isVerdictNode, verdictAuthor } from "@shared/workflow.ts";
 import type {
   EvidenceRef,
   PersonaVerdict,
@@ -475,6 +475,11 @@ export function renderWorkflowFeedback(input: WorkflowFeedbackInput): RenderedWo
   for (const node of input.version.graph.nodes) {
     if (!isVerdictNode(node)) continue;
     const attempt = byNode.get(node.id);
+    const output = attempt?.output;
+    if (node.kind === "persona" && output && typeof output === "object" && !Array.isArray(output) && output.code === PERSONA_TURN_LIMIT && attempt?.error) {
+      blocks.push([`## ${bounded(verdictAuthor(node))}`, bounded(attempt.error)].join("\n"));
+      continue;
+    }
     const parsed = PersonaVerdictSchema.safeParse(attempt?.verdict);
     if (!parsed.success || parsed.data.verdict !== "fail") continue;
     const verdict: Extract<PersonaVerdict, { verdict: "fail" }> = parsed.data;

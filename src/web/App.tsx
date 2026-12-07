@@ -30,11 +30,11 @@ import { featureVisit, endFeatureVisit } from "./lib/experience.ts";
 import type { FeatureId } from "@shared/telemetry-sources/experience.ts";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
-  AGENT_TYPES,
   type Session,
   type Task,
 } from "@shared/types.ts";
 import { agentList } from "@shared/agent.ts";
+import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
 import {
   activePaneDialog,
   backlogTasks,
@@ -57,7 +57,12 @@ import { useEventStream } from "./useEventStream.ts";
 import { useVoiceConfig } from "./useVoiceConfig.ts";
 import { useAttentionDismissals } from "./useAttentionDismissals.ts";
 import { useAttentionSnoozes } from "./useAttentionSnoozes.ts";
-import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_LAUNCH_FAILURES_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { AchievementsPage } from "./achievements/AchievementsPage.tsx";
+import { achievementsShown } from "@shared/achievements.ts";
+import { isAchievementsRoute } from "./achievements/telemetry.ts";
+import { AchievementCelebrations } from "./achievements/Celebrations.tsx";
+import { useAchievements } from "./achievements/store.ts";
 import { inboxFigures, type AttentionInput } from "@shared/inbox/index.ts";
 import { NO_NEED_YOU_GAPS, needYouGaps, needYouTooltip, titleBarBubbles } from "./lib/inbox-title-bar.ts";
 import type { InboxOpen } from "./lib/inbox-split.ts";
@@ -161,7 +166,7 @@ import { collapsedColumnSessionIds, setColumnWidth } from "./lib/column-width.ts
 import { reviewChordTarget } from "./lib/review-shortcut.ts";
 import { HeldSessionsContext, heldSessionIds, ownBindingBySession } from "./lib/held.ts";
 import { InboxReplyBoxesContext, withInboxReplyBox } from "./lib/inbox-reply-boxes.ts";
-import { foldAttention, foldWhileDismissalsUnknown, stallDismissalKey } from "./lib/attention.ts";
+import { foldAttention, foldWhileDismissalsUnknown, launchFailureItemId, stallDismissalKey } from "./lib/attention.ts";
 import { snoozedQuestions } from "./lib/review-snooze.ts";
 import {
   useKeybindings,
@@ -258,7 +263,8 @@ import {
   readOwedAnnouncements,
   settleOwedAnnouncements,
 } from "./tour/owed-announcements.ts";
-import type { TourId } from "./tour/contracts.ts";
+import type { TourEnding, TourId } from "./tour/contracts.ts";
+import { tourClosed, tourOpened } from "./achievements/tour-signal.ts";
 import { TOUR_DEFINITIONS } from "./tour/definitions.ts";
 import { tourEntry } from "./tour/entries.ts";
 import {
@@ -387,7 +393,7 @@ interface TourBinding {
   /** Reclaim everything the run created. Throwing leaves the run installed and retryable. */
   cleanup: () => Promise<void>;
   /** Null while this tour is not ready to be driven yet. */
-  mount: (props: { isTop: boolean; onFinish: () => Promise<void> }) => React.JSX.Element | null;
+  mount: (props: { isTop: boolean; onFinish: (how: TourEnding) => Promise<void> }) => React.JSX.Element | null;
 }
 
 /** Shown in place of a disabled voice card. One object, so effects keyed on `route` hold still. */
@@ -456,12 +462,25 @@ export function App(): React.JSX.Element {
   const spokenNames = resolveFeatureFlag(VOICE_FLAG, featureFlags);
   // The initial flag defaults precede the snapshot, including on an enabled shell deep link.
   const disabledVoiceRoute = requestedRoute.page === "voice-card" && hasSnapshot && !spokenNames;
-  const route = disabledVoiceRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
+  // The Achievements page exists only while its preview flag is on, decided live rather than by
+  // the parser. Before the first snapshot the flag is unknown, so the page slot stays empty
+  // instead of redirecting a kept link away.
+  const achievementsFlag = resolveFeatureFlag(ACHIEVEMENTS_FLAG_ID, featureFlags);
+  const disabledAchievementsRoute = requestedRoute.page === "achievements" && hasSnapshot && !achievementsFlag;
+  const route = disabledVoiceRoute || disabledAchievementsRoute ? VOICE_DISABLED_ROUTE : requestedRoute;
   useEffect(() => {
-    if (disabledVoiceRoute) replace({ page: "fleet" });
-  }, [disabledVoiceRoute, replace]);
+    if (disabledVoiceRoute || disabledAchievementsRoute) replace({ page: "fleet" });
+  }, [disabledVoiceRoute, disabledAchievementsRoute, replace]);
+  // The ✦ glyph and the palette row: the flag is on and Settings > Achievements has not turned
+  // achievements off.
+  const achievementsOn = achievementsShown(achievementsFlag, useUiConfig().achievementsEnabled);
   const [alertSettings, updateAlerts] = useAlertSettings();
-  const { away, setAway, digest, dismissDigest, buffered, returning: returningFromAway } = useAwayMode();
+  // Achievement lines waiting for a "While you were away" card are read even by a dashboard that
+  // never saw the return (opened later, or after a restart).
+  const awayDigestWaiting = useAchievements().view?.awayDigestWaiting ?? false;
+  // The standalone voice card never draws the digest card, so it leaves the claim to a dashboard.
+  const { away, setAway, digest, dismissDigest, digestShown, buffered, returning: returningFromAway } =
+    useAwayMode(awayDigestWaiting, route.page !== "voice-card");
   // Stalls come from the daemon (only it has the clock), but only the browser can
   // raise a notification - so they are polled back in here to give the `stuck` alert
   // a delivery path instead of leaving it to the return digest.
@@ -506,11 +525,14 @@ export function App(): React.JSX.Element {
   const { bindings } = useKeybindings();
   useEffect(() => {
     if (route.page === "voice-card") return;
+    // Achievements are kept out of telemetry: their page and Settings category record no visit,
+    // and leaving the previous page here ends its visit without recording anything.
+    if (isAchievementsRoute(route)) { endFeatureVisit("page"); return; }
     const feature: FeatureId = route.page === "fleet" ? "board" : route.page === "scouts" ? "archives"
       : route.page === "settings" ? "settings" : route.page === "library" ? "library"
       : route.page === "ensembles" ? "ensembles" : route.page === "shipped" ? "reports"
       : route.page === "residents" ? "residents"
-      : route.kind === "pipelines" ? "pipelines" : "runs";
+      : route.page === "runs" && route.kind === "pipelines" ? "pipelines" : "runs";
     featureVisit("page", JSON.stringify(route), feature);
   }, [route]);
   const [layout, setLayout] = useLayoutMode();
@@ -1627,8 +1649,10 @@ export function App(): React.JSX.Element {
       residents: paletteResidents,
       settingsBindings: paletteBindings,
       featureFlags,
+      achievements: achievementsOn,
     }),
     [
+      achievementsOn,
       featureFlags,
       paletteResidents,
       workflowSummaries,
@@ -1808,6 +1832,8 @@ export function App(): React.JSX.Element {
     startupTourHandled.current = true;
     starter.begin(run);
     setActiveTour(run);
+    // The achievements tour window: hands-on achievements wait while any tour runs.
+    tourOpened(tourId);
     return true;
   }, [boardOpen, filter, layout, lineDrawer, navigate, route, selectedId, tourStarters]);
 
@@ -2190,7 +2216,7 @@ export function App(): React.JSX.Element {
    * ends on Trust. Only the route differs; every other snapshotted field is replayed either
    * way, so a tour still owes back the layout, selection, filter, and drawer it moved.
    */
-  const finishTour = useCallback(async (): Promise<void> => {
+  const finishTour = useCallback(async (how: TourEnding = "exited"): Promise<void> => {
     const run = activeTourRef.current;
     if (!run) return;
     // Existing tour-owned dialogs can take a commit to unregister during teardown.
@@ -2228,6 +2254,8 @@ export function App(): React.JSX.Element {
       throw error;
     }
     setActiveTour(null);
+    // Finishing the last step is Tour guide; any other ending is not.
+    tourClosed(how);
 
     /**
      * Put the keyboard on the exit route's landing control, once that page exists.
@@ -3087,6 +3115,9 @@ export function App(): React.JSX.Element {
   // rule-scoped Dismiss, report Dismiss, and mutes that silence notifications only. With the flag
   // off none of these reach the fold, so it is exactly the fold it was.
   const inboxRules = resolveFeatureFlag(INBOX_TITLE_BAR_FLAG_ID, featureFlags);
+  // The `inbox-launch-failures` preview: a Did not start row per open launch failure, and the
+  // `did not start` figure opening the inbox on the newest one instead of the board.
+  const inboxLaunchFailures = resolveFeatureFlag(INBOX_LAUNCH_FAILURES_FLAG_ID, featureFlags);
   const inboxCategories = useUiConfig().inbox.categories;
   const attentionSnoozes = useAttentionSnoozes(attentionDismissalsRevision, inboxRules);
   // Snoozes are set-aside rows like dismissals, so while they are unknown under the preview the
@@ -3391,6 +3422,7 @@ export function App(): React.JSX.Element {
             // Stuck rows fold the daemon's stalls, and leave the idle ones Idle's Stalled section
             // draws to it.
             ...(stalls ? { stalls: inboxStalls(stalls, stalledDrawn) } : {}),
+            ...(inboxLaunchFailures ? { launchFailures: true } : {}),
           },
     [
       sessions,
@@ -3409,6 +3441,7 @@ export function App(): React.JSX.Element {
       inboxRules,
       inboxCategories,
       attentionSnoozes.snoozes,
+      inboxLaunchFailures,
     ],
   );
   const attention = useMemo(
@@ -3418,14 +3451,20 @@ export function App(): React.JSX.Element {
         // off lists and counts no report here either, and a muted author's reports are left out.
         // Under the preview the categories decide instead, and mutes hide nothing.
         ? inboxRules
-          ? foldWhileDismissalsUnknown(reports, sessions, undefined, { categories: inboxCategories, inboxRules: true })
+          ? foldWhileDismissalsUnknown(reports, sessions, undefined, {
+            categories: inboxCategories,
+            inboxRules: true,
+            ...(inboxLaunchFailures ? { launchFailureTasks: tasks } : {}),
+          })
           : foldWhileDismissalsUnknown(
             alertSettings.reportsInInbox ? reports : undefined,
             sessions,
             mutedReportAuthors,
+            inboxLaunchFailures ? { launchFailureTasks: tasks } : undefined,
           )
         : foldAttention(attentionInput),
-    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors],
+    [attentionInput, inboxRules, reports, sessions, inboxCategories, alertSettings.reportsInInbox, mutedReportAuthors,
+      inboxLaunchFailures, tasks],
   );
   // The topbar's `snoozed` figure: snoozed questions, plus, under the preview, the Stuck rows a
   // snooze is holding back while the Stuck category is on (`inboxFigures`).
@@ -4631,7 +4670,8 @@ export function App(): React.JSX.Element {
       // The Console's stage dock is a row of ordinary buttons, so Tab and Shift+Tab move along
       // it natively. Without this they would act as they do on a rail row: Tab dives into the
       // reader and Shift+Tab cycles the selected session's permission mode, so a keyboard could
-      // never get from Intake to Backlog.
+      // never get from Intake to Backlog. The achievement ribbon's View and dismiss buttons are
+      // reached the same way.
       // In the Idle preview, Tab enters a section's controls and rows natively.
       // Once a row has focus, Tab and Shift+Tab keep their session shortcuts.
       const inIdleSections = Boolean(target?.closest(".has-idle-sections"));
@@ -4642,7 +4682,7 @@ export function App(): React.JSX.Element {
         return;
       }
       if ((chord === "Tab" || chord === "shift+Tab") && (
-        target?.closest(".line-dock, .voice-card, .voice-card-surface") || (inIdleSections && !target?.closest(".rail-row"))
+        target?.closest(".line-dock, .voice-card, .voice-card-surface, .unlock-ribbon") || (inIdleSections && !target?.closest(".rail-row"))
       )) return;
 
       if (readerSession && !typing) {
@@ -5396,9 +5436,12 @@ export function App(): React.JSX.Element {
           inboxUnavailable={attentionDismissals.dismissed === null && attentionDismissals.unreadable}
           onOpenInbox={() => setInbox({ focusSessionId: null })}
           didNotStart={launchFailureGroups.length}
+          didNotStartOpensInbox={inboxLaunchFailures}
           onShowDidNotStart={() => {
             const first = launchFailureGroups[0];
-            if (first) showLaunchFailure(first.tasks[0]!.id);
+            if (!first) return;
+            if (inboxLaunchFailures) setInbox({ focusSessionId: null, focusEntryKey: launchFailureItemId(first) });
+            else showLaunchFailure(first.tasks[0]!.id);
           }}
           lostTasks={lostTaskCount}
           onOpenLostTasks={() => {
@@ -5434,6 +5477,7 @@ export function App(): React.JSX.Element {
           onOpenDispatch={openDispatch}
           dispatchRef={dispatchTourRef}
           onOpenFeedback={openFeedback}
+          {...(achievementsOn ? { onOpenAchievements: () => navigate({ page: "achievements" }) } : {})}
           gearDot={gearDot}
           gearPhrase={gearPhrase}
           onGear={() =>
@@ -5663,6 +5707,9 @@ export function App(): React.JSX.Element {
               />
             ) : null
           }
+          achievements={route.page === "achievements" && achievementsFlag ? (
+            <AchievementsPage {...(route.item ? { item: route.item } : {})} />
+          ) : null}
           shipped={
             // The Ship log owns its own `ExecutionPage` frame, unlike the two above: the
             // header's trailing slot holds its range chips, which are the page's own state,
@@ -5968,7 +6015,7 @@ export function App(): React.JSX.Element {
                   agent this build can discover but this sentence never mentioned would
                   read it as "that one isn't supported" and stop looking. */}
               <p className="empty-sub">
-                Start a {agentList(AGENT_TYPES)} session in a terminal pane and it will appear
+                Start a {agentList(visibleAgentTypes(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags)))} session in a terminal pane and it will appear
                 here.
               </p>
               {/* The stream can be reconnecting behind this screen, which looks identical to
@@ -6062,6 +6109,7 @@ export function App(): React.JSX.Element {
                   fold={attention}
                   focusSessionId={inbox.focusSessionId}
                   {...(inbox.focusItemId ? { focusItemId: inbox.focusItemId } : {})}
+                  {...(inbox.focusEntryKey ? { focusEntryKey: inbox.focusEntryKey } : {})}
                   sessionTargeted={inboxRules && inbox.sessionTargeted === true}
                   titleBar={inboxRules}
                   snoozed={snoozed}
@@ -6070,6 +6118,7 @@ export function App(): React.JSX.Element {
                   onOpenEnsemble={openEnsembleRun}
                   onOpenSession={focusSession}
                   onOpenPipelineCommission={openPipelineCommission}
+                  onShowLaunchFailure={showLaunchFailure}
                   onComplete={setCompleteSessionId}
                   onReplyBox={noteInboxReplyBox}
                   reports={reportControls}
@@ -6195,10 +6244,32 @@ export function App(): React.JSX.Element {
                 <AwayDigestCard
                   digest={digest}
                   onDismiss={dismissDigest}
+                  onShown={digestShown}
                   onOpenReport={() => {
                     dismissDigest();
                     setReportOpen(true);
                   }}
+                  {...(achievementsOn
+                    ? {
+                        onOpenAchievements: () => {
+                          dismissDigest();
+                          navigate({ page: "achievements" });
+                        },
+                      }
+                    : {})}
+                />
+              )}
+
+              {/* Unlocks celebrated in the app: the ribbon under the title bar, or a level-up or
+                  summary dialog. Never while a spoken reply plays, push-to-talk is held, Away
+                  mode is on, a tour runs or the digest card is open. */}
+              {achievementsFlag && !standalone && (
+                <AchievementCelebrations
+                  voice={voice}
+                  away={away === null ? null : away.away}
+                  localTourActive={activeTour !== null}
+                  digestShowing={digest !== null}
+                  onOpenTrack={(item) => navigate(item ? { page: "achievements", item } : { page: "achievements" })}
                 />
               )}
 

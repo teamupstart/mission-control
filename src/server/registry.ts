@@ -2099,6 +2099,14 @@ export class Registry extends EventEmitter {
     this.emitEvent({ type: "storage_config_changed" });
   }
 
+  /** Announce a change to the achievements view; only the achievements tracker calls this. */
+  emitAchievements(
+    view: import("@shared/achievements.ts").AchievementsView,
+    batch: import("@shared/achievements.ts").AchievementBatchView | null,
+  ): void {
+    this.emitEvent({ type: "achievements", view, batch });
+  }
+
   /** Announce that the attention-inbox dismissals changed, so every dashboard re-reads them. */
   emitAttentionDismissalsChanged(): void {
     this.emitEvent({ type: "attention_dismissals_changed" });
@@ -4723,7 +4731,7 @@ export class Registry extends EventEmitter {
     if (!mode) return;
     const s = this.sessions.get(sessionId);
     if (!s) return;
-    if (capabilitiesFor(s.agent).permissionModes?.liveControl.kind === "menu") {
+    if (capabilitiesFor(s.agent).permissionModes?.liveControl?.kind === "menu") {
       this.permissionModeFreshnessGuards.set(sessionId, {
         agentSessionId: s.agentSessionId,
         transcriptPath: s.transcriptPath,

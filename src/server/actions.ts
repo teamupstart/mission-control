@@ -1345,7 +1345,7 @@ async function awaitModeLineChange(session: Session, prev: string): Promise<Pane
  * actually landed on rather than guessing at it.
  */
 export async function cyclePermissionMode(session: Session): Promise<ModeResult> {
-  if (harnessFor(session.agent).permissionModes?.liveControl.kind !== "cycle") {
+  if (harnessFor(session.agent).permissionModes?.liveControl?.kind !== "cycle") {
     return { ok: false, error: NO_CYCLE, mode: session.permissionMode };
   }
   return withPaneLock<ModeResult>(session, () => ({ ok: false, error: PANE_BUSY }), () => cycleLocked(session));
@@ -1398,6 +1398,7 @@ export async function setPermissionMode(
   }
   if (!bindSession(session)) return { ok: false, error: NO_HANDLE };
   const liveControl = permissionModes.liveControl;
+  if (!liveControl) return { ok: false, error: NO_MODES, mode: null };
   if (liveControl.kind === "menu") {
     return withPaneLock<ModeResult>(
       session,

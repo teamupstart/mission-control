@@ -1,10 +1,11 @@
 import { Fragment } from "react";
 import { ENFORCEMENT_LABEL, enforcementHint, PULL_REQUEST_SKILL } from "@shared/skills.ts";
 import { agentList } from "@shared/agent.ts";
-import { capabilitiesFor, skillLoadingAgents, skillsAgents } from "@shared/harness-capabilities.ts";
-import { AGENT_TYPES } from "@shared/types.ts";
-import type { SkillRow } from "@shared/types.ts";
+import { capabilitiesFor, skillLoadingAgents, skillsAgents, visibleAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import type { AgentType, SkillRow } from "@shared/types.ts";
 import type { SkillsState } from "../useSkills.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 // The skills catalog, as a settings section. Rows are the `.kb-row` shape the
@@ -24,7 +25,9 @@ import { Tooltip } from "./Tooltip.tsx";
  */
 const SKILLED = skillLoadingAgents();
 const SKILLED_LABEL = agentList(SKILLED);
-const UNSKILLED = AGENT_TYPES.filter((a) => !capabilitiesFor(a).skills);
+function unskilledAgents(geminiEnabled: boolean): AgentType[] {
+  return visibleAgentTypes(geminiEnabled).filter((a) => !capabilitiesFor(a).skills);
+}
 /**
  * The agents a change still has to be TYPED at, which is a different list from `SKILLED`
  * and is why the pending count below names its own.
@@ -72,10 +75,12 @@ function EnforcementBadge({ row }: { row: SkillRow }): React.JSX.Element {
 /** One catalog row: what it is, how firmly it binds, and who it reaches. */
 function SkillRowView({
   row,
+  unskilled,
   disabled,
   onToggle,
 }: {
   row: SkillRow;
+  unskilled: readonly AgentType[];
   disabled: boolean;
   onToggle: (on: boolean) => void;
 }): React.JSX.Element {
@@ -96,9 +101,9 @@ function SkillRowView({
             harness reached, "claude only" is false and the title composes to a sentence
             that opens with a blank - a caveat about nobody, which is worse than silence.
           */}
-          {UNSKILLED.length > 0 && (
+          {unskilled.length > 0 && (
             <Tooltip
-              label={`${agentList(UNSKILLED)} sessions are unaffected - they have no skills directory.`}
+              label={`${agentList(unskilled)} sessions are unaffected - they have no skills directory.`}
             >
               <span className="skill-badge skill-badge-agent">{agentList(SKILLED)} only</span>
             </Tooltip>
@@ -125,6 +130,8 @@ function SkillRowView({
 
 export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Element {
   const { view, update, error } = state;
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
+  const unskilled = unskilledAgents(geminiEnabled);
   const draftPreference = (
     <div className="kb-row" data-anchor="skills/always-draft-pr">
       <div className="kb-row-text">
@@ -218,6 +225,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
           <Fragment key={row.id}>
             <SkillRowView
               row={row}
+              unskilled={unskilled}
               disabled={!view.enabled}
               onToggle={(on) => void update({ skills: { [row.id]: on } })}
             />

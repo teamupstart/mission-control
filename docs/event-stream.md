@@ -148,6 +148,26 @@ and every override, independent of key order. It is not a `LINE_INPUT_EVENTS` me
 stage consumes flags. Writes and settings restores publish after persistence, without polling.
 See [Feature flags](feature-flags.md).
 
+## Achievements
+
+`achievements` carries `{ view, batch }`: the whole achievements view and the batch that unlocked
+in this change, or `null` when only a ladder value moved or nothing new unlocked. Only the
+achievements tracker emits it, and only while the `achievements` flag is on. It is not in the
+reconnect snapshot. `src/web/achievements/store.ts` is the only browser owner: it reads
+`GET /api/achievements` on every snapshot and when a `feature_flags` frame turns the flag on,
+replaces the view whole on each frame, ignores a read that an event overtook, and forgets the view
+when the flag turns off. Acknowledging a celebration or a digest receipt emits it too, so every
+window drops what another showed, and the tracker emits it when a return from Away mode changes
+`awayDigestWaiting`. It is not a `LINE_INPUT_EVENTS` member. A stream opened by a caller
+carrying an agent's marks (`sessionControlCallerRefusal` in `src/server/session-control.ts`) never
+receives it. See [Achievements](achievements.md).
+
+The view's `tourActive` reports the tour window: whether a guided tour is running in any
+dashboard. The window is held in the daemon's memory and its changes write nothing, so the tracker
+emits the event itself, with `batch` null, when the first tour run starts and when the last one
+leaves (finished, exited or expired). A run joining or leaving while another keeps the window
+open, and a repeated `started` that only refreshes a run, emit nothing.
+
 ## Task shaping
 
 `shaping_config` carries `{ config }`, Task shaping's config view: `caller`, `limits`, `shapers`,

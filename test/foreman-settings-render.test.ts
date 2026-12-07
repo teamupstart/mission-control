@@ -32,7 +32,7 @@ const BASE: ForemanConfig = {
   shipRecoveryMinutes: 20,
   autoBacklog: false,
   backlogRespectOpenPrs: true,
-  backlogDefaultModel: { claude: null, codex: null, pi: null },
+  backlogDefaultModel: { claude: null, codex: null, pi: null, gemini: null },
   maxSessions: 3,
 };
 
@@ -271,7 +271,7 @@ test("the safeguard descriptions are tooltip-only while their labels stay printe
     "Uses the task's durable Kind. The scout's findings remain the finished output.",
   ));
   assert.ok(html.includes(
-    "Reads the resolved objective and artifact-only changed paths. Mixed work that also requests implementation still follows the normal completion action.",
+    "Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research. Other completions also read the resolved objective. Mixed work that also requests implementation still follows the normal completion action.",
   ));
 });
 

@@ -1,0 +1,135 @@
+/** Immutable identity of the Google Gemini Standard API price snapshot used for new rows. */
+export const GEMINI_PRICE_VERSION = "google-gemini-standard-2026-12-07";
+
+export interface GeminiTokenPrice {
+  inputPerM: number;
+  cachedInputPerM: number | null;
+  outputPerM: number;
+  longContextAfter: number | null;
+  longInputMultiplier: number;
+  longOutputMultiplier: number;
+}
+
+const LONG_CONTEXT_200K = {
+  longContextAfter: 200_000,
+  longInputMultiplier: 2,
+  longOutputMultiplier: 1.5,
+} as const;
+
+const FLAT_CONTEXT = {
+  longContextAfter: null,
+  longInputMultiplier: 1,
+  longOutputMultiplier: 1,
+} as const;
+
+/**
+ * Google Gemini Developer API Standard paid-tier text rates (USD per 1M tokens).
+ * Output rates include thinking/reasoning tokens per Google's billing rules.
+ * Exact verified ids and explicit aliases only; unknown models return null rather
+ * than guessing $0 or inheriting a rate by prefix.
+ */
+export const GEMINI_STANDARD_PRICES: Readonly<Record<string, GeminiTokenPrice>> = {
+  // Gemini 3 Pro family: <=200k ($2 in / $0.20 cached / $12 out); >200k ($4 in / $0.40 cached / $18 out).
+  "gemini-3.1-pro-preview": { inputPerM: 2, cachedInputPerM: 0.2, outputPerM: 12, ...LONG_CONTEXT_200K },
+  "gemini-3-pro-preview": { inputPerM: 2, cachedInputPerM: 0.2, outputPerM: 12, ...LONG_CONTEXT_200K },
+  "gemini-3-pro": { inputPerM: 2, cachedInputPerM: 0.2, outputPerM: 12, ...LONG_CONTEXT_200K },
+  // Gemini 3 Flash family: flat across 1M context ($0.50 in / $0.05 cached / $3.00 out).
+  "gemini-3-flash-preview": { inputPerM: 0.5, cachedInputPerM: 0.05, outputPerM: 3, ...FLAT_CONTEXT },
+  "gemini-3-flash": { inputPerM: 0.5, cachedInputPerM: 0.05, outputPerM: 3, ...FLAT_CONTEXT },
+  // Gemini 2.5 Pro: <=200k ($1.25 in / $0.125 cached / $10 out); >200k ($2.50 in / $0.25 cached / $15 out).
+  "gemini-2.5-pro": { inputPerM: 1.25, cachedInputPerM: 0.125, outputPerM: 10, ...LONG_CONTEXT_200K },
+  // Gemini 2.5 Flash: flat across 1M context ($0.30 in / $0.03 cached / $2.50 out).
+  "gemini-2.5-flash": { inputPerM: 0.3, cachedInputPerM: 0.03, outputPerM: 2.5, ...FLAT_CONTEXT },
+  // Gemini 2.5 Flash-Lite: flat across 1M context ($0.10 in / $0.01 cached / $0.40 out).
+  "gemini-2.5-flash-lite": { inputPerM: 0.1, cachedInputPerM: 0.01, outputPerM: 0.4, ...FLAT_CONTEXT },
+};
+
+const GEMINI_PRICING_ALIASES: Readonly<Record<string, string>> = {
+  "gemini-2.5-pro-preview": "gemini-2.5-pro",
+  "gemini-2.5-flash-preview": "gemini-2.5-flash",
+  "gemini-2.5-flash-lite-preview": "gemini-2.5-flash-lite",
+};
+
+/** Exact verified ids and aliases only; never infer rates from a model prefix. */
+export function geminiTokenPrice(modelId: string | null | undefined): GeminiTokenPrice | null {
+  if (!modelId) return null;
+  const trimmed = modelId.trim();
+  const model = Object.hasOwn(GEMINI_PRICING_ALIASES, trimmed) ? GEMINI_PRICING_ALIASES[trimmed]! : trimmed;
+  return Object.hasOwn(GEMINI_STANDARD_PRICES, model) ? GEMINI_STANDARD_PRICES[model]! : null;
+}
+
+/** Normalized, non-overlapping Gemini token counts in usage_ledger's convention. */
+export interface GeminiTokenSplit {
+  /** Prompt tokens excluding cached reads. */
+  input: number;
+  /** Cached prompt tokens read from context cache. */
+  cacheRead: number;
+  /** Always 0 for Gemini standard API usage envelopes. */
+  cacheWrite: number;
+  /** Total billable output tokens (candidates + thoughts). */
+  output: number;
+  /** Thinking/reasoning token subset of output. */
+  reasoningOutput: number;
+}
+
+function nonNegativeInt(value: unknown, optional = false): number | null {
+  if (value === undefined && optional) return 0;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return null;
+  return value;
+}
+
+/**
+ * Normalize either Google GenAI API fields (`promptTokenCount`, `candidatesTokenCount`,
+ * `thoughtsTokenCount`, `cachedContentTokenCount`) or Gemini CLI transcript fields
+ * (`input`, `output`, `thoughts` or legacy `thought`, `cached`) into usage_ledger's
+ * non-overlapping convention:
+ * - `input` excludes `cacheRead` (rejected if cached exceeds prompt tokens)
+ * - `output` includes `reasoningOutput` (`candidates + thoughts`) so pricing and ledger
+ *   totals match Google's billing rules without double-counting.
+ */
+export function normalizeGeminiTokenUsage(raw: Record<string, unknown>): GeminiTokenSplit | null {
+  const hasApiFields = "promptTokenCount" in raw || "candidatesTokenCount" in raw;
+  const fullInput = nonNegativeInt(hasApiFields ? raw.promptTokenCount : raw.input);
+  const cacheRead = nonNegativeInt(hasApiFields ? raw.cachedContentTokenCount : raw.cached, true);
+  const candidates = nonNegativeInt(hasApiFields ? raw.candidatesTokenCount : raw.output, true);
+  const cliThoughts = "thoughts" in raw ? raw.thoughts : raw.thought;
+  const reasoningOutput = nonNegativeInt(hasApiFields ? raw.thoughtsTokenCount : cliThoughts, true);
+  if (
+    fullInput === null ||
+    cacheRead === null ||
+    candidates === null ||
+    reasoningOutput === null ||
+    cacheRead > fullInput
+  ) {
+    return null;
+  }
+  return {
+    input: fullInput - cacheRead,
+    cacheRead,
+    cacheWrite: 0,
+    output: candidates + reasoningOutput,
+    reasoningOutput,
+  };
+}
+
+/** Value normalized Gemini token counts at Standard API rates, or null for unverified models. */
+export function estimateGeminiCostUsd(
+  modelId: string | null | undefined,
+  tokens: Pick<GeminiTokenSplit, "input" | "cacheRead" | "output">,
+): number | null {
+  const price = geminiTokenPrice(modelId);
+  if (!price) return null;
+  if (tokens.cacheRead > 0 && price.cachedInputPerM === null) return null;
+
+  const fullInput = tokens.input + tokens.cacheRead;
+  const long = price.longContextAfter !== null && fullInput > price.longContextAfter;
+  const inputMultiplier = long ? price.longInputMultiplier : 1;
+  const outputMultiplier = long ? price.longOutputMultiplier : 1;
+  const perM = 1_000_000;
+
+  return (
+    tokens.input * price.inputPerM * inputMultiplier +
+    tokens.cacheRead * (price.cachedInputPerM ?? 0) * inputMultiplier +
+    tokens.output * price.outputPerM * outputMultiplier
+  ) / perM;
+}

@@ -174,7 +174,12 @@ test("a runtime the harness does not offer still falls back, and says which one"
 
 test("a fresh config uses the Agent SDK for harnesses that declare an embedded driver", () => {
   const config = HarnessesConfigSchema.parse({});
-  assert.deepEqual(config.sessionRuntime, { claude: "sdk", codex: "sdk", pi: "terminal" });
+  assert.deepEqual(config.sessionRuntime, {
+    claude: "sdk",
+    codex: "sdk",
+    pi: "terminal",
+    gemini: "terminal",
+  });
 });
 
 test("the dispatcher leaves a task untouched when cleanup holds a checkout", async () => {

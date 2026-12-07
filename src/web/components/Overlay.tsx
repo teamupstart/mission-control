@@ -106,6 +106,10 @@ export const OVERLAY_IDS = {
   reviewEarlierVersion: "review-earlier-version",
   // An agent report's attached document, opened from its inbox card or conversation entry.
   reportDocument: "report-document",
+  // Achievements: the level-up dialog, and the one summary shown for the first enable or for
+  // turning achievements back on. Centred, dismissible, never opened over a held celebration.
+  achievementLevelUp: "achievement-level-up",
+  achievementSummary: "achievement-summary",
 } as const;
 
 export type OverlayId = (typeof OVERLAY_IDS)[keyof typeof OVERLAY_IDS];

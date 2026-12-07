@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { edit, typecheckWithPatch } from "./helpers/typecheck-probe.ts";
 
-const AGENT_TYPES_DECL = `export const AGENT_TYPES = ["claude", "codex", "pi"] as const;`;
+const AGENT_TYPES_DECL = `export const AGENT_TYPES = ["claude", "codex", "pi", "gemini"] as const;`;
 /**
  * Deliberately not a plausible agent id. A probe named `pi` would start passing for the
  * wrong reason on the day someone adds a real `pi` harness and fills every map in.
@@ -64,7 +64,7 @@ test("a new agent id fails typecheck everywhere it has to be accounted for", () 
       dir,
       "src/shared/types.ts",
       AGENT_TYPES_DECL,
-      `export const AGENT_TYPES = ["claude", "codex", "pi", "${PROBE_AGENT}"] as const;`,
+      `export const AGENT_TYPES = ["claude", "codex", "pi", "gemini", "${PROBE_AGENT}"] as const;`,
     ),
   );
   for (const [file, type] of AGENT_RECORDS) {

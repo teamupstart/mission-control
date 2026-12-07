@@ -15,7 +15,7 @@ import { featureEnabled } from "../feature-flags/index.ts";
 import { workflowPublicationTree } from "@shared/workflow-publication.ts";
 import { CodeRabbitReviewSummarySchema } from "@shared/protocol.ts";
 import { resolveCodeRabbitComparison } from "./coderabbit.ts";
-import { defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
+import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, emptyWorkflowCommandView } from "@shared/workflow.ts";
 import { personaReviewInput, personaReviewInputDigest, personaContractViolation } from "./persona-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { operatorAnswersDigest } from "./operator-answers.ts";
@@ -112,6 +112,13 @@ const MAX_INFRA_ATTEMPTS = 3;
  */
 const PERSONA_TIMEOUT_MS = Number(envVar("WORKFLOW_PERSONA_TIMEOUT_MS") ?? 600_000);
 const RETRY_BASE_MS = 1_000;
+const PERSONA_PROVIDER_ERROR_CODES: Record<ProviderFailureKind, string> = {
+  retryable: "persona_provider_retryable",
+  token_exhausted: "persona_token_exhausted",
+  authentication: "provider_authentication_required",
+  turn_limit: PERSONA_TURN_LIMIT,
+};
+
 const PROVIDER_RETRY_WINDOW_MS = 10 * 60_000;
 const PROVIDER_RETRY_DELAY_CAP_MS = 60_000;
 
@@ -1356,10 +1363,10 @@ export class WorkflowEngine {
         }
         executionRecorded = true;
         const mark = callMarks.get(attempt);
-        // A token limit is the provider's answer and stands whenever it arrives. Any other
-        // failure of a call the host slept through is evidence about the host.
+        // Confirmed limits and authentication failures stand even if the host slept.
         hostSuspended = !!callResult.error
           && callResult.providerFailure !== "token_exhausted" && callResult.providerFailure !== "authentication"
+          && callResult.providerFailure !== "turn_limit"
           && mark !== undefined
           && this.hostSuspend.suspendedMsSince(mark) > 0;
         this.store.finishLlmCall(
@@ -1369,15 +1376,12 @@ export class WorkflowEngine {
           hostSuspended
             ? "persona_host_suspended"
             : callResult.error
-            ? callResult.providerFailure === "retryable"
-              ? "persona_provider_retryable"
-              : callResult.providerFailure === "token_exhausted"
-                ? "persona_token_exhausted"
-                : callResult.providerFailure === "authentication" ? "provider_authentication_required" : "persona_infrastructure"
+            ? callResult.providerFailure ? PERSONA_PROVIDER_ERROR_CODES[callResult.providerFailure] : "persona_infrastructure"
             : callResult.parsed
               ? null
               : "persona_parse",
           this.now(),
+          callResult.providerFailure === "turn_limit" ? callResult.error ?? undefined : undefined,
         );
       },
     };
@@ -1435,6 +1439,16 @@ export class WorkflowEngine {
     const manifestDigest = () => createHash("sha256")
       .update(JSON.stringify([[...citations.artifact.labels], [...citations.image.labels]])).digest("hex");
     let preparedRetry: ReturnType<typeof fitRetry> | undefined;
+    const fitTurnLimitCorrection = () => fitRetry(correctionSuffix("The prior call reached its turn limit. Answer directly with the verdict JSON."));
+    const priorTurnLimit = consumed === 1 && claimed.reviewInput
+      ? this.store.lastPersonaTurnLimit(claimed.reviewInput.operationId) : null;
+    if (priorTurnLimit) {
+      preparedRetry = fitTurnLimitCorrection();
+      if (!preparedRetry) {
+        this.finishTurnLimitedReview(claimed, submission, version, priorTurnLimit.diagnostic);
+        return;
+      }
+    }
     let replyMiss: ModelReplyMiss | null = null;
     if (consumed === 1 && priorRejection?.basis === "parse") {
       const saved = priorRejection.correction;
@@ -1596,6 +1610,11 @@ export class WorkflowEngine {
         failure = result.reason;
         break;
       }
+      if (result.providerFailure === "turn_limit" && claimed.reviewInput
+        && this.store.personaOperationCorrectionCalls(claimed.reviewInput.operationId) < 2) {
+        preparedRetry = fitTurnLimitCorrection();
+        if (preparedRetry) continue;
+      }
       if (result.providerFailure) {
         failure = result.reason;
         providerFailure = result.providerFailure;
@@ -1615,6 +1634,10 @@ export class WorkflowEngine {
       }
       if (providerFailure === "retryable") {
         this.scheduleProviderRetry(claimed, run.id, failure);
+        return;
+      }
+      if (providerFailure === "turn_limit") {
+        this.finishTurnLimitedReview(claimed, submission, version, failure);
         return;
       }
       if (providerFailure === "token_exhausted") {
@@ -2209,6 +2232,24 @@ export class WorkflowEngine {
     }
   }
 
+  /** An incomplete review takes the graph's failure edge without inventing a model verdict. */
+  private finishTurnLimitedReview(attempt: WorkflowNodeAttempt, submission: WorkflowSubmission, version: WorkflowVersion, diagnostic: string | null): void {
+    const reason = diagnostic ?? "Claude Agent SDK error_max_turns";
+    const now = this.now();
+    if (this.store.getRun(submission.runId)?.status !== "running" || this.store.getSubmission(submission.id)?.status !== "running") {
+      this.store.finishAttempt(attempt.id, { state: "cancelled", error: reason }, now);
+    } else {
+      const error = `The reviewer reached its turn limit before returning a verdict. Retry with a smaller review scope or a different persona model. ${reason}`;
+      const payload = { outcome: "fail", persona: attempt.persona?.name ?? attempt.nodeId, requestedChanges: [error] };
+      this.store.finishAttemptWithReceipts(attempt.id, {
+        verdict: null, error, output: { outcome: "fail", code: PERSONA_TURN_LIMIT, error },
+        receipts: edgesFrom(version.graph, attempt.nodeId, "fail").map(edge => ({ edgeId: edge.id, payload })),
+      }, now);
+      this.advanceStructure(submission, version);
+    }
+    this.onRunChanged(submission.runId);
+  }
+
   private blockTokenExhaustion(attempt: WorkflowNodeAttempt, runId: string, reason: string): void {
     const run = this.store.getRun(runId);
     const submission = this.store.getSubmission(attempt.submissionId);
@@ -2719,9 +2760,10 @@ export class WorkflowEngine {
         if (!submission) continue;
         for (const attempt of this.store.listAttempts(submission.id)) {
           if (attempt.state !== "running") continue;
+          const callError = this.store.lastPersonaCallErrorCode(attempt.id);
           this.store.finishAttempt(attempt.id, {
             state: "error",
-            error: "Interrupted by daemon restart",
+            error: callError === PERSONA_TURN_LIMIT ? attempt.error : "Interrupted by daemon restart",
           }, this.now());
           // The same gate as the live path, and this is where it matters most: a daemon that
           // died mid-check leaves a lease its startup reconciliation could not prove empty,
@@ -2730,7 +2772,10 @@ export class WorkflowEngine {
           if (this.blockedByUnresolvedLease(attempt, run.id, "Interrupted by daemon restart")) {
             continue;
           }
-          const callError = this.store.lastPersonaCallErrorCode(attempt.id);
+          if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
+            this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
+            continue;
+          }
           if (callError === "persona_token_exhausted") {
             this.blockTokenExhaustion(attempt, run.id, attempt.error ?? "Provider token limit reached");
             continue;
@@ -2779,7 +2824,7 @@ export class WorkflowEngine {
         });
         const exhausted = errored.find((attempt) => {
           const code = this.store.lastPersonaCallErrorCode(attempt.id);
-          if (code === "persona_provider_retryable" || code === "persona_token_exhausted") return false;
+          if (code === PERSONA_TURN_LIMIT || code === "persona_provider_retryable" || code === "persona_token_exhausted") return false;
           return attempt.reviewInput
             ? this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2
             : this.infraAttemptsSpent(attempt) >= MAX_INFRA_ATTEMPTS;
@@ -2805,6 +2850,10 @@ export class WorkflowEngine {
             break;
           }
           const callError = this.store.lastPersonaCallErrorCode(attempt.id);
+          if (callError === PERSONA_TURN_LIMIT && (!attempt.reviewInput || this.store.personaOperationCorrectionCalls(attempt.reviewInput.operationId) >= 2)) {
+            this.finishTurnLimitedReview(attempt, submission, version, attempt.error);
+            continue;
+          }
           if (callError === "persona_token_exhausted") {
             this.blockTokenExhaustion(attempt, run.id, attempt.error ?? "Provider token limit reached");
             break;

@@ -16,7 +16,7 @@ import { packetDigest } from "./continuation-evidence.ts";
 import { workflowGraphFingerprint } from "./graph-fingerprint.ts";
 import type { InspectorBranchActivity } from "../inspector/github.ts";
 import { CodeRabbitCommandSchema, CodeRabbitTuningSchema, CodeRabbitComparisonSchema } from "@shared/protocol.ts";
-import { defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
+import { PERSONA_TURN_LIMIT, defaultWorkflowCommandMaxRuns, type CodeRabbitComparison } from "@shared/workflow.ts";
 import { runtimeTransferConnects, runtimeTransferPredecessors, transferBinding, transferForNote, type TransferBinding } from "../session-transfers/store.ts";
 import { publishWorkflowMutation, type WorkflowMutation } from "./mutations.ts";
 import { type RecoverStaleInspectorGrant, WorkflowPersonaReviewInputSchema } from "@shared/protocol.ts";
@@ -10830,6 +10830,7 @@ export class WorkflowStore {
     input: {
       verdict: WorkflowJson;
       output: WorkflowJson;
+      error?: string;
       receipts: Array<{ edgeId: string; payload: WorkflowJson }>;
     },
     now = Date.now(),
@@ -10839,7 +10840,7 @@ export class WorkflowStore {
         state: "completed",
         verdict: input.verdict,
         output: input.output,
-        error: null,
+        error: input.error ?? null,
       }, now);
       for (const receipt of input.receipts) {
         this.addReceipt(
@@ -11758,6 +11759,16 @@ export class WorkflowStore {
       ? null : { firstFailureAt: row.first_failure_at, failures: row.failures };
   }
 
+  /** Older turn-limit calls recorded only their code. */
+  lastPersonaTurnLimit(operationId: string): { diagnostic: string | null } | null {
+    const row = this.db.prepare(`SELECT a.error AS diagnostic FROM workflow_llm_calls c
+      JOIN workflow_node_attempts a ON a.id = c.node_attempt_id
+      WHERE c.purpose = 'persona_review' AND json_extract(a.review_input_json, '$.operationId') = ?
+        AND c.error_code = ? ORDER BY c.started_at DESC, c.rowid DESC LIMIT 1`)
+      .get(operationId, PERSONA_TURN_LIMIT) as { diagnostic: string | null } | undefined;
+    return row ?? null;
+  }
+
   lastPersonaCallErrorCode(attemptId: string): string | null {
     const row = this.db.prepare(`SELECT error_code FROM workflow_llm_calls
       WHERE node_attempt_id = ? AND purpose = 'persona_review'
@@ -12482,6 +12493,7 @@ export class WorkflowStore {
     outputBytes: number,
     errorCode: string | null,
     now = Date.now(),
+    turnLimitDiagnostic?: string,
   ): void {
     return this.mutate(() => {
       const updated = this.db.prepare(
@@ -12489,10 +12501,11 @@ export class WorkflowStore {
             SET state = ?, finished_at = ?, duration_ms = ? - started_at,
                 output_bytes = ?, error_code = ?
           WHERE id = ? AND state = 'running'
-          RETURNING run_id, submission_id, runner_id, model_id, duration_ms`,
+          RETURNING run_id, submission_id, node_attempt_id, runner_id, model_id, duration_ms`,
       ).get(state, now, now, outputBytes, errorCode, id) as {
         run_id: string;
         submission_id: string;
+        node_attempt_id: string | null;
         runner_id: string;
         model_id: string;
         duration_ms: number;
@@ -12501,6 +12514,11 @@ export class WorkflowStore {
       // still unwinding. Do not log the later callback as if it replaced that durable
       // outcome.
       if (!updated) return;
+      if (errorCode === PERSONA_TURN_LIMIT && turnLimitDiagnostic) {
+        // Settle the call and save its cause together, before a restart can split them.
+        this.db.prepare("UPDATE workflow_node_attempts SET error = ? WHERE id = ? AND state = 'running'")
+          .run(turnLimitDiagnostic.slice(0, 500), updated.node_attempt_id);
+      }
       workflowLog(state === "succeeded" ? "info" : "warn", {
         run: updated.run_id,
         submission: updated.submission_id,

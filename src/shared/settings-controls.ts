@@ -1,5 +1,6 @@
 import { SESSION_SETTINGS_ACCESS, SKIN_SETTING } from "@shared/session-settings-metadata.ts";
 import { FEATURE_FLAGS } from "@shared/feature-flag-registry.ts";
+import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { resolveFeatureFlag, type FeatureFlagDefinition, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
 // The settings search index: one flat, control-level list of everything the settings
 // page can be told to do.
@@ -130,16 +131,20 @@ const INBOX_CATEGORY_CONTROLS: SettingsControl[] = INBOX_CATEGORIES.map((categor
  * agent's card is searchable the moment it exists - the same reason `HarnessesPanel` builds
  * its cards from `AGENT_TYPES`. Each points at that card's `harnesses/<agent>` anchor.
  */
-const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => ({
-  id: `harness-${agent}`,
-  label: `${AGENT_IDENTITY[agent].label} defaults`,
-  description: "What a dispatch of this harness launches with - default model and effort.",
-  category: "harnesses",
-  anchor: `harnesses/${agent}`,
-  keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
-  kind: "jump",
-  backup: backupDomains("harnesses"),
-}));
+const HARNESS_CONTROLS: SettingsControl[] = AGENT_TYPES.map((agent) => {
+  const previewFlag = capabilitiesFor(agent).previewFlag;
+  return {
+    id: `harness-${agent}`,
+    label: `${AGENT_IDENTITY[agent].label} defaults`,
+    description: "What a dispatch of this harness launches with - default model and effort.",
+    category: "harnesses",
+    anchor: `harnesses/${agent}`,
+    keywords: ["model", "effort", "dispatch", "default", AGENT_IDENTITY[agent].label.toLowerCase()],
+    kind: "jump",
+    backup: backupDomains("harnesses"),
+    ...(previewFlag ? { featureFlag: previewFlag } : {}),
+  };
+});
 
 const FEATURE_FLAG_CONTROLS: SettingsControl[] = (FEATURE_FLAGS as readonly FeatureFlagDefinition[]).map(flag => ({
   id: `feature-flag-${flag.id}`, label: flag.label, description: flag.description,
@@ -701,7 +706,7 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
   {
     id: "voice-heard",
     label: "Recently heard",
-    description: "Review recent utterances, their matching rule and routing outcome.",
+    description: "Review recent utterances, their matching rule and routing outcome, and older ones from the heard log.",
     category: "voice",
     anchor: "voice/heard",
     keywords: ["diagnostics", "history", "utterances", "match"],
@@ -816,6 +821,16 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     category: "voice",
     anchor: "voice/plan-forms",
     keywords: ["plan", "decisions", "form", "fill", "request_plan_decisions"],
+    kind: "jump",
+    backup: backupDomains("voice"),
+  },
+  {
+    id: "voice-heard-log",
+    label: "Heard log",
+    description: "Keeps the text of what voice heard on this Mac for 7 days, never audio, to improve routing. Clear it at any time.",
+    category: "voice",
+    anchor: "voice/heard-log",
+    keywords: ["history", "transcript", "privacy", "retention", "dropped", "ignored", "recently heard", "clear log"],
     kind: "jump",
     backup: backupDomains("voice"),
   },
@@ -978,6 +993,31 @@ export const ALL_SETTINGS_CONTROLS: readonly SettingsControl[] = [
     backup: backupNotApplicable("operational-action"),
   },
   ...INBOX_CATEGORY_CONTROLS,
+  // Settings > Achievements, drawn while the `achievements` preview is on. Jumps rather than
+  // toggles: the off switch shows a note during the preview, and the chime row sits beside its
+  // Hear it button, which a flip from the palette would leave behind. Both keys stay
+  // `operational` in `app-config-entries.ts` (the Phase 1 contract), so a settings backup never
+  // carries or restores them.
+  {
+    id: "achievements-show",
+    label: "Show achievements",
+    description: "The achievements page, its links and every celebration. Off, progress is still tracked on this machine.",
+    category: "achievements",
+    anchor: "achievements/show",
+    keywords: ["achievements", "off switch", "hide", "level", "goals"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
+  {
+    id: "achievements-chime",
+    label: "Achievements chime",
+    description: "Play a chime when you unlock something, distinct from the voice routing chime.",
+    category: "achievements",
+    anchor: "achievements/chime",
+    keywords: ["achievements", "chime", "sound", "unlock", "hear it", "audio"],
+    kind: "jump",
+    backup: backupNotApplicable("operational-action"),
+  },
   {
     id: "cost-track",
     label: "Track Claude estimated cost",

@@ -457,6 +457,9 @@ export async function startDaemon(extraEnv: Record<string, string> = {}): Promis
     MISSION_CLAUDE_BIN: bins.claude,
     MISSION_CODEX_BIN: codexOnDaemonPathOnly ? "codex" : bins.codex,
     MISSION_PI_BIN: bins.pi,
+    MISSION_GEMINI_BIN: bins.gemini,
+    // Keep Gemini CLI config/transcript reads inside the disposable home, never host ~/.gemini.
+    GEMINI_CLI_HOME: join(home, "gemini-home"),
     // Catalog-only fake has no installed extension unless a spec explicitly supplies one.
     MISSION_PI_EXTENSION: join(home, "missing-pi-extension.js"),
     // Pi's MANAGED runtime has no subprocess - its SDK is imported into the daemon - so the

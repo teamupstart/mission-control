@@ -122,10 +122,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // JSON request with 403.
   // The daemon's Inbox figures advertise `inbox-figures` in GET /api/health (no new route).
   // POST /api/setup/install's invalid-input response lists the Factory Droid CLI and key check IDs.
+  // The heard log adds DELETE /api/voice/heard/log, which answers 404 with Voice off.
+  // Achievements add GET /api/achievements, which answers 404 with `achievements` off, and
+  // GET /api/ui/config's default body gains `achievementsEnabled: true` and `achievementsChime: true`.
+  // The tour window adds POST /api/achievements/tour, which answers 404 with `achievements` off.
+  // Celebrations add POST /api/achievements/batches/:id/ack and POST /api/achievements/digest/ack,
+  // which answer 404 with `achievements` off.
+  // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
+  // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 525);
+  assert.equal(others.length, 530);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "87a15e5b30bb3f822c96ca091c59d7f35fd01fabef92c7a2184aa09dff9f5892");
+    "08e14419b7281ceb7bc85d2cf7b18f6aa316b8d73b6989b02d3f165235625a86");
 });
 
 function sourceFiles(dir: string): string[] {

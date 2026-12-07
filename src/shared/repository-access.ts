@@ -584,7 +584,7 @@ export const PersonaWorkloadResultSchema = z.discriminatedUnion("status", [
     status: z.literal("failed"),
     providerRunId: id.optional(),
     capabilityReason: capabilityReason.optional(),
-    providerFailure: z.enum(["retryable", "token_exhausted", "authentication"]).optional(),
+    providerFailure: z.enum(["retryable", "token_exhausted", "authentication", "turn_limit"]).optional(),
     diagnostic: z.string().max(300).optional(),
     usage: boundedRecord(
       z.string().max(100),

@@ -45,6 +45,12 @@ export type TourCommand =
   | { kind: "goto"; stopId: string; beat?: number }
   | { kind: "finish" };
 
+/**
+ * How a tour run ended: `finished` when the operator stepped past its last stop (or the tour
+ * finished itself), `exited` for Exit, Escape, a refusal or a failure.
+ */
+export type TourEnding = "finished" | "exited";
+
 export const hold = (): TourCommand => ({ kind: "hold" });
 export const refresh = (): TourCommand => ({ kind: "refresh" });
 export const restage = (): TourCommand => ({ kind: "restage" });

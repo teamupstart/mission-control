@@ -174,6 +174,24 @@ test("a newer request for the window waits until the older one's phrase is settl
   assert.deepEqual(order, ["first typed Focus Luna.", "second claimed"]);
 });
 
+test("a slow completion acknowledgement does not hold the next request behind it", async () => {
+  const order: string[] = [];
+  const first = fake();
+  // The completion POST hangs, as one can for its whole timeout under load.
+  first.actions.receipt = async (_id, stage) => {
+    if (stage === "claim") return true;
+    order.push("first completing");
+    return new Promise<boolean>(() => {});
+  };
+  const second = fake();
+  second.actions.receipt = async (_id, stage) => { order.push("second " + stage); return true; };
+  const actionsFor = new Map([["r1", first.actions], ["r2", second.actions]]);
+  const queue = voiceFocusQueue(request => runVoiceFocus(request, actionsFor.get(request.requestId)!));
+  void queue.push(event());
+  await queue.push(event({ requestId: "r2" }));
+  assert.deepEqual(order, ["first completing", "second claim", "second complete"]);
+});
+
 test("the queue keeps going past a request that throws, and runs nothing once stopped", async t => {
   t.mock.method(console, "warn", () => {});
   const ran: string[] = [];

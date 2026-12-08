@@ -95,9 +95,12 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
     return null;
   }
   if (!claim) return null;
-  const finish = async (outcome: VoiceFocusOutcome) => {
+  // The phrase is settled before the completion is posted, and the completion is not awaited: the
+  // window's next request waits only for this one's phrase, never for a slow acknowledgement that
+  // could outlast its own claim window.
+  const finish = (outcome: VoiceFocusOutcome) => {
     if (phrase && voiceFocusKeepsPhrase(outcome)) actions.typeBack(phrase);
-    await actions.receipt(event.requestId, "complete", outcome);
+    void actions.receipt(event.requestId, "complete", outcome);
     return outcome;
   };
   const refused = voiceFocusBefore({ overlayOpen: actions.overlayOpen(), session: actions.session(event.sessionId) });
@@ -120,7 +123,7 @@ const CLAIM_ATTEMPT_MS = 1500;
 async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean | "unknown"> {
   try {
     const response = await fetch(`/api/voice/focus-requests/${encodeURIComponent(id)}/${stage}`, { method: "POST",
-      signal: AbortSignal.timeout(stage === "claim" ? CLAIM_ATTEMPT_MS : 2 * VOICE_FOCUS_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(stage === "claim" ? CLAIM_ATTEMPT_MS : VOICE_FOCUS_REQUEST_TIMEOUT_MS),
       ...(outcome && { headers: { "content-type": "application/json" }, body: JSON.stringify(outcome) }) });
     if (response.ok) return true;
     console.warn("voice_focus_session", id, stage, response.status);

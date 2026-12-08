@@ -58,6 +58,13 @@ test("an agent that cannot take a message is never a choice or a second target b
   for (const text of ["Steve, check the build, and Homer, review the PR", "Steve, ask Homer about the build"]) {
     assert.deepEqual(decide(text, [steve, homer]), { kind: "addressed", target: steve, match: "exact", text: text.slice(7), pauseMs: null });
   }
+  // A stopped longest name keeps its words, so a running name that prefixes it is not split out of it.
+  const prefixed = "Steve, check the build, and Release Captain, tag it";
+  assert.deepEqual(decide(prefixed, [steve, agent("Release"), stopped("Release Captain")]),
+    { kind: "addressed", target: steve, match: "exact", text: prefixed.slice(7), pauseMs: null });
+  const shorterStopped = decide(prefixed, [steve, stopped("Release"), agent("Release Captain")]);
+  assert.ok(shorterStopped.kind === "needs-model" && shorterStopped.reason === "second-name");
+  assert.deepEqual(shorterStopped.splits.map(split => [split.target.name, split.tail, split.ambiguousTarget]), [["Release Captain", "tag it", undefined]]);
   const recovered = decide("Um, Steve, check the build, and Homer, review the PR", [steve, homer], true);
   assert.ok(recovered.kind === "addressed" && recovered.target === steve && recovered.prefix === "Um, ");
   // Two agents that can take it still ask, a hibernated one included, and a stopped first name stays fixed.

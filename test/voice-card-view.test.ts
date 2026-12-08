@@ -105,7 +105,7 @@ test("the floating pill stacks every open countdown oldest first and drops the s
   assert.match(popover, /Voice message/);
 });
 
-test("only a delivered or queued receipt with per-recipient rows renders the Dismiss control", () => {
+test("only a delivered, queued or cancelled receipt with per-recipient rows renders the Dismiss control", () => {
   const withDismiss: VoiceCardActions = { ...actions, dismiss() {} };
   const render = (card: VoiceCard, cardActions: VoiceCardActions = withDismiss) => renderToStaticMarkup(createElement(VoiceCardView, { card, actions: cardActions, operation }));
   const base = { reason: "exact", deadline: null, candidates: [], openQuestions: 0 } satisfies Partial<VoiceCard>;
@@ -114,7 +114,7 @@ test("only a delivered or queued receipt with per-recipient rows renders the Dis
     { target: will, text: "stop", command: "stop", outcome: "sent" }] };
   assert.match(render(split), /aria-label="Dismiss: Sent to Steve, Stop sent to Will"/);
   assert.match(render(split), /class="vc-dismiss"/);
-  for (const state of ["pending", "resolving", "unsure", "held", "not-running", "cancelled", "failed"] as const) {
+  for (const state of ["pending", "resolving", "unsure", "held", "not-running", "failed"] as const) {
     assert.doesNotMatch(render({ ...base, id: state, state, deadline: state === "pending" ? Date.now() + 4000 : null,
       parts: [{ target, text: "check CI" }] }), /vc-dismiss/, state);
   }
@@ -122,6 +122,23 @@ test("only a delivered or queued receipt with per-recipient rows renders the Dis
   const queued = render({ ...base, id: "queued", state: "queued", parts: [{ target, text: "check CI" }] });
   assert.match(queued, /class="vc-dismiss"/);
   assert.match(queued, /aria-label="Dismiss: Queued for Steve"/);
+  // A cancelled card is a receipt too: the "Who is this for?" card a push-to-talk hold opened,
+  // and the one a resend closed, which says where its words went.
+  const cancelled = render({ ...base, id: "cancelled", state: "cancelled", reason: "unaddressed-hold",
+    candidates: [{ kind: "agent", id: target.key, title: "Steve", detail: "", target }], parts: [{ target: null, text: "Thank you." }] });
+  assert.match(cancelled, /aria-label="Dismiss: Cancelled"/);
+  assert.match(render({ ...base, id: "resent", state: "cancelled", reason: "ambiguous-name", detail: "Resent to Luna",
+    parts: [{ target, text: "check CI" }] }), /aria-label="Dismiss: Cancelled · Resent to Luna"/);
+  assert.match(render({ ...base, id: "held-resent", state: "cancelled", reason: "unaddressed-hold", detail: "Resent to Luna",
+    candidates: [{ kind: "agent", id: target.key, title: "Steve", detail: "", target }], parts: [{ target: null, text: "Thank you." }] }),
+  /aria-label="Dismiss: Cancelled · Resent to Luna"/);
+  assert.match(render({ ...split, id: "split-cancelled", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" },
+    { target: will, text: "stop", command: "stop", outcome: "sent" }] }), /aria-label="Dismiss: Steve · Cancelled, Stop sent to Will"/);
+  // A hold nobody could be offered keeps its words on screen, and a stop still in flight has not settled.
+  assert.doesNotMatch(render({ ...base, id: "notice", state: "cancelled", reason: "unaddressed-hold",
+    detail: "Not sent. No recipients are running.", parts: [{ target: null, text: "Thank you." }] }), /vc-dismiss/);
+  assert.doesNotMatch(render({ ...split, id: "stopping", state: "cancelled", parts: [{ target, text: "check CI", outcome: "cancelled" },
+    { target: will, text: "stop", command: "stop", immediateStop: true }] }), /vc-dismiss/);
   // A submitted voice answer shows the daemon's sentence, not a Sent to row.
   assert.doesNotMatch(render({ ...base, id: "answer", state: "sent", reason: "voice-answer", detail: "Answer submitted.", parts: [{ target, text: "yes" }] }), /vc-dismiss/);
   // A surface without the action renders the receipt without a control.

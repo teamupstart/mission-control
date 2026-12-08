@@ -68,7 +68,7 @@ test("the Dismiss button closes a receipt from the keyboard with Return or Space
   }
 });
 
-test("a pending countdown and a cancelled card ignore a body click and offer no Dismiss", async ({ dashboard: page, daemon }) => {
+test("a pending countdown ignores a body click and offers no Dismiss, and the Cancelled card after it dismisses on a click", async ({ dashboard: page, daemon }) => {
   await setupCards(page, daemon);
   await runningAgent(page, daemon, "Steve");
   const words = "check the build and report back";
@@ -82,9 +82,9 @@ test("a pending countdown and a cancelled card ignore a body click and offer no 
   await card.getByRole("button", { name: "Cancel" }).click();
   const cancelled = page.getByRole("status").filter({ hasText: "Cancelled" });
   await expect(cancelled).toBeVisible();
-  await expect(cancelled.getByRole("button", { name: /^Dismiss/ })).toHaveCount(0);
-  await cancelled.click();
-  await expect(cancelled).toBeVisible();
+  await expect(cancelled.getByRole("button", { name: "Dismiss: Cancelled" })).toHaveAccessibleDescription("Dismiss this confirmation");
+  await cancelled.click({ position: { x: 24, y: 12 } });
+  await expect(cancelled).toHaveCount(0);
 });
 
 for (const surface of ["pill", "popover"] as const) {

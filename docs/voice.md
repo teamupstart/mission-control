@@ -64,12 +64,14 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to** or **Queued** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
+dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
+The receipt is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
 Only that receipt closes: the cards around it close the gap and keep their own countdowns and
 reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click.
+action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
+such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.

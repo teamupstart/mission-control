@@ -188,21 +188,30 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       }
       // A "Who is this for?" card a resend closed says where its words went: "Resent to Luna".
       case "cancelled": return <><b>{split ? <>{named(target)} · </> : null}Cancelled</b>
-        {card.detail && RECIPIENT_REASONS.includes(card.reason) && <span className="vc-meta">{card.detail}</span>}</>;
+        {recipientDetail && <span className="vc-meta">{recipientDetail}</span>}</>;
       case "failed": return <><b>Failed to send to {recipient}</b><span className="vc-meta">{part.detail ?? card.detail}</span></>;
     }
   }
 
   const detailOnly = !!card.detail && DETAIL_REASONS.includes(card.reason);
-  // A delivered or queued receipt has no controls of its own, so its whole body dismisses it.
-  // Every other state keeps its countdown, recipient choice or recovery actions until they settle.
-  const dismiss = (card.state === "sent" || card.state === "queued") && !detailOnly && actions.dismiss;
+  // A delivered, queued or cancelled receipt has no controls of its own, so its whole body dismisses it.
+  // A hold nobody could be offered ("Not sent. …") was never a recipient choice, so it lists no
+  // candidates; it keeps its words on screen to select and copy. Every other state keeps its
+  // countdown, recipient choice or recovery actions until they settle.
+  const holdNotice = card.reason === "unaddressed-hold" && !!card.detail && !card.candidates.length;
+  const receiptState = card.state === "sent" || card.state === "queued" || (card.state === "cancelled" && !holdNotice);
+  const dismiss = settled && receiptState && !detailOnly && actions.dismiss;
+  // Where a resend took a "Who is this for?" card's words: "Resent to Luna".
+  const recipientDetail = card.detail && (RECIPIENT_REASONS.includes(card.reason) || (card.reason === "unaddressed-hold" && !holdNotice)) ? card.detail : "";
+  // The Dismiss button's name reads the receipt as the card draws it.
   const receipt = card.parts.map(part => {
     const name = part.target ? spokenNameLabel(part.target) : part.restoredSession?.name ?? "agent";
+    if (card.state === "cancelled") return (part.outcome ?? "cancelled") === "cancelled" ? (split ? name + " · " : "") + "Cancelled"
+      : (part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to ") + name;
     if (card.state === "queued") return (session => session?.state === "working" && !session.pause
       ? "Queued behind " + name + "’s current turn" : "Queued for " + name)(sessionOf(part.target));
     return (part.command === "stop" || part.immediateStop ? "Stop sent to " : "Sent to ") + name;
-  }).join(", ");
+  }).join(", ") + (card.state === "cancelled" && recipientDetail ? " · " + recipientDetail : "");
   const simple = !split && !card.mentions?.length && !["voice-answer", "question-notice", "inbox-action"].includes(card.reason);
   const pill = surface === "pill" && simple;
   const seconds = voiceCountdownSeconds(remaining, card.windowMs);

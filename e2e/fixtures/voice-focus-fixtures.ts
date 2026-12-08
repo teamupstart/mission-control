@@ -65,13 +65,17 @@ export function operatorFocusClips(wav: string | undefined, cases: readonly Focu
   return new Map(Object.entries(sheet).map(([id, [from, to]]) => [id, recording.slice(Math.round(from * RATE), Math.round(to * RATE))]));
 }
 
-/** Build one set's playlist. `clips` are the operator's, for the `human` set. */
+/**
+ * Build one set's playlist. `clips` are the operator's and play only in the `human` set: the
+ * development set and the holdout are always spoken by macOS voices, so their numbers stay
+ * comparable from run to run whether or not a recording is supplied.
+ */
 export function focusPlaylist(directory: string, set: FocusSet, cases: readonly FocusCase[], clips?: Map<string, Float32Array>): FocusPlaylist {
   reseed(23);
   const voices = set === "dev" ? DEVELOPMENT_VOICES : HOLDOUT_VOICES;
   const items: PlaylistItem<FocusWindow["case"]>[] = [];
   for (const [index, item] of cases.entries()) {
-    const clip = clips?.get(item.id);
+    const clip = set === "human" ? clips?.get(item.id) : undefined;
     if (set === "human" && !clip) continue;
     const voice = clip ? "operator" : voices[index % voices.length]!;
     const spoken = clip ?? speech(directory, voice, item.text);

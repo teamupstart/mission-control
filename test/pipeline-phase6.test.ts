@@ -1567,8 +1567,9 @@ test("live drain refuses a ready Pipeline host without changing its reservation"
   const dispatch = t.mock.method(Dispatcher.prototype, "dispatch", async () => {});
   const before = registry.getTask(task.id);
   const result = await new TaskManager(registry).startPipelineAfterReadiness(task.id);
-  assert.partialDeepStrictEqual(result, { ok: false, draining: true, task: before });
-  assert.match(result.error ?? "", /draining/);
+  assert.ok(!result.ok);
+  assert.partialDeepStrictEqual(result, { draining: true, task: before });
+  assert.match(result.error, /draining/);
   assert.equal(dispatch.mock.callCount(), 0);
   assert.deepEqual(registry.getTask(task.id), before);
   assert.deepEqual(registry.pipelineCommission(commission.id), commission);

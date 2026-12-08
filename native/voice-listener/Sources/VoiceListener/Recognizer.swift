@@ -87,6 +87,9 @@ struct Recognizer {
         word.trimmingCharacters(in: separatorBoundary).replacingOccurrences(of: "’", with: "'").lowercased()
     }
 
+    /// The focus command's verb, as `src/shared/voice-commands.ts` spells it.
+    static let focusVerb = "focus"
+
     static func applyAddressCorrection(_ name: String, in range: Range<Int>, roster: [String], separator: String? = nil,
                                        text: inout String, words: inout [TimedWord]) {
         guard range.lowerBound == 0, !range.isEmpty, range.upperBound <= words.count else { return }
@@ -97,6 +100,11 @@ struct Recognizer {
         // Only a call sign spelled the same way may claim it.
         if let separator, let opening = text.split(whereSeparator: { $0.isWhitespace }).first,
            bareWord(opening) == bareWord(separator), bareWord(name) != bareWord(separator) { return }
+        // Never rewrite the focus verb, alone or inside a longer replacement: the router reads
+        // "focus Steve" as a command, and a roster spelling over the verb would turn it into an
+        // address. A word before the verb is still corrected, as D12 decided, although a roster
+        // name there also makes an address (docs/voice.md, "Focus command measurements").
+        guard !words[range].contains(where: { bareWord($0.text) == focusVerb }) else { return }
         let tokens = text.split(maxSplits: range.count, whereSeparator: { $0.isWhitespace }).prefix(range.count)
         guard tokens.count == range.count, let first = tokens.first, let last = tokens.last,
               let start = first.firstIndex(where: { $0.isLetter || $0.isNumber }),

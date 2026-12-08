@@ -1,8 +1,8 @@
 // Labeled utterances for the voice focus command ("focus Steve"), shared by the grammar unit test
 // and, in Phase 2, the native audio run. Data and scoring only: no audio, nothing that reads the disk.
 //
-// The development set below was written with the rules. Phase 2 adds a holdout written after the
-// rules were fixed; it adds cases and never changes these cases or their labels.
+// The development set below was written with the rules. Phase 2 added a holdout written after the
+// rules were fixed; it added cases and changed none of these cases or their labels.
 
 import { PREFIX_AUDIO_ROSTER } from "./voice-prefix-corpus.ts";
 
@@ -89,8 +89,82 @@ export const FOCUS_DEVELOPMENT_CASES: readonly FocusCase[] = [
   { id: "z02", label: "noise", text: "The. Focus Steve.", gold: "focus:Steve" },
 ];
 
-/** Every case Phase 1 scores. Phase 2 appends its holdout here. */
-export const FOCUS_CORPUS_CASES: readonly FocusCase[] = FOCUS_DEVELOPMENT_CASES;
+/**
+ * The holdout, written after Phase 1 fixed the rules. No sentence repeats a development case. The
+ * audio run speaks it in voices the development set does not use and puts a room noise before some
+ * of its commands (`e2e/fixtures/voice-focus-fixtures.ts`). The name-first mentions that contain
+ * "focus" ("Luna, focus on the failing test.") are messages to that agent, as today: on macOS the
+ * listener may still correct a misheard first name in them, and never the verb.
+ */
+export const FOCUS_HOLDOUT_CASES: readonly FocusCase[] = [
+  { id: "hf01", label: "command", text: "Focus on Nova now.", gold: "focus:Nova" },
+  { id: "hf02", label: "command", text: "Focus Quinn.", gold: "focus:Quinn" },
+  { id: "hf03", label: "command", text: "Focus on Carol.", gold: "focus:Carol" },
+  { id: "hf04", label: "command", text: "Focus, Atlas.", gold: "focus:Atlas" },
+  { id: "hf05", label: "command", text: "focus on Release Captain, please", gold: "focus:Release Captain" },
+  { id: "hf06", label: "command", text: "Focus Rowan, thank you.", gold: "focus:Rowan" },
+  { id: "hf07", label: "command", text: "focus Atlas now", gold: "focus:Atlas" },
+  { id: "hf08", label: "command", text: "Focus on Potato.", gold: "focus:Potato" },
+  { id: "hf09", label: "command", text: "focus on Sage", gold: "focus:Sage" },
+  { id: "hf10", label: "command", text: "Focus Stevie.", gold: "focus:Stevie" },
+  { id: "hf11", label: "command", text: "focus Willow, thanks", gold: "focus:Willow" },
+  { id: "hf12", label: "command", text: "Focus Luna, please.", gold: "focus:Luna" },
+  { id: "hf13", label: "command", text: "Focus on Will, please.", gold: "focus:Will" },
+  { id: "hf14", label: "command", text: "Focus Release Captain now.", gold: "focus:Release Captain" },
+  { id: "hf15", label: "command", text: "Focus on Carroll.", gold: "focus:Carol" },
+  { id: "hl01", label: "lead", text: "Uh, focus Carol.", gold: "focus:Carol" },
+  { id: "hl02", label: "lead", text: "Okay, focus on Max.", gold: "focus:Max" },
+  { id: "hl03", label: "lead", text: "Right, focus Nova, please.", gold: "focus:Nova" },
+  { id: "hl04", label: "lead", text: "So let's focus on Quinn.", gold: "focus:Quinn" },
+  { id: "hl05", label: "lead", text: "Hey, focus Release Captain.", gold: "focus:Release Captain" },
+  { id: "hl06", label: "lead", text: "Alright, focus Potato.", gold: "focus:Potato" },
+  { id: "hl07", label: "lead", text: "I want to focus Rowan.", gold: "focus:Rowan" },
+  { id: "hl08", label: "lead", text: "Now focus on Atlas, thanks.", gold: "focus:Atlas" },
+  { id: "hl09", label: "lead", text: "Um um focus Willow", gold: "focus:Willow" },
+  { id: "hl10", label: "lead", text: "Yeah, focus on Stevie.", gold: "focus:Stevie" },
+  { id: "ha01", label: "ask", text: "focus on Steven, please", gold: "ask:Steve/Stevie" },
+  { id: "ha02", label: "ask", text: "focus Steph", gold: "ask:Steve/Stevie" },
+  { id: "ha03", label: "ask", text: "focus Novak", gold: "ask:Nova" },
+  { id: "ha04", label: "ask", text: "Okay, focus Lunar.", gold: "ask:Luna" },
+  { id: "ha05", label: "ask", text: "focus Nola", gold: "ask:Nova" },
+  { id: "hn01", label: "notice", text: "focus Orchid", gold: "notice" },
+  { id: "hn02", label: "notice", text: "Hmm, focus Jupiter.", gold: "notice" },
+  { id: "hn03", label: "notice", text: "Um, focus on Kepler.", gold: "notice" },
+  { id: "hn04", label: "notice", text: "focus Doctor Strange", gold: "row", held: "notice" },
+  { id: "hn05", label: "notice", text: "Focus on that.", gold: "row", held: "notice" },
+  { id: "hn06", label: "notice", text: "Let's focus Zephyr.", gold: "row", held: "notice" },
+  { id: "hm01", label: "mention", text: "Luna, focus on the failing test.", gold: "none" },
+  { id: "hm02", label: "mention", text: "Carol, focus on the flaky spec.", gold: "none" },
+  { id: "hm03", label: "mention", text: "Max, please focus on the logs.", gold: "none" },
+  { id: "hm04", label: "mention", text: "Atlas, focus.", gold: "none" },
+  { id: "hm05", label: "mention", text: "Nova, focus on the migration first.", gold: "none" },
+  { id: "hm06", label: "mention", text: "Release Captain, focus on the notes.", gold: "none" },
+  { id: "hm07", label: "mention", text: "Ask Nova to focus Quinn.", gold: "none" },
+  { id: "hm08", label: "mention", text: "Can you tell Max to focus Luna?", gold: "none" },
+  { id: "hm09", label: "mention", text: "focus Rowan on the release", gold: "none" },
+  { id: "hm10", label: "mention", text: "focus Carol, then rerun it", gold: "none" },
+  { id: "hm11", label: "mention", text: "focus Potato's tests", gold: "none" },
+  { id: "hm12", label: "mention", text: "Okay Steve, focus Luna.", gold: "none" },
+  { id: "hb01", label: "ambient", text: "Let me focus.", gold: "none" },
+  { id: "hb02", label: "ambient", text: "Stay focused.", gold: "none" },
+  { id: "hb03", label: "ambient", text: "Can you help me focus?", gold: "none" },
+  { id: "hb04", label: "ambient", text: "Focus up, team.", gold: "none" },
+  { id: "hb05", label: "ambient", text: "The focus is on stability.", gold: "row", held: "notice" },
+  { id: "hb06", label: "ambient", text: "Focus time starts at noon.", gold: "row", held: "notice" },
+  { id: "hb07", label: "ambient", text: "We lost focus yesterday.", gold: "row", held: "notice" },
+  { id: "hv01", label: "misheard-verb", text: "folks Luna", gold: "none" },
+  { id: "hv02", label: "misheard-verb", text: "Focused on Carol.", gold: "none" },
+  { id: "hv03", label: "misheard-verb", text: "Fogus Max", gold: "none" },
+  { id: "hv04", label: "misheard-verb", text: "forces Nova", gold: "none" },
+  { id: "hv05", label: "misheard-verb", text: "Locus Atlas", gold: "none" },
+  { id: "hz01", label: "noise", text: "Huh. focus Carol.", gold: "focus:Carol" },
+  { id: "hz02", label: "noise", text: "Two. Focus Max.", gold: "focus:Max" },
+  { id: "hz03", label: "noise", text: "Bye, focus Nova.", gold: "focus:Nova" },
+  { id: "hz04", label: "noise", text: "Cool. Focus Luna.", gold: "focus:Luna" },
+];
+
+/** Every case the grammar test scores: the development set, then the holdout. */
+export const FOCUS_CORPUS_CASES: readonly FocusCase[] = [...FOCUS_DEVELOPMENT_CASES, ...FOCUS_HOLDOUT_CASES];
 
 /** The outcome a case's expectation names for a capture mode. */
 export function expectedFocusOutcome(item: FocusCase, held: boolean): FocusOutcome {

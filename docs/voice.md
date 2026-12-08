@@ -2348,6 +2348,120 @@ What these runs did not establish:
 - The listener's roster correction still starts only at the first word, so a misheard name after a
   prefix asks rather than routes; that adjacent change from the scout was not made.
 
+### Focus command measurements
+
+The last test in
+[`e2e/specs/voice-focus-command.spec.ts`](../e2e/specs/voice-focus-command.spec.ts) plays the
+labeled corpus in `test/fixtures/voice-focus-corpus.ts` through the release Swift listener loop
+into an isolated daemon, as the prefix-recovery measurement does. It runs in Always-on with a
+2000 ms end-of-speech delay, a 12-second cancel window, prefix recovery off (its default) and
+**Say who you focused** off. Fourteen call-signed sessions make up the whole corpus roster: the
+prefix-recovery twelve plus Stevie and Potato, so “focus Steven” has Steve and Stevie to choose
+between. Each case is one window of a 16 kHz playlist
+([`e2e/fixtures/voice-focus-fixtures.ts`](../e2e/fixtures/voice-focus-fixtures.ts)). The window
+holds the Recently heard entries dated from 3 s before its speech onset to 3 s before the next
+case's onset. A capture is dated where the voice detector opened, usually about 150 ms before the
+first word and at most 2 s before it in these runs. After each case the test blurs the dashboard's
+focused field, so every case is heard with no field focused. Otherwise a focus would leave the
+caret in a message box and the next case would be dictated into it. An unsure card is withdrawn as
+soon as it appears, so it cannot take the next case as its answer.
+
+The test fails on any entry in any window that focuses the wrong agent, or focuses an agent when
+none was meant. It also fails when a name-first message that contains the verb (“Luna, focus on
+the failing test.”) goes to anyone but that agent, or when any entry outside every window acts.
+A message sent from a case that was not a message to anyone is reported but does not fail the
+test, because the address router's own sends are not this command's bar. Each run writes labels,
+recognized text, entry offsets and scores, never audio, to `e2e/.artifacts/voice-focus-command/`.
+It needs `MISSION_LONG_VOICE_MODELS`. `MISSION_FOCUS_COMMAND_SETS` picks the sets (`dev`,
+`holdout`, `human`). `MISSION_FOCUS_COMMAND_HUMAN_WAV` names an operator recording: a 16 kHz mono
+WAV with a cue sheet beside it at the same path ending in `.json`, mapping case ids to the
+`[from, to]` seconds where each is said. The cued cases then play a third time, in the operator's
+voice.
+
+- **Development set:** Phase 1's 51 cases, spoken by the four macOS voices the prefix-recovery
+  development set used.
+- **Holdout:** 64 cases written after Phase 1 fixed the rules. No sentence repeats a development
+  case, even ignoring case and punctuation (`test/voice-focus-command.test.ts` checks this). Eight
+  other macOS voices speak them, and eight of its commands have a room noise 80 to 200 ms before
+  them: a knock, a cough, a breath, mouse clicks, typing, a door thump, a double knock and a desk
+  tap. By label: 15 commands, 10 with lead words, 5 names in doubt, 6 unknown names, 12 mentions
+  (six of them name-first messages that contain “focus”), 7 ambient, 5 misheard verbs and 4 with a
+  noise word written before the command.
+
+The grammar test scores both sets on their written text, and every case scores as labeled. Two
+misheard-verb cases are spellings, not words: “Fokus Steve” and “Fogus Max”. A voice says them as
+“focus Steve” and “focus Max”, so the audio run scores them as those commands
+(`FOCUS_AUDIO_SAID_AS`). “Fogus Max” was moved there after the first run focused Max on it.
+
+On December 8, 2026, on a Mac with an Apple M5 Pro and the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models, the run passed, and a second run of the same audio
+gave the same transcripts and outcomes in every window. The operator's recording was not supplied,
+so only the two written sets ran.
+
+| Recognized speech | Development | Holdout |
+| --- | --- | --- |
+| Commands focused | 12 of 15 | 10 of 15 |
+| Commands after lead words focused | 6 of 8 | 9 of 10 |
+| Commands after a noise word focused | 2 of 2 | 2 of 4 |
+| Spellings said as the verb focused | 1 of 1 | 1 of 1 |
+| Names in doubt asked as labeled | 3 of 3 | 4 of 5 |
+| Unknown names: notice or row as labeled | 3 of 5 | 4 of 6 |
+| Mentions left to routing | 8 of 8 | 12 of 12 |
+| Ambient speech left alone | 5 of 5 | 7 of 7 |
+| Misheard verbs left alone | 4 of 4 | 4 of 4 |
+| Wrong agents | 0 | 0 |
+| Focus, ask or notice on speech that was not a command | 0 | 0 |
+| Messages sent from a case that was not a message | 0 | 2 |
+
+Every other miss is a recognition difference, and none moved the view to the wrong agent:
+
+- **The name after the verb.** In the development set “Luna” was written “lunar” twice (Daniel,
+  Moira), which asks “Focus which?” with Luna on it, and “Steve” once as “D”, a notice. In the
+  holdout “Stevie” came out as “TV” and “Carroll” as “Terol” (notices), “Rowan” as “low and” (a
+  row), and “Steph” as “step”, which nobody answers to, so it was a row instead of an ask. These are
+  the cases a name correction after the verb would address (D12).
+- **The verb.** Of the 104 cases that said the verb, the recognizer wrote “focus” in 99. The
+  others: “focused” twice (“Okay, so I'm focused Steve.”, “Focused win.” for “Focus Quinn.”),
+  “folk” once (“Folk has sadly snow.” for “focus Atlas now”, after typing), “folks” once (“Bye,
+  folks Nova.”) and “phope” once (“Phope isorted.” for “focus Orchid”). No spelling recurs often
+  enough to suggest an alias on this evidence. “focused” is also ordinary speech (“Stay focused.”),
+  so as an alias it would trade these misses for false triggers.
+- **Punctuation.** The recognizer put a sentence mark or comma inside two commands: “Focus release
+  captain. Thank you.” and “Focus on release, Captain, please.”. The grammar reads neither as one
+  name, so nothing happened.
+- **Lead words.** “Um” was written “Arm” and “Hmm” “Hum”. Neither is a filler to the notice rule,
+  so “Um, focus Orion.” and “Hmm, focus Jupiter.” were rows rather than notices. Commands after
+  them still focused (“Hum, focus Steve.”).
+
+The two messages sent from cases that were not messages:
+
+- “Two. Focus Max.” was heard as “Steve 2. Focus Max.”. A roster name in the lead is an address, so
+  “2. Focus Max.” went to Steve instead of focusing Max. The same audio decoded alone has no “Steve”
+  (“2. Focus Max”), so the listener's first-word roster correction is the likely cause, but this run
+  does not prove it. In a separate decode of the holdout clips, the correction rewrote “Cool, focus
+  Luna.” to “Carol, focus Luna.”, which would send a message to Carol. The verb guard does not cover
+  a word before the verb. The operator kept D12 (guard the verb only, 2026-12-08), so this is a
+  measured risk, not a change.
+- “Can you help me focus?” went to Quinn: the address router heard “Can” as Quinn by sound. That is
+  today's opening-name rule, with the flag off too, not the focus command.
+
+The guard leaves ordinary messages alone: all six name-first messages that contain the verb went
+to the agent they name. Without the guard the correction could rewrite the verb itself, and
+`ListenerTests.testRosterCorrectionNeverRewritesTheFocusVerb` then fails with “focus Steve”
+written as “Steve Steve”.
+
+What this run did not establish:
+
+- Every case was spoken by a macOS voice. No operator recording was played, so the verb spellings
+  and name misses of a real voice and microphone are not measured.
+- One recognizer and model revision, English only, Always-on only, with no field focused. The
+  dictation exception, Push-to-talk and the Linux listener were not run through audio.
+- Prefix recovery was off. With it on, a name in the first five words routes, which can change the
+  mention and lead-word cases.
+- The sets are small: 26 and 30 cases that should focus. A miss rate measured on them is rough.
+- Whether the first-word correction caused “Steve 2.” in the live run. The “Carol” rewrite was seen
+  only in a separate decode of the same clip.
+
 ### Ask aloud
 
 When routing is unsure, **Ask aloud** asks one question using the two or three
@@ -2788,6 +2902,13 @@ while it plays, as every spoken line does.
 
 **Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
 routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+
+**The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
+a longer name, so “focus Steve” is never rewritten into an address. It still corrects a misheard
+name that opens an ordinary message that contains the verb: “Luka, focus on the failing test.”
+becomes “Luna, …”. A word before the verb can still be rewritten into a name; see
+[Focus command measurements](#focus-command-measurements). The Linux listener has no first-word
+correction.
 
 **Recently heard.** A focus is recorded under the rule `focus` (“focus command”) and an ask under
 `focus-unsure` (“focus: which agent?”). Both names are permanent.

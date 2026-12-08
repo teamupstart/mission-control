@@ -74,7 +74,17 @@ dependencies and build caches stay warm for the next lease. Slot counts bound a 
 bytes; **Settings > Storage** measures them and offers an idle-cache budget whose removals run
 through the same previews and queue as this page (the `trimIdle` action). See
 [Storage](storage.md#pool-caches). A repository-specific disable uses a
-cold disposable Git worktree beneath `MISSION_HOME/worktrees` instead.
+cold disposable Git worktree beneath `MISSION_HOME/worktrees` instead. The setting governs future
+acquisitions only: a slot already leased when you turn it off stays with its task, untouched,
+until that task returns it, and a task that was granted a slot just before the change keeps it.
+
+A task lease never waits on one slot. When a reused slot cannot be used - its sweep finds an
+unsafe entry and quarantines it, report-only mode finds residue, or its reservation is cancelled
+before reset - the allocator passes over it and tries the next idle slot, then a new slot. When
+every idle slot was passed over and the pool is at capacity, the refusal is positive, so dispatch
+falls back to a cold disposable worktree rather than failing. A check passes over a slot only for
+report-only residue; any other slot finding stops that check attempt, which keeps the
+contamination breaker below to one quarantine per attempt.
 
 The allocator serializes new Git worktree creation within each repository. Distinct slot
 paths still share Git registration metadata, and a concurrent creation can see a registration
@@ -366,7 +376,8 @@ its own `env` names:
   name the claim lists, as described below. Another step and a check never receive it.
 - Stdin is closed, so a step that stops to ask a question fails at once.
 
-**The setup command's environment changed too.** Setup still runs once, when a slot is created,
+**The setup command's environment changed too.** Setup runs when a slot is created, and again
+at the next lease after the [ignored file sweep](#ignored-file-sweep) moved files out of the slot,
 for every lease kind, with its 120-second limit. It now runs on the same scrubbed base, plus the
 union of every name the pool's claim lists. A setup command that relied on a credential-shaped
 variable from the daemon's environment, such as `NPM_TOKEN`, no longer receives it. List the name
@@ -521,8 +532,9 @@ this order:
 
   Opening a pool's disclosure shows its effective override, an optional setup argv, the maintenance
   actions, and the bounded slot detail. The argv is operator-authored, stored as separate arguments,
-  and runs only when Mission Control creates a new slot. It never runs when a warm slot is leased
-  again. It runs on the scrubbed environment described under
+  and runs when Mission Control creates a new slot, and again at a warm slot's next lease after
+  the ignored file sweep moved files out of it, so tools the sweep archived are rebuilt. It does
+  not run when nothing was swept. It runs on the scrubbed environment described under
   [Dependency claims](#dependency-claims). Each slot carries its exact manager path, observed HEAD,
   relationship to the remote default, cleanliness, process count, disk estimate, and owner.
   A quarantined slot also shows its quarantine reason, how long ago it entered quarantine (hover
@@ -1234,8 +1246,9 @@ A task that also holds a disposable or Treehouse checkout keeps the ordinary rul
 them.
 
 **What a slot's return keeps.** The allocator's return resets to the remote default and cleans
-without `-x`, so ignored dependency and build caches survive it, and the previous occupant's
-branch ref stays where it was. For a pool slot, retention therefore stops counting ignored files
+without `-x`, so ignored dependency roots and preserved paths survive it, other ignored output
+moves to evidence through the [ignored file sweep](#ignored-file-sweep), and the previous
+occupant's branch ref stays where it was. For a pool slot, retention therefore stops counting ignored files
 as local work, so a slot with an installed `node_modules` can still be returned.
 
 **Early return.** Once the daemon has verified, as for any retention clock, that the last
@@ -1541,13 +1554,11 @@ cleanup broke" from "the build passed and then cleanup broke".
 
 **Sweep ignored worktree files** is on by default. An existing explicit off choice stays off. Turn the sweep off under **Settings > Feature flags > Advanced** to use the legacy Go scan and its package pins. On native lease return and before a reused check slot resets, the sweep uses Git to list ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`.
 
-Pools with **Setup argv** pause the ignored-file sweep until you save **Preserved dependency paths** for that repository. This protects tools created by setup, which runs only when a slot is created. Changing **Setup argv** or choosing **Use global defaults** keeps the saved paths protected during review. Clearing the command leaves a pending review in place because existing slots may still need its tools. Review the list, add any tool directories such as `.tools`, and save to resume sweeping. Save an empty list if existing slots have no setup tools to preserve.
+The sweep never waits for a person. Any slot that is not leased to a running task is eligible: on lease return, and before and after a reused slot resets for a task, check or manual lease, the sweep moves ignored output that no dependency marker or preservation path keeps into the pool's evidence directory, and the slot is reset. Nothing it moves is deleted at that point; see the evidence layout below. A slot the sweep moved files out of is marked, and its next lease runs the repository's **Setup argv** again before any dependency claim, so tools that setup built in an ignored path, such as `.terraform/` from `terraform init`, are rebuilt automatically. The sweep cannot tell setup output from other ignored output, so any moved file marks the slot. With no **Setup argv** configured, the next lease simply clears the mark. A rerun that fails, for example on a registry outage, leaves the slot available and still marked: that lease moves on to other capacity, and the slot's next lease runs setup again. If the failed run left files that Git tracks or does not ignore, the slot is held with them in place instead, and the lease still moves on. If Git cannot inspect the slot after the failure, it is held as an observation quarantine. Reconciliation recovers it once Git answers and every recovery check passes; a slot the failed run also left unignored files in stays held for **Recover**. Only setup on a newly created slot quarantines it when it fails. Because setup can run again on a slot that still holds some of its earlier output, write it to be safe to repeat, as `terraform init` and `mkdir -p` are.
 
-Restoring a settings backup retains current preservation paths when the backup drops them. Restoring a different setup command, dropping a protected path, or restoring while review is already pending requires confirming the paths again. If two lists together exceed 64 paths, the review shows the combined list for you to trim before saving.
+**Preserved dependency paths** is optional. Save paths there to keep tools warm across resets. Setup still runs again whenever the sweep moved anything else out of the slot, such as an ignored lock or state file. A pool with **Setup argv** and no saved paths, an existing pool from before this behavior, and a pool whose setup command changed all sweep and reset normally. A saved list keeps working exactly as before. Settings and backups saved by an earlier build may carry a retired review marker; it is accepted, ignored, and dropped the next time that repository's settings are saved. **Use global defaults** removes the repository's whole override, including its saved paths.
 
-While the sweep is paused, a reset waits for that review if it would clean ordinary untracked output, if the target may overwrite untracked output, or if it changes Git ignore rules while ignored output exists. An authorized retry can complete the return after the paths are confirmed.
-
-On upgrade, existing pools with unknown setup history and no saved preservation list also wait for confirmation. Paused checks still use the classifier. They skip slots that need a sweep and try other pool capacity before waiting for confirmation. Report-only mode still logs candidates and defers a return before reset when it finds ignored residue.
+Git lists a directory whose contents are ignored by a pattern such as `**/.terraform/*`, but whose own name is not, as ordinary untracked output in its collapsed listing. Earlier builds held such slots for review; the sweep now archives the ignored contents and the reset proceeds.
 
 Settings > Worktrees > repository > **Preserved dependency paths** accepts one repository-relative glob per line. Each segment matches one level, wildcards skip leading dots, and a matching directory keeps its contents. An operator declaration takes priority, including inside a larger ignored directory. When the declared root is inside an ignored nested repository, the sweep keeps that root and moves the remaining debris, including the nested repository’s `.git` entry, into evidence. The retired `claim.seed` field continues to be discarded.
 
@@ -1584,7 +1595,7 @@ Checks trust the contents of kept roots, including local edits. A stale dependen
 
 Before automatic return archives a finished task’s local work, it checks which ordinary untracked dependencies the reset target will preserve. Tracked edits and unrelated files still go into the archive. When the archive omits dependencies, return verifies the same target commit and preservation policy under the slot lock and checks each omitted path against the incoming tree before checkout can replace it. Return also compares the omitted paths with the actual cleanup list under the incoming commit. If cleanup would remove an omitted path, it holds the lease before running Git clean.
 
-If the target commit stops ignoring workspace output, selective cleanup preserves that output in evidence before cleaning ordinary untracked files. After reset installs the target commit’s ignore rules, a second scan preserves newly ignored files. On return, the retiring lease still owns the slot during this scan. On check acquisition, the scan finishes before the dependency claim or check command runs. An incomplete observation stops acquisition. An escaping symlink encountered in the inventory or a failed move holds the slot for inspection. Repeated matching state failures use the pool quarantine circuit breaker. With `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only`, the daemon logs the proposed sweep. Candidates found before a return reset keep the lease active because reset could delete them. Candidates found after reset stay in place, and a subsequent check is deferred while they remain.
+If the target commit stops ignoring workspace output, selective cleanup preserves that output in evidence before cleaning ordinary untracked files. After reset installs the target commit’s ignore rules, a second scan preserves newly ignored files. On return, the retiring lease still owns the slot during this scan. On check acquisition, the scan finishes before the dependency claim or check command runs. An incomplete observation stops acquisition. An escaping symlink encountered in the inventory or a failed move holds the slot for inspection. Repeated matching state failures use the pool quarantine circuit breaker. With `MISSION_WORKTREE_CLEANUP_PREVIEW=report-only`, the daemon logs the proposed sweep. Candidates found before a return reset keep the lease active because reset could delete them. Candidates found after reset stay in place. A later lease passes over a slot while they remain and uses other capacity; a check with no other capacity is deferred, and a task falls back to a disposable worktree.
 
 ## Residents without a repository
 

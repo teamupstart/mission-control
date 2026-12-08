@@ -3,7 +3,7 @@ import { fixtureSupervisorEnv } from "../../test/helpers/voice-supervisor.ts";
 import { expect, test } from "../fixtures/test.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
-import { beSpeaker, say, startSpokenCancel, voiceToken } from "../fixtures/voice.ts";
+import { beSpeaker, say, sayAccepted, startSpokenCancel, voiceToken } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 
 test.beforeEach(async ({ daemon, dashboard: page }) => {
@@ -228,7 +228,7 @@ test("tray history opens without floating-window support while the pending card 
   await desktopWith(page, daemon, "tray");
   await page.getByRole("radio", { name: /Tray popover/ }).check();
   const words = "check the release notes";
-  expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
+  await sayAccepted(daemon, "Steve, " + words);
   const toast = page.locator(".voice-card-stack").getByRole("status");
   await expect(toast).toContainText(words);
 

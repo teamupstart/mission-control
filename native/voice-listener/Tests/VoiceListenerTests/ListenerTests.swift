@@ -217,6 +217,52 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(text, "Bagel, run it")
     }
 
+    func testRosterCorrectionNeverRewritesTheFocusVerb() {
+        func timed(_ text: String) -> [TimedWord] {
+            text.split(separator: " ").enumerated().map {
+                TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+            }
+        }
+        let roster = ["Steve", "Luna", "Release Captain"]
+        // A one-word suggestion over the verb itself, in any case and punctuation, quoted or bracketed too:
+        // the daemon's grammar reads each of these as the command.
+        for (original, name) in [("focus Steve", "Steve"), ("Focus, Luna.", "Luna"), ("FOCUS Steve", "Steve"),
+                                 ("“focus Steve”", "Steve"), ("\"Focus, Luna.\"", "Luna"), ("(focus Steve)", "Steve")] {
+            var text = original
+            var words = timed(original)
+            let decoded = words.map(\.text)
+            Recognizer.applyAddressCorrection(name, in: 0..<1, roster: roster, text: &text, words: &words)
+            XCTAssertEqual(text, original, original)
+            XCTAssertEqual(words.map(\.text), decoded, original)
+        }
+        // A longer suggestion whose range covers a lead word and the verb, which a comma would
+        // otherwise let through as a two-word address.
+        var text = "um focus, Steve"
+        var words = timed(text)
+        Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
+        XCTAssertEqual(text, "um focus, Steve")
+        XCTAssertEqual(words.map(\.text), ["um", "focus,", "Steve"])
+        XCTAssertEqual(words.map(\.endMs), [250, 550, 850])
+    }
+
+    func testRosterCorrectionStillFixesAMisheardNameBeforeTheWordFocus() {
+        // An ordinary message to an agent that contains "focus" keeps its opening correction.
+        var text = "Luka, focus on the failing test"
+        var words = text.split(separator: " ").enumerated().map {
+            TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+        }
+        Recognizer.applyAddressCorrection("Luna", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        XCTAssertEqual(text, "Luna, focus on the failing test")
+        XCTAssertEqual(words.map(\.text), ["Luna,", "focus", "on", "the", "failing", "test"])
+        // And a misheard first name in a message without the word is corrected as before.
+        text = "Stee, check the build"
+        words = [TimedWord(text: "Stee,", startMs: 0, endMs: 250), TimedWord(text: "check", startMs: 300, endMs: 400),
+                 TimedWord(text: "the", startMs: 450, endMs: 500), TimedWord(text: "build", startMs: 550, endMs: 700)]
+        Recognizer.applyAddressCorrection("Steve", in: 0..<1, roster: ["Steve", "Luna"], text: &text, words: &words)
+        XCTAssertEqual(text, "Steve, check the build")
+        XCTAssertEqual(words.map(\.text), ["Steve,", "check", "the", "build"])
+    }
+
     @MainActor func testSeparatorEditWhileListeningReachesTheNextDecodeAndKeepsTheMicrophoneOpen() async throws {
         // Records the separator each decode is given, standing in for the speech model.
         final class RecordingTranscriber: SegmentTranscriber, @unchecked Sendable {

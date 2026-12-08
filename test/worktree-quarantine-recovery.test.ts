@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, test, type TestContext } from "node:test";
 import { claimTaskWorktreeCleanup, getTaskWorktreeRetention, openDb, recordTaskWorktreeObservation, taskOwesWorktreeReturn } from "../src/server/db.ts";
 import {
@@ -633,7 +633,10 @@ for (const category of ["state", "transition", null] as const) {
     const next = acquired(await manager.acquire({ repositoryPath: repository.clone, baseSha: repository.sha,
       owner: { kind: "task", key: "reuse" } }));
     assert.equal(next.slotId, slot.id);
-    assert.equal(readFileSync(join(slot.path, "node_modules/warm"), "utf8"), "keep me");
+    // No marker makes it a dependency root, so the lease sweeps it to evidence rather than deleting it.
+    const evidence = join(dirname(dirname(slot.path)), ".ignored-evidence");
+    const [batch] = readdirSync(evidence);
+    assert.equal(readFileSync(join(evidence, batch!, "node_modules/warm"), "utf8"), "keep me");
   });
 }
 

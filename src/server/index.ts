@@ -57,18 +57,21 @@ import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
-import { killLiveLlmRuns, llmRunner } from "./llm/index.ts";
+import { allLlmRunners, killLiveLlmRuns, llmRunner } from "./llm/index.ts";
 import { retainedTurnOperation } from "./telemetry/experience.ts";
 import {
   claudeTransportChoice,
   codexTransportChoice,
+  geminiTransportChoice,
   getLlmConfig,
+  liveLlmRunnerAvailable,
   llmJobModel,
   llmJobRunner,
   llmRunnerChoice,
 } from "./llm/config.ts";
 import { configureClaudeRunnerTransport } from "./llm/claude.ts";
 import { configureCodexRunnerTransport } from "./llm/codex.ts";
+import { configureGeminiRunnerTransport } from "./llm/gemini.ts";
 import { WORKFLOW_PERSONA_MODEL_ENV } from "@shared/workflow.ts";
 import { desktopVoiceEndpointPath, envVar } from "@shared/harness-runtime.mjs";
 import { DESKTOP_VOICE_DAEMON_STOPPING, removeDesktopVoiceEndpoint, serveDesktopVoice } from "./voice/desktop-endpoint.ts";
@@ -99,6 +102,8 @@ import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
+import { startAchievementTracker } from "./achievements/tracker.ts";
+import { achievementAwayAlerts } from "./achievements/digest.ts";
 import { createUnpushedObserver } from "./away/unpushed-observer.ts";
 import { startHeadlessPruner } from "./goal/prune.ts";
 import { buildApp } from "./routes.ts";
@@ -198,6 +203,7 @@ for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recov
 // config edit reaches the next call in both processes.
 configureClaudeRunnerTransport(claudeTransportChoice);
 configureCodexRunnerTransport(codexTransportChoice);
+configureGeminiRunnerTransport(geminiTransportChoice);
 ensureToken();
 // Register the telemetry catalog projection and the daemon's own sources, before anything in
 // this process can capture or project. Registration only - no timers, no network, no capture:
@@ -481,6 +487,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   workflowSkills: (sessionId): ReadonlySet<string> => workflows.sessionActionSkills(sessionId),
   // Read at start and when task shaping is turned on again, after `workflows` exists.
   owedSessions: () => workflows.afterWorkOwedSessions(),
+  unboundWrapup: (session) => workflows.afterWorkUnboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
@@ -715,6 +722,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
         jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
         jobEffort: cfg.efforts?.["ensemble-comparison"],
+        available: liveLlmRunnerAvailable,
       });
     },
     runModel: (runnerId, prompt, opts) =>
@@ -814,12 +822,21 @@ const away = startAwayWatcher(registry, undefined, {
   reportsDigestClaimed: () => reports.digestClaimed(),
   // A stall is no registry event, so a new or cleared one reaches the tray's Inbox figure here.
   stallsChanged: () => registry.invalidateReportCounts(),
+  // Achievements earned while away, counted in the open window's summary.
+  achievementAlerts: achievementAwayAlerts,
 });
+// Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
+// flag itself, backfilling the first time each of its sources is on, and owns every write to the
+// achievements tables.
+const achievements = startAchievementTracker({ registry });
 // The Inbox figures fold the watcher's stalls into Stuck rows, and read the UI config, whose
 // writes broadcast no registry event (`followUiConfig`).
 registry.configureInboxFigures({ stalls: () => away.stalls() });
 registry.followUiConfig();
-const stopHeadlessPruner = startHeadlessPruner();
+// Every runner that leaves files behind declares where (`LlmRunner.litter`); the sweep reads
+// that rather than a list of its own.
+const stopHeadlessPruner = startHeadlessPruner(() =>
+  allLlmRunners().flatMap((runner) => runner.litter ? [runner.litter] : []));
 // Check-domain crash recovery rides the native manager's cadence. It still runs when no
 // native pool exists because persisted legacy check rows remain domain-owned resources.
 worktrees.startMaintenance(() => checkLeases.reclaimLeaked(checkRuntime.groupRecovery));
@@ -1363,6 +1380,7 @@ async function shutdown(): Promise<void> {
   await stoppingWorkflows;
   ensembles.stop();
   away.stop();
+  achievements.stop();
   stopHeadlessPruner();
   // Before `worktrees.stop()`, for the reason the workflow engine is: a probe in flight is
   // reading checkouts the allocator is about to reconcile, and one still running past that

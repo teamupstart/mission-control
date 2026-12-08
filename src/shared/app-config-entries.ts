@@ -240,6 +240,7 @@ const llmFields = {
   runner: "setting",
   claudeTransport: "setting",
   codexTransport: "setting",
+  geminiTransport: "setting",
   models: "setting",
   runners: "setting",
   efforts: "setting",
@@ -326,6 +327,10 @@ const uiFields = {
   compactTopbarItems: "setting",
   pauseCardControls: "setting",
   pauseConsoleControls: "setting",
+  // `operational` until Settings > Achievements gives them an owner and a control; that change
+  // reclassifies both as `setting`. See `docs/plans/achievements/phase-4-page.md`.
+  achievementsEnabled: "operational",
+  achievementsChime: "operational",
   voice: "setting",
 } satisfies Record<keyof UiConfig, AppConfigValueClass>;
 
@@ -350,6 +355,9 @@ const voiceFields = {
   spokenReplies: "setting",
   whenUnsure: "setting",
   planFormsByVoice: "setting",
+  focusBringsForward: "setting",
+  focusSpoken: "setting",
+  heardLog: "setting",
   inputDevice: "setting",
   decisionProvider: "setting",
   backend: "setting",

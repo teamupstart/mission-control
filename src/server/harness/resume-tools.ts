@@ -31,3 +31,8 @@ export async function piResumeTools(): Promise<ResumeToolsRender> {
   // Availability is established by the installed extension's bridge, never MCP flags.
   return { args: [], instrumented: true };
 }
+
+export async function geminiResumeTools(): Promise<ResumeToolsRender> {
+  // Mission MCP tools land in Phase 3; Phase 1 resumes plain Gemini terminal sessions cleanly.
+  return { args: [], instrumented: false };
+}

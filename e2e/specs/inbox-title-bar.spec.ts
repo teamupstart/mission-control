@@ -22,7 +22,8 @@ import type { Session, Task } from "../../src/shared/types.ts";
  * - `i` toggles the Inbox, stands down while typing and under another overlay, and in a
  *   conversation opens on that session's first pending item, falling back to the top row.
  * - Focus lands on the selected row at full width, on the pane when it fills a narrow Inbox, and on
- *   the list when nothing is selectable; closing returns it to the opener.
+ *   the list when nothing is selectable; closing returns it to the opener. An open made while the
+ *   Inbox is held is decided again once it can be read, unless a row or tab was picked meanwhile.
  * - The conversation's Answer, its question badge and the Residents drawer's ask row open Inbox on
  *   their item, and questions and plan forms from a session and a resident are answered there.
  *
@@ -736,4 +737,60 @@ test("a Board card's ask flag opens the review queue with the flag off, and the 
   await expect(linterQuestion).toBeFocused();
   await closeInbox(page);
   await expect(questionFlag).toBeFocused();
+});
+
+test("a Board card's ask flag pressed while the Inbox is held opens on that session's first pending item once it can be read, unless a tab was picked", async ({ dashboard: page, daemon }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const linter = await startSession(daemon, "Pick the Linter");
+  const cache = await startSession(daemon, "Tune the Cache");
+  await ask(daemon, linter.cwd!, "Which linter should this repo use?");
+  await ask(daemon, cache.cwd!, "How long should cache entries live?");
+  await askForm(daemon, cache.cwd!, "Cache layer plan", ["store", "invalidation"]);
+  await expect.poll(() => asksOf(daemon, cache.id)).toBe(2);
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+  await enablePreview(page, daemon);
+
+  // Every snoozes read waits for the gate, so the Inbox opens over a held fold.
+  let release = () => {};
+  let gate = Promise.resolve();
+  const hold = () => { gate = new Promise((resolve) => { release = resolve; }); };
+  hold();
+  await page.route("**/api/attention/snoozes", async (route) => {
+    if (route.request().method() === "GET") await gate;
+    // A read a reload abandoned has no request left to continue.
+    await route.continue().catch(() => undefined);
+  });
+  const reviewFlag = page.locator("section.board-col .tile").filter({ hasText: "Tune the Cache" })
+    .getByRole("button", { name: "review", exact: true });
+  const inbox = inboxDialog(page);
+  const cacheQuestion = row(inbox, "How long should cache entries live?");
+  const linterQuestion = row(inbox, "Which linter should this repo use?");
+
+  await useLayout(page, daemon, { layout: "board" });
+  await expect(inboxMark(page)).toHaveAccessibleName("Inbox, held until your dismissals and snoozes can be read, 0 to answer");
+  await reviewFlag.click();
+  await expect(inbox).toContainText("Answers held");
+  await expect(rows(inbox)).toHaveCount(0);
+  release();
+  // The open's own target wins over the top row once the fold is read, and takes focus.
+  await expect(cacheQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(cacheQuestion).toBeFocused();
+  await expect(rows(inbox).first()).toContainText("Which linter should this repo use?");
+  await expect(linterQuestion).toHaveAttribute("aria-selected", "false");
+  await closeInbox(page);
+
+  // A tab picked while held is the operator's choice: the list keeps it and its top row.
+  hold();
+  await page.reload();
+  await expect(inboxMark(page)).toHaveAccessibleName("Inbox, held until your dismissals and snoozes can be read, 0 to answer");
+  await reviewFlag.click();
+  await expect(inbox).toContainText("Answers held");
+  await inbox.getByRole("tab", { name: /^To answer/ }).click();
+  release();
+  await expect(linterQuestion).toHaveAttribute("aria-selected", "true");
+  await expect(cacheQuestion).toHaveAttribute("aria-selected", "false");
+  await expect(inbox.getByRole("tab", { name: /^To answer/ })).toHaveAttribute("aria-selected", "true");
+  await closeInbox(page);
+  await page.unroute("**/api/attention/snoozes");
 });

@@ -13,6 +13,7 @@ import { fixtureSplitAnswer } from "./voice-split-answer.ts";
 
 import {
   VOICE_FLAG,
+  VOICE_FOCUS_UNCONFIRMED_HEADER,
   VOICE_LISTENER_PROTOCOL_VERSION,
   VOICE_LISTENER_ID_HEADER,
   type VoiceListenerDirective,
@@ -239,14 +240,34 @@ export async function startSpokenCancel(daemon: VoiceDaemon) {
 
 const lastCapturePost = new Map<string, Promise<Response>>();
 
-/** Post in capture order so a cancel or pick cannot overtake the utterance it acts on. */
+/**
+ * How many times `say` posts one utterance while the daemon answers that it could not confirm
+ * dictation focus. That refusal comes from the dashboards' focus probe missing its confirmation
+ * window on a slow runner, not from anything a spec asked for, so it is retried.
+ */
+const FOCUS_UNCONFIRMED_ATTEMPTS = 3;
+
+/** Post once, posting again while the daemon refuses only because dictation focus was unconfirmed. */
+async function postUntilFocusConfirmed(daemon: VoiceDaemon, utterance: VoiceUtterance): Promise<Response> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await postUtterance(daemon, utterance);
+    if (attempt >= FOCUS_UNCONFIRMED_ATTEMPTS || response.headers.get(VOICE_FOCUS_UNCONFIRMED_HEADER) !== "1") return response;
+    await response.body?.cancel();
+  }
+}
+
+/**
+ * Post in capture order so a cancel or pick cannot overtake the utterance it acts on. Resolves to
+ * the daemon's reply, which may still refuse the utterance (`{ accepted: false }`): use
+ * `sayAccepted` when the spec needs the daemon to take it.
+ */
 export async function say(daemon: VoiceDaemon, text: string, options: Partial<Omit<VoiceUtterance, "text">> = {}): Promise<Response> {
   const utterance = {
     id: crypto.randomUUID(), text, capturedAt: Date.now(), backend: LISTENER_HELLO.backend,
     words: text.trim().split(/\s+/).map((word, i) => ({ text: word, startMs: 100 * i, endMs: 100 * (i + 1) })),
     ...options,
   };
-  const post = () => postUtterance(daemon, utterance);
+  const post = () => postUntilFocusConfirmed(daemon, utterance);
   const previous = lastCapturePost.get(daemon.baseURL);
   const current = previous ? previous.then(post, post) : post();
   lastCapturePost.set(daemon.baseURL, current);
@@ -255,6 +276,25 @@ export async function say(daemon: VoiceDaemon, text: string, options: Partial<Om
   } finally {
     if (lastCapturePost.get(daemon.baseURL) === current) lastCapturePost.delete(daemon.baseURL);
   }
+}
+
+/**
+ * `say`, then fail right here unless the daemon accepted the utterance. A refused utterance is
+ * never recorded, so without this a spec fails later on a locator timeout that names no cause.
+ */
+export async function sayAccepted(daemon: VoiceDaemon, text: string, options: Partial<Omit<VoiceUtterance, "text">> = {}): Promise<void> {
+  const response = await say(daemon, text, options);
+  const reply = await response.text();
+  let accepted: unknown;
+  try {
+    accepted = (JSON.parse(reply) as { accepted?: unknown }).accepted;
+  } catch {
+    accepted = undefined;
+  }
+  if (response.ok && accepted === true) return;
+  const focus = response.headers.get(VOICE_FOCUS_UNCONFIRMED_HEADER) === "1"
+    ? ` (dictation focus unconfirmed after ${FOCUS_UNCONFIRMED_ATTEMPTS} attempts)` : "";
+  throw new Error(`The daemon did not accept the utterance ${JSON.stringify(text)}: HTTP ${response.status} ${reply}${focus}`);
 }
 
 // ---- a speech model a spec can download ----

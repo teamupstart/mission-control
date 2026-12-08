@@ -127,3 +127,48 @@ test("only a delivered or queued receipt with per-recipient rows renders the Dis
   // A surface without the action renders the receipt without a control.
   assert.doesNotMatch(render({ ...split, id: "plain" }, actions), /vc-dismiss/);
 });
+
+test("a resend card names its recipient, its words and where they came from, on the card, the pill and the receipt", (t) => {
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const resend = { sourceId: "source", heardAt: now - 40_000, firstRecipient: "Rex", firstOutcome: "not-running" as const };
+  const pendingCard: VoiceCard = { id: "resend", state: "pending", reason: "resend", deadline: now + 4000, windowMs: 4000,
+    parts: [{ target, text: "check the build" }], candidates: [], openQuestions: 0, resend };
+  const render = (card: VoiceCard, surface?: "pill") => renderToStaticMarkup(createElement(VoiceCardView, { card, actions, operation, surface }));
+  const html = render(pendingCard);
+  assert.match(html, /Resend to <strong[^>]*>Steve<\/strong>/u);
+  assert.match(html, /check the build/);
+  assert.match(html, /Heard 40 s ago · first for Rex, who isn(’|'|&#x27;)t running/u);
+  assert.match(html, />Send now</);
+  const pill = render(pendingCard, "pill");
+  assert.match(pill, /aria-label="Resend to Steve: check the build"/);
+  assert.match(pill, /Resend to /);
+  const sent = render({ ...pendingCard, state: "sent", deadline: null, parts: [{ target, text: "check the build", outcome: "sent" }] });
+  assert.match(sent, /Sent to .*<span class="vc-tag">resent<\/span>/u);
+  // An ordinary receipt carries no tag.
+  assert.doesNotMatch(render({ ...pendingCard, resend: undefined, reason: "exact", state: "sent", deadline: null }), /vc-tag/);
+  const unsure = render({ ...pendingCard, state: "unsure", reason: "resend-recipient", deadline: null, parts: [{ target: null, text: "check the build" }],
+    candidates: ["Steve", "Stevie"].map(name => ({ kind: "agent" as const, id: name, title: name, detail: "" })) });
+  assert.match(unsure, /Who is this for\?/);
+  assert.match(unsure, /Resending your last message/);
+  assert.doesNotMatch(unsure, /<u>/, "the resent words are not an address with a misheard first word");
+});
+
+test("each resend notice shows its sentence, a too-old one keeps its words, and a closed source card says where its words went", () => {
+  const render = (card: VoiceCard) => renderToStaticMarkup(createElement(VoiceCardView, { card, actions, operation }));
+  const notice = (reason: string, detail: string, parts: VoiceCard["parts"] = []): VoiceCard =>
+    ({ id: reason, state: "cancelled", reason, detail, parts, candidates: [], openQuestions: 0, deadline: null });
+  for (const reason of ["resend-nothing", "resend-stop", "resend-in-flight", "resend-duplicate", "resend-delivered", "resend-two-parts", "resend-no-recipient"]) {
+    const html = render(notice(reason, "Sentence for " + reason + "."));
+    assert.match(html, new RegExp("<b>Sentence for " + reason + "\\.</b>"), reason);
+    assert.doesNotMatch(html, />Cancelled</, reason);
+  }
+  const expired = render(notice("resend-expired", "Nothing to resend. Your last unsent message is from 3 minutes ago. Say it again.",
+    [{ target: null, text: "check the build" }]));
+  assert.match(expired, /<b>Nothing to resend\. Your last unsent message is from 3 minutes ago\. Say it again\.<\/b>/);
+  assert.match(expired, /check the build/);
+  const closed = render({ ...notice("suggested-prefix", "Resent to Luna", [{ target: null, text: "Um, check the build" }]) });
+  assert.match(closed, /Cancelled<\/b><span class="vc-meta">Resent to Luna<\/span>/);
+  // Any other cancelled card keeps its plain receipt, whatever routing detail it carries.
+  assert.doesNotMatch(render({ ...notice("picked", "scripted: mention", [{ target, text: "check CI" }]) }), /scripted/);
+});

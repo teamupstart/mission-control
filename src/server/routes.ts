@@ -117,7 +117,15 @@ import {
 } from "./launch-failures.ts";
 import { dismissAttentionItems, listAttentionDismissals } from "./attention-dismissals.ts";
 import { attentionSnoozeLengthMs, listAttentionSnoozes, releaseAttentionSnoozes, snoozeAttentionItem } from "./attention-snoozes.ts";
-import { INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { ACHIEVEMENTS_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { achievementsView, acknowledgeBatch, claimDigestBatches } from "./achievements/store.ts";
+import { achievementsShownNow, readAchievementDigest } from "./achievements/digest.ts";
+import { AchievementDigestReceiptSchema } from "@shared/achievement-celebrations.ts";
+import { achievementOperatorRequest, foremanDeclaredRequest } from "./achievements/requests.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { applyTourSignal } from "./achievements/tour-window.ts";
+import { AchievementTourSignalSchema } from "@shared/achievement-tours.ts";
 import { ForemanHealthDismissSchema, ForemanHealthReportSchema } from "@shared/foreman-health.ts";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -395,6 +403,7 @@ import {
   ScoutArchiveNotReadyError,
   TaskDependencyError,
   TaskEffortUnsupportedError,
+  TaskHarnessUnavailableError,
   TaskPersonaError,
   TaskStatusConflictError,
   type TaskManager,
@@ -470,7 +479,7 @@ import {
 import { getBacklogPlan, setBacklogPlan } from "./backlog.ts";
 import { getAwayConfig, setAwayConfig } from "./away/config.ts";
 import { buildDigest } from "./away/digest.ts";
-import { summarizeBuffer } from "@shared/away-buffer.ts";
+import { emptyBuffer, summarizeBuffer, withoutAchievements } from "@shared/away-buffer.ts";
 import type { AwayWatcher } from "./away/watcher.ts";
 import {
   getHarnessesConfig,
@@ -1293,7 +1302,10 @@ function noPermissionModes(session: Session): string | null {
 function noPermissionModeCycle(session: Session): string | null {
   const modes = harnessFor(session.agent).permissionModes;
   if (!modes) return `${AGENT_IDENTITY[session.agent].label} has no permission modes`;
-  if (modes.liveControl.kind === "cycle") return null;
+  if (modes.liveControl?.kind === "cycle") return null;
+  if (!modes.liveControl) {
+    return `${AGENT_IDENTITY[session.agent].label} does not support live terminal permission mode changes`;
+  }
   return `${AGENT_IDENTITY[session.agent].label} changes permission modes through its picker`;
 }
 
@@ -4142,7 +4154,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const workspaceUnavailable = await fileCommentWorkspaceUnavailable(c, c.req.param("id"));
     if (workspaceUnavailable) return workspaceUnavailable;
     try {
-      return c.json({ thread: fileComments!.queue(c.req.param("id")) });
+      const thread = fileComments!.queue(c.req.param("id"));
+      // Line by line: the composer's Send, a person submitting a line comment to the agent.
+      if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "line-by-line" });
+      return c.json({ thread });
     } catch (error) {
       return fileCommentFailure(c, error);
     }
@@ -5714,7 +5729,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       return c.json(task);
     } catch (error) {
       if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return c.json({ error: error.message }, 409);
-      if (error instanceof TaskEffortUnsupportedError) {
+      if (error instanceof TaskEffortUnsupportedError || error instanceof TaskHarnessUnavailableError) {
         return c.json({ error: error.message }, 400);
       }
       throw error;
@@ -7203,6 +7218,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       sdkSessions,
       promptBlocker: (id) => registry.promptResourceBlockerForSession(id),
     });
+    // Lesson learned reads the proposal review of a memory retro the operator asked for, so the
+    // retro is remembered where it went: the session it was typed into, or the task filed for
+    // it. A resident's retro proposes instruction changes, not memories, and is not one.
+    if (result.kind !== "refused" && session.task?.kind !== "resident" && achievementOperatorRequest(c)) {
+      noteAchievementSignal(result.kind === "delivered"
+        ? { type: "retro-started", sessionId: result.sessionId, taskId: null }
+        : { type: "retro-started", sessionId: null, taskId: result.task.id });
+    }
     // `pasted` rides along on a refusal that attempted a write, exactly as `/inject`'s
     // contract requires: a caller that retries a 503 whose text is already in the composer
     // appends a second retro instruction under the first.
@@ -7763,7 +7786,12 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, ResolveEpisodeSchema);
     if (!parsed.ok) return parsed.res;
     try {
-      registry.resolveEpisode(session.id, parsed.data);
+      const stamped = registry.resolveEpisode(session.id, parsed.data);
+      // Second opinion: the operator sending Foreman's drafted answer, which the dashboard stamps
+      // here only after the answer was delivered. A dismissal sends no text.
+      if (stamped && parsed.data.disposition === "answered" && parsed.data.sentText?.trim() && achievementOperatorRequest(c)) {
+        noteAchievementSignal({ type: "achieved", key: "second-opinion" });
+      }
     } catch (err) {
       console.error("[foreman] could not stamp the episode:", err);
     }
@@ -7907,15 +7935,18 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     return c.json({ error: r.error }, r.error === "no such item" ? 404 : 409);
   });
 
-  // The human's answer to the drain-time ask.
+  // The human's answer to an ask, or Foreman's receipt for a direct handoff.
   app.put("/api/sessions/:id/queue/wrapup", async (c) => {
     const session = registry.getSession(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    const queue = queues.get(session.id);
-    if (!queue) return c.json({ error: "no queue for this session" }, 404);
     const parsed = await parseBody(c, WrapupSchema);
     if (!parsed.ok) return parsed.res;
-    queues.setWrapupAnswer(queue.noteKey, parsed.data.answer);
+    const queue = queues.get(session.id);
+    if (!queue) return c.json({ error: "no queue for this session" }, 404);
+    const { answer, expectedDirectHandoff } = parsed.data;
+    if (!queues.setWrapupAnswer(queue.noteKey, answer, undefined, { expectedDirectHandoff })) {
+      return c.json({ error: "Wrap-up handoff changed" }, 409);
+    }
     return c.json(queues.get(session.id));
   });
 
@@ -7959,7 +7990,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const key = registry.ensureQueue(session.id);
     if (!key) return c.json({ error: "no queue for this session" }, 404);
     if (parsed.data.retire) {
-      queues.setWrapupAnswer(key, "foreman:automatic-wrapup-skipped", Date.now(), true);
+      queues.setWrapupAnswer(key, "foreman:automatic-wrapup-skipped", undefined, { retire: true });
     } else {
       queues.markWrapupAsked(key, undefined, { clearAnswer: parsed.data.clearAnswer });
     }
@@ -8335,18 +8366,44 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
    * fills when the window CLOSES. Polling it for a live count would read 204 for the
    * whole away window and then destroy the digest on the one read that worked.
    */
-  app.get("/api/away/buffer", (c) => c.json(summarizeBuffer(away?.buffer() ?? null)));
+  app.get("/api/away/buffer", (c) => {
+    const buf = away?.buffer() ?? null;
+    // Achievement unlocks are the operator's own and shown only while achievements are: an agent's
+    // read, or one while the flag or the off switch is off, counts the window's other events alone.
+    // The buffer itself keeps them, so they still reach the return digest once achievements are on.
+    const shown = buf && !(achievementOperatorRequest(c) && achievementsShownNow()) ? withoutAchievements(buf) : buf;
+    return c.json(summarizeBuffer(shown));
+  });
 
   /**
    * The return digest, read once. 204 when there is nothing to report - either you
    * were never away, or nothing happened while you were, and a digest that says "0
    * finished" is a notification that says nothing.
+   *
+   * Achievements earned while away are the exception to "read once". Their lines are rebuilt
+   * from the achievements store on every read while Away is off, whether or not the watcher
+   * has a window to hand over, and the response names their batches; only the dashboard's
+   * receipt (`POST /api/achievements/digest/ack`) settles them, so a lost response or a
+   * restart never hides them. A digest of achievement lines alone is still a digest. An agent's
+   * read gets none of them: agents see nothing about achievements.
    */
   app.get("/api/away/digest", async (c) => {
-    const buf = away?.takePending();
-    if (!buf) return c.body(null, 204);
-    const digest = await buildDigest(buf, Date.now());
+    const buf = away?.takePending() ?? null;
+    const operator = achievementOperatorRequest(c);
+    let achievements: ReturnType<typeof readAchievementDigest> = null;
+    if (operator && !getAwayConfig().away) {
+      try {
+        achievements = readAchievementDigest();
+      } catch (error) {
+        console.warn("[away] could not read the achievements waiting for the digest:", error);
+      }
+    }
+    if (!buf && !achievements) return c.body(null, 204);
+    const now = Date.now();
+    const digest = await buildDigest(buf ?? emptyBuffer(now), now, { achievements });
     if (digest.empty) return c.body(null, 204);
+    // Away and back: the dashboard claiming the return digest once the operator is back.
+    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "away-and-back" });
     return c.json(digest);
   });
 
@@ -8444,6 +8501,13 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
 
   app.get("/api/skills", (c) => c.json(skillsView()));
 
+  /** The catalog skills sessions receive right now: the master switch and each skill's own. */
+  const effectivelyEnabledSkills = (): Set<string> => {
+    const cfg = getSkillsConfig();
+    if (!cfg.enabled) return new Set();
+    return new Set(readCatalog().skills.filter((skill) => skillEnabled(cfg, skill.id)).map((skill) => skill.id));
+  };
+
   // Read the live preference, including for sessions launched outside Mission Control.
   // Corrupt stored settings must never be interpreted as permission to create a ready PR.
   app.get("/api/skills/pull-request-policy", (c) => {
@@ -8473,8 +8537,14 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
   app.put("/api/skills/config", async (c) => {
     const parsed = await parseBody(c, SkillsConfigPatchSchema);
     if (!parsed.ok) return parsed.res;
+    const wasOn = effectivelyEnabledSkills();
     const synced = applySkillsConfig(parsed.data);
     if (synced.refused.length > 0) return c.json({ error: synced.refused.join("; ") }, 409);
+    // Equipped: a skill switched from off to on.
+    const nowOn = effectivelyEnabledSkills();
+    if ([...nowOn].some((id) => !wasOn.has(id)) && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "equipped" });
+    }
     return c.json(skillsView());
   });
 
@@ -9805,6 +9875,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     dictate: (windowId, target, text, capture, interim) => registry.emitQuestionEvent({ type: "voice_dictation", windowId, target, text, capture, interim }),
     probeDictation: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_dictation_probe", windowId, sequence }),
     confirmFocus: (windowId, sequence) => registry.emitQuestionEvent({ type: "voice_confirm_focus", windowId, sequence }),
+    focusSession: event => registry.emitQuestionEvent(event),
     async resolve(answer) {
       const review = registry.getReview(answer.reviewId);
       if (!featureEnabled(VOICE_FLAG) || review?.kind !== "input" || review.status !== "pending") return false;
@@ -10151,7 +10222,11 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
       // The pair only `TaskManager.create` can judge: an effort chosen with no agent named,
       // against the harness the kind turned out to resolve to. A refusal, not a 500.
-      if (error instanceof TaskEffortUnsupportedError || error instanceof TaskPersonaError) {
+      if (
+        error instanceof TaskEffortUnsupportedError ||
+        error instanceof TaskHarnessUnavailableError ||
+        error instanceof TaskPersonaError
+      ) {
         return { ok: false, status: 400, body: { error: error.message } };
       }
       throw error;
@@ -10162,6 +10237,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     const parsed = await parseBody(c, DispatchSchema);
     if (!parsed.ok) return parsed.res;
     const created = await createTaskFromDispatch(parsed.data, undefined, undefined, sessionControlCallerRefusal(c) === null);
+    // Call sign: one the operator chose on the form, never the one a dispatch allocates.
+    if (created.ok && created.task.callSign && parsed.data.callSign && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "call-sign" });
+    }
     return created.ok ? c.json(created.task) : c.json(created.body, created.status);
   });
 
@@ -10207,10 +10286,66 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
         }, 409);
       }
       registry.emitAttentionDismissalsChanged();
+      // Unstuck: the operator dismissing a Stuck row.
+      if (parsed.data.items.some((item) => item.itemId.startsWith("stuck:")) && achievementOperatorRequest(c)) {
+        noteAchievementSignal({ type: "achieved", key: "unstuck" });
+      }
       // The revisions just stored, and nothing more: each window reads the whole set through GET.
       return c.json({ ok: true, accepted: written.accepted });
     },
   );
+
+  // ---- achievements ----
+
+  // Behind the `achievements` preview. The operator's alone: agents see nothing about achievements,
+  // so a caller carrying any mark of an agent is answered as if the route did not exist. Read
+  // straight from the store, so the view is the same whether or not the tracker is running (a
+  // demo daemon's store is simply empty). Every write to it is the tracker's, announced as the
+  // `achievements` event.
+  app.get("/api/achievements", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    return c.json(achievementsView(getUiConfig(false).achievementsEnabled));
+  });
+
+  // A dashboard's guided tour: `started` when it opens (and every two minutes while it runs, and
+  // again after a reconnect), `finished` on its last step, `exited` otherwise. The daemon holds
+  // the tour window open while any run is active (`achievements/tour-window.ts`); the tracker
+  // announces each opening and closing. Finishing a tour is Tour guide. The browser's alone, like
+  // the read: an agent's request is answered as if the route did not exist.
+  app.post("/api/achievements/tour", requireFeature(ACHIEVEMENTS_FLAG_ID), async (c) => {
+    if (sessionControlCallerRefusal(c) !== null) return c.json({ error: "not found" }, 404);
+    const parsed = await parseBody(c, AchievementTourSignalSchema);
+    if (!parsed.ok) return parsed.res;
+    applyTourSignal(parsed.data);
+    if (parsed.data.state === "finished") noteAchievementSignal({ type: "achieved", key: "tour-guide" });
+    return c.body(null, 204);
+  });
+
+  // A dashboard showed a celebration: its batch, `pending`, becomes `celebrated`, and the event
+  // tells every other dashboard window to drop it. A batch no longer `pending` (another window
+  // got there first, or it went to the Away digest) changes nothing, so a repeat is harmless.
+  app.post("/api/achievements/batches/:id/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), (c) => {
+    // Only the operator's own dashboard settles a batch: not an agent, a session driving
+    // another, an MCP route or Foreman.
+    if (!achievementOperatorRequest(c)) return c.json({ error: "not found" }, 404);
+    const changed = acknowledgeBatch(c.req.param("id"));
+    if (changed) registry.emitAchievements(achievementsView(getUiConfig(false).achievementsEnabled), null);
+    return c.json({ ok: true, changed });
+  });
+
+  // The "While you were away" card rendered these batches' achievement lines: each still
+  // `digest` becomes `digest-claimed`, which turns `awayDigestWaiting` false in every window.
+  // Nothing else sets `digest-claimed`; ids in any other status change nothing.
+  app.post("/api/achievements/digest/ack", requireFeature(ACHIEVEMENTS_FLAG_ID), async (c) => {
+    // Only the operator's own dashboard settles a batch: not an agent, a session driving
+    // another, an MCP route or Foreman.
+    if (!achievementOperatorRequest(c)) return c.json({ error: "not found" }, 404);
+    const parsed = await parseBody(c, AchievementDigestReceiptSchema);
+    if (!parsed.ok) return parsed.res;
+    const claimed = claimDigestBatches(parsed.data.batchIds);
+    if (claimed > 0) registry.emitAchievements(achievementsView(getUiConfig(false).achievementsEnabled), null);
+    return c.json({ ok: true, claimed });
+  });
 
   // ---- attention inbox: Stuck rows the operator asked to be reminded about later ----
 
@@ -10234,6 +10369,8 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       snoozedAt: now,
     });
     registry.emitAttentionDismissalsChanged();
+    // Unstuck: the operator asking to be reminded about a Stuck row later.
+    if (achievementOperatorRequest(c)) noteAchievementSignal({ type: "achieved", key: "unstuck" });
     return c.json({ ok: true, snooze });
   });
   // Show now: the same clear-and-broadcast path the sweep takes when a snooze falls due.
@@ -10755,6 +10892,10 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       }
     }
     const r = await tasks.update(id, patch, { backlogOnly });
+    // Call sign: the operator naming (or renaming) a task's agent themselves.
+    if (r.ok && patch.callSign && patch.callSign !== existing?.callSign && achievementOperatorRequest(c)) {
+      noteAchievementSignal({ type: "achieved", key: "call-sign" });
+    }
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   }
 
@@ -10820,6 +10961,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     // An agent may not lift the operator's launch hold for itself: the pause is the operator's,
     // unlike `overrideDisabled`, which the MCP tool documents as the agent's to set. Checked at
     // this boundary, not only on the MCP route: the dashboard route is reachable with the token.
+    const before = tasks.get(id);
     const r = await tasks.dispatch(id, {
       ...parsed.data,
       overridePauseHold: parsed.data.overridePauseHold && caller === "dashboard" && mayOverridePauseHold(c),
@@ -10828,10 +10970,21 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
     if (!r.ok) {
       return c.json({ error: r.error }, r.error === "no such task" ? 404 : 409);
     }
+    noteAutopilotDispatch(c, before);
     return c.json(r.task!);
   }
 
   app.post("/api/tasks/:id/dispatch", (c) => dispatchSavedTask(c, c.req.param("id")));
+
+  /**
+   * Standing orders, autopilot path: Foreman's backlog autopilot is the only Foreman caller of
+   * the dispatch and assign routes, and it declares itself on every request. A task that opted
+   * into the autopilot and was started by it is remembered, and its merge is Standing orders.
+   */
+  function noteAutopilotDispatch(c: Context, task: Task | undefined): void {
+    if (!task || task.enabled === false || !foremanDeclaredRequest(c) || isTourDemoTask(task)) return;
+    noteAchievementSignal({ type: "autopilot-dispatch", taskId: task.id });
+  }
 
   app.post("/api/tasks/:id/pipeline/readiness", async (c) => {
     const r = await tasks.recheckPipelineReadiness(c.req.param("id"));
@@ -10943,6 +11096,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
       overridePauseHold: parsed.data.overridePauseHold === true && mayOverridePauseHold(c),
       confirmReset: parsed.data.confirmReset,
     });
+    if (r.ok) noteAutopilotDispatch(c, task);
     return c.json(r, r.ok ? 200 : r.error === "no such task" ? 404 : 409);
   });
 

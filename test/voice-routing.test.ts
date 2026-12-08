@@ -26,20 +26,26 @@ test("a shared name uses the only running entry for openings, later splits and r
   const roster = [agent("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
   const decide = (text: string) => routeUtterance(
     VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery: true });
-  for (const [text, match] of [["Steve, review", "exact"], ["Steven, review", "phonetic"], ["Um, Steve, review", "exact"]] as const) {
+  for (const text of ["Steve, review", "Um, Steve, review"]) {
     const decision = decide(text);
     assert.ok(decision.kind === "addressed", text);
     assert.equal(decision.target, steve);
-    assert.equal(decision.match, match);
+    assert.equal(decision.match, "exact");
   }
+  // A sound-alike opening resolves to the same entry: sent by the opening rule, offered on an unsure card by the address window.
+  const soundAlike = routeUtterance(VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text: "Steven, review", backend: "fluidaudio" }), { roster });
+  assert.ok(soundAlike.kind === "addressed" && soundAlike.target === steve && soundAlike.match === "phonetic");
+  assert.deepEqual(decide("Steven, review"), { kind: "suggest", candidates: [steve], text: "review", prefix: "", pauseMs: null });
   const split = decide("Steve, check the build, and Alice, review");
   assert.ok(split.kind === "needs-model" && split.reason === "second-name");
   assert.equal(split.target, steve);
   assert.deepEqual(split.candidates, [steve, alice]);
   assert.deepEqual(split.splits, [{ target: alice, at: 28, head: "check the build", tail: "review" }]);
-  const suggested = decide("Um, Steve and Alice, review");
-  assert.ok(suggested.kind === "suggest");
-  assert.deepEqual(suggested.candidates, [steve, alice]);
+  // In the address window the first name wins, here Steve's sole running entry, exactly as the opening rule reads it.
+  const recovered = decide("Um, Steve and Alice, review");
+  assert.ok(recovered.kind === "addressed" && recovered.prefix === "Um, ");
+  assert.equal(recovered.target, steve);
+  assert.equal(recovered.text, decide("Steve and Alice, review").kind === "addressed" ? "and Alice, review" : null);
 });
 
 test("Will and Willow stay ambiguous for a phonetic match when only Will is running", () => {
@@ -290,4 +296,19 @@ test("an unmatched address quote and trailing whitespace preserve the first spli
   const decision = route('Steve", echo ok, and Alice, review    ', ["Steve", "Alice"]);
   assert.ok(decision.kind === "needs-model" && decision.reason === "second-name");
   assert.deepEqual(decision.splits.map(s => [s.head, s.tail]), [['", echo ok', "review"]]);
+});
+
+test("the resend command is read after a bare cancel and before every name rule, and an exact first-word name wins over it", () => {
+  const roster = ["Cindy", "Luna", "Steve"];
+  assert.deepEqual(route("Cancel.", roster), { kind: "control", command: "cancel" });
+  // "send" sounds like Cindy: the opening rule alone addressed her by sound, with the message "that to Luna".
+  const opening = route("Send the build log to Luna", roster);
+  assert.ok(opening.kind === "addressed" && opening.target.name === "Cindy" && opening.match === "phonetic");
+  assert.deepEqual(route("Send that to Luna", roster), { kind: "resend", recipient: { kind: "one", target: agent("Luna"), match: "exact" } });
+  // "to Luna" is the message's own argument, so the whole message goes to Steve, as it does without the grammar.
+  assert.deepEqual(route("Steve, send that last message to Luna", roster),
+    { kind: "addressed", target: agent("Steve"), match: "exact", text: "send that last message to Luna", pauseMs: null });
+  assert.deepEqual(route("Luna, resend the report", roster), { kind: "addressed", target: agent("Luna"), match: "exact", text: "resend the report", pauseMs: null });
+  // A quoted command is text, as a quoted "cancel" is.
+  assert.notEqual(route("“Send that to Luna”", roster).kind, "resend");
 });

@@ -10,6 +10,7 @@
 import { SpeechVoiceSchema, SpeechHelloSchema, SpeakDirectiveSchema, type VoiceSpeechState } from "./voice-speech.ts";
 import { z } from "zod";
 import type { SpokenName } from "./voice-names.ts";
+import type { HeardCaptureMode } from "./voice-heard-log.ts";
 import { boundedRecord } from "./zod-shapes.ts";
 import { SeparatorWordSchema, VOICE_SEPARATOR_DEFAULT } from "./voice-separator.ts";
 
@@ -169,6 +170,18 @@ export const VoiceConfigSchema = z.object({
   whenUnsure: z.enum(VOICE_WHEN_UNSURE).default("show"),
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
+  /**
+   * "Bring Mission Control forward": a voice focus may take focus from another app. Off, the
+   * conversation is prepared behind it and a notice says to switch (plan D6).
+   */
+  focusBringsForward: z.boolean().default(false),
+  /** "Say who you focused": a voice focus speaks one short line in Mission Control's voice (D11). */
+  focusSpoken: z.boolean().default(true),
+  /**
+   * Whether the text of what voice heard is kept on this machine for seven days (the heard log,
+   * `src/server/voice/heard-log.ts`). Never audio. On by default: the operator asked for it.
+   */
+  heardLog: z.boolean().default(true),
   /** `built-in`, `system-default`, or a device id from a listener's hello. */
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars).default(VOICE_INPUT_DEVICE_BUILT_IN),
   /** Null means automatic: the first key present, in the order contract E fixes. */
@@ -203,6 +216,9 @@ export const VoiceConfigPatchSchema = z.object({
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
+  focusBringsForward: z.boolean(),
+  focusSpoken: z.boolean(),
+  heardLog: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),
   backend: z.enum(VOICE_BACKEND_CHOICES),
@@ -288,6 +304,25 @@ export const VoiceUiConfigPatchSchema = z.object({
 
 export const VOICE_MODES = ["off", "unavailable", "listening", "muted", "auto-muted", "push-to-talk", "waiting-for-key"] as const;
 export type VoiceMode = (typeof VOICE_MODES)[number];
+
+/**
+ * How speech heard in each voice mode was captured, as the heard log records it: null where voice
+ * does not capture. Keyed by every mode, so a new mode is a type error here until it is mapped.
+ */
+const HEARD_CAPTURE_MODE_BY_VOICE_MODE: Record<VoiceMode, HeardCaptureMode | null> = {
+  off: null,
+  unavailable: null,
+  listening: "always-on",
+  muted: null,
+  "auto-muted": "push-to-talk",
+  "push-to-talk": "push-to-talk",
+  "waiting-for-key": "push-to-talk",
+};
+
+/** The capture mode of speech heard in `mode`. A capture held on the key is Push-to-talk in any mode. */
+export function heardCaptureMode(mode: VoiceMode, held = false): HeardCaptureMode | null {
+  return held ? "push-to-talk" : HEARD_CAPTURE_MODE_BY_VOICE_MODE[mode];
+}
 
 export function awaitingVoiceHold(mode: VoiceMode): boolean {
   return mode === "auto-muted" || mode === "waiting-for-key";

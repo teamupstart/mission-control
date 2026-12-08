@@ -10,6 +10,7 @@ import {
   type TourCommand,
   type TourCursor,
   type TourDefinition,
+  type TourEnding,
   type TourScreen,
   type TourStep,
   type TourStepContext,
@@ -140,7 +141,8 @@ export function GuidedTourController<Runtime, Navigation>({
   navigation: Navigation;
   runtime: Runtime;
   isTop: boolean;
-  onFinish: () => Promise<void>;
+  /** `finished` when the operator stepped past the last stop; `exited` for every other ending. */
+  onFinish: (how: TourEnding) => Promise<void>;
 }): null {
   const driverRef = useRef<Driver | null>(null);
   const popoverRef = useRef<PopoverDOM | null>(null);
@@ -160,6 +162,7 @@ export function GuidedTourController<Runtime, Navigation>({
     let disposed = false;
     let stopping = false;
     let cleanupBlocked = false;
+    let ending: TourEnding = "exited";
     // Driver's active index updates after a route/target transition commits. React state can
     // arrive inside that window, so keep the controller's requested STOP as the progression
     // authority instead of letting a refresh jump back to Driver's previous index. The cursor
@@ -256,13 +259,15 @@ export function GuidedTourController<Runtime, Navigation>({
       }
     }
 
-    async function stop(): Promise<void> {
+    async function stop(how: TourEnding = "exited"): Promise<void> {
       if (disposed || stopping) return;
+      // A finish whose cleanup failed stays a finish when Retry cleanup stops it again.
+      ending = ending === "finished" ? ending : how;
       stopping = true;
       cleanupBlocked = false;
       showStopping();
       try {
-        await onFinish();
+        await onFinish(ending);
       } catch (error) {
         console.error(`${definition.title} tour cleanup failed`, error);
         if (!disposed) {
@@ -312,7 +317,7 @@ export function GuidedTourController<Runtime, Navigation>({
           moveTo({ stopId: command.stopId, beat: command.beat ?? 0 });
           return;
         case "finish":
-          void stop();
+          void stop("finished");
           return;
         default: {
           const unhandled: never = command;
@@ -337,7 +342,7 @@ export function GuidedTourController<Runtime, Navigation>({
       // converted straight back to a cursor.
       const at = intendedIndex();
       if (at >= screens.length - 1) {
-        await stop();
+        await stop("finished");
         return;
       }
       moveTo(cursorAt(screens, at + 1));

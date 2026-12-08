@@ -50,7 +50,7 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
-import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
+import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
@@ -2679,10 +2679,12 @@ export const ForemanConfigSchema = z.object({
    * Whether mockups and other explicit review-only artifacts are retired at completion
    * instead of reaching any automatic wrap-up action.
    *
-   * The classifier reads the resolved objective and, when available, the completed diff's
-   * paths. It stays independent from `skipScoutWrapup`: a ship-kind task can still request
-   * only mockups, while a scout task can also match both safeguards. On by default to keep
-   * No-Mistakes Review and Straight-to-PR for work that actually asks for implementation.
+   * The task kind decides which evidence the classifier reads. A ship or bugfix task, or a
+   * chat with a Workflow, is judged only by the completed diff's paths: its kind and Workflow
+   * already say its output ships for review, so its wording never retires it. A scout or a
+   * session with no task is also judged by the resolved objective. It stays independent from
+   * `skipScoutWrapup`: a scout task can match both safeguards. On by default to keep
+   * No-Mistakes Review and Straight-to-PR for work that actually produced an implementation.
    */
   skipReviewArtifactWrapup: z.boolean().default(true),
   /**
@@ -2803,8 +2805,9 @@ export const ForemanConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * The ceiling on how many agents may be running at once before the backlog autopilot
    * stops launching new ones.
@@ -2863,6 +2866,7 @@ export const ForemanConfigPatchSchema = partialPatch(ForemanConfigSchema)
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
   })
@@ -3514,7 +3518,10 @@ const TerminalBackendSchema = z.enum(TERMINAL_BACKEND_IDS);
  * driver, and flipping the default would move every existing Pi dispatch onto a runtime
  * whose provider credentials, project-trust posture and in-process shell isolation the
  * operator has not looked at yet. It is offered in the Harnesses panel and taken on
- * purpose. Claude and Codex keep the Agent SDK they shipped on.
+ * purpose. Claude and Codex keep the Agent SDK they shipped on. Gemini, a preview harness
+ * that only a switched-on `gemini-integration` flag offers, starts on its embedded ACP
+ * driver; a configuration saved before runtimes were selectable keeps every harness,
+ * Gemini included, on the terminal through `LEGACY_SESSION_RUNTIMES`.
  *
  * Kept beside the schema so the server's first read and the browser's pre-load state
  * cannot disagree.
@@ -3523,6 +3530,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
+  gemini: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3530,6 +3538,7 @@ export const DEFAULT_HARNESSES_TERMINAL_BACKENDS = {
   claude: null,
   codex: null,
   pi: null,
+  gemini: null,
 } as const satisfies Record<AgentType, null>;
 
 /**
@@ -3666,16 +3675,18 @@ export const HarnessesConfigSchema = z.object({
       claude: ModelIdSchema.nullable().default(null),
       codex: ModelIdSchema.nullable().default(null),
       pi: ModelIdSchema.nullable().default(null),
+      gemini: ModelIdSchema.nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /** Launch-time reasoning effort per harness; null leaves the harness in control. */
   defaultEffort: z
     .object({
       claude: harnessEffortSchema("claude").nullable().default(null),
       codex: harnessEffortSchema("codex").nullable().default(null),
       pi: harnessEffortSchema("pi").nullable().default(null),
+      gemini: harnessEffortSchema("gemini").nullable().default(null),
     })
-    .prefault({ claude: null, codex: null, pi: null }),
+    .prefault({ claude: null, codex: null, pi: null, gemini: null }),
   /**
    * How a dispatched session of each harness is DRIVEN: through a terminal pane, or
    * embedded through the harness's own programmatic interface.
@@ -3695,6 +3706,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.claude),
       codex: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.codex),
       pi: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.pi),
+      gemini: StoredSessionRuntimeSchema.default(DEFAULT_HARNESSES_SESSION_RUNTIMES.gemini),
     })
     .prefault(DEFAULT_HARNESSES_SESSION_RUNTIMES),
   /**
@@ -3708,6 +3720,7 @@ export const HarnessesConfigSchema = z.object({
       claude: StoredTerminalBackendSchema.default(null),
       codex: StoredTerminalBackendSchema.default(null),
       pi: StoredTerminalBackendSchema.default(null),
+      gemini: StoredTerminalBackendSchema.default(null),
     })
     .prefault(DEFAULT_HARNESSES_TERMINAL_BACKENDS),
   /**
@@ -3737,6 +3750,7 @@ export const HarnessesConfigSchema = z.object({
       claude: HarnessAdvisorDefaultsSchema,
       codex: HarnessAdvisorDefaultsSchema,
       pi: HarnessAdvisorDefaultsSchema,
+      gemini: HarnessAdvisorDefaultsSchema,
     })
     .prefault({}),
 });
@@ -3908,17 +3922,14 @@ const WorktreeRepositoryConfigSchema = z
       .optional(),
     /** Operator-authored argv. It is never read from a repository-controlled file. */
     setupArgv: WorktreeSetupArgvSchema.optional(),
-    // Restore may need to retain both the confirmed and incoming lists until review.
+    // A retired setup review could store a merged list of up to twice the editable limit.
     preservePaths: z.array(WorktreePreservePathSchema).max(MAX_WORKTREE_PRESERVE_PATHS * 2).optional(),
-    /** Set by the daemon when a changed setup command needs its saved paths reviewed. */
+    /** Retired setup review marker. Accepted from stored settings and backups, never read. */
     setupPreservationPending: z.literal(true).optional(),
     /** Operator-authored dependency claim. Also never read from the repository. */
     claim: WorktreeClaimSchema.optional(),
   })
-  .strict()
-  .refine(value => value.setupPreservationPending || (value.preservePaths?.length ?? 0) <= MAX_WORKTREE_PRESERVE_PATHS, {
-    path: ["preservePaths"], message: "Confirm at most 64 preservation paths",
-  });
+  .strict();
 
 const WorktreeRepositoryKeySchema = z
   .string()
@@ -4118,6 +4129,7 @@ export const HarnessesConfigPatchSchema = z
         claude: ModelIdSchema.nullable().optional(),
         codex: ModelIdSchema.nullable().optional(),
         pi: ModelIdSchema.nullable().optional(),
+        gemini: ModelIdSchema.nullable().optional(),
       })
       .optional(),
     defaultEffort: z
@@ -4125,6 +4137,7 @@ export const HarnessesConfigPatchSchema = z
         claude: harnessEffortSchema("claude").nullable().optional(),
         codex: harnessEffortSchema("codex").nullable().optional(),
         pi: harnessEffortSchema("pi").nullable().optional(),
+        gemini: harnessEffortSchema("gemini").nullable().optional(),
       })
       .optional(),
     sessionRuntime: z
@@ -4132,6 +4145,7 @@ export const HarnessesConfigPatchSchema = z
         claude: SessionRuntimeSchema.optional(),
         codex: SessionRuntimeSchema.optional(),
         pi: SessionRuntimeSchema.optional(),
+        gemini: SessionRuntimeSchema.optional(),
       })
       .optional(),
     terminalBackend: z
@@ -4139,6 +4153,7 @@ export const HarnessesConfigPatchSchema = z
         claude: TerminalBackendSchema.nullable().optional(),
         codex: TerminalBackendSchema.nullable().optional(),
         pi: TerminalBackendSchema.nullable().optional(),
+        gemini: TerminalBackendSchema.nullable().optional(),
       })
       .optional(),
     /**
@@ -4154,6 +4169,7 @@ export const HarnessesConfigPatchSchema = z
         claude: HarnessAdvisorPatchSchema.optional(),
         codex: HarnessAdvisorPatchSchema.optional(),
         pi: HarnessAdvisorPatchSchema.optional(),
+        gemini: HarnessAdvisorPatchSchema.optional(),
       })
       .strict()
       .optional(),
@@ -4190,6 +4206,7 @@ export const HarnessAdvisorEnvironmentsSchema = z.object({
   claude: AdvisorEnvironmentSchema.nullable(),
   codex: AdvisorEnvironmentSchema.nullable(),
   pi: AdvisorEnvironmentSchema.nullable(),
+  gemini: AdvisorEnvironmentSchema.nullable(),
 });
 export type HarnessAdvisorEnvironments = z.infer<typeof HarnessAdvisorEnvironmentsSchema>;
 
@@ -4899,6 +4916,13 @@ export const UI_CONFIG_DEFAULTS = {
    */
   pauseConsoleControls: ["toolbar", "badge"] as readonly string[],
   /**
+   * Achievements are shown, and celebrated, out of the box once the `achievements` flag is on.
+   * Off, tracking carries on quietly (`src/server/achievements/tracker.ts`).
+   */
+  achievementsEnabled: true,
+  /** An unlock plays its chime out of the box. */
+  achievementsChime: true,
+  /**
    * Voice's half of the UI config (contract A): the floating pill for confirmations and the
    * status line as the one in-window indicator. Read only while the `voice` flag is on.
    */
@@ -5200,6 +5224,14 @@ export const UiConfigSchema = z.object({
   pauseCardControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseCardControls]),
   pauseConsoleControls: z.array(z.string().min(1)).max(UI_CONFIG_LIST_MAX).default([...UI_CONFIG_DEFAULTS.pauseConsoleControls]),
   /**
+   * The Achievements off switch, read only while the `achievements` flag is on. Off hides every
+   * achievement and celebration, while the daemon's tracker keeps counting quietly: what unlocks
+   * meanwhile is held, and turning the switch back on shows it as one summary.
+   */
+  achievementsEnabled: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsEnabled),
+  /** Whether a celebration plays its unlock chime, distinct from the voice routing chime. */
+  achievementsChime: z.boolean().default(UI_CONFIG_DEFAULTS.achievementsChime),
+  /**
    * Where voice confirmations appear and which in-window voice indicators are drawn. Owned whole
    * by Settings > Voice. See `src/shared/voice.ts`.
    */
@@ -5386,6 +5418,15 @@ export const LlmConfigSchema = z.object({
     .catch("")
     .default(""),
   /**
+   * Gemini's headless transport: the operator's `gemini` CLI or the in-process Gen AI SDK.
+   * Same ladder and read tolerance. Kept while the `gemini-integration` flag is off, so
+   * turning the flag back on restores the stored choice.
+   */
+  geminiTransport: z
+    .union([z.enum(GEMINI_TRANSPORTS), z.literal("")])
+    .catch("")
+    .default(""),
+  /**
    * Per-job model overrides, keyed by `LlmJobId`. Empty or absent means the ladder decides.
    *
    * Keys are NOT validated on read for the reason above - a blob from a newer build must
@@ -5434,6 +5475,7 @@ export const LlmConfigPatchSchema = z
     runner: z.union([z.enum(LLM_RUNNER_IDS), z.literal("")]),
     claudeTransport: z.union([z.enum(CLAUDE_TRANSPORTS), z.literal("")]),
     codexTransport: z.union([z.enum(CODEX_TRANSPORTS), z.literal("")]),
+    geminiTransport: z.union([z.enum(GEMINI_TRANSPORTS), z.literal("")]),
     models: boundedRecord(z.string(), ModelOverrideSchema, LLM_JOB_IDS.length)
       .refine((m) => Object.keys(m).every((k) => (LLM_JOB_IDS as readonly string[]).includes(k)), {
         message: "unknown job id",
@@ -6144,7 +6186,12 @@ export const ReattachQueueSchema = z.object({
 });
 export type ReattachQueue = z.infer<typeof ReattachQueueSchema>;
 
-/** Record the human's answer to the drain-time wrap-up ask. */
+const PromptedHandoffIdentitySchema = z.object({
+  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
+  generation: z.number().int().min(1),
+});
+
+/** Record a wrap-up answer or Foreman's receipt for a prompted direct handoff. */
 export const WrapupSchema = z.object({
   // INTENT_MAX like every sibling that carries human text, and for the same reason:
   // the answer is delivered into a pane. The panel injects it (already capped) before
@@ -6152,6 +6199,7 @@ export const WrapupSchema = z.object({
   // enforced at the boundary - and the boundary is where it belongs, since this value
   // is persisted and re-served on every queue read the worker polls.
   answer: z.string().max(INTENT_MAX).nullable(),
+  expectedDirectHandoff: PromptedHandoffIdentitySchema.optional(),
 });
 export type Wrapup = z.infer<typeof WrapupSchema>;
 
@@ -6257,10 +6305,7 @@ export type PromptedCompletionDisposition = z.infer<typeof PromptedCompletionDis
  * used to write a decision, to spend a generation, or to relabel one that stopped for some
  * other reason.
  */
-export const PromptedHandoffUndeliveredSchema = z.object({
-  logicalKey: z.string().min(1).max(NOTE_KEY_MAX),
-  generation: z.number().int().min(1),
-});
+export const PromptedHandoffUndeliveredSchema = PromptedHandoffIdentitySchema;
 export type PromptedHandoffUndelivered = z.infer<typeof PromptedHandoffUndeliveredSchema>;
 
 /** Bounds for the recovery projection and its loopback mutation requests. */

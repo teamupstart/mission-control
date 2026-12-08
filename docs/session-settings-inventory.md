@@ -29,7 +29,7 @@ follow the dashboard's feature and build gates.
 | `format-messages` | 2 | Read/write | UI config `richText` |
 | `board-card` | 2 | Read/write | UI config `hiddenDisplayItems` per `DISPLAY_ITEMS` entry, plus `taskKindCard`, `backgroundAgentsStyle`, `callSignCardStyle` (offered while the `voice` flag is on) and `residentCardNameStyles`. A hidden-item value of true hides it. The seed marker is derived. |
 | `pause-controls` | 2 | Read/write | UI config `pauseCardControls` and `pauseConsoleControls` per shown action. Pause itself is operational. |
-| `topbar` | 2 | Read/write | UI config `hiddenTopbarItems` and `compactTopbarItems` per configurable item. A hidden-item value of true hides it. |
+| `topbar` | 2 | Read/write | UI config `hiddenTopbarItems` and `compactTopbarItems` per configurable item. A hidden-item value of true hides it. The `achievements` item is offered while the `achievements` flag is on. |
 | `conversation-header` | 2 | Read/write | UI config `hiddenDisplayItems` conversation group and `taskKindHeader` |
 | `working-indicator` | 2 | Read/write | UI config `hiddenDisplayItems` working-harness conversation and card marks |
 | `guided-dispatch` | 2 | Read/write | UI config `guidedDispatch` |
@@ -52,7 +52,7 @@ follow the dashboard's feature and build gates.
 | `voice-roster` | 3 | Status | Voice address roster derived from residents and session call signs |
 | `voice-confirmation` | 3 | Read/write | `ui.voice.confirmation` uses the same placement owner as the dashboard. |
 | `voice-indicators` | 3 | Read/write | `ui.voice.indicators` exposes one selection intent per registered indicator. |
-| `voice-heard` | 3 | Protected status | Voice's in-memory heard text may be private |
+| `voice-heard` | 3 | Protected status | Voice's heard text, in memory and in the heard log, may be private |
 | `voice-input-device` | 3 | Read/write | `voice.inputDevice` selects the built-in, system or currently reported input device. |
 | `voice-hotkey` | 3 | Protected | Desktop shortcut reservation and verification establish the operator's intended chord. |
 | `voice-auto-mute` | 3 | Read/write | `voice.autoMuteDuringCalls` can enable call auto-mute. Disabling it requires the operator because that can resume microphone capture. |
@@ -63,7 +63,10 @@ follow the dashboard's feature and build gates.
 | `voice-cancel-window` | 3 | Read/write | `voice.cancelWindow.enabled` and `voice.cancelWindow.seconds` update delivery timing. |
 | `voice-when-unsure` | 3 | Read/write | `voice.whenUnsure` selects routing behavior when confidence is low. |
 | `voice-spoken-replies` | 3 | Read/write and actions | `voice.speech.voice` stores the choice and `voice.speech.playback` turns spoken output on or off. All `voice.spokenReplies.*` settings are available only while the `voice-spoken-replies` preview flag is on. `voice.spokenReplies.directAnswers` enables final answers, `voice.spokenReplies.scope` selects explicit requests or addressed speech, and `voice.spokenReplies.intent` selects questions or invitations. `voice.spokenReplies.inboxQuestions` and `voice.spokenReplies.reports` choose which inbox items are announced. `voice.spokenReplies.privateAnnouncements` can be turned on. Turning it off requires the operator because titles can then be heard nearby. Sample playback and the model download are operator actions. |
+| `voice-focus-bring-forward` | 3 | Read/write | `voice.focusBringsForward` lets a voice focus ("focus Steve") bring Mission Control forward over another app. Off by default: the conversation is prepared behind it and a notice says to switch. |
+| `voice-focus-spoken` | 3 | Read/write | `voice.focusSpoken` speaks one short line after a voice focus, in Mission Control's voice, while Speak replies aloud is on. On by default. |
 | `voice-plan-forms` | 3 | Read/write | `voice.planFormsByVoice` controls form filling. Submission still requires a separate operator gesture. |
+| `voice-heard-log` | 3 | Read/write and action | `voice.heardLog` keeps the text of what voice heard for seven days. A session can turn it off. Turning it on requires the operator because it keeps ambient speech. Clear log is an operator action in Settings > Voice. |
 | `grill-first-defaults` | 2 | Read/write | `skills.grillFirstKinds`, a versioned replacement of the task-kind list |
 | `worktree-policy` | 2 | Read/write | `worktrees.enabled`, `worktrees.taskRetentionDays`, `worktrees.recoveryDiffRetentionDays` and `worktrees.maxSlots`. Existing repository records expose their enabled and slot-cap leaves under a stable hashed repository key. |
 | `native-worktree-pools` | 3 | Status and actions | Worktree manager leases, adopted directories and pool operations. Cache preferences are under Storage |
@@ -87,6 +90,8 @@ follow the dashboard's feature and build gates.
 | `inbox-stuck` | 2 | Read/write | UI config `inbox.categories.stuck`, offered while the `inbox-title-bar` flag is on |
 | `inbox-waitingOnYou` | 2 | Read/write | UI config `inbox.categories.waitingOnYou`, offered while the `inbox-title-bar` flag is on |
 | `inbox-reports` | 2 | Read/write | UI config `inbox.categories.reports`, offered while the `inbox-title-bar` flag is on |
+| `achievements-show` | 2 | Read/write | UI config `ui.achievementsEnabled`, the Achievements off switch, offered while the `achievements` flag is on. Off hides every achievements surface; tracking continues. Operational, so no settings backup carries it. |
+| `achievements-chime` | 2 | Read/write | UI config `ui.achievementsChime`, the unlock chime, offered while the `achievements` flag is on. Operational, so no settings backup carries it. |
 | `cost-track` | 3 | Protected | Cost owner `enabled` affects external export and user-local Claude settings |
 | `cost-interval` | 3 | Read/write | `cost.exportIntervalMs` reconciles the Claude settings file through the cost owner. |
 | `cost-view` | 2 | Read/write | Cost config `view` |
@@ -122,7 +127,7 @@ follow the dashboard's feature and build gates.
 | `conductor-launch-runtime` | 3 | Read/write | `pipelines.launchRuntime` and the dashboard’s runtime PATCH share a field-scoped owner that applies pipeline reconciliation while preserving saved observation and Foreman consent. |
 | `conductor-foreman-triage` | 3 | Protected | Grants automated intervention in the external engine. Withheld by this build. |
 | `task-kind-defaults` | 2 | Read/write | Harnesses `kindDefaults` agent, model and effort per task kind |
-| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts`, and Claude/Codex transport choices with the existing model and transport validation |
+| `llm-jobs` | 2 | Read/write | LLM `runner`, per-job `models`, `runners`, `efforts`, and Claude/Codex/Gemini transport choices with the existing model and transport validation. `geminiTransport` is available only while `gemini-integration` is on |
 | `foreman-models` | 2 | Read/write | Foreman provider/model/effort for triage, review, verify and backlog, including runner inheritance |
 | `review-model` | 2 | Read/write | Inspector `runner`, `model` and `effort` |
 | `inspector-enabled` | 3 | Read/write or protected | `inspector.enabled` uses Inspector reconciliation when configured for private operation. Live posting requires the operator. |

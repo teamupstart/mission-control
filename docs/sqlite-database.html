@@ -426,7 +426,7 @@
       <header class="hero">
         <p class="eyebrow">Mission Control / operator reference / 2026-08-16</p>
         <h1>A field guide to <code>harness.db</code></h1>
-        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 177 cataloged application tables owns.</p>
+        <p class="lede">The durable memory behind tasks, reviews, automation, workflows, schedules, usage, and ensembles. This guide explains where it lives, how to inspect it safely, and what each of the 183 cataloged application tables owns.</p>
         <div class="launch" aria-label="Database shell command">
           <code>make db</code>
           <span>read-only shell</span>
@@ -434,7 +434,7 @@
       </header>
 
       <div class="metrics" aria-label="Database summary">
-        <div class="metric"><strong>177</strong><span>application tables cataloged from the core schema</span></div>
+        <div class="metric"><strong>183</strong><span>application tables cataloged from the core schema</span></div>
         <div class="metric"><strong>WAL</strong><span>journal mode selected when the daemon opens the file</span></div>
         <div class="metric"><strong>1 writer</strong><span>the daemon owns every application write</span></div>
       </div>
@@ -556,7 +556,7 @@ LIMIT 20;
             </details>
 
             <details class="family" open>
-              <summary><strong>Sessions, reviews, and operator state</strong><span>44 tables</span></summary>
+              <summary><strong>Sessions, reviews, and operator state</strong><span>45 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>pr_branch_update_attempts</code><p>Durable GitHub branch-update claims keyed by PR URL, head SHA, and target SHA, with attempt time, status, and refusal reason. Claims survive daemon restarts so refused or uncertain updates are not retried for the same commit pair.</p></div>
                 <div class="table-row"><code>reviews</code><p>Human review requests and resolutions, including kind, body, structured decisions, answer selections, status, response, and attribution.</p></div>
@@ -597,6 +597,7 @@ LIMIT 20;
                 <div class="table-row"><code>reports</code><p>Agent reports posted with <code>post_report</code>, one record per report and never deleted: who posted it as they were named at the time, its task and repository, title, body, link and attached document name, the chain it replaced, and when it was first opened and read. Its attached document is a copy under the state home, not in the database. See <a href="sessions.md#agent-reports">Agent reports</a>.</p></div>
                 <div class="table-row"><code>report_mutes</code><p>One record per agent whose reports the operator muted: the author key its reports carry, its name when muted, and when. Muting never changes a report, so unmuting lists every report still waiting. See <a href="attention-and-alerts.md#when-reports-get-chatty">When reports get chatty</a>.</p></div>
                 <div class="table-row"><code>voice_announcements</code><p>One row per claimed logical key. Questions use the review ID and reports use the chain root. Each row records the claim time. Mission Control adds the handoff time when it sends audio to a listener. Spoken text stays out of the table. See the <a href="voice.md#spoken-inbox-announcements-preview">start and final slot rules in the voice reference</a> and <a href="voice.md#direct-spoken-answers-preview">Direct spoken answers</a>.</p></div>
+                <div class="table-row"><code>voice_heard_log</code><p>The heard log: the text of what voice heard, one row per Recently heard entry while Settings &gt; Voice keeps the log on, rewritten by its ID as its card settles. Each row records when it was heard, Push-to-talk or Always-on, the transcript, outcome, deciding rule, matched name, the words prefix recovery looked past, and the roster name nearest the first five words with its position. Never audio. Rows older than seven days and past the newest 5,000 are deleted when a capture is saved, at startup and by Clear, never by a rewrite. See <a href="voice.md#the-heard-log">The heard log</a>.</p></div>
                 <div class="table-row"><code>voice_speakers</code><p>The built-in Mission Control voice each speaker was assigned once, keyed by <code>session:&lt;id&gt;</code> or <code>resident:&lt;profile&gt;</code>, and when the operator muted it. A row is created on first need; a session that moved runtimes inherits its predecessor's row.</p></div>
                 <div class="table-row"><code>app_config</code><p>Generic JSON-encoded application settings stored as key and value text.</p></div>
                 <div class="table-row"><code>personas</code><p>Reusable, revisioned model-review definitions with exact operator-authored Markdown guidance and optional provider/model choices.</p></div>
@@ -632,7 +633,7 @@ LIMIT 20;
               <summary><strong>Native worktree pools</strong><span>2 tables</span></summary>
               <div class="table-list">
                 <div class="table-row"><code>worktree_pools</code><p>Daemon-owned pool identity keyed by the repository's physical Git common directory, including its managed root, non-reusable slot-ordinal high-water mark, and latest reconciliation outcome.</p></div>
-                <div class="table-row"><code>worktree_slots</code><p>Durable slot lifecycle records with non-reused ordinals, exact active lease owner, last released lease tuple, Git commit state, and quarantine evidence: the reason, an append-only category that decides whether reconciliation may recover it, and the time the slot entered quarantine. A record is deleted only after pruning is positively reconciled.</p></div>
+                <div class="table-row"><code>worktree_slots</code><p>Durable slot lifecycle records with non-reused ordinals, exact active lease owner, last released lease tuple, Git commit state, and quarantine evidence: the reason, an append-only category that decides whether reconciliation may recover it, and the time the slot entered quarantine. <code>setup_stale</code> marks a slot the ignored-file sweep moved output out of. Its next lease runs the setup argv again when one is configured, and a successful lease clears the mark either way. A record is deleted only after pruning is positively reconciled.</p></div>
               </div>
             </details>
 
@@ -722,6 +723,17 @@ LIMIT 20;
               <div class="table-list">
                 <div class="table-row"><code>home_dispatch_sessions</code><p>Headless mode (FR-05): one row for each Claude Code terminal session that registers as a home session through <code>POST /dispatch/sessions</code>, with its working directory and resolved repository, the mod version, how the session started, and whether the launcher was offered or switched off. A re-registration updates the working directory, repository, mod version and launcher setting, and keeps the first start time and launcher offer. Written only while the <code>headless-mode</code> flag is on. Task origin lives on <code>tasks.origin_surface</code>, <code>origin_repo</code> and <code>origin_session_id</code>, also unwritten for now.</p></div>
                 <div class="table-row"><code>home_dispatch_receipts</code><p>Reserved for headless mode (FR-05): one row for each review answered from a home session, keyed by the review so a retried answer would find its own receipt, holding what was sent and when. The schema exists; nothing writes it yet, because the answers route is still a stub.</p></div>
+              </div>
+            </details>
+
+            <details class="family">
+              <summary><strong>Achievements</strong><span>5 tables</span></summary>
+              <div class="table-list">
+                <div class="table-row"><code>achievement_unlocks</code><p>One row per achievement or ladder tier unlocked, keyed by its catalogue unlock key, with when, whether the backfill or a live evaluation found it, and the batch it arrived in. Never deleted or rewritten: an unlock stays when the task, pull request or history behind it is gone. Written only while the <code>achievements</code> flag is on, and never by a demo daemon. See <a href="achievements.md">Achievements</a>.</p></div>
+                <div class="table-row"><code>achievement_batches</code><p>One row per evaluation pass that unlocked something: its kind (<code>live</code>, <code>backfill</code> or <code>back-on</code>), its delivery status, when, the level before it and the level it reached. A batch held while the off switch was off names the <code>back-on</code> batch it was folded into.</p></div>
+                <div class="table-row"><code>achievement_progress</code><p>Each ladder's current value, keyed by ladder id. A value only rises: a count from records that were since deleted never moves a ladder backwards.</p></div>
+                <div class="table-row"><code>achievement_meta</code><p>The tracker's markers: the sources that have already backfilled on this database, when achievements were first turned on, each task Foreman's backlog autopilot dispatched (for Standing orders), and each memory retro the operator asked for (for Lesson learned).</p></div>
+                <div class="table-row"><code>achievement_pr_observations</code><p>One row per pull request the live craft achievements observed, created after achievements were first turned on: its creation time, the first head seen and that head's CI outcome, whether CI ever failed, the latest checks reading before the merge, the Inspector's first review outcome and comment count, and whether it merged. Recorded as the pull request poller and the Inspector see them, because GitHub keeps no CI history to read back. Never pruned.</p></div>
               </div>
             </details>
 

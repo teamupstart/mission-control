@@ -236,6 +236,89 @@ const OUTCOME_LABEL: Record<LaunchFailureOutcome, string> = {
   "worktree-kept": "failed to launch, its worktree kept",
 };
 
+/**
+ * What Mission Control does next with a failure, by outcome: the inbox row's last sentence. Only
+ * a `returned` failure starts again by itself; every other one waits for the operator.
+ */
+function launchFailureNextStep(group: LaunchFailureGroup): string {
+  const latest = latestLaunchFailure(group);
+  switch (group.outcome) {
+    case "returned":
+      return "It is back in the Backlog and starts again on its next dispatch. Fix the cause first, or it fails the same way.";
+    case "not-started":
+      return TASK_KIND_BEHAVIOR[latest.kind].launch === "resident"
+        ? "Nothing will launch it again until you press Launch again or launch its profile."
+        : "Nothing will retry it until you press Retry. Fix the cause first, or it fails the same way.";
+    case "kept":
+      return latest.sessionId
+        ? "Its session was kept, so nothing will retry it: a retry would reclaim the worktree its agent may still be using. Open the session before you retry or cancel the task."
+        : "Its agent may still be starting, so nothing will retry it: a retry would reclaim the worktree it may be using. Wait for its session to appear on the board, or dismiss this once you know the agent stopped.";
+    case "worktree-kept":
+      return "Its worktree was kept, so nothing will retry it: a retry would discard that checkout. Look at the checkout before you retry or cancel the task.";
+  }
+}
+
+/** How many attempts failed the same way, and when the newest did. */
+function attemptsLine(group: LaunchFailureGroup): string {
+  const n = group.tasks.length;
+  const at = relativeTime(latestLaunchFailure(group).launchFailure?.at ?? null);
+  if (n === 1) return `1 attempt failed${at ? ` ${at}` : ""}.`;
+  return `${n} attempts failed the same way${at ? `, the last ${at}` : ""}.`;
+}
+
+/**
+ * A failure's row in the attention inbox (`inbox-launch-failures` preview): the reason, the
+ * attempts and the next step, with the same actions and API every other surface uses.
+ */
+export function LaunchFailureInboxCard({
+  group,
+  subject,
+  onShow,
+  onLeave,
+}: {
+  group: LaunchFailureGroup;
+  subject: React.ReactNode;
+  /** Close the inbox and show the failure where the fleet draws it. */
+  onShow?: (taskId: string) => void;
+  /** Close the inbox. Run before an action that navigates, so its destination is not hidden. */
+  onLeave?: () => void;
+}): React.JSX.Element {
+  const controls = useContext(LaunchFailureContext);
+  // Only the actions that navigate leave the inbox; Retry and Dismiss keep it open.
+  const leaving = useMemo(() => controls && onLeave ? {
+    ...controls,
+    openSession: (sessionId: string) => { onLeave(); controls.openSession(sessionId); },
+    openProfile: (profileId: string) => { onLeave(); controls.openProfile(profileId); },
+  } : controls, [controls, onLeave]);
+  const latest = latestLaunchFailure(group);
+  const phase = latest.launchFailure ? LAUNCH_FAILURE_PHASE_COPY[latest.launchFailure.phase] : null;
+  return (
+    <section className="inbox-item inbox-launch-failure" aria-label={`${title(latest)} ${OUTCOME_LABEL[group.outcome]}`}>
+      <div className="inbox-head">
+        <span className="inbox-glyph" aria-hidden>⊘</span>
+        {subject}
+        <span className="inbox-meta">
+          {latest.kind}{phase ? ` · stopped ${phase}` : ""}
+        </span>
+        <span className="inbox-spacer" />
+        {onShow && (
+          <Tooltip label="Close the inbox and show it on the board">
+            <button type="button" className="btn btn-ghost" onClick={() => onShow(latest.id)}>
+              Show
+            </button>
+          </Tooltip>
+        )}
+      </div>
+      <p className="inbox-line inbox-error">{latest.error ?? "The dispatch failed without a reason."}</p>
+      <p className="inbox-line">{attemptsLine(group)}</p>
+      <p className="inbox-line">{launchFailureNextStep(group)}</p>
+      <LaunchFailureContext.Provider value={leaving}>
+        <LaunchFailureActions group={group} />
+      </LaunchFailureContext.Provider>
+    </section>
+  );
+}
+
 /** The Board's failed tile: the placeholder, stopped, saying why. */
 function FailedLaunchTile({ group }: { group: LaunchFailureGroup }): React.JSX.Element {
   const latest = latestLaunchFailure(group);

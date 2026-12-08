@@ -482,6 +482,7 @@ test("global overlays stay mounted on every page, and only one page body renders
     scouts: "scouts body",
     settings: "settings body",
     residents: "residents body",
+    achievements: "achievements body",
   };
   const pages = Object.keys(bodies) as DashboardPage[];
   for (const page of pages) {
@@ -495,6 +496,7 @@ test("global overlays stay mounted on every page, and only one page body renders
       scouts: createElement("main", null, bodies.scouts),
       settings: createElement("main", null, bodies.settings),
       residents: createElement("main", null, bodies.residents),
+      achievements: createElement("main", null, bodies.achievements),
       overlays: createElement("aside", null, "global overlays"),
     }));
     assert.match(html, new RegExp(`${page} body`));
@@ -522,7 +524,9 @@ test("Settings and the Library share config-aware LLM state", () => {
   // be two answers to "which providers does this daemon have", and the Persona editor's copy
   // is the one an operator would author against.
   const app = readFileSync(fileURLToPath(new URL("../src/web/App.tsx", import.meta.url)), "utf8");
-  assert.match(app, /const llm = useLlm\(\)/);
+  // One owner, handed the Gemini flag because App renders the flag context's provider.
+  assert.match(app, /const llm = useLlm\(resolveFeatureFlag\(GEMINI_INTEGRATION_FLAG_ID, featureFlags\)\)/);
+  assert.equal(app.match(/useLlm\(/g)?.length, 1);
   assert.match(app, /<PersonaLibrary[\s\S]*?providers=\{llm\.status\?\.runners \?\? \[\]\}/);
   assert.match(app, /<PersonaLibrary[\s\S]*?defaults=\{llm\.personaDefaults\}/);
   assert.match(app, /<SettingsPage[\s\S]*?llm=\{llm\}/);
@@ -602,4 +606,22 @@ test("resident skill sources have their own route and return to the profile rail
 test("resident custom MCP servers have their own route beside skill sources", () => {
   assert.deepEqual(parseMissionRoute("#/residents/mcp-servers"), { page: "residents", mcpServers: true });
   assert.equal(missionRouteHash({ page: "residents", mcpServers: true }), "#/residents/mcp-servers");
+});
+
+test("the Achievements page round-trips, with and without the item a View link names", () => {
+  assert.deepEqual(parseMissionRoute("#/achievements"), { page: "achievements" });
+  assert.equal(missionRouteHash({ page: "achievements" }), "#/achievements");
+  for (const item of ["first-chat", "line-by-line", "prs-shipped:50"]) {
+    const route = parseMissionRoute(`#/achievements?item=${encodeURIComponent(item)}`);
+    assert.deepEqual(route, { page: "achievements", item });
+    assert.deepEqual(parseMissionRoute(missionRouteHash(route)), route, `${item} round-trips`);
+  }
+  // Spelled out explicitly: the serializer's unguarded tail would otherwise write `#/ensembles`.
+  assert.match(missionRouteHash({ page: "achievements", item: "first-chat" }), /^#\/achievements\?item=first-chat$/);
+  // An item this catalogue does not define, or a tier it does not have, is dropped both ways.
+  assert.deepEqual(parseMissionRoute("#/achievements?item=no-such-thing"), { page: "achievements" });
+  assert.deepEqual(parseMissionRoute("#/achievements?item=prs-shipped:7"), { page: "achievements" });
+  assert.equal(missionRouteHash({ page: "achievements", item: "no-such-thing" }), "#/achievements");
+  // A trailing slash is the same page, as everywhere else in the grammar.
+  assert.deepEqual(parseMissionRoute("#/achievements/"), { page: "achievements" });
 });

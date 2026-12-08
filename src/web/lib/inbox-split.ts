@@ -1,3 +1,4 @@
+import { latestLaunchFailure } from "@shared/launch-failure.ts";
 import type { ReportItem } from "@shared/reports.ts";
 import type { AttentionFold, AttentionItem, SnoozedStuckRow } from "./attention.ts";
 import type { SnoozedQuestion } from "./review-snooze.ts";
@@ -28,9 +29,10 @@ export const INBOX_SPLIT_TAB_LABELS: Record<InboxSplitTab, string> = {
 /**
  * Where an entry sits in the list. `answer` is settled from the pane; `elsewhere` is a row whose
  * answer lives on another page (a dossier, a run, the session itself), so the pane summarises it
- * and links there; `pinned` is a report a notification opened that the inbox does not list.
+ * and links there; `notice` is a dispatch that did not start, owed no answer and listed under All
+ * only; `pinned` is a report a notification opened that the inbox does not list.
  */
-export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "read" | "snoozed";
+export type InboxSplitGroup = "pinned" | "answer" | "elsewhere" | "notice" | "read" | "snoozed";
 
 /** Rows the pane can only summarise: each is settled on the page its button opens. */
 export const ELSEWHERE_KINDS: ReadonlySet<AttentionItem["kind"]> = new Set([
@@ -50,6 +52,7 @@ export const INBOX_SPLIT_KIND_LABELS: Record<AttentionItem["kind"] | "snoozed" |
   session_blocked: "Waiting on you",
   session_stuck: "Stuck",
   parked_finalization: "Stuck finalization",
+  launch_failure: "Did not start",
   agent_reports: "Report",
   snoozed: "Snoozed",
   snoozedStuck: "Snoozed",
@@ -68,7 +71,7 @@ interface EntryBase {
 export type InboxSplitEntry =
   | (EntryBase & {
       type: "item";
-      group: "answer" | "elsewhere" | "read";
+      group: "answer" | "elsewhere" | "notice" | "read";
       /** The fold's row narrowed to this one question or report. */
       item: AttentionItem;
       /** "1 of 2" for a session's questions, null otherwise. */
@@ -106,9 +109,17 @@ function itemTitle(item: AttentionItem): string {
       return STUCK_RULE_LABELS[item.stall.kind];
     case "parked_finalization":
       return item.error;
+    case "launch_failure":
+      return latestLaunchFailure(item.group).error ?? "The dispatch failed without a reason.";
     case "agent_reports":
       return item.reports[0]?.title ?? "Report";
   }
+}
+
+function itemAt(item: AttentionItem): number | null {
+  if (item.kind === "session_stuck") return item.stall.since ?? null;
+  if (item.kind === "launch_failure") return latestLaunchFailure(item.group).launchFailure?.at ?? null;
+  return null;
 }
 
 /**
@@ -122,6 +133,7 @@ export function inboxSplitEntries(
 ): InboxSplitEntry[] {
   const answer: InboxSplitEntry[] = [];
   const elsewhere: InboxSplitEntry[] = [];
+  const notices: InboxSplitEntry[] = [];
   const read: InboxSplitEntry[] = [];
   for (const item of fold.items) {
     if (item.kind === "session_reviews") {
@@ -158,14 +170,14 @@ export function inboxSplitEntries(
       }
       continue;
     }
-    const group = ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
-    (group === "elsewhere" ? elsewhere : answer).push({
+    const group = item.kind === "launch_failure" ? "notice" : ELSEWHERE_KINDS.has(item.kind) ? "elsewhere" : "answer";
+    (group === "notice" ? notices : group === "elsewhere" ? elsewhere : answer).push({
       type: "item",
       key: item.id,
       group,
       item,
       title: itemTitle(item),
-      at: item.kind === "session_stuck" ? item.stall.since ?? null : null,
+      at: itemAt(item),
       position: null,
       unread: false,
       aliases: [],
@@ -202,7 +214,7 @@ export function inboxSplitEntries(
   const top: InboxSplitEntry[] = pinned && chainRow < 0
     ? [{ type: "pinned", key: `pinned:${pinned.id}`, group: "pinned", report: pinned, title: pinned.title, at: pinned.createdAt }]
     : [];
-  return [...top, ...answer, ...elsewhere, ...read, ...later];
+  return [...top, ...answer, ...elsewhere, ...notices, ...read, ...later];
 }
 
 /** The entries a tab lists. A notification's report is listed on every tab but Snoozed. */
@@ -266,6 +278,8 @@ export interface InboxOpen {
   focusSessionId: string | null;
   focusItemId?: string;
   sessionTargeted?: boolean;
+  /** The entry to select when it is listed: the `did not start` figure opens on its newest row. */
+  focusEntryKey?: string;
 }
 
 /** Which order `initialSplitKey` picks by, and the review an Answer asked for. */
@@ -274,6 +288,8 @@ export interface InitialSplitOptions {
   focusReviewId?: string | null;
   /** A session-targeted open: the asked-for review, the session's first pending item, the top. */
   sessionTargeted?: boolean;
+  /** An entry asked for by key (`InboxOpen.focusEntryKey`), selected first when it is listed. */
+  focusEntryKey?: string | null;
 }
 
 /** The kinds of row that hold an action for one session (`item.session`). */
@@ -292,7 +308,8 @@ function holdsActionFor(entry: InboxSplitEntry, sessionId: string): boolean {
 }
 
 /**
- * The entry to open first. Every open uses exactly one of two orders.
+ * The entry to open first. An entry asked for by key (`focusEntryKey`) wins when it is listed;
+ * otherwise every open uses exactly one of two orders.
  *
  * Session-targeted (`options.sessionTargeted`): the row keyed `review:<focusReviewId>` when one
  * is asked for and listed; then the focused session's first pending item, its first listed row
@@ -309,6 +326,7 @@ export function initialSplitKey(
   openReportId: string | null,
   options: InitialSplitOptions = {},
 ): string | null {
+  if (options.focusEntryKey && entries.some((entry) => entry.key === options.focusEntryKey)) return options.focusEntryKey;
   if (options.sessionTargeted) {
     const asked = options.focusReviewId ? `review:${options.focusReviewId}` : null;
     if (asked && entries.some((entry) => entry.key === asked)) return asked;

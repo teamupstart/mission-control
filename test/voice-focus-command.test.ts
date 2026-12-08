@@ -83,6 +83,14 @@ test("the name is at most four words, matched whole", () => {
   assert.equal(outcome("focus Release", false), "row", "part of a name is not the name");
 });
 
+test("a roster name in the lead words is an address, read with its own punctuation", () => {
+  const dr = [...roster, agent("Dr. Ada")];
+  assert.equal(parseVoiceVerbCommand("Dr. Ada, focus Steve", dr), null, "a message to Dr. Ada, as the address window reads it");
+  assert.equal(parseVoiceVerbCommand("Release Captain, focus on the build.", roster), null, "a two-word name in the lead");
+  assert.equal(outcome("Dr. Ada", false, dr), "none");
+  assert.equal(outcome("Um, focus Dr. Ada", false, dr), "focus:Dr. Ada");
+});
+
 test("a roster name spelled like the verb routes to that agent, not the command", () => {
   const named = [...roster, agent("Focus")];
   assert.equal(parseVoiceVerbCommand("focus Steve", named), null);

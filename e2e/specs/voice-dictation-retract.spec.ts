@@ -94,6 +94,28 @@ test("a preview the operator edited is left as edited", async ({ page }) => {
   await expect(draft).toHaveValue("Okay, focus my own words");
 });
 
+test("a selection the preview replaced is put back, selected, when the preview is retracted", async ({ page }) => {
+  await load(page);
+  const draft = page.getByRole("textbox", { name: "Draft" });
+  await draft.fill("ship it today");
+  await draft.evaluate((field: HTMLTextAreaElement) => { field.focus(); field.setSelectionRange(5, 7); });
+  await dictate(page, "a", "Okay,");
+  await expect(draft).toHaveValue("ship Okay, today");
+  expect(await retract(page, "a")).toBe(true);
+  await expect(draft).toHaveValue("ship it today");
+  expect(await draft.evaluate((field: HTMLTextAreaElement) => [field.selectionStart, field.selectionEnd])).toEqual([5, 7]);
+});
+
+test("a phrase's final is applied once, however many times it is typed back", async ({ page }) => {
+  await load(page);
+  const draft = page.getByRole("textbox", { name: "Draft" });
+  await draft.focus();
+  // A focus whose claim answer was lost: the window and the daemon can both type the phrase back.
+  await dictate(page, "a", "Okay, focus Luna.", false);
+  await dictate(page, "a", "Okay, focus Luna.", false);
+  await expect(draft).toHaveValue("Okay, focus Luna.");
+});
+
 test("a CodeMirror editor retracts through its own transaction", async ({ page }) => {
   await load(page);
   await page.evaluate(() => {
@@ -107,4 +129,11 @@ test("a CodeMirror editor retracts through its own transaction", async ({ page }
   expect(await retract(page, "a")).toBe(true);
   expect(await page.evaluate(() => (window as unknown as Harness).view!.state.doc.toString())).toBe("keep this");
   expect(await page.evaluate(() => (window as unknown as Harness).view!.state.selection.main.head)).toBe(9);
+  // A CodeMirror selection the preview replaced comes back too.
+  await page.evaluate(() => (window as unknown as Harness).view!.dispatch({ selection: { anchor: 0, head: 4 } }));
+  await dictate(page, "b", "Okay,");
+  expect(await page.evaluate(() => (window as unknown as Harness).view!.state.doc.toString())).toBe("Okay, this");
+  expect(await retract(page, "b")).toBe(true);
+  expect(await page.evaluate(() => (window as unknown as Harness).view!.state.doc.toString())).toBe("keep this");
+  expect(await page.evaluate(() => { const { from, to } = (window as unknown as Harness).view!.state.selection.main; return [from, to]; })).toEqual([0, 4]);
 });

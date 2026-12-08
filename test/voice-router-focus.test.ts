@@ -59,7 +59,7 @@ test("focus Steve sends the focused window a request; a completed focus shows no
   assert.equal(h.entry(key).prefix, "Um, ");
   assert.equal(h.entry(key).matchedName, "Steve");
   assert.equal(h.router.claimFocus(event!.requestId), true);
-  assert.equal(h.router.claimFocus(event!.requestId), false, "one claim");
+  assert.equal(h.router.claimFocus(event!.requestId), true, "a repeated claim succeeds, so a window whose answer was lost can retry");
   assert.equal(h.router.completeFocus(event!.requestId, "focused"), true);
   assert.equal(h.router.completeFocus(event!.requestId, "focused"), false, "settled once");
   assert.deepEqual(h.cards, [], "no card on success");

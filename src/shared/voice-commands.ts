@@ -91,12 +91,15 @@ function nameSpelled(text: string, words: readonly Located[], roster: readonly S
   return matchSpokenName(heard, roster, { refusePossessive, nearMiss: spoken });
 }
 
-/** Whether an exact roster name is spelled anywhere in the lead words: then the lead addresses it. */
-function leadNamesAnAgent(words: readonly Located[], roster: readonly SpokenName[]): boolean {
+/**
+ * Whether an exact roster name is spelled anywhere in the lead words: then the lead addresses it.
+ * Each span is read from the text itself, so a name with its own punctuation ("Dr. Ada") matches.
+ */
+function leadNamesAnAgent(text: string, words: readonly Located[], roster: readonly SpokenName[]): boolean {
   const names = new Set(roster.map((target) => normalizedSpoken(target.name)));
   for (let start = 0; start < words.length; start++) {
     for (let end = start + 1; end <= words.length; end++) {
-      if (names.has(words.slice(start, end).map((w) => w.normalized).join(" "))) return true;
+      if (names.has(normalizedSpoken(text.slice(words[start]!.index, endOf(words[end - 1]!))))) return true;
     }
   }
   return false;
@@ -113,7 +116,7 @@ function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusPars
   if (relayedAt(text, verbWord.index)) return null;
   const lead = words.slice(0, verb.at);
   // "Steve, focus on the build" is a message to Steve, as the address window reads it.
-  if (leadNamesAnAgent(lead, roster)) return null;
+  if (leadNamesAnAgent(text, lead, roster)) return null;
   const lastVerbWord = words[verb.at + verb.length - 1]!;
   if (verb.length === 2 && !/^\s+$/u.test(text.slice(endOf(verbWord), lastVerbWord.index))) return null;
   const after = words.slice(verb.at + verb.length);

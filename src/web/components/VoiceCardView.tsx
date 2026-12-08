@@ -274,7 +274,8 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
       // A push-to-talk hold that could not be offered keeps its words on screen: nothing was sent.
       body = card.reason === "unaddressed-hold" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} /></>
         // A voice focus that could not focus says why. A stopped resident can be relaunched from here.
-        : card.reason === "focus-notice" && card.detail ? <><b>{card.detail}</b>
+        // Its words stay on the card, so a phrase that could not be typed back is still there to copy.
+        : card.reason === "focus-notice" && card.detail ? <><b>{card.detail}</b><Transcript text={first?.text ?? ""} />
           {first?.target?.kind === "resident" && first.target.state === "not-running" && <div className="vc-right">
             {button("Relaunch " + spokenNameLabel(first.target), "Start a new run for this resident", () => void run(() => {
               const target = first.target!;

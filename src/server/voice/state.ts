@@ -988,8 +988,13 @@ export class VoiceStateStore {
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
       this.manager?.stopAll("ask");
     }
-    // A detected call silences announcements even with call auto-mute off.
-    if (enabled && this.callActive()) this.manager?.stopAll("announcement");
+    // A detected call silences announcements even with call auto-mute off, and a focus
+    // confirmation whatever its stage: one already handed to the listener stops through the
+    // listener's stop handshake. Holding the talk key silences a confirmation too.
+    if (enabled && this.callActive()) {
+      this.manager?.stopAll("announcement");
+      this.manager?.stopAll("confirmation");
+    } else if (enabled && this.state().mode === "push-to-talk") this.manager?.stopAll("confirmation");
     this.manager?.revalidate();
     const state = this.state();
     if (this.lastDirective) {

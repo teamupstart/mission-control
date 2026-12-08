@@ -86,12 +86,19 @@ function selectOffsets(field: HTMLElement, start: number, end: number): boolean 
   return false;
 }
 
-type Span = { start: number; end: number; space: string; text: string; target: string };
+/** A live preview's place in the field. `displaced` is the selection the preview replaced, kept so a retracted command can put it back. */
+type Span = { start: number; end: number; space: string; text: string; target: string; displaced: string };
+
+/** How many phrases' finals an editor remembers having applied, so a repeat is ignored. */
+const FINALS_KEPT = 100;
 
 export class DictationEditor {
   // A final decode can arrive after another capture has already inserted its preview.
   // A null entry protects a manually edited phrase until its final arrives.
   private readonly spans = new Map<string, Span | null>();
+  // A phrase's final is applied once. A voice focus whose request outcome is uncertain can have it
+  // typed back by both the window and the daemon; the second copy changes nothing.
+  private readonly finals = new Set<string>();
   private value = "";
   private cursor: number | null = null;
 
@@ -104,7 +111,8 @@ export class DictationEditor {
    * the words it typed while the phrase was spoken were a command, not text. A span the operator
    * edited is already protected (`null`) and stays as edited, and so does one edited since: it is
    * protected now, so a final typed back later keeps the edit as dictation always has. Only a
-   * preview actually removed gives up its span, so that final is then typed at the caret.
+   * preview actually removed gives up its span, so that final is then typed at the caret. A
+   * selection the preview had replaced is put back, selected as it was.
    * Returns whether anything changed.
    */
   retract(field: HTMLElement, capture: string): boolean {
@@ -119,15 +127,19 @@ export class DictationEditor {
       this.interrupt();
       return false;
     }
+    const { displaced } = span;
     if (view) {
-      view.dispatch({ changes: { from: span.start, to: span.end, insert: "" }, selection: { anchor: span.start }, userEvent: "delete" });
-    } else if (!selectOffsets(field, span.start, span.end) || !document.execCommand("delete", false)) {
+      view.dispatch({ changes: { from: span.start, to: span.end, insert: displaced },
+        selection: { anchor: span.start, head: span.start + displaced.length }, userEvent: "delete" });
+    } else if (!selectOffsets(field, span.start, span.end) ||
+        !document.execCommand(displaced ? "insertText" : "delete", false, displaced || undefined) ||
+        (displaced && !selectOffsets(field, span.start, span.start + displaced.length))) {
       this.interrupt();
       return false;
     }
     // Removed: the phrase owns no text here now, and its final, if typed back, lands at the caret.
     this.spans.delete(capture);
-    const removed = span.end - span.start;
+    const removed = span.end - span.start - displaced.length;
     for (const [id, other] of this.spans) {
       if (!other) continue;
       if (other.start >= span.end) {
@@ -141,6 +153,11 @@ export class DictationEditor {
   }
 
   insert(field: HTMLElement, message: Dictation): void {
+    if (this.finals.has(message.capture)) return;
+    if (!message.interim) {
+      this.finals.add(message.capture);
+      if (this.finals.size > FINALS_KEPT) this.finals.delete(this.finals.values().next().value!);
+    }
     const previous = this.spans.get(message.capture);
     if (!message.interim) this.spans.delete(message.capture);
     if (previous === null) return;
@@ -162,6 +179,10 @@ export class DictationEditor {
     const before = value.slice(0, startOffset);
     const space = replacing?.space ?? (/[\p{L}\p{N}.!?]$/u.test(before) && /^[\p{L}\p{N}]/u.test(message.text) ? " " : "");
     const inserted = space + message.text;
+    // What a new preview replaces: the selection, which a retracted command must give back.
+    const displaced = replacing?.displaced ?? (view ? value.slice(startOffset, view.state.selection.main.to)
+      : isControl(field) && field.selectionStart !== null ? value.slice(field.selectionStart, field.selectionEnd ?? field.selectionStart)
+      : document.getSelection()?.toString() ?? "");
     if (view) {
       // File positions include newlines and offscreen content. Apply the edit in
       // the same coordinates as the saved span, through the file's update listener.
@@ -197,7 +218,7 @@ export class DictationEditor {
     }
     this.value = updated;
     if (message.interim) {
-      this.spans.set(message.capture, { start, end, space, text: message.text, target: message.target });
+      this.spans.set(message.capture, { start, end, space, text: message.text, target: message.target, displaced });
       // A switched-away field may never receive the final for its old capture.
       if (this.spans.size > 100) this.spans.delete(this.spans.keys().next().value!);
     }

@@ -71,7 +71,11 @@ export interface VoiceFocusActions {
   retract(dictation: NonNullable<VoiceFocusEvent["dictation"]>): void;
   /** Type the final phrase into its field, as dictation would have. */
   typeBack(dictation: NonNullable<VoiceFocusEvent["dictation"]>): void;
-  receipt(requestId: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean>;
+  /**
+   * Post a receipt. True when the daemon took it, false when it refused (the request is stale or
+   * already settled), and `unknown` when no answer came back: the request may or may not have landed.
+   */
+  receipt(requestId: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean | "unknown">;
 }
 
 /**
@@ -80,8 +84,17 @@ export interface VoiceFocusActions {
  * or typed into its field when it did not, before the request completes.
  */
 export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusActions): Promise<VoiceFocusOutcome | null> {
-  if (!await actions.receipt(event.requestId, "claim")) return null;
   const phrase = event.dictation;
+  // A claim is idempotent, so one whose answer was lost is simply asked again.
+  let claim = await actions.receipt(event.requestId, "claim");
+  for (let attempt = 1; claim === "unknown" && attempt < CLAIM_ATTEMPTS; attempt++) claim = await actions.receipt(event.requestId, "claim");
+  if (claim === "unknown") {
+    // Whether the daemon holds the claim is unknowable now. Type the phrase back here: if the daemon
+    // never saw the claim it types it back too, and the editor applies a phrase's final only once.
+    if (phrase) actions.typeBack(phrase);
+    return null;
+  }
+  if (!claim) return null;
   const finish = async (outcome: VoiceFocusOutcome) => {
     if (phrase && voiceFocusKeepsPhrase(outcome)) actions.typeBack(phrase);
     await actions.receipt(event.requestId, "complete", outcome);
@@ -100,17 +113,40 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
   return finish(voiceFocusAfter(composer, front));
 }
 
-async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean> {
+/** Claim attempts while no answer comes back. Each is bounded so all of them fit inside the claim's 5 seconds. */
+const CLAIM_ATTEMPTS = 3;
+const CLAIM_ATTEMPT_MS = 1500;
+
+async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean | "unknown"> {
   try {
     const response = await fetch(`/api/voice/focus-requests/${encodeURIComponent(id)}/${stage}`, { method: "POST",
-      signal: AbortSignal.timeout(2 * VOICE_FOCUS_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(stage === "claim" ? CLAIM_ATTEMPT_MS : 2 * VOICE_FOCUS_REQUEST_TIMEOUT_MS),
       ...(outcome && { headers: { "content-type": "application/json" }, body: JSON.stringify(outcome) }) });
     if (response.ok) return true;
     console.warn("voice_focus_session", id, stage, response.status);
+    // A 4xx is the daemon's answer. Anything else says nothing about whether the request landed.
+    return response.status >= 400 && response.status < 500 ? false : "unknown";
   } catch {
     console.warn("voice_focus_session", id, stage, "request failed");
+    return "unknown";
   }
-  return false;
+}
+
+/** The steps App supplies: what the dashboard knows and does. */
+export type VoiceFocusAppActions = Pick<VoiceFocusActions, "overlayOpen" | "session" | "navigateToFleet" | "open" | "reveal">;
+
+/**
+ * App's steps, read when each one runs rather than copied when the event arrived. A request waits
+ * on its claim, and a dialog that opens meanwhile must still refuse the move.
+ */
+export function currentFocusActions(current: () => VoiceFocusAppActions): VoiceFocusAppActions {
+  return {
+    overlayOpen: () => current().overlayOpen(),
+    session: sessionId => current().session(sessionId),
+    navigateToFleet: () => current().navigateToFleet(),
+    open: (sessionId, resident) => current().open(sessionId, resident),
+    reveal: activate => current().reveal(activate),
+  };
 }
 
 /** How long the window waits for the message box to report, inside the daemon's own timer. */
@@ -153,7 +189,7 @@ export function useVoiceFocusRequests(windowId: string | undefined,
     const dictation = (phrase: NonNullable<VoiceFocusEvent["dictation"]>) =>
       ({ type: "voice_dictation" as const, windowId, target: phrase.target, text: phrase.text, capture: phrase.capture, interim: false });
     const run = (event: VoiceFocusEvent) => runVoiceFocus(event, {
-      ...actionsRef.current,
+      ...currentFocusActions(() => actionsRef.current),
       receipt: postFocusReceipt,
       pageInFront: inFront,
       frontAfterReveal: () => frontWithin(REVEAL_FRONT_MS),

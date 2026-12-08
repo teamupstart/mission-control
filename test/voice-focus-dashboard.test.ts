@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runVoiceFocus, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusEvent, type VoiceFocusOutcome } from "../src/web/lib/voice-focus.ts";
+import { currentFocusActions, runVoiceFocus, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusAppActions,
+  type VoiceFocusEvent, type VoiceFocusOutcome } from "../src/web/lib/voice-focus.ts";
 import { requestComposerFocus, takeComposerFocus } from "../src/web/lib/composer-focus.ts";
 import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence } from "../src/shared/pane.ts";
 
@@ -28,7 +29,7 @@ const event = (extra: Partial<VoiceFocusEvent> = {}): VoiceFocusEvent => ({ type
   sessionId: "s1", resident: false, activate: false, ...extra });
 const phrase = { capture: "c1", target: "t1", text: "Focus Luna." };
 
-function fake(options: { claim?: boolean; overlay?: boolean; session?: VoiceFocusActions["session"]; allowed?: boolean;
+function fake(options: { claim?: boolean | "unknown" | (boolean | "unknown")[]; overlay?: boolean; session?: VoiceFocusActions["session"]; allowed?: boolean;
   composer?: Awaited<ReturnType<VoiceFocusActions["focusComposer"]>>; front?: boolean; frontAfterReveal?: boolean } = {}) {
   const calls: string[] = [];
   const completed: VoiceFocusOutcome[] = [];
@@ -46,7 +47,9 @@ function fake(options: { claim?: boolean; overlay?: boolean; session?: VoiceFocu
     receipt: async (_id, stage, outcome) => {
       calls.push(stage);
       if (outcome) completed.push(outcome);
-      return stage === "complete" || (options.claim ?? true);
+      if (stage === "complete") return true;
+      const claim = options.claim ?? true;
+      return Array.isArray(claim) ? claim.shift() ?? "unknown" : claim;
     },
   };
   return { actions, calls, completed };
@@ -91,6 +94,31 @@ test("a box's unavailable reason is the composer's own text, as one sentence", (
   assert.equal(composerUnavailableSentence("menu"), "Waiting on a menu.");
   assert.deepEqual(voiceFocusBefore({ overlayOpen: false, session: { canMessage: false, blockReason: null } }),
     { result: "box-unavailable", reason: composerUnavailableSentence("no-pane") });
+});
+
+test("a claim whose answer was lost is asked again, and an unanswerable one types the phrase back here", async () => {
+  const retried = fake({ claim: ["unknown", true] });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), retried.actions), { result: "focused" });
+  assert.deepEqual(retried.calls.slice(0, 3), ["claim", "claim", "retract:c1"]);
+  const lost = fake({ claim: ["unknown", "unknown", "unknown"] });
+  assert.equal(await runVoiceFocus(event({ dictation: phrase }), lost.actions), null);
+  // Three attempts, then the phrase is typed back: if the daemon never saw the claim it types it
+  // back too, and the editor applies a phrase's final once.
+  assert.deepEqual(lost.calls, ["claim", "claim", "claim", "type:Focus Luna."]);
+  const refusedAfterRetry = fake({ claim: ["unknown", false] });
+  assert.equal(await runVoiceFocus(event({ dictation: phrase }), refusedAfterRetry.actions), null);
+  assert.deepEqual(refusedAfterRetry.calls, ["claim", "claim"], "a refusal is the daemon's answer: it has typed the phrase back");
+});
+
+test("App's steps are read when they run, not when the event arrived", () => {
+  let app: VoiceFocusAppActions = { overlayOpen: () => false, session: () => runnable, navigateToFleet: () => true, open() {}, reveal() {} };
+  const live = currentFocusActions(() => app);
+  assert.equal(live.overlayOpen(), false);
+  // A dialog opened while the claim was in flight: App re-rendered with new steps.
+  app = { ...app, overlayOpen: () => true, session: () => null };
+  assert.equal(live.overlayOpen(), true);
+  assert.equal(live.session("s1"), null);
+  assert.deepEqual(voiceFocusBefore({ overlayOpen: live.overlayOpen(), session: live.session("s1") }), { result: "dialog-open" });
 });
 
 test("a refused claim does nothing, not even with the phrase", async () => {

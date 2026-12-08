@@ -48,9 +48,30 @@ async function focusFilter(page: Page, text = "") {
   if (text) await page.keyboard.type(text);
 }
 
-async function noMessagesSent(page: Page, daemon: DaemonHandle, ...sessions: Session[]) {
+/** The user messages a session's transcript holds: a delivered turn lands here and leaves `pendingTurns`. */
+async function userMessages(page: Page, daemon: DaemonHandle, session: Session): Promise<number> {
+  const response = await page.request.get(daemon.baseURL + "/api/sessions/" + encodeURIComponent(session.id) + "/transcript");
+  expect(response.ok()).toBe(true);
+  const transcript = await response.json() as { messages?: { role: string }[] };
+  return transcript.messages?.filter(message => message.role === "user").length ?? 0;
+}
+
+/** Each session's user messages now, to compare after the voice commands. */
+async function messageCounts(page: Page, daemon: DaemonHandle, ...sessions: Session[]): Promise<Map<Session, number>> {
+  return new Map(await Promise.all(sessions.map(async session => [session, await userMessages(page, daemon, session)] as const)));
+}
+
+/** Nothing was sent: no turn delivered or queued for any session, and voice recorded no delivery. */
+async function noMessagesSent(page: Page, daemon: DaemonHandle, before: Map<Session, number>) {
   const live: Session[] = await (await page.request.get(daemon.baseURL + "/api/sessions")).json();
-  for (const session of sessions) expect(live.find(s => s.id === session.id)?.pendingTurns ?? []).toEqual([]);
+  for (const [session, count] of before) {
+    const current = live.find(s => s.id === session.id);
+    expect(current, session.task?.callSign ?? session.id).toBeDefined();
+    expect(current!.pendingTurns).toEqual([]);
+    expect(await userMessages(page, daemon, session)).toBe(count);
+  }
+  const delivered = (await heard(page, daemon)).filter(entry => ["sent", "queued", "held"].includes(entry.outcome));
+  expect(delivered).toEqual([]);
 }
 
 test("with voice off, focus Steve changes nothing", async ({ dashboard: page, daemon }) => {
@@ -65,6 +86,7 @@ test("focus opens the named conversation with the caret at the end of its draft,
   try {
     const steve = await runningAgent(page, daemon, "Steve");
     const luna = await runningAgent(page, daemon, "Luna");
+    const before = await messageCounts(page, daemon, steve, luna);
 
     await test.step("Um, focus Steve. with no field focused", async () => {
       await page.locator("body").click({ position: { x: 1, y: 1 } });
@@ -114,7 +136,7 @@ test("focus opens the named conversation with the caret at the end of its draft,
       await sayAccepted(daemon, "and the rest of it");
       await expect(reply(page)).toHaveValue("half a thought and the rest of it");
       await captureCard(page, "focus-luna-draft");
-      await noMessagesSent(page, daemon, steve, luna);
+      await noMessagesSent(page, daemon, before);
     });
 
     await test.step("a mention is not the command", async () => {
@@ -144,6 +166,14 @@ test("a focus works from another field and keeps its words; a dialog keeps the p
       await expect(detailTitle(page)).toContainText(luna.task!.title);
       await expect(reply(page)).toBeFocused();
       await expect(search).toHaveValue("Luna");
+    });
+
+    await test.step("a target the fleet filter hides is revealed", async () => {
+      await focusFilter(page, "Steve");
+      await sayAccepted(daemon, "focus Luna");
+      await expect(detailTitle(page)).toContainText(luna.task!.title);
+      await expect(reply(page)).toBeFocused();
+      await expect(search).toHaveValue("");
     });
 
     await test.step("words are kept when nothing is sent: an unknown name and a name in doubt", async () => {
@@ -184,6 +214,7 @@ test("a name in doubt asks on Focus which? and a spoken pick focuses it", async 
   try {
     await runningAgent(page, daemon, "Steve");
     const stevie = await runningAgent(page, daemon, "Stevie");
+    const before = await messageCounts(page, daemon, stevie);
     await page.locator("body").click({ position: { x: 1, y: 1 } });
     await sayAccepted(daemon, "focus Steven");
     const card = page.locator(".voice-card").filter({ hasText: "Focus which?" });
@@ -193,7 +224,7 @@ test("a name in doubt asks on Focus which? and a spoken pick focuses it", async 
     await expect(detailTitle(page)).toContainText(stevie.task!.title);
     await expect(reply(page)).toBeFocused();
     await expect(card).toBeHidden();
-    await noMessagesSent(page, daemon, stevie);
+    await noMessagesSent(page, daemon, before);
   } finally {
     listener.stop();
   }
@@ -205,7 +236,10 @@ test("notices: an unknown name, and a session that is not running", async ({ das
   try {
     await page.locator("body").click({ position: { x: 1, y: 1 } });
     await sayAccepted(daemon, "focus Orion");
-    await expect(page.locator(".voice-card").filter({ hasText: "Not focused. No agent answers to “Orion”." })).toBeVisible();
+    const notice = page.locator(".voice-card").filter({ hasText: "Not focused. No agent answers to “Orion”." });
+    await expect(notice).toBeVisible();
+    // The words stay on the notice, so a phrase that could not be typed back can still be copied.
+    await expect(notice).toContainText("focus Orion");
     // Ambient speech with focus in it is only a Recently heard row.
     await sayAccepted(daemon, "We should focus on testing.");
     await expect.poll(async () => (await heard(page, daemon))[0]?.text).toBe("We should focus on testing.");

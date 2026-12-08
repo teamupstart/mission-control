@@ -1155,10 +1155,15 @@ export class VoiceRouter {
     this.questions?.dictate?.(windowId, dictation.target, dictation.text, dictation.capture, false);
   }
 
-  /** The window took the request: from now on it owns any phrase the request carries. */
+  /**
+   * The window took the request: from now on it owns any phrase the request carries. A repeated
+   * claim succeeds again, so a window whose acknowledgement was lost in transit can retry; only one
+   * window ever receives a request, so a repeat is always that window.
+   */
   claimFocus(id: string): boolean {
     const request = this.focusRequests.get(id);
-    if (!request || request.claimed) return false;
+    if (!request) return false;
+    if (request.claimed) return true;
     request.claimed = true;
     clearTimeout(request.timer);
     request.timer = setTimeout(() => this.settleFocus(request, "unconfirmed"), VOICE_FOCUS_REQUEST_TIMEOUT_MS);

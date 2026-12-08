@@ -2520,6 +2520,8 @@ export function App(): React.JSX.Element {
     },
     [openSessionOnFleet],
   );
+  // The fleet as filtered at the last render, for a voice focus deciding whether its target shows.
+  const voiceFocusFleet = useRef<readonly Session[]>([]);
   // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
   // the tray popover are not dashboards: they never move for one.
   useVoiceFocusRequests(voiceHints && connected && route.page !== "voice-card" ? voiceWindowId : undefined, {
@@ -2531,7 +2533,13 @@ export function App(): React.JSX.Element {
       return { canMessage: canMessage(session), blockReason: block ? composerUnavailableSentence(block) : null };
     },
     navigateToFleet: () => navigate({ page: "fleet" }),
-    open: (sessionId, resident) => (resident ? openResidentDetail : openSessionOnFleet)(sessionId),
+    open: (sessionId, resident) => {
+      // The detail pane shows a session only while the fleet filter admits it, or a resident in the
+      // drawer. A filter that hides the target is cleared, as an inbox deep link clears it.
+      const shown = voiceFocusFleet.current.some((s) => s.id === sessionId) || (resident && residentsInDrawer);
+      if (!shown) setFilter("");
+      (resident ? openResidentDetail : openSessionOnFleet)(sessionId);
+    },
     requestComposerFocus: (sessionId, report) => requestComposerFocus(sessionId, Date.now(), report),
     reveal: (activate) => window.missionDesktop?.revealVoiceDashboard?.({ activate }),
   });
@@ -3198,6 +3206,7 @@ export function App(): React.JSX.Element {
     residentLoopFeedback, layout, heldIds, groupByRepo, pipelineCommissionById, pipelineRunByKey,
     pinnedResidents, blockedPlacement, awaitingIds, stalledById]);
   const visible = fleet.sessions;
+  voiceFocusFleet.current = visible;
   // The sessions Idle's Stalled section draws, which are the only stalls the inbox leaves out
   // (`inboxStalls`). Read off the ordering itself rather than re-derived from the stall kinds, so
   // a stalled session the fleet does not hold - a resident in the residents drawer - keeps its

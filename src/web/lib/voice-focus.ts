@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import type { ServerEvent } from "@shared/types.ts";
 import { VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusResult } from "@shared/voice-commands.ts";
 import type { ComposerFocusOutcome } from "./composer-focus.ts";
+import { composerUnavailableSentence } from "@shared/pane.ts";
 
 /**
  * A voice focus in this window ("focus Steve"): open the session's conversation and put the caret
@@ -27,7 +28,7 @@ export interface VoiceFocusBefore {
 export function voiceFocusBefore({ overlayOpen, session }: VoiceFocusBefore): VoiceFocusOutcome | null {
   if (overlayOpen) return { result: "dialog-open" };
   if (!session) return { result: "unavailable" };
-  if (!session.canMessage) return { result: "box-unavailable", reason: session.blockReason ?? "No pane to send to." };
+  if (!session.canMessage) return { result: "box-unavailable", reason: session.blockReason ?? composerUnavailableSentence("no-pane") };
   return null;
 }
 
@@ -60,6 +61,12 @@ export interface VoiceFocusActions {
   focusComposer(sessionId: string): Promise<ComposerFocusOutcome | null>;
   reveal(activate: boolean): void;
   pageInFront(): boolean;
+  /**
+   * After a reveal that may take focus from another app: whether the page came in front, waiting
+   * briefly for the window to report it. The shell raises the app asynchronously, so reading focus
+   * the moment the box reports could still find the other app in front.
+   */
+  frontAfterReveal(): Promise<boolean>;
   /** Remove the phrase's live preview from its field. */
   retract(dictation: NonNullable<VoiceFocusEvent["dictation"]>): void;
   /** Type the final phrase into its field, as dictation would have. */
@@ -89,7 +96,8 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
   if (!actions.navigateToFleet()) return finish({ result: "stayed" });
   actions.open(event.sessionId, event.resident);
   const composer = await actions.focusComposer(event.sessionId);
-  return finish(voiceFocusAfter(composer, actions.pageInFront()));
+  const front = event.activate && composer?.result === "focused" ? await actions.frontAfterReveal() : actions.pageInFront();
+  return finish(voiceFocusAfter(composer, front));
 }
 
 async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean> {
@@ -107,13 +115,34 @@ async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome
 
 /** How long the window waits for the message box to report, inside the daemon's own timer. */
 const COMPOSER_REPORT_MS = 3500;
+/** How long a revealed window may take to come in front. The two waits stay within the claim's 5 seconds. */
+export const REVEAL_FRONT_MS = 1000;
+
+const inFront = () => document.hasFocus() && !document.hidden;
+
+/** Resolve true once this page is in front, or with whatever it is at `ms`. */
+function frontWithin(ms: number): Promise<boolean> {
+  if (inFront()) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const done = (front: boolean) => {
+      clearTimeout(timer);
+      window.removeEventListener("focus", check);
+      document.removeEventListener("visibilitychange", check);
+      resolve(front);
+    };
+    const check = () => { if (inFront()) done(true); };
+    const timer = setTimeout(() => done(inFront()), ms);
+    window.addEventListener("focus", check);
+    document.addEventListener("visibilitychange", check);
+  });
+}
 
 /**
  * Serve this window's focus requests, one at a time: a newer request waits until the older one's
  * phrase is removed or typed back, so a replaced request's words still reach their field.
  */
 export function useVoiceFocusRequests(windowId: string | undefined,
-  actions: Omit<VoiceFocusActions, "receipt" | "retract" | "typeBack" | "pageInFront" | "focusComposer"> &
+  actions: Omit<VoiceFocusActions, "receipt" | "retract" | "typeBack" | "pageInFront" | "frontAfterReveal" | "focusComposer"> &
     { requestComposerFocus(sessionId: string, report: (outcome: ComposerFocusOutcome) => void): void }): void {
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
@@ -126,7 +155,8 @@ export function useVoiceFocusRequests(windowId: string | undefined,
     const run = (event: VoiceFocusEvent) => runVoiceFocus(event, {
       ...actionsRef.current,
       receipt: postFocusReceipt,
-      pageInFront: () => document.hasFocus() && !document.hidden,
+      pageInFront: inFront,
+      frontAfterReveal: () => frontWithin(REVEAL_FRONT_MS),
       retract: phrase => window.dispatchEvent(new CustomEvent("voice-dictation-retract", { detail: { target: phrase.target, capture: phrase.capture } })),
       typeBack: phrase => window.dispatchEvent(new CustomEvent("voice-dictation", { detail: dictation(phrase) })),
       focusComposer: sessionId => new Promise(resolve => {

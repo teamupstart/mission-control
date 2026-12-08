@@ -219,3 +219,26 @@ export const VOICE_FOCUS_REQUEST_TIMEOUT_MS = 5000;
  */
 export const VOICE_FOCUS_RESULTS = ["focused", "background", "dialog-open", "stayed", "box-unavailable", "unavailable"] as const;
 export type VoiceFocusResult = (typeof VOICE_FOCUS_RESULTS)[number];
+
+/**
+ * Where the spoken name starts in a focus command's text: the first word after "focus" or
+ * "focus on", read with the grammar's own verb rule. Null when the text has no verb in the window.
+ * Recently heard uses it to mark the name, so the UI never re-derives the grammar.
+ */
+export function voiceFocusNameOffset(text: string): number | null {
+  const words = located(text);
+  const verb = verbAt(words);
+  return verb ? words[verb.at + verb.length]?.index ?? null : null;
+}
+
+const BY_SOUND = ", by sound";
+
+/** The Recently heard detail of a focus that reached its box: "Focused Steve in the background, by sound". */
+export function voiceFocusedDetail(name: string, options: { background: boolean; bySound: boolean }): string {
+  return `Focused ${name}${options.background ? " in the background" : ""}${options.bySound ? BY_SOUND : ""}`;
+}
+
+/** Whether a focus detail records a match by sound. The heard log has no column for it, so the detail carries it. */
+export function voiceFocusedBySound(detail: string): boolean {
+  return detail.startsWith("Focused ") && detail.endsWith(BY_SOUND);
+}

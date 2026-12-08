@@ -26,7 +26,7 @@ import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type Vo
 import type { VoiceDecider } from "./decide.ts";
 import type { HeardLogSink } from "./heard-log.ts";
 import type { HeardCaptureMode } from "@shared/voice-heard-log.ts";
-import { focusUnknownNameNotice, parseVoiceVerbCommand, voiceVerbCommandCouldStart, VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusParse, type VoiceFocusResult } from "@shared/voice-commands.ts";
+import { focusUnknownNameNotice, parseVoiceVerbCommand, voiceFocusedDetail, voiceVerbCommandCouldStart, VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusParse, type VoiceFocusResult } from "@shared/voice-commands.ts";
 
 type DeliveryResult = Exclude<VoiceDeliveryOutcome, "failed">
   | { outcome: "failed"; detail: string }
@@ -1196,7 +1196,7 @@ export class VoiceRouter {
       case "background": {
         const background = result === "background";
         entry.outcome = "control";
-        entry.detail = request.picked ? "picked" : `Focused ${name}${background ? " in the background" : ""}${request.bySound ? ", by sound" : ""}`;
+        entry.detail = request.picked ? "picked" : voiceFocusedDetail(name, { background, bySound: request.bySound });
         this.heard.save(entry);
         if (background) this.focusNotice(entry, target, `${name} is ready in Mission Control. Switch to it to type.`);
         this.speech?.focused?.(target, background);

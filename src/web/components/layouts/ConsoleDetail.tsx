@@ -8,7 +8,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import type { ForemanEpisode, Session, SessionGoal } from "@shared/types.ts";
 import { foremanAllowlisted } from "@shared/foreman.ts";
 import { activePaneDialog, sessionWorkspaceRoot } from "@shared/session.ts";
-import { canMessage } from "@shared/pane.ts";
+import { canMessage, composerUnavailableSentence } from "@shared/pane.ts";
 import { pipelineRunKey, pipelineRunKeyOf } from "@shared/pipeline.ts";
 import { taskHasRepository, taskPillParts } from "@shared/task.ts";
 import { shortenCwd, uptime, relativeTime } from "../../lib/format.ts";
@@ -449,7 +449,7 @@ export function ConsoleDetail({
     const { report } = focusPending.current;
     focusPending.current = false;
     // The Conversation tab draws a sentence, not a box, for a session a pipeline drives.
-    if (!transcriptRef.current?.focusReply(report)) report?.({ result: "box-unavailable", reason: "A pipeline drives this session." });
+    if (!transcriptRef.current?.focusReply(report)) report?.({ result: "box-unavailable", reason: composerUnavailableSentence("pipeline") });
   }, [tab]);
 
   useComposerFocusRequest(session.id, focusReply);

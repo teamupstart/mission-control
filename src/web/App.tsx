@@ -77,7 +77,7 @@ import type {
 import { ReviewModal } from "./components/ReviewModal.tsx";
 import { requestComposerFocus } from "./lib/composer-focus.ts";
 import { useVoiceFocusRequests } from "./lib/voice-focus.ts";
-import { canMessage, messageBlockReason } from "@shared/pane.ts";
+import { canMessage, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
 import { AttentionInbox, type InboxReportControls, type PinnedReport } from "./components/AttentionInbox.tsx";
@@ -2528,7 +2528,7 @@ export function App(): React.JSX.Element {
       const session = sessions.find((s) => s.id === sessionId);
       if (!session) return null;
       const block = messageBlockReason(session);
-      return { canMessage: canMessage(session), blockReason: block === "pipeline" ? "A pipeline drives this session." : block ? "No pane to send to." : null };
+      return { canMessage: canMessage(session), blockReason: block ? composerUnavailableSentence(block) : null };
     },
     navigateToFleet: () => navigate({ page: "fleet" }),
     open: (sessionId, resident) => (resident ? openResidentDetail : openSessionOnFleet)(sessionId),

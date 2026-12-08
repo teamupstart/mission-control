@@ -3,6 +3,7 @@ import { VOICE_MODE_LABEL, type VoiceMode } from "@shared/voice.ts";
 import type { HeardEntry } from "@shared/voice-routing.ts";
 import { HEARD_LOG_PAGE_MAX, type HeardLogStatus } from "@shared/voice-heard-log.ts";
 import { quotedReferenceName, type SpokenName } from "@shared/voice-names.ts";
+import { voiceFocusedBySound, voiceFocusNameOffset } from "@shared/voice-commands.ts";
 import { fetchHeardLogPage, fetchRecentlyHeard } from "../lib/api.ts";
 import { addNewerRows, addOlderPage, canShowOlder, newerRowsSince, nextOlderCursor, NO_OLDER_ROWS, olderForStatus, olderRowsToShow,
   settlingRowIds, type OlderRows } from "../lib/heard-log-older.ts";
@@ -39,8 +40,8 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   const wordPattern = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
   // Dropped words stay unmarked: the mark shows the name that was matched, which starts right after them.
   const prefixEnd = entry.prefix && text.startsWith(entry.prefix) ? entry.prefix.length : 0;
-  // A focus names its agent after the verb: "Um, focus on Steve" marks Steve.
-  const offset = prefixEnd + (rule === "focus" ? /^\s*focus(?:\s+on)?[\s,]*/iu.exec(text.slice(prefixEnd))?.[0].length ?? 0 : 0);
+  // A focus, and a focus that asked, name the agent after the verb: "Um, focus on Steve" marks Steve.
+  const offset = rule === "focus" || rule === "focus-unsure" ? voiceFocusNameOffset(text) ?? prefixEnd : prefixEnd;
   const words = Array.from(text.slice(offset).matchAll(wordPattern));
   const last = count ? words[count - 1] : undefined;
   const start = offset + (words[0]?.index ?? 0);
@@ -64,7 +65,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
     <td className="rh-mono">{ago}</td>
     <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
       {dropped && <div className="rh-dropped">{dropped}</div>}</td>
-    <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && detail.endsWith(", by sound") ? ", by sound" : ""}</>
+    <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && voiceFocusedBySound(detail) ? ", by sound" : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
     <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
     <td><span className={`rh-out is-${tone}`}>{outcomes[outcome]}{outcome === "sent" && matchedName && <> to {name}</>}</span>

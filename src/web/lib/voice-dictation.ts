@@ -102,11 +102,13 @@ export class DictationEditor {
   /**
    * Remove one phrase's live preview, and the space it added: a voice focus moved the caret, so
    * the words it typed while the phrase was spoken were a command, not text. A span the operator
-   * edited is already protected (`null`) and stays as edited. Returns whether anything changed.
+   * edited is already protected (`null`) and stays as edited, and so does one edited since: it is
+   * protected now, so a final typed back later keeps the edit as dictation always has. Only a
+   * preview actually removed gives up its span, so that final is then typed at the caret.
+   * Returns whether anything changed.
    */
   retract(field: HTMLElement, capture: string): boolean {
     const span = this.spans.get(capture);
-    this.spans.delete(capture);
     if (!span) return false;
     const owner = isControl(field) ? null : EditorView.findFromDOM(field);
     const view = owner?.contentDOM === field ? owner : null;
@@ -123,6 +125,8 @@ export class DictationEditor {
       this.interrupt();
       return false;
     }
+    // Removed: the phrase owns no text here now, and its final, if typed back, lands at the caret.
+    this.spans.delete(capture);
     const removed = span.end - span.start;
     for (const [id, other] of this.spans) {
       if (!other) continue;

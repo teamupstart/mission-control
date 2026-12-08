@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
 import {
   focusUnknownNameNotice,
   parseVoiceVerbCommand,
   VOICE_FOCUS_COMMAND,
+  voiceFocusedDetail,
+  voiceFocusNameOffset,
   voiceVerbCommandCouldStart,
   type VoiceFocusParse,
 } from "../src/shared/voice-commands.ts";
-import { matchSpokenName, routeUtterance, VoiceUtteranceSchema } from "../src/shared/voice-routing.ts";
+import { matchSpokenName, routeUtterance, VoiceUtteranceSchema, type HeardEntry } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import {
   FOCUS_CORPUS_CASES, FOCUS_CORPUS_RESIDENTS, FOCUS_CORPUS_ROSTER, scoreFocusCorpus, type FocusOutcome,
@@ -132,4 +137,20 @@ test("matchSpokenName reads one length at a time and keeps routeOpening's decisi
   // The address window's outcome for the same words is unchanged by the extraction.
   const decision = routeUtterance(VoiceUtteranceSchema.parse({ id: "x", capturedAt: 1, text: "Steve, check it", words: [], backend: "fluidaudio" }), { roster });
   assert.equal(decision.kind === "addressed" && decision.target.name, "Steve");
+});
+
+test("Recently heard marks the name after the verb, for a focus and for a focus that asked", () => {
+  const row = (entry: Partial<HeardEntry>) => renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
+    createElement(HeardRow, { roster: [], now: 0, entry: { id: "x", time: 0, text: "", outcome: "control", rule: "focus", matchedName: null,
+      pauseMs: null, detail: "", ...entry } }))));
+  const mark = (html: string) => /<mark[^>]*>([^<]*)<\/mark>/u.exec(html)?.[1];
+  assert.equal(mark(row({ text: "focus Steve", matchedName: "Steve", detail: "Focused Steve" })), "Steve");
+  assert.equal(mark(row({ text: "Um, focus on Release Captain.", prefix: "Um, ", matchedName: "Release Captain", detail: "Focused Release Captain" })), "Release Captain");
+  assert.equal(mark(row({ text: "focus Steven", rule: "focus-unsure", outcome: "unsure", suggested: ["Steve", "Stevie"] })), "Steven");
+  assert.equal(mark(row({ text: "Um, focus Luka", rule: "focus-unsure", outcome: "unsure", prefix: "Um, ", suggested: ["Luna"] })), "Luka");
+  // "by sound" is read from the detail the router writes, through the same helper.
+  assert.match(row({ text: "focus Steven", matchedName: "Steve", detail: voiceFocusedDetail("Steve", { background: false, bySound: true }) }), /Steve<\/strong>, by sound/u);
+  assert.doesNotMatch(row({ text: "focus Steve", matchedName: "Steve", detail: voiceFocusedDetail("Steve", { background: false, bySound: false }) }), /by sound/u);
+  assert.equal(voiceFocusNameOffset("We need to focus on Luna."), 20);
+  assert.equal(voiceFocusNameOffset("I can't focus."), null);
 });

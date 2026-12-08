@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runVoiceFocus, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusEvent, type VoiceFocusOutcome } from "../src/web/lib/voice-focus.ts";
 import { requestComposerFocus, takeComposerFocus } from "../src/web/lib/composer-focus.ts";
+import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence } from "../src/shared/pane.ts";
 
 const runnable = { canMessage: true, blockReason: null };
 
@@ -28,7 +29,7 @@ const event = (extra: Partial<VoiceFocusEvent> = {}): VoiceFocusEvent => ({ type
 const phrase = { capture: "c1", target: "t1", text: "Focus Luna." };
 
 function fake(options: { claim?: boolean; overlay?: boolean; session?: VoiceFocusActions["session"]; allowed?: boolean;
-  composer?: Awaited<ReturnType<VoiceFocusActions["focusComposer"]>>; front?: boolean } = {}) {
+  composer?: Awaited<ReturnType<VoiceFocusActions["focusComposer"]>>; front?: boolean; frontAfterReveal?: boolean } = {}) {
   const calls: string[] = [];
   const completed: VoiceFocusOutcome[] = [];
   const actions: VoiceFocusActions = {
@@ -39,6 +40,7 @@ function fake(options: { claim?: boolean; overlay?: boolean; session?: VoiceFocu
     focusComposer: async id => { calls.push(`composer:${id}`); return options.composer === undefined ? { result: "focused" } : options.composer; },
     reveal: activate => calls.push(`reveal:${activate}`),
     pageInFront: () => options.front ?? true,
+    frontAfterReveal: async () => { calls.push("await-front"); return options.frontAfterReveal ?? true; },
     retract: d => calls.push(`retract:${d.capture}`),
     typeBack: d => calls.push(`type:${d.text}`),
     receipt: async (_id, stage, outcome) => {
@@ -63,6 +65,32 @@ test("only activate raises the app", async () => {
   const g = fake();
   await runVoiceFocus(event(), g.actions);
   assert.ok(!g.calls.some(call => call.startsWith("reveal")));
+});
+
+test("with Bring Mission Control forward, the window waits for the reveal before deciding it is in the background", async () => {
+  // Sampled the moment the box reports, the other app can still be in front: the reveal is asynchronous.
+  const raised = fake({ front: false, frontAfterReveal: true });
+  assert.deepEqual(await runVoiceFocus(event({ activate: true }), raised.actions), { result: "focused" });
+  assert.deepEqual(raised.calls, ["claim", "reveal:true", "navigate", "open:s1:false", "composer:s1", "await-front", "complete"]);
+  // A reveal that never comes in front, such as one the OS refused, still reports background.
+  const refused = fake({ front: false, frontAfterReveal: false });
+  assert.deepEqual(await runVoiceFocus(event({ activate: true }), refused.actions), { result: "background" });
+  // Without activate nothing waits: the page is sampled as it is.
+  const behind = fake({ front: false });
+  assert.deepEqual(await runVoiceFocus(event(), behind.actions), { result: "background" });
+  assert.ok(!behind.calls.includes("await-front"));
+  // A box that could not take the caret does not wait for the window either.
+  const disabled = fake({ composer: { result: "box-unavailable", reason: "Waiting on a menu." } });
+  await runVoiceFocus(event({ activate: true }), disabled.actions);
+  assert.ok(!disabled.calls.includes("await-front"));
+});
+
+test("a box's unavailable reason is the composer's own text, as one sentence", () => {
+  assert.equal(composerUnavailableSentence("no-pane"), COMPOSER_UNAVAILABLE_TEXT["no-pane"] + ".");
+  assert.equal(composerUnavailableSentence("pipeline"), "A pipeline drives this session.");
+  assert.equal(composerUnavailableSentence("menu"), "Waiting on a menu.");
+  assert.deepEqual(voiceFocusBefore({ overlayOpen: false, session: { canMessage: false, blockReason: null } }),
+    { result: "box-unavailable", reason: composerUnavailableSentence("no-pane") });
 });
 
 test("a refused claim does nothing, not even with the phrase", async () => {

@@ -21,7 +21,7 @@ import { isFrozen, pausedAt } from "@shared/pause.ts";
 import type { ConversationView } from "@shared/protocol.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { withAttachments } from "@shared/attachments.ts";
-import { messageBlockReason } from "@shared/pane.ts";
+import { COMPOSER_UNAVAILABLE_TEXT, composerUnavailableSentence, messageBlockReason } from "@shared/pane.ts";
 import { pipelineDrivenSentence } from "@shared/pipeline.ts";
 import { liveActivity } from "@shared/session.ts";
 import { pipelineRunHash } from "../workflows/useWorkflowRoute.ts";
@@ -605,7 +605,8 @@ export function TranscriptPanel({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   // Why the reply box would refuse the caret now, for a voice focus that lands on it.
   const blockedRef = useRef("");
-  blockedRef.current = !canSend ? "No pane to send to." : dialogOpen ? "Waiting on a menu." : "It did not take the cursor.";
+  blockedRef.current = !canSend ? composerUnavailableSentence(messageBlockReason(session) ?? "no-pane")
+    : dialogOpen ? composerUnavailableSentence("menu") : "It did not take the cursor.";
   const composerActivity = useComposerActivity(sessionId);
   /**
    * WHY this session cannot be replied to, when it cannot: the reason behind `canSend`.
@@ -1760,9 +1761,9 @@ export function TranscriptPanel({
             aria-describedby={composerVoiceHint ? voiceHintId : undefined}
             placeholder={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
-                  ? "Waiting on a menu - pick an option above to answer it"
+                  ? COMPOSER_UNAVAILABLE_TEXT.menu + " - pick an option above to answer it"
                   : replyPrompt
             }
             rows={terminal ? 1 : 2}
@@ -1840,7 +1841,7 @@ export function TranscriptPanel({
           <Tooltip
             label={
               !canSend
-                ? "No pane to send to"
+                ? COMPOSER_UNAVAILABLE_TEXT["no-pane"]
                 : dialogOpen
                   ? "Answer the prompt above first"
                   : drop.uploading

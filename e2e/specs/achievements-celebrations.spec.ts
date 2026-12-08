@@ -490,6 +490,14 @@ function seedBatch(daemon: DaemonHandle, id: string, status: "pending" | "digest
   });
 }
 
+/** Seed with no dashboard open, then load the fleet: a window still reading the view would show the
+ * batch and acknowledge or claim it first, leaving the load under test nothing to draw. */
+async function seedThenLoad(page: Page, daemon: DaemonHandle, seed: () => void): Promise<void> {
+  await page.goto("about:blank");
+  seed();
+  await page.goto(`${daemon.baseURL}/#/fleet`);
+}
+
 for (const skin of SKINS) {
   test(`in the ${skin} skin the ribbon, the Level up dialog and the card's lines render`, async ({ dashboard: page, daemon }) => {
     await api(daemon, "/api/ui/config", { skin }, "PUT");
@@ -501,8 +509,7 @@ for (const skin of SKINS) {
     ));
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    seedBatch(daemon, "e2e-ribbon", "pending", ["tour-guide", "first-chat"], 1, null);
-    await page.reload();
+    await seedThenLoad(page, daemon, () => seedBatch(daemon, "e2e-ribbon", "pending", ["tour-guide", "first-chat"], 1, null));
     if (skin === "default") await expect(page.locator("html")).not.toHaveAttribute("data-skin", /./);
     else await expect(page.locator("html")).toHaveAttribute("data-skin", skin);
     // Two one-offs that gate nothing: the catalogue's order leads.
@@ -515,8 +522,7 @@ for (const skin of SKINS) {
     await ribbon(page).getByRole("button", { name: "Dismiss achievement" }).click();
     await expect.poll(async () => (await view(daemon)).batches.length).toBe(0);
 
-    seedBatch(daemon, "e2e-level", "pending", ["on-the-calendar"], 1, 2);
-    await page.reload();
+    await seedThenLoad(page, daemon, () => seedBatch(daemon, "e2e-level", "pending", ["on-the-calendar"], 1, 2));
     const dialog = levelUp(page);
     await expect(dialog.getByRole("heading", { name: "Squad" })).toBeVisible({ timeout: 20_000 });
     await expectContentClearsBorder(dialog);
@@ -526,8 +532,7 @@ for (const skin of SKINS) {
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await view(daemon)).batches.length).toBe(0);
 
-    seedBatch(daemon, "e2e-away", "digest", ["tasks-completed:1", "first-fix"], 2, null);
-    await page.reload();
+    await seedThenLoad(page, daemon, () => seedBatch(daemon, "e2e-away", "digest", ["tasks-completed:1", "first-fix"], 2, null));
     const card = digestCard(page);
     await expect(card).toBeVisible({ timeout: 15_000 });
     await expect(card.locator(".away-digest-achievement")).toHaveCount(2);

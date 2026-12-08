@@ -5,8 +5,9 @@ import type { SpokenName } from "../src/shared/voice-names.ts";
 
 function agent(name: string): SpokenName {
   return { name, key: "resident:" + name, kind: "resident", taskId: null, sessionId: null,
-    role: "Review builds", colorId: null, agent: "claude", state: "not-running" };
+    role: "Review builds", colorId: null, agent: "claude", state: "running" };
 }
+const stopped = (name: string): SpokenName => ({ ...agent(name), state: "not-running" });
 const route = (text: string, names = ["Will", "Steve"], words: VoiceUtterance["words"] = [], unsureCards: VoiceCard[] = []) =>
   routeUtterance(VoiceUtteranceSchema.parse({ id: "one", capturedAt: 1, text, words, backend: "fluidaudio" }),
     { roster: names.map(agent), unsureCards });
@@ -21,9 +22,9 @@ test("the exact first word addresses Will with absent, adjacent, paused or overl
 });
 
 test("a shared name uses the only running entry for openings, later splits and recovered addresses", () => {
-  const steve = { ...agent("Steve"), state: "running" as const };
-  const alice = { ...agent("Alice"), state: "running" as const };
-  const roster = [agent("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
+  const steve = agent("Steve");
+  const alice = agent("Alice");
+  const roster = [stopped("STEVE"), alice, { ...agent("ALICE"), state: "hibernated" as const }, steve];
   const decide = (text: string) => routeUtterance(
     VoiceUtteranceSchema.parse({ id: "shared", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery: true });
   for (const text of ["Steve, review", "Um, Steve, review"]) {
@@ -48,8 +49,54 @@ test("a shared name uses the only running entry for openings, later splits and r
   assert.equal(recovered.text, decide("Steve and Alice, review").kind === "addressed" ? "and Alice, review" : null);
 });
 
+test("an agent that cannot take a message is never a choice or a second target beside one that can", () => {
+  const steve = agent("Steve");
+  const homer = stopped("Homer");
+  const decide = (text: string, roster: SpokenName[], prefixRecovery = false) => routeUtterance(
+    VoiceUtteranceSchema.parse({ id: "routable", capturedAt: 1, text, backend: "fluidaudio" }), { roster, prefixRecovery });
+  // A later name only a stopped agent answers to stays in the message, as if it were not a roster name.
+  for (const text of ["Steve, check the build, and Homer, review the PR", "Steve, ask Homer about the build"]) {
+    assert.deepEqual(decide(text, [steve, homer]), { kind: "addressed", target: steve, match: "exact", text: text.slice(7), pauseMs: null });
+  }
+  // A stopped longest name keeps its words, so a running name that prefixes it is not split out of it.
+  const prefixed = "Steve, check the build, and Release Captain, tag it";
+  assert.deepEqual(decide(prefixed, [steve, agent("Release"), stopped("Release Captain")]),
+    { kind: "addressed", target: steve, match: "exact", text: prefixed.slice(7), pauseMs: null });
+  for (const text of ["Steve, check the build, and Release Captain", "Steve, check the build, Release Captain."]) {
+    const whole = decide(text, [steve, agent("Release"), stopped("Release Captain")]);
+    assert.ok(whole.kind === "addressed" && whole.target === steve && whole.text === text.slice(7), text);
+  }
+  const shorterStopped = decide(prefixed, [steve, stopped("Release"), agent("Release Captain")]);
+  assert.ok(shorterStopped.kind === "needs-model" && shorterStopped.reason === "second-name");
+  assert.deepEqual(shorterStopped.splits.map(split => [split.target.name, split.tail, split.ambiguousTarget]), [["Release Captain", "tag it", undefined]]);
+  const recovered = decide("Um, Steve, check the build, and Homer, review the PR", [steve, homer], true);
+  assert.ok(recovered.kind === "addressed" && recovered.target === steve && recovered.prefix === "Um, ");
+  // Two agents that can take it still ask, a hibernated one included, and a stopped first name stays fixed.
+  for (const other of [agent("Homer"), { ...homer, state: "hibernated" as const }]) {
+    const split = decide("Steve, check the build, and Homer, review the PR", [steve, other]);
+    assert.ok(split.kind === "needs-model" && split.reason === "second-name");
+    assert.deepEqual(split.candidates, [steve, other]);
+  }
+  const first = decide("Homer, check the build, and Steve, review the PR", [steve, homer]);
+  assert.ok(first.kind === "needs-model" && first.reason === "second-name" && first.target === homer);
+  assert.equal(decide("Homer, review the PR", [steve, homer]).kind, "addressed");
+  // A shared name: the sole running owner, else the owners that can take it, else every owner.
+  const sleeping = { ...agent("Sidekick"), key: "task:sleeping", state: "hibernated" as const };
+  const resident = stopped("Sidekick");
+  const addressed = decide("Sidekick, check the build", [resident, sleeping]);
+  assert.ok(addressed.kind === "addressed" && addressed.target === sleeping);
+  const twoRunning = [resident, { ...agent("Sidekick"), key: "task:a" }, { ...agent("Sidekick"), key: "task:b" }];
+  const asked = decide("Sidekick, check the build", twoRunning);
+  assert.ok(asked.kind === "needs-model" && asked.reason === "ambiguous-name");
+  assert.deepEqual(asked.candidates, twoRunning.slice(1));
+  const allStopped = [resident, { ...resident, key: "task:old" }];
+  const none = decide("Sidekick, check the build", allStopped);
+  assert.ok(none.kind === "needs-model" && none.reason === "ambiguous-name");
+  assert.deepEqual(none.candidates, allStopped);
+});
+
 test("Will and Willow stay ambiguous for a phonetic match when only Will is running", () => {
-  const roster = [{ ...agent("Will"), state: "running" as const }, agent("Willow")];
+  const roster = [agent("Will"), stopped("Willow")];
   const decision = routeUtterance(VoiceUtteranceSchema.parse({
     id: "sound", capturedAt: 1, text: "Well, review", backend: "fluidaudio",
   }), { roster });
@@ -296,4 +343,19 @@ test("an unmatched address quote and trailing whitespace preserve the first spli
   const decision = route('Steve", echo ok, and Alice, review    ', ["Steve", "Alice"]);
   assert.ok(decision.kind === "needs-model" && decision.reason === "second-name");
   assert.deepEqual(decision.splits.map(s => [s.head, s.tail]), [['", echo ok', "review"]]);
+});
+
+test("the resend command is read after a bare cancel and before every name rule, and an exact first-word name wins over it", () => {
+  const roster = ["Cindy", "Luna", "Steve"];
+  assert.deepEqual(route("Cancel.", roster), { kind: "control", command: "cancel" });
+  // "send" sounds like Cindy: the opening rule alone addressed her by sound, with the message "that to Luna".
+  const opening = route("Send the build log to Luna", roster);
+  assert.ok(opening.kind === "addressed" && opening.target.name === "Cindy" && opening.match === "phonetic");
+  assert.deepEqual(route("Send that to Luna", roster), { kind: "resend", recipient: { kind: "one", target: agent("Luna"), match: "exact" } });
+  // "to Luna" is the message's own argument, so the whole message goes to Steve, as it does without the grammar.
+  assert.deepEqual(route("Steve, send that last message to Luna", roster),
+    { kind: "addressed", target: agent("Steve"), match: "exact", text: "send that last message to Luna", pauseMs: null });
+  assert.deepEqual(route("Luna, resend the report", roster), { kind: "addressed", target: agent("Luna"), match: "exact", text: "resend the report", pauseMs: null });
+  // A quoted command is text, as a quoted "cancel" is.
+  assert.notEqual(route("“Send that to Luna”", roster).kind, "resend");
 });

@@ -126,8 +126,7 @@ test("Command+Enter sends a report reply, and a follow-up starts a new task once
 
   // It leaves to read, and the agent receives the operator's message naming the report.
   await expect(toRead(page)).toHaveCount(0, { timeout: 30_000 });
-  await expect(inbox.getByRole("article", { name: "Report: Build failure diagnosed" })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  // Nothing else is left in the inbox, so the submit closes it.
   await expect(inbox).toBeHidden();
   const delivered = detail.locator("article.turn-user .turn-text").filter({ hasText: "Reply to your report 'Build failure diagnosed'" });
   await expect(delivered.first()).toBeVisible({ timeout: 60_000 });

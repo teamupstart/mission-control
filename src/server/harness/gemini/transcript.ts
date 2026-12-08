@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { writtenReplyReceipt } from "@shared/voice-direct-answers.ts";
 import type { ToolCall, TranscriptMessage } from "@shared/types.ts";
@@ -29,6 +28,7 @@ export {
   geminiContextWindowSize,
   geminiPassiveRead,
 } from "./meta.ts";
+import { geminiCliHome } from "./settings-path.ts";
 
 /** Maximum bytes to inspect at the head of a candidate session file when verifying identity. */
 const HEADER_SCAN_BYTES = 16 * 1024;
@@ -43,11 +43,7 @@ const locatedCache = new Map<string, LocatedTranscriptEntry>();
 
 /** Root of Gemini CLI's local session store (`<GEMINI_CLI_HOME || HOME>/.gemini/tmp`). */
 export function geminiTmpDir(env: NodeJS.ProcessEnv = process.env): string {
-  const configuredHome = env.GEMINI_CLI_HOME?.trim();
-  const base = configuredHome
-    ? configuredHome.replace(/^~(?=$|[/\\])/, homedir())
-    : env.HOME?.trim() || homedir();
-  return join(base, ".gemini", "tmp");
+  return join(geminiCliHome(env), ".gemini", "tmp");
 }
 
 /** Gemini CLI's project hash: SHA-256 hex digest of the project root path. */
@@ -112,6 +108,15 @@ function readHeaderSessionId(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Every project directory Gemini CLI may have used for `cwd`: the SHA-256 hash directory and
+ * any named directory whose `.project_root` marker names it. Exported for the offline runner's
+ * litter sweep, which must find the same directory this reader does.
+ */
+export function candidateGeminiProjectDirs(cwd: string, tmpDir: string): string[] {
+  return candidateProjectDirs(cwd, tmpDir);
 }
 
 function candidateProjectDirs(cwd: string, tmpDir: string): string[] {

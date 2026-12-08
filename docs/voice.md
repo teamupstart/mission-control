@@ -19,6 +19,9 @@ later recognition for that phrase preserves your edit, including after you retur
 Once a field has claimed
 a phrase, leaving the field keeps that phrase out of session routing. Start a new phrase outside
 an editor to address a session. Names and commands such as “cancel” are ordinary draft text while editing.
+The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve” or
+“switch to Steve”: it still moves the caret from inside any field, and its words are typed only
+when it cannot move it.
 
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
@@ -61,12 +64,14 @@ A settled card stays visible while one of its controls has focus or its action i
 progress, including when the dashboard reconnects to the daemon. Once both end, the card
 gives you another eight seconds to read the result or retry.
 When a queued message changes to Sent, its reading interval starts again before the card fades.
-Click anywhere on a **Sent to** or **Queued** receipt, on the dashboard, the pill or the tray popover, to
-dismiss it at once. The receipt is also one **Dismiss** button that Tab reaches, as does
+Click anywhere on a **Sent to**, **Queued** or **Cancelled** receipt, on the dashboard, the pill or the tray popover, to
+dismiss it at once. That includes a Cancelled card that names where a resend took its words (“Resent to Luna”).
+The receipt is also one **Dismiss** button that Tab reaches, as does
 **⌘⌥V** (**View > Focus Voice Confirmation**) on a floating card; press Return or Space.
 Only that receipt closes: the cards around it close the gap and keep their own countdowns and
 reading intervals. Cards still counting down, choosing a recipient, held or offering a recovery
-action do not dismiss on click.
+action do not dismiss on click. Neither does a notice that keeps a hold's words on screen to copy,
+such as “Not sent. No recipients are running.” Every settled card, Cancelled included, also leaves on its own after its reading interval.
 If a blocking question opens while the message is still queued, the dashboard shows a Held
 card with **Open question** and **Cancel message**, even if the Queued card has already faded.
 If you remove the task’s call sign, its held turn remains recallable after a daemon restart or after you switch Voice off and back on.
@@ -103,8 +108,10 @@ status of some project” sends “check the build” to Steve and “give me a 
 some project” to Carol. Each message gets its own Recently heard entry, routing, confirmation
 card and Cancel, and neither contains the separator. Set the word in **Settings > Voice > Listening**
 beside End-of-speech delay. It persists with the other Voice settings. Use one word of letters,
-numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply” and “submit” are refused because they
-are already voice commands. Clear the field to restore “bagel”, or press Escape to abandon an edit.
+numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply”, “submit” and the one-word verbs of
+the [resend command](#resending-a-lost-message) (“send”, “resend”, “re-send”, “forward” and
+“pass”) are refused because they are already voice commands. A separator saved as one of the
+resend verbs before they were reserved reads back as “bagel”. Clear the field to restore “bagel”, or press Escape to abandon an edit.
 Only the standalone word separates, in any letter case and with attached sentence marks such as
 “Bagel.”, so “bagels” and “bagel’s” stay ordinary words. A quoted “"bagel"” is also ordinary text.
 Separators at either end or next to each other leave no empty message. A capture of only the
@@ -113,6 +120,9 @@ after the separator cancels the message just before it, never an older pending o
 before it opened no message, as in “Steve, check the build, bagel, then report status, bagel,
 cancel”, Recently heard records “nothing to cancel” and Steve's message stays pending. If the word is also a call sign, a
 capture that starts with it addresses that agent, and the word still separates everywhere else.
+“focus”, “switch” and “swap” are not reserved words: a separator spelled like one of them splits
+first, so a [focus command](#focus-a-session-by-voice) with that verb cannot be said in Always-on
+until the separator is changed.
 
 The daemon applies the separator to the final transcript, so it works with every listener
 backend and the live transcript and dictation previews show what was said, separator included.
@@ -587,7 +597,11 @@ and Release Captain are on the roster.
 When a later name could start a second message, or the first name is in doubt, the
 [model step](#the-model-step) resolves that question. A later name with nothing on one
 side of it (“Steve and Will, check the build”, “Steve, ping Will”) leaves the whole
-message with the first agent.
+message with the first agent. So does a later name that only agents that
+[cannot take a message](#who-can-be-addressed) answer to: with Steve running and the resident
+Homer not running, “Steve, check the build, and Homer, review the PR” goes whole to Steve
+with the ordinary cancel window, and Recently heard records it as `exact`, as if Homer were
+not a roster name.
 
 During the cancel window, the message stays in memory. After the countdown and any
 in-window speech have settled, the daemon submits the remaining text as a spoken turn.
@@ -674,15 +688,16 @@ stop?” stops Luna at once.
 | Decision | When | Examples |
 | --- | --- | --- |
 | Route | The earliest exact roster name whose first word is among the first five words. Any words can come before it. The words before it are dropped and recorded, and the rest is the message, commas and joining words included. A name may begin at word five and end at word six. A multi-word call sign must still be separated only by spaces. A noise word glued to the name by punctuation (“Mm.Sidekick,”, “Yeah-Sidekick”) is dropped up to the name, and it still counts as a word: in “one two three four Mm.Sidekick, …” Sidekick is the sixth word. Words are counted as spoken, so a hyphenated filler such as “mm-hmm” is one word. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed, exactly as without the dropped words. | “Yeah. Sidekick, check the build.” · “Mm. Yeah. Okay. Sidekick, check the build and run the tests.” · “Um so Release Captain, tag it.” · “Well, Luna, try the other branch.” · “Steven, check the build, Luna run the tests.” |
-| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when none is the sole running owner. An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
+| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when it resolves to no single owner (see [Who can be addressed](#who-can-be-addressed)). An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
 | Bare name | The earliest name has nothing after it. In Always-on it is recorded as `no-message` with the dropped words. | “Mm. Sidekick.” |
 | Cancel | A bare Cancel after one or two known fillers or openers (`um`, `uh`, `mm`, `okay`, `so`, `hey`, `yeah`…) is the Cancel control. | “Uh, cancel.” |
-| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Mm.” · “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
+| Nothing to route | The whole capture is one or two of the same known fillers or openers and spells no roster name exactly. It opens no card and no notice in Always-on and Push-to-talk alike, and carries no message a resend could send. It is decided before every name rule, so a filler that sounds like a call sign (“Well, okay.” with Will on the roster) asks nobody either. Recently heard lists it as Not routed under `no-name`. `fillerOnlyCapture` in `src/shared/voice-routing.ts` decides it, with `VOICE_FILLER_ONLY_WORDS` (2) as the bound. | “Um.” · “Hmm, uh” · “Mm-hmm.” · “Uh-huh?” · “Yeah, okay.” |
+| Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
 
 Two names in the window resolve as the opening rule resolves them without the dropped words. “Um,
 Steve, ask Luna about the build.” fixes Steve and asks split or mention. “Um, Steve and Luna, check
 the build.” sends “and Luna, check the build.” to Steve, as “Steve and Luna, check the build.” does.
-A name several agents share goes to its sole running owner (PR 2016). The built-in Sidekick
+A name several agents share goes to its sole running owner (PR 2016), or else to its sole owner that can take a message. The built-in Sidekick
 resident and a running session call-signed Sidekick therefore route to the session.
 No timing, recognizer confidence or model chooses a recipient.
 
@@ -696,6 +711,14 @@ unsure cards are already open or when all 50 delivery slots are taken. A bare na
 (“Mm. Sidekick.”) and an ambiguous spoken pick also get a notice. Recently heard records the rule
 `unaddressed-hold` (“push-to-talk without a clear recipient”). The same words in Always-on are
 ignored, as before.
+
+A hold of only one or two known fillers or openers (“Um.”, “Hmm, uh”, “Mm-hmm.”) is the exception:
+it holds nothing to route, so it opens no **Who is this for?** card and no **Not sent** notice,
+creates no outbox row and sends nothing. Recently heard lists it exactly as Always-on lists the
+same words, Not routed under `no-name` (“no opening name”). Three or more fillers (“Um, uh, hmm.”) still ask, as does any hold with another word in
+it, a bare name (“Mm. Sidekick.”), a sound-alike (“Uh can zoom”), a guarded name, and a filler
+before Cancel, which stays the Cancel control. An agent whose name is itself a filler (“Hmm”) is
+still a name: “Hmm.” gets the bare-name notice.
 
 Recently heard records the rule `recovered-prefix` (“name within the first five words”) for a
 route. It marks the name and shows the dropped words beneath the transcript, for example
@@ -721,7 +744,8 @@ for the whole of it, process start included. It asks only what is left in doubt:
   order, including repeated uses of the same name. The first split determines the two messages.
   A “not sure” before that split leaves the card unsure. A sentence with more than eight possible
   split positions goes straight to manual selection, with every position available. A name shared
-  by two agents counts once at each place it occurs in the sentence.
+  by two agents counts once at each place it occurs in the sentence. A later name that only
+  agents that cannot take a message answer to is not a split position, so it never reaches this step.
   On an unsure card, picking the first agent keeps the whole message with that agent. Picking a
   later occurrence confirms the split there, even when both messages go to the same agent.
   If several rows share a name, their details distinguish keeping the message whole from splitting
@@ -801,6 +825,11 @@ share the resume. Each message still has its own outbox row and receipt. Recentl
 Replaying a capture while its outbox row exists reuses that row for the same conversation and spoken words.
 Confirmation changes the outcome to `sent`. Recalling an unsent message changes it to `cancelled`.
 An outstanding card still receives that outcome after its entry leaves Recently heard.
+Once the outbox row has committed, the message counts as queued. If a later step of the handoff
+fails, such as refreshing the session or filing a waiting question, the card and Recently heard
+still show `queued` rather than `failed`. The row still delivers, and its receipt settles the
+card, so such a message is never [resent](#resending-a-lost-message) while its row is still
+on its way. A failure before the row commits is still `failed`, and its words can be resent.
 If writing the delivery receipt fails, the card keeps its queue status while the daemon retries
 the database write. A successful retry publishes the receipt without sending the message again.
 A confirmed transport refusal requeues its outbox claim and withdraws its transcript reservation
@@ -853,6 +882,117 @@ A confirmed terminal delivery has a 24-hour window to match its transcript turn.
 one final binding pass and deletes the payload if it still has no match. If the transcript stays
 unavailable, cleanup keeps the unbound payload for the daemon's orphan retention period (seven
 days by default). A bound disclosure stays available in the conversation.
+
+## Resending a lost message
+
+When a voice message reached nobody, say **“send that to Luna”** and Mission Control sends the
+words of that earlier message to Luna through the ordinary [spoken delivery](#spoken-delivery)
+path. It is part of the `voice` preview and has no flag of its own. It works with every listener
+backend and through `POST /voice/utterances` text. There is no click path: Recently heard rows
+offer no actions.
+
+**The command.** The daemon reads a whole utterance made of, in order: up to two openers or
+fillers (“okay”, “so”, “um”); a verb (send, resend, re-send, re send, the recognizer's “we send”,
+forward, pass); an object (that, it, this, that message, that last message, the last message, my
+last message, my message, the last one, my last one, what I just said, what I said); an optional
+particle (over, on, along, across); “to” and one recipient of one or two words; and an optional
+tail of up to three words from please, instead, now, again, too, as well, for me, thanks and thank
+you. Fillers may stand between any two parts, and commas and sentence marks between words are
+ignored, so “send, uh, that to Luna” and “Resend that, um, to Luna.” both match. No model reads
+the command (`recognizeResend` in `src/shared/voice-resend.ts`).
+
+It is read right after a bare “cancel” and before every name rule. Anything else routes exactly as
+before:
+
+- An utterance whose first word (or first two) is exactly a roster name is a message to that
+  agent: “Steve, send that last message to Luna” goes to Steve. A first word that only sounds like
+  a name does not stop it, so with Cindy on the roster “Send that to Luna” is a resend rather than
+  a message to Cindy by sound.
+- A quoted command is text, as a quoted “cancel” is.
+- Any word after the recipient outside the tail list leaves the utterance as it is: “send that to
+  Luna and tell her to hurry” is not a resend, so no words are dropped silently.
+- While a text field has focus the words are dictation.
+
+The recipient is matched the way an opening name is, exactly or by sound. Several agents for the
+name, or a name one letter from exactly one agent (“Bill” with Will), open a **Who is this for?**
+card headed “Resending your last message”. A recipient no agent answers to is listed in Recently
+heard as `resend-no-recipient` with no card in Always-on, so ambient “send it to me” opens nothing;
+in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
+
+**Which message.** The source is the latest message in Recently heard heard at or before the
+command, in memory only. The heard log on disk is never read. A message is an entry the router
+treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
+recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
+over. That entry is then judged in this order, and the first rule that applies decides:
+
+| Rule | When | Notice |
+| --- | --- | --- |
+| `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
+| `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
+| `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
+| `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
+| `resend-expired` | It was heard more than two minutes before the command | “Nothing to resend. Your last unsent message is from 3 minutes ago. Say it again.” The words stay on the card |
+
+Age is judged last, so a delivered, in-flight, stopped or already resent message is never reported
+as too old. Restarting, turning Voice off and Clear in Recently heard each end what can be resent.
+
+The words sent are the original message words with the spoken address removed:
+
+| Undelivered message | Words resent |
+| --- | --- |
+| Not routed (`no-name`) | The whole utterance. One or two fillers alone (“Um.”) carry no message and are passed over |
+| Near miss on the first word | The utterance after that word |
+| Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
+| An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
+| Cancelled, failed, not running or unavailable | The card's message words |
+| A split with one part sent | The undelivered part's words |
+
+**The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came
+from: “Heard 40 s ago · first for Steve, who isn't running” or “Heard 25 s ago · not routed”. It
+is an ordinary pending card: Cancel, Send now and a spoken “cancel” stop or send it, and it takes
+one of the 50 card slots. It always counts down, with the Cancel window or for four seconds when
+the window is Off, because the daemon chose the words and you have not seen them yet. Mission
+Control speaks nothing new. Its settled receipt carries a **resent** tag. Delivery is the ordinary
+spoken path, as a spoken message's is: an idle agent starts a turn, a busy one queues it, a waiting
+question converts or holds it, a hibernated task resumes, a stopped agent shows the not-running
+card, and Foreman's hold applies. The agent receives exactly the words, plus the open-questions and
+unseen-report notes any spoken message gets. Nothing tells it the words were resent. Its
+conversation shows them with the ordinary **Spoken** mark. After a restart a held resend restored
+from the outbox is drawn as an ordinary held card.
+
+A source has at most one resend that is choosing a recipient, counting down, queued, held or sent.
+A retried capture of the command reuses its outbox row (`voice:<command capture id>`), and a second
+command is refused as `resend-duplicate`. Whenever a resend is cancelled, fails or finds its agent
+not running, at any point, including a queued or held resend recalled later, the source is free for
+another try, so relaunching a resident and saying the command again works while the message is
+under two minutes old. The resend card keeps its own copy of the words, so a source that leaves the
+50-entry list while its resend counts down still sends the same words, and can no longer be resent.
+Clear in Recently heard leaves an open resend card to deliver; turning Voice off cancels it.
+
+**Recently heard.** The command's row reads **resend command** under Decided by and, under its
+words, “Resends “check the build”, heard 40s ago”. The source's row adds “Resent to Luna 4s ago”
+under its outcome (“Resending to Luna” while the card counts down). The tray popover shows the same
+lines. Refusals are listed under their rule: nothing to resend, too old to resend, already delivered,
+still on its way, already resent, a stop is not resent, two unsent parts, no such recipient.
+
+**Privacy.** Nothing new about speech reaches disk and there is no schema change. The command is a
+Recently heard entry like any other, so the [heard log](#the-heard-log) keeps it under its existing
+rules and columns. The links between a command and its source live in memory only. The resent words
+are written once, in the spoken outbox row and the delivered turn, exactly as a routed message's
+words are. No decision model or routing job is asked.
+
+**Recognizer spellings.** The second test in `e2e/specs/voice-resend.spec.ts` speaks the corpus's
+resend and none phrases (`test/fixtures/voice-resend-corpus.ts`) in two macOS voices through the
+production listener and writes how each was transcribed and routed. It needs the installed models
+(`MISSION_LONG_VOICE_MODELS`) and skips without them. As of December 7, 2026, when the resend
+command shipped (pull request #2048), it had not been run: the Mac the change was written and
+verified on had no speech models installed, so the test skipped there and in CI. The measured
+spellings and hit rate are still to be recorded here, with the date, models and voices of the
+run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
+be widened from real data.
 
 ## Turning voice on
 
@@ -1609,12 +1749,24 @@ region that stays mounted, so a screen reader hears the warnings change while th
 
 ### Who can be addressed
 
-A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
-is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
-is running, the same words address the built-in. A session call sign follows the same rule.
-Hibernated entries do not count as running. When there is no sole running namesake, an ambiguous
-exact match opens the usual chooser and an ambiguous phonetic match keeps the usual “Who” question.
-Different names that sound alike keep their usual routing even when only one agent is running.
+An entry **can take a message** when its state is `running` or `hibernated`: a hibernated task
+resumes when a message is delivered to it. A `not-running` entry, such as a resident with no open
+run or a session whose task stopped, cannot (`canTakeSpokenMessage` in `src/shared/voice-names.ts`).
+Routing decides this once, from the roster state, and uses it for every chooser and second target:
+
+- A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
+  is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
+  is running, the same words address the built-in. A session call sign follows the same rule.
+  Hibernated entries do not count as running for this step.
+- With no sole running namesake, the namesakes that cannot take a message drop out. One left is
+  addressed with no card. Two or more open the usual chooser with only those rows. When none can
+  take a message, the chooser lists them all, as before.
+- A later name in the sentence that only `not-running` agents answer to is message text, never a
+  second target, so no split-or-mention question is asked about it. A stopped first name stays
+  the target, and a message whose only target is stopped still reports that it isn't running.
+- Different names that sound alike keep their usual routing even when only one of them can take a
+  message: the “Who” question asks which name was said, and offers a stopped agent so the card can
+  say it isn't running rather than send the words to another agent.
 
 The daemon's `VoiceNameRegistry` (`src/server/voice/names.ts`) holds the roster, `VoiceState.roster`.
 It reads the Registry's own catalogs (resident profiles, open runs, tasks and live sessions) and
@@ -2041,6 +2193,10 @@ What these runs did not establish:
   restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears.
 - `e2e/specs/voice-reference-name.spec.ts`: a resident's reference name is checked as it is typed,
   survives a restart, is listed in the roster, and clears.
+- `e2e/specs/voice-stopped-namesake.spec.ts`: with Steve running and the resident Homer stopped,
+  a sentence naming both opens a pending card to Steve with the whole message, no “Who is this
+  for?” card, and Recently heard records `exact`; with both running the same sentence asks; and
+  a message to Homer alone reports that Homer isn't running.
 - `e2e/specs/voice-flag-and-settings.spec.ts`: the flag row toggles, the Voice category appears,
   a cancel window change persists across a reload, the Setup row's button turns the three flags on
   and the row passes, and the mode line reads unavailable, then listening once a listener says
@@ -2225,6 +2381,123 @@ What these runs did not establish:
 - The holdout is small: 66 cases, of which 17 are addresses after a spoken prefix.
 - The listener's roster correction still starts only at the first word, so a misheard name after a
   prefix asks rather than routes; that adjacent change from the scout was not made.
+
+### Focus command measurements
+
+The last test in
+[`e2e/specs/voice-focus-command.spec.ts`](../e2e/specs/voice-focus-command.spec.ts) plays the
+labeled corpus in `test/fixtures/voice-focus-corpus.ts` through the release Swift listener loop
+into an isolated daemon, as the prefix-recovery measurement does. It runs in Always-on with a
+2000 ms end-of-speech delay, a 12-second cancel window, prefix recovery off (its default) and
+**Say who you focused** off. Fourteen call-signed sessions make up the whole corpus roster: the
+prefix-recovery twelve plus Stevie and Potato, so “focus Steven” has Steve and Stevie to choose
+between. Each case is one window of a 16 kHz playlist
+([`e2e/fixtures/voice-focus-fixtures.ts`](../e2e/fixtures/voice-focus-fixtures.ts)). The window
+holds the Recently heard entries dated from 3 s before its speech onset to 3 s before the next
+case's onset. A capture is dated where the voice detector opened, usually about 150 ms before the
+first word and at most 2 s before it in these runs. After each case the test blurs the dashboard's
+focused field, so every case is heard with no field focused. Otherwise a focus would leave the
+caret in a message box and the next case would be dictated into it. An unsure card is withdrawn as
+soon as it appears, so it cannot take the next case as its answer.
+
+The test fails on any entry in any window that focuses the wrong agent, or focuses an agent when
+none was meant. It also fails when a name-first message that contains the verb (“Luna, focus on
+the failing test.”) goes to anyone but that agent, or when any entry outside every window acts.
+A message sent from a case that was not a message to anyone is reported but does not fail the
+test, because the address router's own sends are not this command's bar. Each run writes labels,
+recognized text, entry offsets and scores, never audio, to `e2e/.artifacts/voice-focus-command/`.
+It needs `MISSION_LONG_VOICE_MODELS`. `MISSION_FOCUS_COMMAND_SETS` picks the sets (`dev`,
+`holdout`, `human`). `MISSION_FOCUS_COMMAND_HUMAN_WAV` names an operator recording: a 16 kHz mono
+WAV with a cue sheet beside it at the same path ending in `.json`, mapping case ids to the
+`[from, to]` seconds where each is said. The cued cases then play a third time, in the operator's
+voice.
+
+- **Development set:** Phase 1's 51 cases, spoken by the four macOS voices the prefix-recovery
+  development set used.
+- **Holdout:** 64 cases written after Phase 1 fixed the rules. No sentence repeats a development
+  case, even ignoring case and punctuation (`test/voice-focus-command.test.ts` checks this). Eight
+  other macOS voices speak them, and eight of its commands have a room noise 80 to 200 ms before
+  them: a knock, a cough, a breath, mouse clicks, typing, a door thump, a double knock and a desk
+  tap. By label: 15 commands, 10 with lead words, 5 names in doubt, 6 unknown names, 12 mentions
+  (six of them name-first messages that contain “focus”), 7 ambient, 5 misheard verbs and 4 with a
+  noise word written before the command.
+
+The grammar test scores both sets on their written text, and every case scores as labeled. Two
+misheard-verb cases are spellings, not words: “Fokus Steve” and “Fogus Max”. A voice says them as
+“focus Steve” and “focus Max”, so the audio run scores them as those commands
+(`FOCUS_AUDIO_SAID_AS`). “Fogus Max” was moved there after the first run focused Max on it.
+
+On December 8, 2026, on a Mac with an Apple M5 Pro and the installed
+`parakeet-v2-ee09c569-ctc110m-accdafd8` models, the run passed, and a second run of the same audio
+gave the same transcripts and outcomes in every window. The operator's recording was not supplied,
+so only the two written sets ran.
+
+| Recognized speech | Development | Holdout |
+| --- | --- | --- |
+| Commands focused | 12 of 15 | 10 of 15 |
+| Commands after lead words focused | 6 of 8 | 9 of 10 |
+| Commands after a noise word focused | 2 of 2 | 2 of 4 |
+| Spellings said as the verb focused | 1 of 1 | 1 of 1 |
+| Names in doubt asked as labeled | 3 of 3 | 4 of 5 |
+| Unknown names: notice or row as labeled | 3 of 5 | 4 of 6 |
+| Mentions left to routing | 8 of 8 | 12 of 12 |
+| Ambient speech left alone | 5 of 5 | 7 of 7 |
+| Misheard verbs left alone | 4 of 4 | 4 of 4 |
+| Wrong agents | 0 | 0 |
+| Focus, ask or notice on speech that was not a command | 0 | 0 |
+| Messages sent from a case that was not a message | 0 | 2 |
+
+Every other miss is a recognition difference, and none moved the view to the wrong agent:
+
+- **The name after the verb.** In the development set “Luna” was written “lunar” twice (Daniel,
+  Moira), which asks “Focus which?” with Luna on it, and “Steve” once as “D”, a notice. In the
+  holdout “Stevie” came out as “TV” and “Carroll” as “Terol” (notices), “Rowan” as “low and” (a
+  row), and “Steph” as “step”, which nobody answers to, so it was a row instead of an ask. These are
+  the cases a name correction after the verb would address (D12).
+- **The verb.** Of the 104 cases that said the verb, the recognizer wrote “focus” in 99. The
+  others: “focused” twice (“Okay, so I'm focused Steve.”, “Focused win.” for “Focus Quinn.”),
+  “folk” once (“Folk has sadly snow.” for “focus Atlas now”, after typing), “folks” once (“Bye,
+  folks Nova.”) and “phope” once (“Phope isorted.” for “focus Orchid”). No spelling recurs often
+  enough to suggest an alias on this evidence. “focused” is also ordinary speech (“Stay focused.”),
+  so as an alias it would trade these misses for false triggers.
+- **Punctuation.** The recognizer put a sentence mark or comma inside two commands: “Focus release
+  captain. Thank you.” and “Focus on release, Captain, please.”. The grammar reads neither as one
+  name, so nothing happened.
+- **Lead words.** “Um” was written “Arm” and “Hmm” “Hum”. Neither is a filler to the notice rule,
+  so “Um, focus Orion.” and “Hmm, focus Jupiter.” were rows rather than notices. Commands after
+  them still focused (“Hum, focus Steve.”).
+
+The two messages sent from cases that were not messages:
+
+- “Two. Focus Max.” was heard as “Steve 2. Focus Max.”. A roster name in the lead is an address, so
+  “2. Focus Max.” went to Steve instead of focusing Max. The same audio decoded alone has no “Steve”
+  (“2. Focus Max”), so the listener's first-word roster correction is the likely cause, but this run
+  does not prove it. In a separate decode of the holdout clips, the correction rewrote “Cool, focus
+  Luna.” to “Carol, focus Luna.”, which would send a message to Carol. The verb guard does not cover
+  a word before the verb. The operator kept D12 (guard the verb only, 2026-12-08), so this is a
+  measured risk, not a change.
+- “Can you help me focus?” went to Quinn: the address router heard “Can” as Quinn by sound. That is
+  today's opening-name rule, with the flag off too, not the focus command.
+
+The guard leaves ordinary messages alone: all six name-first messages that contain the verb went
+to the agent they name. Without the guard the correction could rewrite the verb itself, and
+`ListenerTests.testRosterCorrectionNeverRewritesTheFocusVerb` then fails with “focus Steve”
+written as “Steve Steve”.
+
+What this run did not establish:
+
+- Every case was spoken by a macOS voice. No operator recording was played, so the verb spellings
+  and name misses of a real voice and microphone are not measured.
+- One recognizer and model revision, English only, Always-on only, with no field focused. The
+  dictation exception, Push-to-talk and the Linux listener were not run through audio.
+- Prefix recovery was off. With it on, a name in the first five words routes, which can change the
+  mention and lead-word cases.
+- The sets are small: 26 and 30 cases that should focus. A miss rate measured on them is rough.
+- Whether the first-word correction caused “Steve 2.” in the live run. The “Carol” rewrite was seen
+  only in a separate decode of the same clip.
+- “switch to” and “swap to”. They were added after this run, and the corpus says “focus” only. The
+  grammar unit test replays every corpus case that focuses or asks with each new verb and each form
+  of “to”, but no audio of them has been decoded.
 
 ### Ask aloud
 
@@ -2587,6 +2860,122 @@ any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the
 action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
+
+### Focus a session by voice
+
+Say “focus”, “switch to” or “swap to” and a name to open that agent's conversation and put the
+caret at the end of its message box: “focus Steve”, “um, focus potato”, “we need to focus Luna”,
+“hey, switch to Mango”, “swap to Luna, please”. The next thing you type or dictate lands in that
+draft. The command sends nothing and never clears or replaces a draft. It needs only the `voice`
+preview flag. “switch to” and “swap to” are there because a recognizer mishears “focus” more often,
+depending on the speaker's accent.
+
+The grammar is `[lead] verb [","] name [courtesy] [end]`:
+
+- **Lead**: up to four words before the verb, so the verb is within the first five words, as the
+  address window counts them. A relay word in the verb's own phrase (“Tell Luna to focus Steve”,
+  “Tell Luna to switch to Steve”) means it is not the command, and so does a roster name among the
+  lead words (“Steve, focus on the build” and “Steve, switch to the other branch” stay messages to
+  Steve). The lead words are dropped and shown in Recently heard as “dropped: Um,”.
+- **Verb**: exactly “focus”, “focus on”, “switch to” or “swap to”. Speech-to-text often writes the
+  “to” as “two”, “too” or “2”, so “switch two Steve” and “swap 2 Steve” are the verb too. The two
+  words of a verb are separated by spaces only: “Switch. To Steve.” is not the command. A “switch”
+  or “swap” with no “to” after it is not the verb (“switch Steve”). A misheard spelling such as
+  “folks” or “focused” is not the verb.
+- **Name**: the rest, at most four words, matched whole against the [roster](#who-can-be-addressed):
+  a session's call sign, a resident's reference name or else its profile name. A name followed by
+  more words (“focus Steve on the build”, “focus Steve, check the build”) is not the command and
+  keeps today's routing.
+- **Courtesy**: a closing “please”, “thanks”, “thank you” or “now”.
+
+“switch to” and “swap to” are ordinary speech (“switch to the main branch”), so after them a name
+nobody answers to is not the command: it gets no notice and no Recently heard focus row, and is
+routed or dictated exactly as before. A later verb in the first five words is still read, as it was
+when those words were only lead words: “switch to main, focus Steve” focuses Steve. An exact name,
+a sound-alike or a one-edit near miss works after them as it does after “focus”: with Kit on the
+roster, “swap to it” asks **Focus which?** as “focus on it” does. After “focus” a name nobody
+answers to keeps the outcomes in the table below.
+
+A roster name spelled like a verb word (“Focus”, “Switch” or “Swap”) addresses that agent as today,
+and that verb is not read: with a call sign Switch, “Switch to Steve” is a message to Switch. The
+other verbs still work.
+
+| Heard | Outcome |
+| --- | --- |
+| An exact name, or a name several agents share with one running owner | Focus |
+| One sound-alike (“focus Steven” with only Steve on the roster) | Focus, “by sound” in Recently heard |
+| A one-edit near miss (“focus Luka” for Luna), or a name several agents share | **Focus which?** card, nothing sent |
+| A name nobody answers to, after “focus” | Push-to-talk: a notice. Always-on: a notice only for one uncommon word after nothing but fillers and openers (“focus Orion”); “Focus on it.” and “We should focus on testing.” are Recently heard rows |
+| A name nobody answers to, after “switch to” or “swap to” | Not the command: routed or dictated as before |
+
+No model is ever asked. A focus has no cancel window and no chime. When it succeeds in the window
+you are looking at, no card appears: the moved view is the confirmation. Otherwise a notice says why:
+
+| Case | Notice |
+| --- | --- |
+| Prepared behind another app or browser tab | “Steve is ready in Mission Control. Switch to it to type.” |
+| Hibernated | “Steve is hibernated. Resume it in the Backlog, then say it again.” |
+| Stopped resident | “Sage isn’t running. Relaunch, then say it again.” with Relaunch |
+| Stopped or finished session | “Steve isn’t running. Nothing to focus.” |
+| No dashboard | “Open the Mission Control dashboard, then say it again.” |
+| A dialog is open | “Close the open dialog, then say it again.” |
+| A leave dialog held the page | “Mission Control stayed on this page. Say it again after you leave it.” |
+| The box is disabled | “Steve’s conversation is open. Its message box is unavailable: ” and its reason |
+| No reply from the window in time | “Mission Control could not confirm Steve’s message box opened.” |
+| The window could not find the conversation | “Mission Control could not find Steve’s conversation. Say it again.” |
+
+A notice names the agent as cards do: a resident that answers to a reference name has it in
+straight quotation marks, as in `"Sage" isn’t running. Relaunch, then say it again.`
+
+The dashboard that moves is, in order: the window whose field heard the command, while it is still
+connected; else the one that holds focus; else the one focused most recently that is still
+connected. The floating pill and tray popover show notices and the card but never move.
+Mission Control never takes focus from another app unless **Bring Mission Control forward** is on.
+
+**The dictation exception.** The command works with the caret in any field: a message box, a
+search, a settings or rename field. While a phrase spoken in a field could still be the command
+(the verb within the first five words and at most six words after it), its live preview stops at
+the verb, so a dictated phrase that starts with “focus” shows its later words a pass late. A phrase
+whose latest word is “switch” or “swap” is held too, since “to” may come next; once another word
+follows instead, the preview resumes. The
+final phrase is held back from the field only when a focus request goes to that field's window.
+Every other outcome (an unknown name, an agent that is not running, **Focus which?**) types the
+whole phrase into the field as dictation would have. When the window moves, the preview it showed
+is removed; when it cannot (an open dialog, a held navigation, a disabled box), it types the
+phrase. A request the window never claims (timed out, replaced by a newer focus, or its window
+gone) has its phrase typed back by the daemon. After a focus, speech dictates into the new draft
+as usual: “cancel” and names are draft text there, and nothing is sent until you press Return.
+
+**The spoken line.** With **Say who you focused** on (the default), a successful focus says one of
+ten short lines in Mission Control's own voice, never the one said last: “You're talking to Steve.”,
+“Focused on Steve.”, “Switched to Steve.”, “Now on Steve.”, “Over to Steve.”, “Here's Steve.”,
+“Opened Steve's conversation.”, “Ready for Steve.”, “Talking with Steve now.”, “Go ahead with
+Steve.” A focus prepared in the background says “Ready for Steve. Switch to Mission Control to
+type.” The line needs **Speak replies aloud**, a listener that plays speech, no mute, no held talk
+key and no call; a focus at a push-to-talk release speaks after the release. It pauses capture
+while it plays, as every spoken line does.
+
+**Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
+routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+
+**The macOS listener.** Its first-word roster correction never replaces the verb, alone or as part of
+a longer name, so “focus Steve” is never rewritten into an address. The same holds for “switch” or
+“swap” followed by “to”, “two”, “too” or “2”; without one of those, “switch” is an ordinary word and
+is corrected as before. It still corrects a misheard
+name that opens an ordinary message that contains the verb: “Luka, focus on the failing test.”
+becomes “Luna, …”. A word before the verb can still be rewritten into a name; see
+[Focus command measurements](#focus-command-measurements). The Linux listener has no first-word
+correction.
+
+**Recently heard.** A focus is recorded under the rule `focus` (“focus command”) and an ask under
+`focus-unsure` (“focus: which agent?”), whichever verb was said. Both names are permanent. The name
+after “switch to” or “swap to” is marked as it is after “focus”.
+
+**Requests.** The daemon sends the chosen window `voice_focus_session`
+([event stream](event-stream.md#voice)); the window calls
+`POST /api/voice/focus-requests/:id/claim` and then `/complete` with its result, within 5 seconds
+each. One request per window is live; a newer one replaces it. Requests live in memory only and are
+never replayed to a reconnecting window.
 
 ### Live transcript
 

@@ -50,7 +50,7 @@ import { dependencyKey as dependencyInputKey } from "./task-dependency.ts";
 import { CHEAP_ACTIONS, DIVERGENCE_KINDS, SKIP_REASONS } from "./foreman.ts";
 import { FOREMAN_MODEL_ROLES } from "./foreman-models.ts";
 import { LLM_JOB_IDS } from "./llm-jobs.ts";
-import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
+import { CLAUDE_TRANSPORTS, CODEX_TRANSPORTS, GEMINI_TRANSPORTS, LLM_RUNNER_IDS } from "./llm.ts";
 import { RASTER_IMAGE_MIME_TYPES } from "./images.ts";
 import { REVIEW_SNOOZE_DELAY_IDS } from "./review-snooze.ts";
 import type { StallKind } from "./stall.ts";
@@ -3518,7 +3518,10 @@ const TerminalBackendSchema = z.enum(TERMINAL_BACKEND_IDS);
  * driver, and flipping the default would move every existing Pi dispatch onto a runtime
  * whose provider credentials, project-trust posture and in-process shell isolation the
  * operator has not looked at yet. It is offered in the Harnesses panel and taken on
- * purpose. Claude and Codex keep the Agent SDK they shipped on.
+ * purpose. Claude and Codex keep the Agent SDK they shipped on. Gemini, a preview harness
+ * that only a switched-on `gemini-integration` flag offers, starts on its embedded ACP
+ * driver; a configuration saved before runtimes were selectable keeps every harness,
+ * Gemini included, on the terminal through `LEGACY_SESSION_RUNTIMES`.
  *
  * Kept beside the schema so the server's first read and the browser's pre-load state
  * cannot disagree.
@@ -3527,7 +3530,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
-  gemini: "terminal",
+  gemini: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */
@@ -3821,6 +3824,9 @@ const reservedAgentVariables = new Set([
   ...Object.getOwnPropertyNames(Object.prototype), "WORK_UNIT_ID", "TMUX_PANE", "WEZTERM_PANE",
   "ITERM_SESSION_ID", "TERM_PROGRAM", "TRACEPARENT", "TRACESTATE", "RESIDENT_STATE_DIR",
   "GOCACHE", "CODEX_HOME", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "ELECTRON_RUN_AS_NODE",
+  // A Gemini launch's private home carries Mission's server and its standing instructions; an
+  // agent environment that named it would replace that home with the operator's.
+  "GEMINI_CLI_HOME",
 ]);
 
 export const AgentEnvironmentConfigSchema = z.object({
@@ -5415,6 +5421,15 @@ export const LlmConfigSchema = z.object({
     .catch("")
     .default(""),
   /**
+   * Gemini's headless transport: the operator's `gemini` CLI or the in-process Gen AI SDK.
+   * Same ladder and read tolerance. Kept while the `gemini-integration` flag is off, so
+   * turning the flag back on restores the stored choice.
+   */
+  geminiTransport: z
+    .union([z.enum(GEMINI_TRANSPORTS), z.literal("")])
+    .catch("")
+    .default(""),
+  /**
    * Per-job model overrides, keyed by `LlmJobId`. Empty or absent means the ladder decides.
    *
    * Keys are NOT validated on read for the reason above - a blob from a newer build must
@@ -5463,6 +5478,7 @@ export const LlmConfigPatchSchema = z
     runner: z.union([z.enum(LLM_RUNNER_IDS), z.literal("")]),
     claudeTransport: z.union([z.enum(CLAUDE_TRANSPORTS), z.literal("")]),
     codexTransport: z.union([z.enum(CODEX_TRANSPORTS), z.literal("")]),
+    geminiTransport: z.union([z.enum(GEMINI_TRANSPORTS), z.literal("")]),
     models: boundedRecord(z.string(), ModelOverrideSchema, LLM_JOB_IDS.length)
       .refine((m) => Object.keys(m).every((k) => (LLM_JOB_IDS as readonly string[]).includes(k)), {
         message: "unknown job id",

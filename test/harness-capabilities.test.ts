@@ -174,9 +174,11 @@ test("every capability's null path is exercised, by a real harness or a named fi
   // there was no interrupt primitive to reach and the pane mechanism did not exist. Adding
   // `escape` to the terminal vocabulary gave pi the only mechanism it can ever have, the
   // slot lost its last null declarer, and this test went red until `interrupt` moved here.
-  // Gemini declares `skills: null`, `workQueue: null`, and `missionTools: null` in Phase 1,
-  // making it a real null declarer for those three slots.
-  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt"];
+  // Gemini's embedded driver gave it a Work Queue, which left `workQueue` with no real null
+  // declarer, so it moved here exactly as `interrupt` did. Phase 3 then gave Gemini a skills
+  // directory and Mission tools, the last real `skills: null` and `missionTools: null`, so
+  // both moved here too: the codex fixtures below are their null paths now.
+  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt", "workQueue", "skills", "missionTools"];
   for (const cap of [
     "extensions",
     "permissionModes",
@@ -468,7 +470,7 @@ test("a harness with skills but NO reload command is owed nothing either", () =>
 test("the reload command comes from the harness, not from a shared constant", () => {
   // It is typed into a live pane, so it has exactly one definition - and that definition
   // is per-harness, which is what stops a second one inheriting Claude's slash vocabulary.
-  assert.deepEqual(skillsAgents(), ["claude", "pi"]);
+  assert.deepEqual(skillsAgents(), ["claude", "pi", "gemini"]);
   for (const agent of skillsAgents()) {
     const cmd = capabilitiesFor(agent).skills?.reloadCommand;
     assert.ok(cmd, `${agent} is in skillsAgents() so it must carry a reload command`);
@@ -647,6 +649,18 @@ test("Mission tools declare a route independently of a vendor MCP client", async
   });
 });
 
+test("Gemini carries Mission tools per launch on both runtimes, with no machine state", async () => {
+  // Embedded: ACP `session/new` carries `mcpServers`. Terminal: the launch's private
+  // `GEMINI_CLI_HOME` carries the server in a copy of the operator's settings. Neither depends
+  // on what the machine has registered, so availability asks nothing of the machine.
+  for (const agent of ["claude", "codex", "gemini"] as const) {
+    assert.deepEqual(capabilitiesFor(agent).missionTools, { mechanism: "mcp-client", scope: "launch" });
+  }
+  assert.equal(missionToolsUnavailableWhy("gemini"), null);
+  const { missionToolsAvailability } = await import("../src/server/mission-tools.ts");
+  assert.deepEqual(await missionToolsAvailability("gemini"), { available: true, reason: null });
+});
+
 test("extensions fold skips a harness whose capability is null", async () => {
   const { extensionsDirs } = await import("../src/server/skills/reconcile.ts");
   assert.equal(extensionsDirs().length, 1);
@@ -671,6 +685,15 @@ test("resident MCP pinning is recorded only where scripts/probe-resident-mcp.ts 
     },
   });
   assert.equal(HARNESS_CAPABILITIES.pi.mcpSelection, null);
+  // Measured by scripts/probe-resident-mcp.ts: a private home without the operator's servers or
+  // extensions, the set in `session/new`, an allowlist of exactly those names, and a refusal
+  // when a workspace or system layer declares one of them. Pinned only.
+  assert.deepEqual(HARNESS_CAPABILITIES.gemini.mcpSelection, {
+    mechanism: "gemini-home-overlay",
+    secrets: "scoped-launcher",
+    allNativeSources: null,
+  });
+  assert.deepEqual(HARNESS_CAPABILITIES.gemini.residentCompaction, { betweenIterations: true, nativeBackstop: true });
 });
 
 test("resident skill isolation is explicitly unsupported until a full exact-set probe passes", () => {

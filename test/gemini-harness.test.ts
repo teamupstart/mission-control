@@ -46,6 +46,7 @@ import {
 } from "../src/shared/harness-capabilities.ts";
 import { GEMINI_INTEGRATION_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { MODEL_CATALOG } from "../src/shared/model.ts";
+import { estimateGeminiApiUsage } from "../src/server/harness/gemini/pricing.ts";
 
 const root = tempDir("mission-gemini-harness-");
 const fixturesDir = fileURLToPath(new URL("./fixtures/gemini", import.meta.url));
@@ -892,8 +893,10 @@ test("discoverGeminiModels is prompt-free: signed-out -> unavailable, signed-in 
 test("preview flag capability gate hides Gemini when off and retains saved values cleanly", () => {
   assert.equal(capabilitiesFor("gemini").previewFlag, GEMINI_INTEGRATION_FLAG_ID);
   assert.equal(capabilitiesFor("claude").previewFlag, null);
-  assert.equal(HARNESSES.gemini.sdk, null);
-  assert.equal(HARNESSES.gemini.usage, null);
+  assert.notEqual(HARNESSES.gemini.sdk, null);
+  assert.equal(HARNESSES.gemini.sdk?.answersRequests, true);
+  // Phase 3: the chat-recording reader is the single `usage_ledger` writer for every Gemini session.
+  assert.equal(HARNESSES.gemini.usage?.estimate, estimateGeminiApiUsage);
 
   assert.equal(visibleAgentTypes(false).includes("gemini"), false);
   assert.equal(visibleAgentTypes(true).includes("gemini"), true);

@@ -5,12 +5,12 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
 import { VoiceRouter } from "../src/server/voice/router.ts";
-import { routeUtterance, VOICE_ADDRESS_WINDOW_WORDS, VoiceUtteranceSchema, type HeardEntry, type VoiceCard, type VoiceRouteDecision, type VoiceUtterance } from "../src/shared/voice-routing.ts";
+import { fillerOnlyCapture, routeUtterance, VOICE_ADDRESS_WINDOW_WORDS, VOICE_FILLER_ONLY_WORDS, VoiceUtteranceSchema, type HeardEntry, type VoiceCard, type VoiceRouteDecision, type VoiceUtterance } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { VOICE_PREFIX_RECOVERY_FLAG } from "../src/shared/voice.ts";
 import {
-  PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, PREFIX_SCOUT_ROSTER, PREFIX_AUDIO_ROSTER, REPORTED_NOISE_WORDS, REPORTED_SIDEKICK_MESSAGES,
+  FILLER_ONLY_HOLDS, PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, PREFIX_SCOUT_ROSTER, PREFIX_AUDIO_ROSTER, REPORTED_NOISE_WORDS, REPORTED_SIDEKICK_MESSAGES,
   REPORTED_SIDEKICK_NAME_ONLY, approvedRouteChange, excusedUnsafe, isWindowRoute, prefixOpening, reportedText, scorePrefixOutcome, type PrefixOutcome,
   type PrefixScoredRow,
 } from "./fixtures/voice-prefix-corpus.ts";
@@ -34,6 +34,8 @@ function outcome(decision: VoiceRouteDecision): PrefixOutcome {
     case "suggest": return `ask:${decision.candidates.map(c => c.name).join("/")}`;
     case "control": return "control";
     case "ignored": return "drop";
+    // No prefix-recovery case is a resend command; the resend corpus scores those (test/voice-resend.test.ts).
+    case "resend": throw new Error("A prefix case matched the resend grammar.");
   }
 }
 
@@ -552,13 +554,60 @@ test("a push-to-talk hold with no name asks who it is for, in address order, and
   assert.deepEqual(delivered, [["Steve", text]]);
 });
 
-test("a push-to-talk hold that only mentions a guarded name, or only noise, still asks who it is for", async t => {
+test("a push-to-talk hold that only mentions a guarded name, or is more than two fillers, still asks who it is for", async t => {
   const { router, cards, delivered, say } = routerWith(true);
   t.after(() => router.reset());
-  for (const text of ["Tell Steve, check the build.", "Uh Steve's build broke", "Steve's build broke", "Mm."]) {
+  for (const text of ["Tell Steve, check the build.", "Uh Steve's build broke", "Steve's build broke", "Um, uh, hmm.", "Um, check the build."]) {
     const id = await say(text, true);
     assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.text], [id, "unaddressed-hold", "unsure", text]);
   }
+  assert.deepEqual(delivered, []);
+});
+
+test("one or two fillers or openers, and nothing else, is a filler-only capture", () => {
+  assert.equal(VOICE_FILLER_ONLY_WORDS, 2);
+  for (const text of [...FILLER_ONLY_HOLDS, ...REPORTED_NOISE_WORDS.map(({ text }) => text), "Yeah, okay.", "UH-HUH!", "um... uh"]) {
+    assert.equal(fillerOnlyCapture(text, scoutRoster), true, text);
+  }
+  for (const text of ["", "...", "Um, uh, hmm.", "Um, check.", "Mm. Sidekick.", "Uh, cancel.", "The.", "You.", "Uh can zoom", "Mm-mm."]) {
+    assert.equal(fillerOnlyCapture(text, scoutRoster), false, text);
+  }
+  // An agent named like a filler is a name: its bare name keeps the opening rule's notice.
+  assert.equal(fillerOnlyCapture("Hmm.", [agent("Hmm")]), false);
+  assert.equal(fillerOnlyCapture("Uh, hmm.", [agent("Hmm")]), false);
+});
+
+test("a push-to-talk hold of only one or two fillers opens no card and is recorded as the same words are in Always-on", async t => {
+  // Uma is one edit from "Um" and sounds like "Umm"; Will and Willow sound like "Well".
+  const rosters = [["Steve", "Luna"].map(agent), [], [agent("Uma")], ["Will", "Willow"].map(agent)];
+  for (const [roster, prefixRecovery] of rosters.flatMap(roster => [[roster, true], [roster, false]] as const)) {
+    const { router, cards, delivered, say, entry } = routerWith(prefixRecovery, roster);
+    t.after(() => router.reset());
+    for (const text of [...FILLER_ONLY_HOLDS, "Well, okay.", "Well."]) {
+      for (const localHold of [false, true]) {
+        const { rule, outcome, matchedName, message } = entry(await say(text, localHold));
+        assert.deepEqual([rule, outcome, matchedName, message], ["no-name", "ignored", null, undefined], text);
+      }
+    }
+    assert.deepEqual([cards, delivered], [[], []]);
+  }
+});
+
+test("in a push-to-talk hold, a filler before a name, a sound-alike or a Cancel keeps its route", async t => {
+  const { router, cards, delivered, say, entry } = routerWith(true, ["Steve", "Quinn", "Sidekick"].map(agent));
+  t.after(() => router.reset());
+  const named = routerWith(true, [agent("Hmm")]);
+  t.after(() => named.router.reset());
+  const hmm = await named.say("Hmm.", true);
+  assert.deepEqual([named.cards.at(-1)?.id, named.cards.at(-1)?.detail], [hmm, "Not sent. Say a message after the name."]);
+  const bare = await say("Mm. Sidekick.", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, cards.at(-1)?.detail], [bare, "unaddressed-hold", "Not sent. Say a message after the name."]);
+  const zoom = await say("Uh can zoom", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, entry(zoom).suggested], [zoom, "suggested-prefix", ["Quinn"]]);
+  const routed = await say("Um, Steve, check the build.", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name], [routed, "pending", "Steve"]);
+  const cancel = await say("Uh, cancel.", true);
+  assert.deepEqual([entry(cancel).rule, entry(cancel).detail, cards.at(-1)?.id, cards.at(-1)?.state], ["cancel", routed, routed, "cancelled"]);
   assert.deepEqual(delivered, []);
 });
 

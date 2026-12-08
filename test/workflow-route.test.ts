@@ -524,7 +524,9 @@ test("Settings and the Library share config-aware LLM state", () => {
   // be two answers to "which providers does this daemon have", and the Persona editor's copy
   // is the one an operator would author against.
   const app = readFileSync(fileURLToPath(new URL("../src/web/App.tsx", import.meta.url)), "utf8");
-  assert.match(app, /const llm = useLlm\(\)/);
+  // One owner, handed the Gemini flag because App renders the flag context's provider.
+  assert.match(app, /const llm = useLlm\(resolveFeatureFlag\(GEMINI_INTEGRATION_FLAG_ID, featureFlags\)\)/);
+  assert.equal(app.match(/useLlm\(/g)?.length, 1);
   assert.match(app, /<PersonaLibrary[\s\S]*?providers=\{llm\.status\?\.runners \?\? \[\]\}/);
   assert.match(app, /<PersonaLibrary[\s\S]*?defaults=\{llm\.personaDefaults\}/);
   assert.match(app, /<SettingsPage[\s\S]*?llm=\{llm\}/);

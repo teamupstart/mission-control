@@ -203,6 +203,12 @@ cannot relax their authorization, plan or workflow rules.
 Each entry is headed by the shaper's label and the entry's title or id. The repository name is
 added only when the task has more than one. With no entries there is no section at all.
 
+A body is carried with its leading blank lines and trailing whitespace removed, and with every
+run of three or more newlines cut to two. Claude's transcript parser makes that last change to
+each user turn and trims it, so a file's closing newline would otherwise keep the turn it stores
+from carrying the section exactly, and the conversation would draw the whole composed prompt
+with no card. These changes only remove bytes, so the section never exceeds the budget.
+
 ## Writing a `command` shaper
 
 A `command` shaper is any program. Mission Control runs it once per call:
@@ -530,8 +536,9 @@ size and "truncated" when it was cut, or an amber "Task context degraded" and th
 it shows the routed skills' names, a "Cut to fit" note, the section exactly as delivered as
 literal text, and "Open details", which opens the viewer. On a dispatched launch it follows the
 operator's request. On a handover the section is cut out of the turn by exact match against the
-stored text; a turn the harness recorded differently, or one with find matches, is drawn whole
-with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
+stored text, then against it trimmed, then with its runs of three or more newlines cut to two,
+the forms the harness parsers store. The card still shows the stored text. A turn the harness
+recorded differently in any other way, or one with find matches, is drawn whole with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
 added to this turn". When the delivered text cannot be read, the card stays and says it could not
 be loaded. A launch delivered something if it counts entries or announced skills, so a skills-only
 launch is never shown as one that added nothing.

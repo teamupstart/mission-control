@@ -23,7 +23,7 @@
 import type { LlmSpendModelUsage, LlmSpendPrice, LlmSpendRole } from "./llm-spend.ts";
 import type { ModelSource } from "./model-choice.ts";
 import type { ThinkingLevel } from "./types.ts";
-import { launchEffortLevels } from "./harness-capabilities.ts";
+import { harnessAvailable, launchEffortLevels } from "./harness-capabilities.ts";
 import { RASTER_IMAGE_MIME_TYPES, type RasterImageMimeType } from "./images.ts";
 
 /**
@@ -34,7 +34,7 @@ import { RASTER_IMAGE_MIME_TYPES, type RasterImageMimeType } from "./images.ts";
  * `SESSION_FIELD_COMPARATORS` plays on a new `Session` field. Adding an id here and
  * nothing else must not compile.
  */
-export const LLM_RUNNER_IDS = ["claude", "codex"] as const;
+export const LLM_RUNNER_IDS = ["claude", "codex", "gemini"] as const;
 
 /** Intake ceiling before parsing model reply elements, separate from output trimming. */
 export const LLM_REPLY_COLLECTION_MAX = 1_000;
@@ -132,6 +132,134 @@ export function isCodexTransport(value: string): value is CodexTransport {
   return (CODEX_TRANSPORTS as readonly string[]).includes(value);
 }
 
+/**
+ * The two ways one headless Gemini call can be made.
+ *
+ * `headless` spawns the operator's own `gemini` CLI with `-p` and reads its one JSON
+ * envelope, so the call reuses whatever sign-in that CLI already holds (Google OAuth, an API
+ * key, or Vertex AI) and needs nothing else configured. `sdk` calls the Gen AI API in-process
+ * through `@google/genai`, which needs `GEMINI_API_KEY` (or Vertex AI environment) in the
+ * daemon's environment and buys a provider-enforced JSON Schema, native image parts and an
+ * abort that needs no process kill.
+ *
+ * Unlike Codex's `sdk`, the two transports here do NOT run the same thing: one is the CLI's
+ * agent loop with its tools switched off, the other a bare model request. That is why the
+ * runner reports a structured-output guarantee for `sdk` only.
+ */
+export const GEMINI_TRANSPORTS = ["headless", "sdk"] as const;
+
+export type GeminiTransport = (typeof GEMINI_TRANSPORTS)[number];
+
+/**
+ * The transport used when neither config nor the environment pins one.
+ *
+ * `headless`, because it is the one that works on any machine where `gemini` is signed in;
+ * `sdk` needs an API credential in the daemon's environment that most installs do not have.
+ */
+export const DEFAULT_GEMINI_TRANSPORT: GeminiTransport = "headless";
+
+/** The `envVar()` suffix selecting Gemini's headless transport. See `CLAUDE_TRANSPORT_ENV`. */
+export const GEMINI_TRANSPORT_ENV = "GEMINI_TRANSPORT";
+
+/** The env var as the operator would type it. */
+export const GEMINI_TRANSPORT_ENV_VAR = `MISSION_${GEMINI_TRANSPORT_ENV}`;
+
+export function isGeminiTransport(value: string): value is GeminiTransport {
+  return (GEMINI_TRANSPORTS as readonly string[]).includes(value);
+}
+
+/**
+ * Whether a runner may be chosen for NEW offline work under the current flag state.
+ *
+ * Every runner id is also a harness id, and a runner is gated by exactly the preview flag
+ * that gates its harness (`HarnessCapabilities.previewFlag`), so this reads that one slot
+ * rather than keeping a second list of which runners are in preview.
+ */
+export function llmRunnerAvailable(runner: LlmRunnerId, geminiEnabled: boolean): boolean {
+  return harnessAvailable(runner, geminiEnabled);
+}
+
+/** Runners offered for a fresh choice, hiding a preview runner while its flag is off. */
+export function visibleLlmRunners(geminiEnabled: boolean): LlmRunnerId[] {
+  return LLM_RUNNER_IDS.filter((runner) => llmRunnerAvailable(runner, geminiEnabled));
+}
+
+/**
+ * Runners a provider `<select>` lists when it may already hold a saved choice.
+ *
+ * Keeps `current` in declaration order even while its flag is off. A select whose stored
+ * value is missing from its options paints another option as chosen, and the next unrelated
+ * edit would write that over the operator's saved Gemini choice - see "Nameable is wider than
+ * addable" in the change contracts.
+ */
+export function pickableLlmRunners(geminiEnabled: boolean, current?: string | null): LlmRunnerId[] {
+  return LLM_RUNNER_IDS.filter((runner) => llmRunnerAvailable(runner, geminiEnabled) || runner === current);
+}
+
+/**
+ * The provider rows a picker lists: `pickableLlmRunners` applied to the labelled rows the
+ * daemon sends. Generic over the row so a caller keeps whatever else it carries.
+ */
+export function pickableLlmProviders<T extends { id: LlmRunnerId }>(
+  providers: readonly T[],
+  geminiEnabled: boolean,
+  current?: string | null,
+): T[] {
+  const pickable = pickableLlmRunners(geminiEnabled, current);
+  return providers.filter((provider) => pickable.includes(provider.id));
+}
+
+/**
+ * Why a stored provider is not the one running, for the note under the control that holds it.
+ * An id this build has never heard of and a known provider whose preview flag is off are both
+ * reported through `unknown`, but telling the operator the second "is not a provider this build
+ * has" would send them looking for an upgrade rather than at the Feature flags tab.
+ */
+export function unreadableLlmProviderReason(id: string): string {
+  return isLlmRunnerId(id)
+    ? `"${id}" is turned off by its preview feature flag`
+    : `"${id}" is not a provider this build has`;
+}
+
+/**
+ * Whether a runner may run NEW work right now. Every resolver below takes one, so a stored
+ * choice of a runner whose preview flag is off is treated like a stored id this build cannot
+ * read: kept in the config, reported through `unknown`, and replaced by the next rung down.
+ * Turning the flag back on restores it with no write.
+ *
+ * Every resolver REQUIRES one - there is no default - so a new ladder that forgets the gate
+ * fails to compile rather than silently running a disabled provider. The daemon passes
+ * `liveLlmRunnerAvailable`; `EVERY_LLM_RUNNER` is for callers that genuinely have no flag state
+ * (tests, and schema-only checks), and must be passed on purpose.
+ */
+export type LlmRunnerAvailability = (runner: LlmRunnerId) => boolean;
+
+export const EVERY_LLM_RUNNER: LlmRunnerAvailability = () => true;
+
+/**
+ * The one gate every ladder applies to a stored provider id: is it a provider this build has,
+ * AND may it run new work right now. Anything else - an unreadable id, or a preview provider
+ * whose flag is off - is treated identically by every caller.
+ */
+export function llmRunnerHonoured(asked: string, available: LlmRunnerAvailability): asked is LlmRunnerId {
+  return isLlmRunnerId(asked) && available(asked);
+}
+
+/**
+ * One rung of a provider ladder: the stored id when the gate honours it, otherwise the rung
+ * below (`inherit`) with the dropped id reported in `unknown`. Shared so the "keep it, report
+ * it, fall through" rule is written once rather than per ladder.
+ */
+export function honourStoredLlmRunner(
+  asked: string,
+  source: ModelSource,
+  available: LlmRunnerAvailability,
+  inherit: () => ResolvedLlmRunner,
+): ResolvedLlmRunner {
+  if (llmRunnerHonoured(asked, available)) return { id: asked, source, unknown: null };
+  return { ...inherit(), unknown: asked };
+}
+
 /** A runner id, and which of the three layers chose it. */
 export interface ResolvedLlmRunner {
   id: LlmRunnerId;
@@ -163,6 +291,7 @@ export interface ResolvedLlmRunner {
 export function resolveLlmRunner(
   configValue: string | null | undefined,
   envValue: string | null | undefined,
+  available: LlmRunnerAvailability,
 ): ResolvedLlmRunner {
   for (const [value, source] of [
     [configValue, "config"],
@@ -170,8 +299,8 @@ export function resolveLlmRunner(
   ] as const) {
     const asked = value?.trim();
     if (!asked) continue;
-    if (isLlmRunnerId(asked)) return { id: asked, source, unknown: null };
-    return { id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: asked };
+    return honourStoredLlmRunner(asked, source, available, () =>
+      ({ id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: null }));
   }
   return { id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: null };
 }
@@ -401,14 +530,19 @@ export interface LlmSandboxSpec {
  * sweeper has no way to learn about it short of someone noticing a full disk.
  */
 export interface LlmLitterSpec {
-  /** Absolute directory the runs pile up in. A function: it can depend on TMPDIR. */
-  dir(): string;
   /**
-   * Filename suffix the sweep may delete. Never `"*"`: the directory is not necessarily
-   * exclusively ours, and a sweep that deletes whatever it finds is a bug waiting for a
-   * shared parent directory.
+   * Absolute directory (or directories) the runs pile up in. A function: it can depend on
+   * TMPDIR. A list is for a provider that can file the same runs in more than one place over
+   * time (Gemini CLI moved from hashed project directories to named ones).
    */
-  ext: string;
+  dir(): string | readonly string[];
+  /**
+   * Filename suffix (or suffixes) the sweep may delete. Never `"*"`: the directory is not
+   * necessarily exclusively ours, and a sweep that deletes whatever it finds is a bug waiting
+   * for a shared parent directory. A list is for a provider whose versions name the same
+   * file differently (Gemini CLI's `.json` and `.jsonl` chat files).
+   */
+  ext: string | readonly string[];
 }
 
 /** A runner capability that makes a provider-side JSON Schema promise meaningful. */

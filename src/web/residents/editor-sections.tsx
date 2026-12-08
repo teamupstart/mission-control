@@ -12,8 +12,8 @@ import { ResidentDrawerInertNote } from "../components/ResidentPlacementPanel.ts
 import { residentModelSpendAvailable } from "@shared/resident-spend.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { useOfferedResidentAgents } from "./offered-agents.ts";
 import {
-  RESIDENT_AGENTS,
   RESIDENT_LIMITS,
   RESIDENT_MARKER_COLORS,
   RESIDENT_MARKER_LABEL_MAX,
@@ -260,6 +260,8 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
   const { resolve: resolveModels } = useHarnessModelCatalogs();
   const levels = capabilitiesFor(agent).effort?.levels ?? [];
   const [pendingHarness, setPendingHarness] = useState<ResidentAgent | null>(null);
+  // A preview harness is offered only while its flag is on, but a saved choice stays listed.
+  const harnesses = useOfferedResidentAgents([agent]);
   const pendingSources = pendingHarness && capabilitiesFor(pendingHarness).mcpSelection?.allNativeSources;
   const chooseHarness = (next: ResidentAgent): void => {
     if (next === agent) return;
@@ -282,7 +284,7 @@ function ExecutionSection({ draft, update, changeHarness, useMcpDefault, disable
             disabled={disabled}
             onChange={(event) => chooseHarness(event.target.value as ResidentAgent)}
           >
-            {RESIDENT_AGENTS.map((id) => (
+            {harnesses.map((id) => (
               <option key={id} value={id}>{AGENT_IDENTITY[id].label}</option>
             ))}
           </select>

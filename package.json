@@ -108,7 +108,7 @@
     "observability:generate": "node --import tsx scripts/observability/generate.ts",
     "observability:demo": "MC_OBSERVABILITY_MODE=demo node scripts/observability.mjs up && MC_OBSERVABILITY_MODE=demo node --import tsx scripts/observability/demo.ts",
     "observability:restart": "node scripts/observability.mjs restart",
-    "observability:integration": "node --test --test-timeout=120000 --test-concurrency=1 --import ./test/setup-state.mjs --import tsx test/telemetry-dashboards-stack.integration.ts test/telemetry-analytics-stack.integration.ts",
+    "observability:integration": "node --test --test-timeout=120000 --test-concurrency=1 --import ./test/setup-state.mjs --import tsx test/telemetry-dashboards-stack.integration.ts test/telemetry-analytics-stack.integration.ts test/telemetry-task-launch-stack.integration.ts",
     "observability:benchmark": "node --expose-gc --import tsx scripts/observability/benchmark.ts",
     "build:pi-installer": "esbuild scripts/install-pi-extension.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --banner:js=\"import{createRequire as __mcCreateRequire}from'node:module';const require=__mcCreateRequire(import.meta.url);\" --outfile=dist/pi-installer/index.mjs",
     "build:resume-guard": "esbuild src/server/terminal/resume-guard.ts --bundle --platform=node --format=esm --target=node22 --main-fields=module,main --alias:@shared=./src/shared --outfile=dist/satellites/resume-guard.mjs",
@@ -120,6 +120,7 @@
     "@codemirror/language-data": "^6.5.2",
     "@earendil-works/pi-ai": "1.7.0",
     "@earendil-works/pi-coding-agent": "1.7.0",
+    "@google/genai": "3.6.1",
     "@hono/node-server": "^1.19.17",
     "@lezer/highlight": "^1.2.3",
     "@modelcontextprotocol/sdk": "^1.31.0",
@@ -172,7 +173,7 @@
     "oxlint": "^1.76.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
-    "vite": "^6.4.4"
+    "vite": "^6.4.6"
   },
   "overrides": {
     "@anthropic-ai/claude-agent-sdk": {

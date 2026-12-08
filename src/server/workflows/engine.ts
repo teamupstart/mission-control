@@ -1,6 +1,6 @@
 import { liveRun, LiveRunDraining } from "../live-run.ts";
 import type { LlmSpendModelUsage } from "@shared/llm-spend.ts";
-import { PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
+import { isRepositoryReviewProvider, PERSONA_WORKLOAD_PROMPT_CHARS } from "@shared/repository-access.ts";
 import { ProviderFailure, type ProviderFailureKind } from "../llm/provider-failure.ts";
 import { LOCAL_INSPECTOR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { LocalInspectorReviewSchema, type LocalInspectorReview } from "@shared/inspector-review.ts";
@@ -1254,6 +1254,14 @@ export class WorkflowEngine {
       return;
     }
     const readRepository = node.persona.repositoryAccess === "read";
+    const repositoryProvider = isRepositoryReviewProvider(execution.runner.id) ? execution.runner.id : null;
+    if (readRepository && !repositoryProvider) {
+      // Exhausted: a retry resolves the same provider, so it cannot succeed until the
+      // operator picks a repository-capable one for this Persona.
+      this.handleInfrastructureFailure(claimed, run.id,
+        "This Persona reads the repository, which only Claude Code and Codex can do. Choose one of them for this Persona in Settings > Models or on the Persona.", true);
+      return;
+    }
     if (readRepository) {
       try {
         await this.repositoryReview.confirmCancellations(run.id, node.id);
@@ -1502,7 +1510,7 @@ export class WorkflowEngine {
               attemptId: claimed.id, submissionId: submission.id, persona: node.persona, prompt: request,
               ...(citationCorrectionOffset !== undefined ? { citationCorrectionOffset } : {}),
               accounting: { runId: run.id, purpose: "persona_review", attempt: index + 1, callId: callIds.get(index + 1)! },
-              execution: { provider: execution.runner.id, model: execution.model.id, ...(effort ? { effort } : {}) },
+              execution: { provider: repositoryProvider!, model: execution.model.id, ...(effort ? { effort } : {}) },
               images: [...images], deadline: Date.now() + Math.min(PERSONA_TIMEOUT_MS, remainingMs),
             }, this.checkShutdown.signal) : runDirect!(request, {
               role: "workflow:persona",
@@ -2205,6 +2213,10 @@ export class WorkflowEngine {
     await this.repositoryReview.confirmCancellations(run.id, attempt.nodeId);
     const execution = inspectorExecution(config);
     if (execution.runner.unknown) throw new Error("The configured Inspector provider is unavailable. Check Settings > Models.");
+    const provider = execution.runner.id;
+    if (!isRepositoryReviewProvider(provider)) {
+      throw new Error("Local Inspector reviews read the repository, which only Claude Code and Codex can do. Choose one of them for the Inspector in Settings > Models.");
+    }
     const callId = randomUUID();
     const purpose = "inspector_review";
     this.store.insertLlmCall({
@@ -2217,7 +2229,7 @@ export class WorkflowEngine {
       const raw = await this.repositoryReview.run({
         attemptId: attempt.id, submissionId: submission.id, prompt, offDiffFindings,
         accounting: { runId: run.id, purpose, attempt: 1, callId },
-        execution: { provider: execution.runner.id, model: execution.model.id, effort: execution.effort },
+        execution: { provider, model: execution.model.id, effort: execution.effort },
         images: [], deadline: Date.now() + timeoutMs,
       }, signal);
       this.store.finishLlmCall(callId, "succeeded", Buffer.byteLength(raw), null, this.now());

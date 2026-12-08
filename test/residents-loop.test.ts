@@ -413,6 +413,23 @@ test("Bug Fix Inspector lets the current turn finish and blocks subsequent wakes
   assert.equal(f.calls.length, 2, "the first charge has expired and another turn can start");
 });
 
+test("the spend guardrail follows a session across the conversation ids a compaction gives it", () => {
+  const inspector = BUILTIN_RESIDENTS.find(profile => profile.id === "builtin:bug-fix-inspector")!;
+  const f = fixture(inspector);
+  const model = "claude-sonnet-5-5";
+  // A Gemini Resident's compaction moves it to a new conversation; the row keeps the latest id.
+  upsertSdkSession({ id: f.session.id, agent: "claude", agentSessionId: "after-compaction", cwd: "/repo",
+    taskId: f.run().taskId, model, effort: "xhigh", permissionMode: null, status: "running", turnInProgress: false });
+  for (const [noteKey, reportedCostUsd] of [["before-compaction", 19.5], ["after-compaction", 1]] as const) {
+    recordDriverSessionUsage({ noteKey, sessionId: f.session.id, agent: "claude", turnId: noteKey, ts: f.now,
+      models: [{ modelId: model, input: 10, output: 20, cacheRead: 0, cacheWrite: 0, reasoningOutput: 0, reportedCostUsd }] });
+  }
+  assert.equal(sessionSpendSince(["after-compaction"], f.now - state.RESIDENT_DAY_MS).costUsd, 1, "by note key alone, the earlier conversation is missed");
+  assert.equal(sessionSpendSince(["after-compaction"], f.now - state.RESIDENT_DAY_MS, [f.session.id]).costUsd, 20.5);
+  f.advance(1);
+  assert.match(state.residentGuardrail(f.run(), f.now) ?? "", /Spend guardrail reached/);
+});
+
 test("200 counted turns fill the default cap and a pinned profile remains unchanged after editing and restart", async () => {
   const f = fixture();
   for (let seq = 2; seq <= 200; seq++) openDb().prepare("INSERT INTO resident_iterations (run_id,seq,trigger,delivery,claimed_at) VALUES ('run',?,'loop','sent',?)").run(seq, f.now);

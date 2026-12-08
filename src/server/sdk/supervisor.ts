@@ -60,7 +60,8 @@ import {
   reserveInjection,
   type HumanEchoTicket,
 } from "../injections.ts";
-import { getStandingInstructions, getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
+import { standingInstructionsForResume } from "../instructions/resume.ts";
+import { getTask as getDurableTask, taskIdForSession, taskSessionClosureForSession } from "../db.ts";
 import type { RepoTaskSkillRecord, StandingInstructionsDelivery } from "@shared/standing-instructions.ts";
 import { noteSessionRestoring, observeSessionRestore, sessionTraceContext } from "../telemetry/index.ts";
 import {
@@ -154,22 +155,6 @@ function outOfBandStandingText(delivery: StandingInstructionsDelivery | undefine
     return "";
   }
   return delivery.text;
-}
-
-/**
- * What this session was sent at launch, for a resume to install again - or `""`.
- *
- * Only an out-of-band delivery is replayed. A session whose harness had no such channel
- * received its standing instructions as turn-one prose, which is already in the transcript
- * the resume reopens; re-sending it would be a second copy of a rule the operator wrote
- * once.
- */
-function standingInstructionsForResume(noteKey: string): string {
-  const snapshot = getStandingInstructions(noteKey);
-  if (!snapshot || snapshot.mechanism === "prompt-prefix" || snapshot.mechanism === "none") {
-    return "";
-  }
-  return snapshot.text;
 }
 
 /**

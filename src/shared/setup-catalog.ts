@@ -50,6 +50,7 @@ export const SETUP_DEPENDENCY_IDS = [
   "factory-droid-cli",
   "factory-droid-key",
   "gemini-cli",
+  "gemini-mcp-trust",
 ] as const;
 
 export type SetupDependencyId = (typeof SETUP_DEPENDENCY_IDS)[number];
@@ -192,7 +193,7 @@ export interface SetupGuideLink {
  * fact about this machine right now, and it is the one an operator with Herdr installed is
  * far more likely to be missing.
  */
-export const SETUP_SERVICE_IDS = ["herdr-server", "cmux-app", "cmux-socket-control", "claude-mcp-trust", "codex-mcp-trust"] as const;
+export const SETUP_SERVICE_IDS = ["herdr-server", "cmux-app", "cmux-socket-control", "claude-mcp-trust", "codex-mcp-trust", "gemini-mcp-trust"] as const;
 
 export type SetupServiceId = (typeof SETUP_SERVICE_IDS)[number];
 
@@ -222,6 +223,13 @@ export const SETUP_SERVICE_INFO: Record<
     label: "Codex Mission Control MCP trust",
     started: "Mission Control MCP is allowed by default in Codex. Explicit restrictions still apply. Restart sessions to apply.",
     refused: "The Codex MCP trust setting could not be written.",
+    retry: "Fix the file named above as described, then press Re-check.",
+  },
+  "gemini-mcp-trust": {
+    id: "gemini-mcp-trust",
+    label: "Gemini CLI Mission Control MCP trust",
+    started: "Mission Control MCP is trusted in Gemini CLI. Policy rules still apply. Restart sessions to apply.",
+    refused: "The Gemini CLI MCP trust setting could not be written.",
     retry: "Fix the file named above as described, then press Re-check.",
   },
   "herdr-server": {
@@ -725,6 +733,20 @@ export const SETUP_DEPENDENCY_INFO: Record<ActiveSetupDependencyId, SetupDepende
       purpose: "install",
       argv: ["npm", "install", "-g", "@google/gemini-cli"],
       note: "Install the official Google Gemini CLI npm package globally. This installer requires external Node and npm.",
+    },
+  },
+  "gemini-mcp-trust": {
+    id: "gemini-mcp-trust",
+    label: "Gemini CLI Mission Control MCP trust",
+    family: "extensions",
+    requirement: "recommended",
+    flag: GEMINI_INTEGRATION_FLAG_ID,
+    enables: "Lets Gemini CLI sessions you start yourself call Mission Control MCP tools without a confirmation prompt. Sessions Mission Control starts carry their own launch policy. Policy rules still apply.",
+    remedy: {
+      kind: "service",
+      service: "gemini-mcp-trust",
+      label: "Trust Mission Control in Gemini CLI",
+      note: "Set trust to true on mcpServers.mission-control in ~/.gemini/settings.json, preserving other settings and a recovery copy. Restart Gemini CLI sessions to apply. Needs the MCP server registered in Gemini CLI; this offers Install Claude integrations when it is not.",
     },
   },
 };

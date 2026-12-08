@@ -63,6 +63,11 @@ export const MECHANISM_PROSE: Record<StandingInstructionsMechanism, MechanismPro
     detail: "developerInstructions",
     inTranscript: false,
   },
+  "gemini-home-memory": {
+    channel: "system prompt",
+    detail: "global GEMINI.md in a launch-private GEMINI_CLI_HOME",
+    inTranscript: false,
+  },
 };
 
 /** One `✓` line of the reach block: a harness · runtime pair and the channel it uses. */

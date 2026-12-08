@@ -1446,6 +1446,14 @@ export type Harness = HarnessCapabilities & HarnessDaemonSlots;
 interface HarnessDaemonSlots {
   /** Launch-scoped registration for a managed resume, separate from native resume grammar. */
   resumeTools: (context: import("./resume-tools.ts").ResumeToolsContext) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
+  /**
+   * A resume that carries no Mission tools but has a stored out-of-band standing-instructions
+   * snapshot to put back, for a harness whose channel for it is launch-scoped (Gemini CLI's
+   * private home). Absent: such a resume carries nothing, as before.
+   */
+  resumeStandingInstructions?: (
+    context: Pick<import("./resume-tools.ts").ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+  ) => Promise<import("./resume-tools.ts").ResumeToolsRender>;
   /** Matches this harness's key in `HARNESSES`. */
   id: AgentType;
   /** How this harness records a session on disk, or null when it records nothing. */

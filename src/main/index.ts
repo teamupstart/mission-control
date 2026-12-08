@@ -19,7 +19,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDir, PORT, BASE_URL } from "@shared/harness-runtime.mjs";
-import { stageBundledModAtStart } from "./headless-mod-stage.ts";
+import { featureFlagsAt, stageBundledModAtStart } from "./headless-mod-stage.ts";
 import { startDaemon } from "./daemon.ts";
 import type { DaemonController } from "./daemon.ts";
 import {
@@ -34,11 +34,13 @@ import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
 import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showLiveDurationRefusal, showWindow, stopWindowStartup } from "./window.ts";
+import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
 import { shellVoiceSigner } from "./voice-signing.ts";
 import { startShellVoice } from "./voice-state.ts";
 import { installIntegrations, removeIntegrations, migrationIntegrationPorts } from "./integrations.ts";
+import { serialIntegrationActions } from "./integration-actions.ts";
 import { armProductIssueAuthorization } from "./product-issue-authorization.ts";
 import { armResidentLaunchAuthorization, armSessionControlAuthorization, armSessionSettingsAuthorization, armWorkflowDecisionAuthorization } from "./session-control-authorization.ts";
 import { serveDashboardClick } from "./dashboard-click-ipc.ts";
@@ -231,6 +233,13 @@ function pushUpdateSnapshot(snapshot: UpdateSnapshot): void {
   else wc.send("mission:update-state", snapshot);
 }
 
+// The menu, the tray and the dashboard share one queue, so an Install still waiting on the
+// daemon's flags can never land after a Remove asked for later.
+const integrationActions = serialIntegrationActions({
+  install: async () => installIntegrations(await featureFlagsAt(BASE_URL)),
+  remove: () => removeIntegrations(),
+});
+
 function registerIpc(updateController: UpdateController): void {
   registerVoiceCardNotifications(ipcMain, getMainWindow, Notification);
   ipcMain.handle("mission:voice-microphone", (event, action?: string) => {
@@ -240,19 +249,21 @@ function registerIpc(updateController: UpdateController): void {
     }
     return "unavailable";
   });
-  ipcMain.on("mission:voice-reveal-dashboard", event => {
-    const owner = getMainWindow()?.webContents;
-    if (owner && event.sender === owner && event.senderFrame === owner.mainFrame) showWindow(paths.preload);
-  });
+  ipcMain.on("mission:voice-reveal-dashboard", voiceRevealHandler({
+    owner: () => getMainWindow()?.webContents,
+    show: () => showWindow(paths.preload),
+    focusApp: () => app.focus({ steal: true }),
+    platform: process.platform,
+  }));
   ipcMain.handle("mission:version", () => app.getVersion());
   ipcMain.handle("mission:open-external", (_e, url: string) => shell.openExternal(url));
-  ipcMain.handle("mission:install-integrations", () => {
-    const r = installIntegrations();
+  ipcMain.handle("mission:install-integrations", async () => {
+    const r = await integrationActions.install();
     showIntegrationResult(r.ok ? "Integrations installed" : "Install failed", r.message);
     return r;
   });
-  ipcMain.handle("mission:remove-integrations", () => {
-    const r = removeIntegrations();
+  ipcMain.handle("mission:remove-integrations", async () => {
+    const r = await integrationActions.remove();
     showIntegrationResult("Integrations", r.message);
     return r;
   });
@@ -489,12 +500,12 @@ app.whenReady().then(async () => {
     setMuted: async muted => voice?.mute(muted) ?? false,
     onOpen: () => showWindow(paths.preload),
     onCheckForUpdates,
-    onInstallIntegrations: () => {
-      const r = installIntegrations();
+    onInstallIntegrations: async () => {
+      const r = await integrationActions.install();
       showIntegrationResult(r.ok ? "Integrations installed" : "Install failed", r.message);
     },
-    onRemoveIntegrations: () => {
-      const r = removeIntegrations();
+    onRemoveIntegrations: async () => {
+      const r = await integrationActions.remove();
       showIntegrationResult("Integrations", r.message);
     },
     onQuit: () => {

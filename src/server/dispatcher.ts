@@ -1039,8 +1039,21 @@ export class Dispatcher {
           : { args: [] as string[], instrumented: true, missionMcp: false };
         // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
         const geminiLaunch = task.agent === "gemini"
-          ? prepareGeminiLaunch(stateHome, process.env, resolveOwnedRuntime(currentOwnedRuntime()))
-          : { args: [] as string[], env: {} as Record<string, string>, instrumented: true };
+          ? prepareGeminiLaunch(
+              stateHome,
+              process.env,
+              resolveOwnedRuntime(currentOwnedRuntime()),
+              {
+                cwd: wt.path,
+                // Mission's server for this launch alone, in its private Gemini home; the
+                // operator's own registration is replaced for this launch, not used.
+                descriptor: missionMcp ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome) : null,
+                // Out of band, beside every GEMINI.md it loads: the same channel the embedded
+                // runtime uses, so the block is not also in turn one (`standingPrefix`).
+                standingInstructions: standing.mechanism === "gemini-home-memory" ? standing.text : "",
+              },
+            )
+          : { args: [] as string[], env: {} as Record<string, string>, instrumented: true, missionMcp: false };
         const launchEnv = { ...advisorEnv, ...geminiLaunch.env };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
         // Refuse incomplete ask-channel setup before the session can start.
@@ -1220,7 +1233,7 @@ export class Dispatcher {
       // A launch registration is reported by the builders that actually produced it.
       // A machine install rides no argv: reuse the pre-worktree probe's answer.
       const missionMcpRegistered = missionTools?.mechanism === "mcp-client"
-        ? codexLaunch.missionMcp || askChannel.missionMcp
+        ? codexLaunch.missionMcp || askChannel.missionMcp || geminiLaunch.missionMcp
         : toolsAvailability?.available === true;
       if (missionMcp && !missionMcpRegistered) {
         throw new Error(

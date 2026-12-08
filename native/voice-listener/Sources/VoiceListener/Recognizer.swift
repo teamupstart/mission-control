@@ -87,6 +87,20 @@ struct Recognizer {
         word.trimmingCharacters(in: separatorBoundary).replacingOccurrences(of: "’", with: "'").lowercased()
     }
 
+    /// The focus command's verbs, as `src/shared/voice-commands.ts` spells them: "focus" on its own,
+    /// and "switch" or "swap" when one of the forms of "to" follows.
+    static let focusVerb = "focus"
+    static let switchVerbs: Set<String> = ["switch", "swap"]
+    static let toForms: Set<String> = ["to", "two", "too", "2"]
+
+    /// Whether the word at `index` is a focus verb: "focus", or "switch" or "swap" before a "to".
+    static func isFocusVerb(_ words: [TimedWord], at index: Int) -> Bool {
+        func bare(_ i: Int) -> String { words[i].text.trimmingCharacters(in: .punctuationCharacters).lowercased() }
+        let word = bare(index)
+        if word == focusVerb { return true }
+        return switchVerbs.contains(word) && index + 1 < words.count && toForms.contains(bare(index + 1))
+    }
+
     static func applyAddressCorrection(_ name: String, in range: Range<Int>, roster: [String], separator: String? = nil,
                                        text: inout String, words: inout [TimedWord]) {
         guard range.lowerBound == 0, !range.isEmpty, range.upperBound <= words.count else { return }
@@ -97,6 +111,14 @@ struct Recognizer {
         // Only a call sign spelled the same way may claim it.
         if let separator, let opening = text.split(whereSeparator: { $0.isWhitespace }).first,
            bareWord(opening) == bareWord(separator), bareWord(name) != bareWord(separator) { return }
+        // Never rewrite the focus verb, alone or inside a longer replacement: the router reads
+        // "focus Steve" and "switch to Steve" as a command, and a roster spelling over the verb
+        // would turn it into an address. A word before the verb is still corrected, as D12
+        // decided, although a roster name there also makes an address (docs/voice.md, "Focus
+        // command measurements").
+        // Compared without any punctuation, quotes included: the daemon's grammar reads “focus Steve” as the
+        // command too, and this is how the correction below compares its own source words.
+        guard !range.contains(where: { isFocusVerb(words, at: $0) }) else { return }
         let tokens = text.split(maxSplits: range.count, whereSeparator: { $0.isWhitespace }).prefix(range.count)
         guard tokens.count == range.count, let first = tokens.first, let last = tokens.last,
               let start = first.firstIndex(where: { $0.isLetter || $0.isNumber }),

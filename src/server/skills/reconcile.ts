@@ -14,7 +14,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { SkillsConfig } from "@shared/protocol.ts";
 import { envVar } from "@shared/harness-runtime.mjs";
-import { CLAUDE_SKILLS, HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
+import { CLAUDE_SKILLS, HARNESS_CAPABILITIES, harnessAvailable } from "@shared/harness-capabilities.ts";
 import type { SkillsSpec, ExtensionsSpec } from "@shared/harness-capabilities.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { SKILL_DIR_PREFIXES, missionSkillDirName, skillIdFromDirName, skillEnabled } from "@shared/skills.ts";
@@ -22,6 +22,7 @@ import { PI_EXTENSION_OUTPUT, piExtensionPath } from "../config.ts";
 import { isManagedPiExtensionTarget } from "../extensions/pi-paths.ts";
 import { commitExtensionIntent, publishExtensionLink, removeExtensionLink, type ExtensionIntentCommit } from "../extensions/pi-link-publication.ts";
 import { skillSourceDir } from "./catalog.ts";
+import { configuredHome } from "../util/configured-home.ts";
 import type { Catalog } from "./catalog.ts";
 
 // Sync `~/.claude/skills/mission-<id>` against the enabled set.
@@ -62,12 +63,14 @@ import type { Catalog } from "./catalog.ts";
  * The spec's `dirEnvVar` still wins over both, so a test (or an operator) that genuinely
  * wants a specific directory names it and gets it.
  */
-export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "isolatedDirName">): string {
+export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "homeVariable" | "isolatedDirName">): string {
   const named = process.env[spec.dirEnvVar];
   if (named) return named;
   const home = envVar("HOME");
   if (home) return join(home, spec.isolatedDirName);
-  return join(homedir(), ...spec.homeDir);
+  // The harness's own home rule, so a moved home installs where the harness will look.
+  const moved = spec.homeVariable ? configuredHome(process.env[spec.homeVariable]) : null;
+  return join(moved ?? homedir(), ...spec.homeDir);
 }
 
 /**
@@ -100,11 +103,47 @@ export function claudeSkillsDir(): string {
  * pointed at one path: reconciling the same directory twice would have the second pass
  * re-decide the first's writes, and report every link a second time.
  */
-export function skillsDirs(): string[] {
+export function skillsDirs(geminiEnabled = previewHarnessGate()): string[] {
+  return declaredSkillsDirs((agent) => harnessAvailable(agent, geminiEnabled));
+}
+
+/**
+ * Whether the Gemini preview flag is on, as the daemon reads it. Registered rather than imported
+ * because the flag store opens SQLite, and this module is also loaded by processes that must not:
+ * the Foreman worker and the standalone installers. A process that registers nothing treats the
+ * preview harness as off, so it neither fills nor clears `~/.gemini/skills`; the daemon reconciles
+ * that directory when it starts.
+ */
+let previewHarnessGate: () => boolean = () => false;
+
+/** Called once by the daemon at startup with its live flag reader. */
+export function setPreviewHarnessGate(read: () => boolean): void {
+  previewHarnessGate = read;
+}
+
+/**
+ * Every directory a declaring harness WOULD own, preview flags ignored.
+ *
+ * `skillsDirs()` leaves a preview harness out while its flag is off, so a Mission Control
+ * install never writes into `~/.gemini/skills` for an operator who has not opted in. This is
+ * the wider set teardown needs: a link written while the flag was on is still ours to remove
+ * after it is turned off.
+ */
+export function allSkillsDirs(): string[] {
+  return declaredSkillsDirs(() => true);
+}
+
+/** Directories a preview harness declares while its flag is off: ours to clear, not to fill. */
+export function heldSkillsDirs(geminiEnabled = previewHarnessGate()): string[] {
+  const active = new Set(skillsDirs(geminiEnabled));
+  return allSkillsDirs().filter((dir) => !active.has(dir));
+}
+
+function declaredSkillsDirs(include: (agent: (typeof AGENT_TYPES)[number]) => boolean): string[] {
   const seen = new Set<string>();
   for (const agent of AGENT_TYPES) {
     const spec = HARNESS_CAPABILITIES[agent].skills;
-    if (spec) seen.add(skillsDirFor(spec));
+    if (spec && include(agent)) seen.add(skillsDirFor(spec));
   }
   return [...seen];
 }
@@ -683,7 +722,7 @@ export function skillDrift(cfg: SkillsConfig, catalog: Catalog, dirs: string[] =
  * So the honest use is teardown of an install that is going away with no panel left to
  * click: `hooks/install.mjs --uninstall`, walking out of a checkout.
  */
-export function uninstallSkillLinks(dirs: string[] = skillsDirs()): ReconcileResult {
+export function uninstallSkillLinks(dirs: string[] = allSkillsDirs()): ReconcileResult {
   return reconcileSkillLinks(
     { enabled: false, alwaysDraftPr: false, commitPlanHtml: false, planStorage: "repository" as const, grillFirstKinds: [], defaultSkillEnabled: false, skills: {}, generation: 0, generationAt: 0 },
     { readable: true, skills: [], present: new Set(), problems: [] },

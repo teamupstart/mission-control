@@ -527,8 +527,13 @@ export class PendingTurnManager {
     });
     // Replays can find a row already sending. Subscribe before registry observers or the drain can settle it.
     onQueued?.(pendingTurn.id);
-    this.registry.refreshPendingTurns(pendingTurn.noteKey);
-    this.scheduleDrain(pendingTurn.noteKey);
+    try {
+      this.registry.refreshPendingTurns(pendingTurn.noteKey);
+    } finally {
+      // The row has committed. An observer of the refreshed session that throws can stop this
+      // manager's own observer from seeing it, so arm the drain here either way.
+      this.scheduleDrain(pendingTurn.noteKey);
+    }
     return {
       ok: true,
       pasted: false,

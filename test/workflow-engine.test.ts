@@ -247,7 +247,7 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
 
   let active = 0;
   let maxActive = 0;
-  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [] };
+  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [], gemini: [] };
   const runner = (id: LlmRunnerId): LlmRunner => ({
     id,
     label: id,

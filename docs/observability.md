@@ -826,7 +826,10 @@ the list, such as a dashboard validator, reads it from there rather than restati
     Removed from `mission.session.effort.selections`: `applies`. Contributions that differ only
     in a dropped label aggregate into one series. Every dropped label is still on the matching
     span, either as a span attribute or, for `actor`, as `mission.actor.kind`, which every span
-    carries. A test refuses a shape that drops a label no span carries.
+    carries. A test refuses a shape that drops a label no span carries. `outcome` on
+    `mission.dispatches` and `origin` on `mission.sessions.started` stay, because the
+    [task-launch adoption panels](observability-dashboards.md#installations-that-launched-a-task)
+    filter on them, and `test/telemetry-task-launch-adoption.test.ts` refuses a shape that drops them.
   - **Distributions only where percentiles matter.** `mission.session.turn.duration`,
     `mission.dispatch.duration`, `mission.workflow.duration` and `mission.workflow.node.duration`
     stay histograms. Every other histogram is exported as a `<name>.sum` counter, in the

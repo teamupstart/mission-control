@@ -20,7 +20,10 @@ test("guard 2: the route oracle's Focus and terminal entries are the ones `main`
     "POST /api/sessions/:id/focus": "404 {\"error\":\"no such session\"}",
     "PUT /api/terminals/config": "400 {\"error\":\"[\\n  {\\n    \\\"code\\\": \\\"custom\\\",\\n    \\\"path\\\": [],\\n    \\\"message\\\": \\\"empty config update\\\"\\n  }\\n]\"}",
   };
-  const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")));
+  // A voice focus ("focus Steve") shares only the word: its request routes are voice routes, gated
+  // by the `voice` flag, and the digest below records them. They are not the terminal Focus feature.
+  const current = Object.fromEntries(Object.entries(oracle).filter(([key]) => /focus|terminal/i.test(key) && !key.includes("/dispatch/")
+    && !key.includes("/api/voice/focus-requests/")));
   assert.deepEqual(current, recorded);
 });
 
@@ -130,10 +133,18 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // which answer 404 with `achievements` off.
   // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
   // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
+  // Gemini Phase 2 makes the embedded runtime Gemini's default: GET /api/harnesses/config's
+  // default body reports `sessionRuntime.gemini: "sdk"` (no new route).
+  // Gemini Phase 4 adds `geminiTransport` to GET /api/llm/config and GET /api/llm/status, an
+  // `available` flag and the Gemini row to the status's `runners`, and lists `gemini` in
+  // POST /api/foreman/planner/health's runner enum error (no new route).
+  // Voice focus adds POST /api/voice/focus-requests/:id/claim and /complete, which answer 404 with Voice off.
+  // Gemini Phase 3 lists `gemini-mcp-trust` in POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
-  assert.equal(others.length, 530);
+  assert.equal(others.length, 532);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "08e14419b7281ceb7bc85d2cf7b18f6aa316b8d73b6989b02d3f165235625a86");
+    "021d8a0e17f5a648865b3964a17fa9ba13b83f542352a2069e78020737159c94");
 });
 
 function sourceFiles(dir: string): string[] {

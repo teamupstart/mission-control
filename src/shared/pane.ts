@@ -184,6 +184,22 @@ export function messageBlockReason(s: Messageable): "pipeline" | "no-pane" | nul
 }
 
 /**
+ * What the reply box says when it cannot take a message, keyed by why: a `messageBlockReason`, or
+ * `menu` while a session's own menu waits for a pick. The composer's placeholder and a voice
+ * focus's "message box is unavailable" notice both read it, so the two never disagree.
+ */
+export const COMPOSER_UNAVAILABLE_TEXT = {
+  "no-pane": "No pane to send to",
+  pipeline: "A pipeline drives this session",
+  menu: "Waiting on a menu",
+} as const;
+
+/** The same reason as one sentence, for a notice: "No pane to send to." */
+export function composerUnavailableSentence(reason: keyof typeof COMPOSER_UNAVAILABLE_TEXT): string {
+  return COMPOSER_UNAVAILABLE_TEXT[reason] + ".";
+}
+
+/**
  * SDK names live on the supervisor's row. Terminal Rename needs the innermost
  * backend's capability, which the daemon projects from its adapters. The pane-only
  * fallback preserves compatibility with snapshots from older daemons.

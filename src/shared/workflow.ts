@@ -918,6 +918,7 @@ export interface WorkflowSubmissionEvidenceCoverage {
 const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
   claude: "claude-sonnet-5-5",
   codex: providerModelDefault("codex", "balanced"),
+  gemini: providerModelDefault("gemini", "balanced"),
 };
 
 export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
@@ -1077,7 +1078,12 @@ export function personaEffortLevels(
   model: string | null,
 ): readonly ThinkingLevel[] {
   if (runner !== null) return launchEffortLevels(runner, model);
-  const [first, ...rest] = LLM_RUNNER_IDS;
+  // A provider with no effort control at all (Gemini) cannot be asked for any level: it runs
+  // at its own default and the routing line says the level was unsupported. Counting it here
+  // would empty the intersection and take effort away from every inheriting Persona, so only
+  // providers that offer levels decide which ones survive whatever Inherit resolves to.
+  const [first, ...rest] = LLM_RUNNER_IDS.filter((id) => launchEffortLevels(id, null).length > 0);
+  if (!first) return [];
   return launchEffortLevels(first, model).filter((level) =>
     rest.every((id) => launchEffortLevels(id, model).includes(level)));
 }

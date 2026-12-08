@@ -486,7 +486,8 @@ test("native Always-on audio through recognition and the router: the focus comma
       const scored = new Set(rows.flatMap(row => row.entryIds));
       const unmatched = entries.filter(entry => !scored.has(entry.id))
         .map(entry => ({ id: entry.id, text: entry.text, rule: entry.rule, outcome: focusOutcomeOf(entry), route: routeOf(entry),
-          acted: acted(entry), ms: entry.time - fedAt }));
+          // Withdrawing an unsure card rewrites its outcome to cancelled: it opened a card all the same.
+          acted: acted(entry) || cancelled.has(entry.id), ms: entry.time - fedAt }));
       results[set] = { rows, summary: summarizeFocus(cases, rows), unmatched };
       report[set] = results[set];
       writeFileSync(out, JSON.stringify(report, null, 1));

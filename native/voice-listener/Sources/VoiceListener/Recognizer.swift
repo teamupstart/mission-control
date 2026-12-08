@@ -104,7 +104,9 @@ struct Recognizer {
         // "focus Steve" as a command, and a roster spelling over the verb would turn it into an
         // address. A word before the verb is still corrected, as D12 decided, although a roster
         // name there also makes an address (docs/voice.md, "Focus command measurements").
-        guard !words[range].contains(where: { bareWord($0.text) == focusVerb }) else { return }
+        // Compared without any punctuation, quotes included: the daemon's grammar reads “focus Steve” as the
+        // command too, and this is how the correction below compares its own source words.
+        guard !words[range].contains(where: { $0.text.trimmingCharacters(in: .punctuationCharacters).lowercased() == focusVerb }) else { return }
         let tokens = text.split(maxSplits: range.count, whereSeparator: { $0.isWhitespace }).prefix(range.count)
         guard tokens.count == range.count, let first = tokens.first, let last = tokens.last,
               let start = first.firstIndex(where: { $0.isLetter || $0.isNumber }),

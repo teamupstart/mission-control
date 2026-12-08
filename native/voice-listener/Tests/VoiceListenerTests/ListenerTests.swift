@@ -224,8 +224,10 @@ final class ListenerTests: XCTestCase {
             }
         }
         let roster = ["Steve", "Luna", "Release Captain"]
-        // A one-word suggestion over the verb itself, in any case and punctuation.
-        for (original, name) in [("focus Steve", "Steve"), ("Focus, Luna.", "Luna"), ("FOCUS Steve", "Steve")] {
+        // A one-word suggestion over the verb itself, in any case and punctuation, quoted or bracketed too:
+        // the daemon's grammar reads each of these as the command.
+        for (original, name) in [("focus Steve", "Steve"), ("Focus, Luna.", "Luna"), ("FOCUS Steve", "Steve"),
+                                 ("“focus Steve”", "Steve"), ("\"Focus, Luna.\"", "Luna"), ("(focus Steve)", "Steve")] {
             var text = original
             var words = timed(original)
             let decoded = words.map(\.text)

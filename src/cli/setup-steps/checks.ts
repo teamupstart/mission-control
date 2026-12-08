@@ -3,8 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DAEMON_PROTOCOL_CAPABILITIES, daemonHealthCompatibility } from "@shared/daemon-protocol.ts";
 import { daemonBaseUrl, readDaemonToken, tokenFileCandidates, type DaemonEnv } from "../../mod/daemon-link.ts";
-import { MOD_NAME } from "../../mod/constants.ts";
-import { DEFAULT_MOD, MOD_PLUGIN_NAMES, MOD_VERSIONS, modPluginId, type ModVersion } from "@shared/mod-plugins.ts";
+import { MOD_MARKETPLACE, MOD_PLUGIN_NAMES, MOD_VERSIONS, RETIRED_MOD, SHIPPED_MOD, modPluginId, type ModVersion } from "@shared/mod-plugins.ts";
 import allowedCalls from "../../mod/allowed-calls.json" with { type: "json" };
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { readModVersion } from "../../server/mod-stage.ts";
@@ -29,17 +28,14 @@ function isAllowedModCall(path: string, allowed: { exact: string[]; prefixes: st
   return allowed.exact.includes(bare) || allowed.prefixes.some((prefix) => bare.startsWith(prefix));
 }
 
-/** v1's `name@marketplace`. Kept for v1's own callers; setup and doctor name the selected mod with `modPluginId`. */
-export const MOD_PLUGIN_ID = modPluginId("v1");
-
 /** `path` as one shell argument: left bare when it is plainly safe, else single-quoted. */
 export function shellArg(path: string): string {
   return /^[A-Za-z0-9_/.:@%+=,-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
 }
 
 /** The two commands that install the mod by hand, printed whenever setup could not. */
-export function recoveryCommands(stateDir: string, claude: string = "claude", version: ModVersion = DEFAULT_MOD): [string, string] {
-  return [`${claude} plugin marketplace add ${shellArg(join(stateDir, "mod"))}`, `${claude} plugin install ${modPluginId(version)} --scope user`];
+export function recoveryCommands(stateDir: string, claude: string = "claude"): [string, string] {
+  return [`${claude} plugin marketplace add ${shellArg(join(stateDir, "mod"))}`, `${claude} plugin install ${modPluginId(SHIPPED_MOD)} --scope user`];
 }
 
 /** How to spell the discovered claude in a command a person pastes: bare when it came from `PATH`, else its quoted path. */
@@ -56,27 +52,15 @@ export interface InstalledMod {
   installPath: string | null;
 }
 
-/** Both shipped mods as one `claude plugin list` shows them, and which of them setup and doctor judge. */
+/** The shipped and the retired mod as one `claude plugin list` shows them. */
 export interface InstalledListing {
   mods: Record<ModVersion, InstalledMod | null>;
-  /** The mod being judged: setup's choice, else the one installed at user scope (`selectedMod`). */
-  version: ModVersion;
-  /** `mods[version]`. */
+  /** The shipped mod, `mods[SHIPPED_MOD]`: the one setup installs and doctor judges. */
   mod: InstalledMod | null;
 }
 
-/**
- * The mod doctor judges when setup did not name one: v1 only while v1 alone is installed at user
- * scope (a machine that chose `--mod v1`), otherwise the default, v2.
- */
-export function selectedMod(mods: Record<ModVersion, InstalledMod | null>, chosen?: ModVersion): ModVersion {
-  if (chosen) return chosen;
-  const atUser = (version: ModVersion) => mods[version]?.scope === "user";
-  return atUser("v1") && !atUser("v2") ? "v1" : DEFAULT_MOD;
-}
-
 /** Both mods as `claude plugin list --json` shows them, each `null` when absent, or an error string. */
-export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps, chosen: ModVersion | undefined = deps.mod): Promise<InstalledListing | { error: string }> {
+export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps): Promise<InstalledListing | { error: string }> {
   const listing = await deps.exec(claude.path, ["plugin", "list", "--json"], { timeoutMs: 30_000 });
   if (listing.code !== 0) return { error: `\`claude plugin list\` failed: ${listing.stderr.trim() || `exit ${listing.code}`}` };
   let parsed: unknown;
@@ -113,8 +97,7 @@ export async function readInstalledMod(claude: ClaudeCli, deps: SetupDeps, chose
       mods[version] ??= mod;
     }
   }
-  const version = selectedMod(mods, chosen);
-  return { mods, version, mod: mods[version] };
+  return { mods, mod: mods[SHIPPED_MOD] };
 }
 
 /** Inspect the registered source before installing from the named marketplace. */
@@ -124,7 +107,7 @@ export async function readModMarketplace(claude: ClaudeCli, deps: SetupDeps): Pr
   try {
     const rows: unknown = JSON.parse(result.stdout);
     if (!Array.isArray(rows)) throw new Error("not a list");
-    const row = rows.find((entry: unknown) => typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === MOD_NAME) as { source?: unknown; path?: unknown } | undefined;
+    const row = rows.find((entry: unknown) => typeof entry === "object" && entry !== null && (entry as { name?: unknown }).name === MOD_MARKETPLACE) as { source?: unknown; path?: unknown } | undefined;
     if (!row) return { path: null };
     if (row.source !== "directory" || typeof row.path !== "string") return { error: "The mission-control marketplace is not registered as a local directory. Remove it before running setup." };
     return { path: row.path };
@@ -248,9 +231,8 @@ export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing
   // Replacing an installed build is uninstall then install (a plain install does not replace it), so
   // the by-hand fix for a stale mod starts with the uninstall that `mctl setup` itself runs.
   const bin = claudeCommand(claude);
-  const version = "error" in listed ? (deps.mod ?? DEFAULT_MOD) : listed.version;
-  const pluginId = modPluginId(version);
-  const reinstall = [`${bin} plugin uninstall ${pluginId} --scope user`, ...recoveryCommands(deps.stateDir, bin, version)].join(" && ");
+  const pluginId = modPluginId(SHIPPED_MOD);
+  const reinstall = [`${bin} plugin uninstall ${pluginId} --scope user`, ...recoveryCommands(deps.stateDir, bin)].join(" && ");
   // Every outcome reports both mod checks, so a person always sees the same six lines and the
   // "X of N" summary counts the whole set; a check that cannot run says so and fails.
   const cannotCheck = (why: string): DoctorCheck => ({ name: "mod-current", status: "fail", message: "cannot be checked: " + why, fix: "Fix the mod-enabled check first." });
@@ -258,7 +240,12 @@ export async function checkInstalled(claude: ClaudeCli, deps: SetupDeps, listing
   const mod = listed.mod;
   if (!mod) return [{ name: "mod-enabled", status: "fail", message: `${pluginId} is not installed`, fix: "Run `mctl setup`." }, cannotCheck("the mod is not installed")];
   const checks: DoctorCheck[] = [];
-  if (mod.enabled && mod.scope === "user" && mod.errors.length > 0) {
+  const retired = listed.mods[RETIRED_MOD];
+  if (retired?.scope === "user") {
+    // Both at once run two banners, launchers and dispatch tools; setup uninstalls the retired one.
+    const retiredId = modPluginId(RETIRED_MOD);
+    checks.push({ name: "mod-enabled", status: "fail", message: `the retired v1 mod ${retiredId} is still installed at user scope beside ${pluginId}`, fix: `Run \`mctl setup\`, which uninstalls it, or by hand: ${bin} plugin uninstall ${retiredId} --scope user` });
+  } else if (mod.enabled && mod.scope === "user" && mod.errors.length > 0) {
     checks.push({ name: "mod-enabled", status: "fail", message: `${pluginId} failed to load: ${mod.errors.join("; ")}`, fix: "Run `mctl setup`." });
   } else if (mod.enabled && mod.scope === "user") {
     checks.push({ name: "mod-enabled", status: "ok", message: `${pluginId} is installed and enabled at user scope` });
@@ -295,10 +282,10 @@ export function calledPaths(bundle: string): string[] {
  * `mod-calls`: the staged bundle reaches only the daemon paths in `src/mod/allowed-calls.json`,
  * and `claude plugin validate` accepts the plugin.
  */
-export async function checkModCalls(claude: ClaudeCli | null, deps: SetupDeps, version: ModVersion = deps.mod ?? DEFAULT_MOD): Promise<DoctorCheck> {
+export async function checkModCalls(claude: ClaudeCli | null, deps: SetupDeps): Promise<DoctorCheck> {
   // Inside `mctl setup` the same bytes were just certified before they were published; reuse that verdict.
   if (deps.runCache?.modCalls) return deps.runCache.modCalls;
-  return checkModCallsAt(claude, deps, join(deps.stateDir, "mod", MOD_PLUGIN_NAMES[version]));
+  return checkModCallsAt(claude, deps, join(deps.stateDir, "mod", MOD_PLUGIN_NAMES[SHIPPED_MOD]));
 }
 
 /** The `mod-calls` check for the plugin folder at `pluginDir`: the staged mod, or a copy about to be published. */
@@ -382,11 +369,8 @@ export async function runChecks(deps: SetupDeps): Promise<DoctorCheck[]> {
     checks.push({ name: "mod-enabled", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
     checks.push({ name: "mod-current", status: "fail", message: "cannot be checked without claude", fix: "Fix the claude check first." });
   }
-  // mod-calls judges the same mod the listing selected: setup's choice, or the one installed.
-  const listed = listing ? await listing : null;
-  const judged = listed && !("error" in listed) ? listed.version : (deps.mod ?? DEFAULT_MOD);
-  checks.push(await checkModCalls(claude, deps, judged));
-  checks.push(await checkKeys(deps, judged));
+  checks.push(await checkModCalls(claude, deps));
+  checks.push(await checkKeys(deps));
   checks.push(checkForemanLaunchAgent(deps));
   return checks;
 }
@@ -399,5 +383,5 @@ async function runDevChecks(deps: SetupDeps, pluginDir: string): Promise<DoctorC
   const { check, claude } = await checkClaude(deps);
   const health = await fetchHealth(deps);
   const canRun = (await checkModsCanLoad(claude, deps, null)).filter((c) => c.name !== "mods-can-load");
-  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps, deps.mod ?? DEFAULT_MOD), checkForemanLaunchAgent(deps)];
+  return [check, checkDaemon(health, deps), checkFlag(health.body), await checkToken(health.body, deps), ...canRun, await checkDevPlugin(pluginDir), await checkKeys(deps), checkForemanLaunchAgent(deps)];
 }

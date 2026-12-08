@@ -125,9 +125,9 @@ test("reading tells a missing or empty file from one that is not JSON, and a wri
   assert.deepEqual(readdirSync(join(dir, "nested")), ["keybindings.json"], "no temporary sibling is left behind");
 });
 
-function keysRig(mod: "v1" | "v2" = "v2") {
+function keysRig() {
   const home = tempDir("mission-keys-step-");
-  const deps = resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod"), mod });
+  const deps = resolveDeps({ env: { HOME: home }, home, stateDir: join(home, "state"), modSource: join(home, "mod") });
   const path = join(home, ".claude", "keybindings.json");
   const read = () => JSON.parse(readFileSync(path, "utf8")) as unknown;
   const write = (file: unknown) => {
@@ -170,32 +170,29 @@ test("the keys step refuses a file that is not JSON rather than writing over it"
   assert.equal(readFileSync(r.path, "utf8"), "{ broken");
 });
 
-test("--off removes the chords, and the v1 mod has none to bind", async () => {
+test("--off removes the chords", async () => {
   const r = keysRig();
   assert.equal((await r.run(true)).message, "no Mission Control keyboard shortcuts were bound");
   await r.run();
   assert.equal((await r.run(true)).message, `removed ${HEADLESS_SHORTCUTS.length} Mission Control keyboard shortcuts from ${r.path}`);
   assert.deepEqual(blocksOf(r.read()), [], "the block the step made goes with its entries");
-
-  const v1 = keysRig("v1");
-  assert.deepEqual(await v1.run(), { id: "keys", status: "ok", message: "the v1 mod has no keyboard shortcuts to bind" });
 });
 
 test("doctor's keys check warns with the fix until every chord is bound in Chat", async () => {
   const r = keysRig();
-  const none = await checkKeys(r.deps, "v2");
+  const none = await checkKeys(r.deps);
   assert.equal(none.status, "warn");
   assert.equal(none.message, "23 of 23 keyboard shortcuts are not bound (ctrl+x i, ctrl+x d, ctrl+x 1, ctrl+x 2, …)");
   assert.match(none.fix ?? "", /Run `mctl setup`/);
 
   r.write(earlierBuild());
   assert.equal(
-    (await checkKeys(r.deps, "v2")).message,
+    (await checkKeys(r.deps)).message,
     "23 of 23 keyboard shortcuts are not bound in the Chat context, the one Claude Code runs commands from (ctrl+x i, ctrl+x d, ctrl+x 1, ctrl+x 2, …)",
   );
 
   await r.run();
-  assert.deepEqual(await checkKeys(r.deps, "v2"), { name: "keys", status: "ok", message: "all 23 keyboard shortcuts are bound" });
+  assert.deepEqual(await checkKeys(r.deps), { name: "keys", status: "ok", message: "all 23 keyboard shortcuts are bound" });
 
   // A rebinding counts as bound; a missing one does not.
   const file = r.read() as { bindings: Blocks };
@@ -204,9 +201,8 @@ test("doctor's keys check warns with the fix until every chord is bound in Chat"
   delete chat["ctrl+x 1"];
   delete chat["ctrl+x /"];
   r.write(file);
-  assert.equal((await checkKeys(r.deps, "v2")).message, "1 of 23 keyboard shortcuts are not bound (ctrl+x /)");
+  assert.equal((await checkKeys(r.deps)).message, "1 of 23 keyboard shortcuts are not bound (ctrl+x /)");
 
   writeFileSync(r.path, "{");
-  assert.equal((await checkKeys(r.deps, "v2")).status, "warn", "an unreadable file is a warning, never a failure");
-  assert.equal((await checkKeys(r.deps, "v1")).status, "ok");
+  assert.equal((await checkKeys(r.deps)).status, "warn", "an unreadable file is a warning, never a failure");
 });

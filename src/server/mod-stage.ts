@@ -2,8 +2,10 @@ import { randomBytes } from "node:crypto";
 import { cp, lstat, mkdir, readFile, readdir, readlink, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { MOD_NAME as PLUGIN_NAME } from "../mod/constants.ts";
-import { MOD_PLUGIN_NAMES, MOD_VERSIONS } from "@shared/mod-plugins.ts";
+import { MOD_MARKETPLACE, MOD_PLUGIN_NAMES, RETIRED_MOD, SHIPPED_MOD } from "@shared/mod-plugins.ts";
+
+/** The shipped plugin's folder in the marketplace: where its manifest and version live. */
+const PLUGIN_DIR = MOD_PLUGIN_NAMES[SHIPPED_MOD];
 
 /** A state-home override must not register a pooled checkout, including through a symlink. */
 export async function refuseCheckoutDestination(path: string, home: string = homedir()): Promise<void> {
@@ -63,7 +65,7 @@ export interface StagedMod {
 
 /** The version in a mod build's `plugin.json`, or throws when the folder is not a mod build. */
 export async function readModVersion(root: string): Promise<string> {
-  const raw = await readFile(join(root, PLUGIN_NAME, ".claude-plugin", "plugin.json"), "utf8");
+  const raw = await readFile(join(root, PLUGIN_DIR, ".claude-plugin", "plugin.json"), "utf8");
   let parsed: { version?: unknown };
   try {
     parsed = JSON.parse(raw) as { version?: unknown };
@@ -89,19 +91,25 @@ async function assertMarketplace(root: string): Promise<void> {
   }
   const m = manifest as { name?: unknown; plugins?: unknown } | null;
   const version = await readModVersion(root);
-  // Both shipped mods, each at its own folder and the build's one version: setup installs either.
-  for (const name of MOD_VERSIONS.map((v) => MOD_PLUGIN_NAMES[v])) {
-    const listing = Array.isArray(m?.plugins) ? m.plugins.find((p) => typeof p === "object" && p !== null && (p as { name?: unknown }).name === name) as { source?: unknown; version?: unknown } | undefined : undefined;
-    if (typeof m !== "object" || m === null || m.name !== PLUGIN_NAME || listing?.source !== `./${name}`) {
-      throw new Error(root + " has a marketplace.json that is not the " + PLUGIN_NAME + " marketplace listing the " + name + " plugin; run `npm run build:mod`");
-    }
-    if (listing.version !== version) throw new Error(root + " has inconsistent marketplace and plugin versions; run `npm run build:mod`");
+  const listed = (name: string) => Array.isArray(m?.plugins)
+    ? m.plugins.find((p) => typeof p === "object" && p !== null && (p as { name?: unknown }).name === name) as { source?: unknown; version?: unknown } | undefined
+    : undefined;
+  // The shipped mod, at its own folder and the build's one version.
+  const name = PLUGIN_DIR;
+  const listing = listed(name);
+  if (typeof m !== "object" || m === null || m.name !== MOD_MARKETPLACE || listing?.source !== `./${name}`) {
+    throw new Error(root + " has a marketplace.json that is not the " + MOD_MARKETPLACE + " marketplace listing the " + name + " plugin; run `npm run build:mod`");
+  }
+  if (listing.version !== version) throw new Error(root + " has inconsistent marketplace and plugin versions; run `npm run build:mod`");
+  // A marketplace that still offers the retired v1 mod would let Claude Code install it beside v2.
+  if (listed(MOD_PLUGIN_NAMES[RETIRED_MOD])) {
+    throw new Error(root + " has a marketplace.json that still lists the retired " + MOD_PLUGIN_NAMES[RETIRED_MOD] + " plugin; run `npm run build:mod`");
   }
 }
 
 async function assertBuild(source: string): Promise<void> {
-  const plugins = MOD_VERSIONS.map((v) => MOD_PLUGIN_NAMES[v]);
-  for (const file of [join(".claude-plugin", "marketplace.json"), ...plugins.flatMap((name) => [join(name, ".claude-plugin", "plugin.json"), join(name, "hooks", "register.js")])]) {
+  const name = PLUGIN_DIR;
+  for (const file of [join(".claude-plugin", "marketplace.json"), join(name, ".claude-plugin", "plugin.json"), join(name, "hooks", "register.js")]) {
     try {
       if (!(await stat(join(source, file))).isFile()) throw new Error("not a file");
     } catch {
@@ -170,7 +178,7 @@ export async function publishedIsCurrent(source: string, published: string): Pro
     const [a, b] = await Promise.all([listTree(source), listTree(published)]);
     if (a.length !== b.length || a.some((entry, i) => entry !== b[i])) return false;
     // A build always has its plugin manifest; two empty folders are not a mod to skip over.
-    if (!a.includes("f " + join(PLUGIN_NAME, ".claude-plugin", "plugin.json"))) return false;
+    if (!a.includes("f " + join(PLUGIN_DIR, ".claude-plugin", "plugin.json"))) return false;
     for (const entry of a) {
       const kind = entry[0];
       const rel = entry.slice(2);
@@ -261,7 +269,7 @@ async function stageModLocked(options: StageOptions): Promise<StagedMod> {
   // The new mod is live. A backup folder that cannot be removed is not a reason to report the
   // publish as failed, and the caller must still go on to install what was published.
   if (movedAside) await rm(previous, { recursive: true, force: true }).catch(() => undefined);
-  return { dest, pluginDir: join(dest, PLUGIN_NAME), version };
+  return { dest, pluginDir: join(dest, PLUGIN_DIR), version };
 }
 
 function describeError(error: unknown): string {

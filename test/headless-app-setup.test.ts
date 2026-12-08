@@ -175,7 +175,7 @@ test("the command is installed but not on PATH until the login shell's PATH has 
 /** A mod build with the layout `npm run build:mod` writes. */
 function writeModBuild(root: string, version: string): void {
   const bundle = 'fetch("/api/health");';
-  const plugins = ["mission-control", "mission-controller"];
+  const plugins = ["mission-controller"];
   mkdirSync(join(root, ".claude-plugin"), { recursive: true });
   writeFileSync(join(root, ".claude-plugin", "marketplace.json"), JSON.stringify({ name: "mission-control", owner: { name: "Mission Control" }, plugins: plugins.map((name) => ({ name, source: "./" + name, version })) }));
   for (const name of plugins) {
@@ -201,7 +201,7 @@ test("app-start staging is skipped with the flag off, and with it on publishes b
     assert.equal(log.length, 0);
 
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest, log: (l) => log.push(l) }), "staged");
-    assert.equal(JSON.parse(readFileSync(join(dest, "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
+    assert.equal(JSON.parse(readFileSync(join(dest, "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "2.3.0");
     assert.equal(claude.invocations().length, 0, "staging alone never runs claude");
     const inode = statSync(dest).ino;
     // Already identical: nothing is swapped.
@@ -494,7 +494,7 @@ test("the app-start wiring stages the bundled mod only when the running daemon r
     assert.equal(existsSync(join(state, "mod")), false);
     daemon.setFlag(true);
     assert.equal(await stageBundledModAtStart({ appRoot, stateDir: state, baseUrl: url, log: (l) => log.push(l) }), "staged");
-    assert.equal(JSON.parse(readFileSync(join(state, "mod", "mission-control", ".claude-plugin", "plugin.json"), "utf8")).version, "2.6.0");
+    assert.equal(JSON.parse(readFileSync(join(state, "mod", "mission-controller", ".claude-plugin", "plugin.json"), "utf8")).version, "2.6.0");
     // The shell calls exactly this function once the daemon is ready, and imports no other staging entry point.
     const index = readFileSync(join(import.meta.dirname, "..", "src", "main", "index.ts"), "utf8");
     assert.match(index, /await backgroundStart\.ready;\s*[^]*stageBundledModAtStart\(\{ appRoot, stateDir: stateDir\(\), baseUrl: BASE_URL/);
@@ -540,12 +540,12 @@ test("the Claude version and traffic-switch checks flip exactly at 2.1.287, 2.1.
 
 /** Installs the mod in the fake claude with a hooks folder the test controls. */
 function installModAt(m: Awaited<ReturnType<typeof machine>>, hooks: { json?: string; files?: string[] }): void {
-  const installPath = join(m.home, "plugin-cache", "mission-control");
+  const installPath = join(m.home, "plugin-cache", "mission-controller");
   rmSync(installPath, { recursive: true, force: true });
   mkdirSync(join(installPath, "hooks"), { recursive: true });
   if (hooks.json !== undefined) writeFileSync(join(installPath, "hooks", "hooks.json"), hooks.json);
   for (const file of hooks.files ?? []) writeFileSync(join(installPath, "hooks", file), "");
-  m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: true, installPath }] });
+  m.claude.update({ plugins: [{ id: "mission-controller@mission-control", version: "2.2.0", scope: "user", enabled: true, installPath }] });
 }
 
 const HEALTHY_HOOKS = { json: JSON.stringify({ modules: ["./register.js"] }), files: ["register.js"] };
@@ -587,7 +587,7 @@ test("mods-can-load warns when the mod is absent, disabled, erroring or unlistab
   const m = await machine();
   try {
     const read = async () => (await runChecks(resolveDeps(m.deps.setup()))).find((c) => c.name === "mods-can-load")!;
-    const id = "mission-control@mission-control";
+    const id = "mission-controller@mission-control";
     const cases: Array<[Parameters<typeof m.claude.update>[0], RegExp]> = [
       [{ plugins: [] }, /is not installed/],
       [{ plugins: [{ id, version: "2.2.0", scope: "user", enabled: false }] }, /is disabled at user scope/],
@@ -1180,26 +1180,26 @@ test("a staged mod counts as current only when the whole tree matches, not just 
     const { publishedIsCurrent } = await import("../src/server/mod-stage.ts");
     assert.equal(await publishedIsCurrent(source, published), true);
     // A new file in the bundled build that the published copy lacks, in a folder the old list never covered.
-    mkdirSync(join(source, "mission-control", "skills"), { recursive: true });
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# new\n");
+    mkdirSync(join(source, "mission-controller", "skills"), { recursive: true });
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# new\n");
     assert.equal(await publishedIsCurrent(source, published), false, "an added file is a difference");
-    mkdirSync(join(published, "mission-control", "skills"), { recursive: true });
-    writeFileSync(join(published, "mission-control", "skills", "new.md"), "# new\n");
+    mkdirSync(join(published, "mission-controller", "skills"), { recursive: true });
+    writeFileSync(join(published, "mission-controller", "skills", "new.md"), "# new\n");
     assert.equal(await publishedIsCurrent(source, published), true);
     // Changed bytes in a file outside the old list.
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# changed\n");
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# changed\n");
     assert.equal(await publishedIsCurrent(source, published), false, "changed bytes anywhere are a difference");
-    writeFileSync(join(published, "mission-control", "skills", "new.md"), "# changed\n");
+    writeFileSync(join(published, "mission-controller", "skills", "new.md"), "# changed\n");
     // An extra file only in the published copy.
     writeFileSync(join(published, "stray.txt"), "x");
     assert.equal(await publishedIsCurrent(source, published), false, "a stray published file is a difference");
     rmSync(join(published, "stray.txt"));
     assert.equal(await publishedIsCurrent(source, published), true);
     // And app start stages again, over an existing destination, when only such a file differs.
-    writeFileSync(join(source, "mission-control", "skills", "new.md"), "# newer\n");
+    writeFileSync(join(source, "mission-controller", "skills", "new.md"), "# newer\n");
     const log: string[] = [];
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "staged");
-    assert.equal(readFileSync(join(published, "mission-control", "skills", "new.md"), "utf8"), "# newer\n", "the existing destination holds the new bytes");
+    assert.equal(readFileSync(join(published, "mission-controller", "skills", "new.md"), "utf8"), "# newer\n", "the existing destination holds the new bytes");
     assert.equal(await stageModAtStart({ flagOn: async () => true, source, dest: published, log: (l) => log.push(l) }), "current");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -1369,7 +1369,7 @@ test("the readiness read shares one live claude probe between reads, and the set
     // The kept answer is the real one, shown on every row.
     assert.equal((await headlessReadiness(deps)).rows.find((r) => r.id === "mods-can-load")!.state, "ok");
     // After the window, one new probe, which sees a change.
-    m.claude.update({ plugins: [{ id: "mission-control@mission-control", version: "2.2.0", scope: "user", enabled: false }] });
+    m.claude.update({ plugins: [{ id: "mission-controller@mission-control", version: "2.2.0", scope: "user", enabled: false }] });
     clock += 2_000;
     const later = await headlessReadiness(deps);
     assert.equal(probes(), 2);

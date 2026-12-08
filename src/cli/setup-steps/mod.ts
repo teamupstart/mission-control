@@ -1,13 +1,13 @@
 import { join } from "node:path";
-import { DEFAULT_MOD, MOD_PLUGIN_NAMES, modPluginId, otherMod, type ModVersion } from "@shared/mod-plugins.ts";
+import { MOD_PLUGIN_NAMES, RETIRED_MOD, SHIPPED_MOD, modPluginId } from "@shared/mod-plugins.ts";
 import { findClaude, type ClaudeCli } from "../claude-cli.ts";
 import { publishedIsCurrent, readModVersion, refuseCheckoutDestination, stageMod, withModLock } from "../../server/mod-stage.ts";
 import { checkDevPlugin, checkModCallsAt, claudeCommand, readInstalledMod, readModMarketplace, recoveryCommands } from "./checks.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import type { DoctorCheck, SetupStepOptions, SetupStepResult } from "./types.ts";
 
-// Owner: P14. Finds `claude`, stages the built mods by rename, installs the chosen one at user scope
-// (v2 unless `--mod v1`) and uninstalls the other.
+// Owner: P14. Finds `claude`, stages the built mod by rename, installs v2 at user scope and
+// uninstalls the retired v1 mod when it finds one there.
 export const id = "mod" as const;
 export const owner = "P14" as const;
 export const implemented = true;
@@ -28,10 +28,10 @@ function isAlreadyAdded(text: string): boolean {
 const failed = (message: string): SetupStepResult => ({ id, status: "failed", message });
 
 /** A failed install: the cause and the two commands that finish it by hand. */
-function installFailure(cause: string, stateDir: string, claude: string, replacing = false, version: ModVersion = DEFAULT_MOD): SetupStepResult {
-  const [add, install] = recoveryCommands(stateDir, claude, version);
+function installFailure(cause: string, stateDir: string, claude: string, replacing = false): SetupStepResult {
+  const [add, install] = recoveryCommands(stateDir, claude);
   // A plain install does not replace an installed build, so replacing one starts with the uninstall.
-  const steps = replacing ? ["" + claude + " plugin uninstall " + modPluginId(version) + " --scope user", add, install] : [add, install];
+  const steps = replacing ? ["" + claude + " plugin uninstall " + modPluginId(SHIPPED_MOD) + " --scope user", add, install] : [add, install];
   return failed(cause + "\nTo finish by hand, run:\n  " + steps.join("\n  "));
 }
 
@@ -65,16 +65,16 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   try {
     // Refused before the lock is taken: the lock is a folder beside the destination.
     await refuseCheckoutDestination(modDir, deps.home);
-    return await withModLock(modDir, () => installLocked(claude, bin, deps, modDir, deps.mod ?? DEFAULT_MOD));
+    return await withModLock(modDir, () => installLocked(claude, bin, deps, modDir));
   } catch (error) {
     return failed(error instanceof Error ? error.message : String(error));
   }
 }
 
-async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, modDir: string, version: ModVersion): Promise<SetupStepResult> {
-  const pluginId = modPluginId(version);
-  const otherId = modPluginId(otherMod(version));
-  const fail = (cause: string, replacing = false) => installFailure(cause, deps.stateDir, bin, replacing, version);
+async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, modDir: string): Promise<SetupStepResult> {
+  const pluginId = modPluginId(SHIPPED_MOD);
+  const otherId = modPluginId(RETIRED_MOD);
+  const fail = (cause: string, replacing = false) => installFailure(cause, deps.stateDir, bin, replacing);
   // A registration that points somewhere else is refused before anything is staged: a refusal is a no-op.
   const marketplace = await readModMarketplace(claude, deps);
   if ("error" in marketplace) return failed(marketplace.error);
@@ -99,7 +99,7 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
         // The copy must pass the same `mod-calls` check doctor runs, with `claude plugin validate`,
         // before it replaces anything: a build setup cannot certify never displaces a working one.
         validate: async (staging) => {
-          const check = await checkModCallsAt(claude, deps, join(staging, MOD_PLUGIN_NAMES[version]));
+          const check = await checkModCallsAt(claude, deps, join(staging, MOD_PLUGIN_NAMES[SHIPPED_MOD]));
           if (check.status === "fail") throw new Error(check.message + ". " + (check.fix ?? ""));
           certified = check;
           // The marketplace is what `marketplace add` reads; let claude refuse it now, not after the swap.
@@ -113,10 +113,10 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
   }
 
   if (deps.runCache && certified) deps.runCache.modCalls = certified;
-  const before = await readInstalledMod(claude, deps, version);
+  const before = await readInstalledMod(claude, deps);
   if ("error" in before) return fail(before.error);
   const installed = before.mod;
-  const other = before.mods[otherMod(version)];
+  const other = before.mods[RETIRED_MOD];
   const replacing = installed?.scope === "user";
   if (marketplace.path === modDir && installed && installed.enabled && installed.scope === "user" && installed.version === staged && other?.scope !== "user") {
     // Right version, right scope, but it did not load: installing the same build again would not change
@@ -139,7 +139,7 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
     const detail = "error" in registered ? registered.error : `the registered marketplace source is ${registered.path ?? "missing"}, not ${modDir}`;
     return fail(detail, replacing);
   }
-  // Only one mod runs in a session: the other one's user-scope install goes first, so a failure part
+  // Only one mod runs in a session: a retired v1 install at user scope goes first, so a failure part
   // way leaves at most one of the two installed. An install at another scope is somebody else's.
   const removedOther = other?.scope === "user";
   if (removedOther) {
@@ -157,7 +157,7 @@ async function installLocked(claude: ClaudeCli, bin: string, deps: SetupDeps, mo
   if (install) return fail(install);
 
   // Re-read in a fresh `claude` invocation: the install must show the staged version.
-  const after = await readInstalledMod(claude, deps, version);
+  const after = await readInstalledMod(claude, deps);
   if ("error" in after) return fail(after.error);
   if (!after.mod || !after.mod.enabled || after.mod.scope !== "user" || after.mod.version !== staged) {
     // Name what differs, so a scope problem is not read as a version problem.

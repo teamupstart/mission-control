@@ -592,8 +592,17 @@ function smokeModCalls() {
  * engine would refuse shows up here rather than on a person's machine.
  */
 async function smokeModBuild() {
-  // Both mods ship in the one marketplace; each must be in the shape setup installs.
-  for (const name of ["mission-control", "mission-controller"]) await smokeModPlugin(name);
+  // The app ships the v2 mod only. The retired v1 mod must be neither built into nor listed by the
+  // marketplace, or Claude Code's plugin browser could install it beside v2.
+  await smokeModPlugin("mission-controller");
+  const modRoot = resolve("dist/mod");
+  const market = JSON.parse(await readFile(join(modRoot, ".claude-plugin", "marketplace.json"), "utf8"));
+  const names = (market.plugins ?? []).map((p) => p.name);
+  if (names.length !== 1 || names[0] !== "mission-controller" || existsSync(join(modRoot, "mission-control"))) {
+    fail(`the built marketplace must carry the v2 mod only, but it lists ${JSON.stringify(names)}${existsSync(join(modRoot, "mission-control")) ? " and dist/mod/mission-control exists" : ""}`);
+    return;
+  }
+  console.log("[smoke] the built marketplace carries the v2 mod only");
 }
 
 async function smokeModPlugin(name) {

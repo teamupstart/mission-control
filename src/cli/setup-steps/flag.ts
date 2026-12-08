@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { daemonBaseUrl, readDaemonToken } from "../../mod/daemon-link.ts";
 import { MODV2_KEYS_FLAG_ID, MODV2_LAUNCHER_FLAG_ID } from "../../shared/feature-flag-registry.ts";
 import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagsConfig } from "../../shared/feature-flags.ts";
-import { DEFAULT_MOD } from "../../shared/mod-plugins.ts";
 import { checkDaemon, checkFlag, fetchHealth } from "./checks.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
 import type { SetupStepOptions, SetupStepResult } from "./types.ts";
@@ -12,10 +11,9 @@ export const owner = "P14" as const;
 export const implemented = true;
 
 /**
- * Turns on the preview flags the chosen mod needs: `headless-mode` always, and for v2 the launcher
- * (`modv2-launcher`), so a new Claude Code session opens on the launcher menu, and the keyboard
- * shortcuts (`modv2-keys`). `--off` turns them all off. With `--mod v1` the v2 flags are left as they
- * are: v1 has no launcher or shortcuts to show.
+ * Turns on the preview flags the v2 mod needs: `headless-mode`, the launcher (`modv2-launcher`), so a
+ * new Claude Code session opens on the launcher menu, and the keyboard shortcuts (`modv2-keys`).
+ * `--off` turns them all off.
  */
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
@@ -23,7 +21,6 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const daemon = checkDaemon(health, deps);
   if (daemon.status === "fail") return { id, status: "failed", message: daemon.message };
   const wanted = !options.off;
-  const withLauncher = options.off || (deps.mod ?? DEFAULT_MOD) === "v2";
   const current = checkFlag(health.body);
   try {
     const messages: string[] = [];
@@ -33,13 +30,11 @@ export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
       messages.push(`the headless-mode preview flag is ${wanted ? "on" : "off"}`);
       if (deps.runCache) delete deps.runCache.reading;
     }
-    if (withLauncher) {
-      const config = await readFlags(deps);
-      if (resolveFeatureFlag(MODV2_LAUNCHER_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_LAUNCHER_FLAG_ID, wanted);
-      messages.push(`the Claude Code launcher is ${wanted ? "on" : "off"}`);
-      if (resolveFeatureFlag(MODV2_KEYS_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_KEYS_FLAG_ID, wanted);
-      messages.push(`the Claude Code keyboard shortcuts are ${wanted ? "on" : "off"}`);
-    }
+    const config = await readFlags(deps);
+    if (resolveFeatureFlag(MODV2_LAUNCHER_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_LAUNCHER_FLAG_ID, wanted);
+    messages.push(`the Claude Code launcher is ${wanted ? "on" : "off"}`);
+    if (resolveFeatureFlag(MODV2_KEYS_FLAG_ID, config) !== wanted) await setFlag(deps, MODV2_KEYS_FLAG_ID, wanted);
+    messages.push(`the Claude Code keyboard shortcuts are ${wanted ? "on" : "off"}`);
     return { id, status: "ok", message: messages.join("; "), ...(wanted && current.status === "ok" ? { checks: [current] } : {}) };
   } catch (error) {
     return { id, status: "failed", message: `could not change the preview flags (headless-mode, the launcher and the keyboard shortcuts): ${error instanceof Error ? error.message : String(error)}` };

@@ -1,4 +1,3 @@
-import { DEFAULT_MOD } from "../../shared/mod-plugins.ts";
 import { HEADLESS_SHORTCUTS, SHORTCUT_CONTEXT, commandAction, keybindingBlocks } from "../../shared/headless-shortcuts.ts";
 import { keybindingsPath, mergeShortcuts, readKeybindings, removeShortcuts, writeKeybindings, type SkippedChord } from "../keybindings.ts";
 import { resolveDeps, type SetupDeps } from "./context.ts";
@@ -13,11 +12,10 @@ export const implemented = true;
  * keybindings file, because a mod cannot ship keybindings of its own. Setup is the operator's own
  * act, so it adds what is missing without asking, as the trust step grants without asking. A chord
  * the person bound to something else is theirs: it is left as it is and named. `--off` takes away
- * only this step's entries. With `--mod v1` there is nothing to bind: v1 has no shortcuts.
+ * only this step's entries.
  */
 export async function run(options: SetupStepOptions): Promise<SetupStepResult> {
   const deps = resolveDeps(options.deps);
-  if (!options.off && (deps.mod ?? DEFAULT_MOD) !== "v2") return { id, status: "ok", message: "the v1 mod has no keyboard shortcuts to bind" };
   const path = keybindingsPath(deps.env, deps.home);
   const read = await readKeybindings(path);
   if (read.kind === "invalid") {
@@ -60,10 +58,9 @@ function skippedChords(skipped: readonly SkippedChord[]): string[] {
 /**
  * `mctl doctor`'s `keys` line: whether every shortcut is bound from the prompt. A warning, never a
  * failure: the mod works without its shortcuts, and a chord the person took for something else is
- * their choice. The v1 mod has none to check.
+ * their choice.
  */
-export async function checkKeys(deps: SetupDeps, mod: string): Promise<DoctorCheck> {
-  if (mod !== "v2") return { name: "keys", status: "ok", message: "the v1 mod has no keyboard shortcuts" };
+export async function checkKeys(deps: SetupDeps): Promise<DoctorCheck> {
   const path = keybindingsPath(deps.env, deps.home);
   const read = await readKeybindings(path);
   if (read.kind === "invalid") return { name: "keys", status: "warn", message: `cannot read ${path}: ${read.error}`, fix: "Fix or move that file, then run `mctl setup`." };

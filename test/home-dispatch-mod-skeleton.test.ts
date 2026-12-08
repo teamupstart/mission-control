@@ -84,7 +84,7 @@ test("build:mod writes through a symlinked output directory into the directory i
     execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
       cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: link }, stdio: "pipe",
     });
-    assert.ok(existsSync(join(real, "mission-control", ".claude-plugin", "plugin.json")), "built into the resolved directory");
+    assert.ok(existsSync(join(real, "mission-controller", ".claude-plugin", "plugin.json")), "built into the resolved directory");
     assert.equal(lstatSync(link).isSymbolicLink(), true, "the symlink itself was not replaced");
   } finally {
     rmSync(holder, { recursive: true, force: true });
@@ -130,11 +130,27 @@ test("PluginState mirrors every MissionControlModState key, each typed from it",
   for (const [, key, from] of mirrored) assert.equal(key, from);
 });
 
-test("npm run build:mod's script writes an installable folder marketplace that carries the pane", async () => {
+test("npm run build:mod's script writes a marketplace that lists and carries the v2 mod only", () => {
   const out = tempDir("mission-mod-build-");
   try {
     execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
-      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out }, stdio: "pipe",
+      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out, MISSION_MOD_BUILD_V1: "" }, stdio: "pipe",
+    });
+    const market = JSON.parse(readFileSync(join(out, ".claude-plugin", "marketplace.json"), "utf8")) as { plugins: { name: string; source: string }[] };
+    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-controller", "./mission-controller"]]);
+    assert.ok(existsSync(join(out, "mission-controller", ".claude-plugin", "plugin.json")));
+    assert.ok(existsSync(join(out, "mission-controller", "types", "index.d.ts")));
+    assert.equal(existsSync(join(out, "mission-control")), false, "the retired v1 mod is not built into what ships");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
+test("build:mod builds the retired v1 bundle, unlisted, only when its tests ask for it", async () => {
+  const out = tempDir("mission-mod-build-");
+  try {
+    execFileSync(process.execPath, ["--import", "tsx", "scripts/build-mod.ts"], {
+      cwd: root, env: { ...process.env, MISSION_MOD_OUT_DIR: out, MISSION_MOD_BUILD_V1: "1" }, stdio: "pipe",
     });
     const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { version: string };
     const read = (rel: string) => JSON.parse(readFileSync(join(out, rel), "utf8")) as Record<string, unknown>;
@@ -168,9 +184,8 @@ test("npm run build:mod's script writes an installable folder marketplace that c
     }
 
     const market = read(".claude-plugin/marketplace.json") as { plugins: { name: string; source: string }[] };
-    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-control", "./mission-control"], ["mission-controller", "./mission-controller"]]);
-    assert.ok(existsSync(join(out, market.plugins[0]!.source, ".claude-plugin", "plugin.json")));
-    // v2 ships beside v1 in the same marketplace, versioned and checked as v1 is.
+    assert.deepEqual(market.plugins.map((p) => [p.name, p.source]), [["mission-controller", "./mission-controller"]], "v1 is built but never listed");
+    // v2 is versioned and checked as v1 is.
     const v2 = read("mission-controller/.claude-plugin/plugin.json") as { name: string; version: string; modApi: number };
     assert.equal(v2.name, "mission-controller");
     assert.equal(v2.version, read("mission-control/.claude-plugin/plugin.json").version);

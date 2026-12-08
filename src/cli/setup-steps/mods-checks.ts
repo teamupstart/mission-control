@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { ClaudeCli } from "../claude-cli.ts";
 import { readInstalledMod } from "./checks.ts";
-import { modPluginId } from "@shared/mod-plugins.ts";
+import { SHIPPED_MOD, modPluginId } from "@shared/mod-plugins.ts";
 import type { SetupDeps } from "./context.ts";
 import type { DoctorCheck } from "./types.ts";
 
@@ -172,7 +172,7 @@ export async function checkModsCanLoad(claude: ClaudeCli | null, deps: SetupDeps
         const listed = (await listing) ?? deps.runCache?.installed ?? (await readInstalledMod(claude, deps));
         if ("error" in listed) return warn("mods-can-load", "cannot tell whether the mod loads: " + oneLine(listed.error), "Check that claude runs, then run `mctl doctor` again.");
         const mod = listed.mod;
-        const pluginId = modPluginId(listed.version);
+        const pluginId = modPluginId(SHIPPED_MOD);
         if (!mod) return warn("mods-can-load", `${pluginId} is not installed, so its hooks cannot load`, reinstall);
         if (!mod.enabled) return warn("mods-can-load", `${pluginId} is disabled at ${mod.scope} scope, so its hooks do not load`, reinstall);
         if (mod.errors.length > 0) return warn("mods-can-load", `${pluginId} failed to load: ${oneLine(mod.errors.join("; "))}`, reinstall);

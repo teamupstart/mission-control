@@ -1,13 +1,15 @@
-// Builds both Claude Code mods into `dist/mod/` (v1 here as `mission-control/`, v2 as
-// `mission-controller/` through scripts/build-modv2.ts) and writes the folder marketplace listing
-// both beside them (spec 7.10, 7.10a). Run through `npm run build:mod`, which `npm run build` includes.
+// Builds the Claude Code mod Mission Control ships, v2, into `dist/mod/mission-controller/` through
+// scripts/build-modv2.ts, and writes the folder marketplace listing it beside it (spec 7.10, 7.10a).
+// Run through `npm run build:mod`, which `npm run build` includes, so the app ships this marketplace.
 //
-//   dist/mod/.claude-plugin/marketplace.json      lists the plugin with a relative `source`
-//   dist/mod/mission-control/.claude-plugin/plugin.json
-//   dist/mod/mission-control/hooks/hooks.json     names ./register.js
-//   dist/mod/mission-control/hooks/register.js    the bundled hooks module
-//   dist/mod/mission-control/hooks/mod-calls.json the bundle hash the source-aware mod-calls check passed
-//   dist/mod/mission-control/types/index.d.ts     the `$.state` contract, named in plugin.json
+//   dist/mod/.claude-plugin/marketplace.json          lists v2 only, with a relative `source`
+//   dist/mod/mission-controller/.claude-plugin/plugin.json
+//   dist/mod/mission-controller/hooks/                the bundled hooks module and its surface modules
+//   dist/mod/mission-controller/types/index.d.ts      the `$.state` contract, named in plugin.json
+//
+// The v1 mod is retired: it is never listed, so neither setup nor Claude Code's plugin browser can
+// install it. Only its own tests still run its bundle, and they ask for it with
+// `MISSION_MOD_BUILD_V1=1`, which also builds `mission-control/` (unlisted) into the output.
 //
 // It writes to `dist/mod` by default. `MISSION_MOD_OUT_DIR` may name another directory, but only one
 // inside `dist/` or the temp directory, and never the checkout, one of its ancestors, or a path inside
@@ -73,62 +75,15 @@ const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8")) as { 
 
 // A build is a whole replacement: never leave a file from an older layout behind.
 await rm(outRoot, { recursive: true, force: true });
-await mkdir(join(pluginDir, ".claude-plugin"), { recursive: true });
-await mkdir(join(pluginDir, "hooks"), { recursive: true });
-await mkdir(join(pluginDir, "types"), { recursive: true });
 await mkdir(join(outRoot, ".claude-plugin"), { recursive: true });
-
-await build({
-  entryPoints: [join(root, "src/mod/register.ts")],
-  outfile: join(pluginDir, "hooks", "register.js"),
-  bundle: true,
-  platform: "neutral",
-  format: "esm",
-  target: "es2023",
-  mainFields: ["module", "main"],
-  alias: { "@shared": join(root, "src/shared") },
-  define: { __MOD_VERSION__: JSON.stringify(pkg.version) },
-  logLevel: "warning",
-});
-
-// The source-aware `mod-calls` check runs here, where the TypeScript compiler is available, and
-// its verdict travels with the bundle. `mctl doctor` cannot parse source, so it checks that the
-// staged bundle is byte for byte the one this check passed, and fails when it cannot establish that.
-const refused = findDisallowedModCalls(root);
-if (refused.length > 0) {
-  throw new Error(`the mod calls daemon paths outside src/mod/allowed-calls.json: ${refused.map((r) => `${r.path} (${r.file})`).join(", ")}`);
-}
-const bundleSha256 = createHash("sha256").update(await readFile(join(pluginDir, "hooks", "register.js"))).digest("hex");
-await writeFile(join(pluginDir, "hooks", "mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
-
-await cp(join(root, "src/mod/types/index.d.ts"), join(pluginDir, "types", "index.d.ts"));
-await writeFile(join(pluginDir, "hooks", "hooks.json"), `${JSON.stringify({ modules: ["./register.js"] }, null, 2)}\n`);
-await writeFile(
-  join(pluginDir, ".claude-plugin", "plugin.json"),
-  `${JSON.stringify(
-    {
-      name: MOD_NAME,
-      version: pkg.version,
-      description: DESCRIPTION,
-      author: { name: "Mission Control" },
-      modApi: MOD_API,
-      // Relative to the plugin root, not to .claude-plugin/: `claude plugin validate` requires a "./"
-      // prefix and rejects "..", so "../types/index.d.ts" is invalid.
-      types: "./types/index.d.ts",
-    },
-    null,
-    2,
-  )}\n`,
-);
 await writeFile(
   join(outRoot, ".claude-plugin", "marketplace.json"),
   `${JSON.stringify(
     {
       name: MOD_NAME,
       owner: { name: "Mission Control" },
-      // Both mods, one marketplace: `mctl setup` installs one of them and uninstalls the other.
+      // v2 only: setup installs it, and a retired v1 it finds is uninstalled.
       plugins: [
-        { name: MOD_NAME, source: `./${MOD_NAME}`, description: DESCRIPTION, version: pkg.version },
         { name: MOD_PLUGIN_NAMES.v2, source: `./${MOD_PLUGIN_NAMES.v2}`, description: V2_DESCRIPTION, version: pkg.version },
       ],
     },
@@ -137,6 +92,58 @@ await writeFile(
   )}\n`,
 );
 
+/** The retired v1 bundle, unlisted, for v1's own tests only (`MISSION_MOD_BUILD_V1=1`). */
+async function buildRetiredV1(): Promise<void> {
+  await mkdir(join(pluginDir, ".claude-plugin"), { recursive: true });
+  await mkdir(join(pluginDir, "hooks"), { recursive: true });
+  await mkdir(join(pluginDir, "types"), { recursive: true });
+
+  await build({
+    entryPoints: [join(root, "src/mod/register.ts")],
+    outfile: join(pluginDir, "hooks", "register.js"),
+    bundle: true,
+    platform: "neutral",
+    format: "esm",
+    target: "es2023",
+    mainFields: ["module", "main"],
+    alias: { "@shared": join(root, "src/shared") },
+    define: { __MOD_VERSION__: JSON.stringify(pkg.version) },
+    logLevel: "warning",
+  });
+
+  // The source-aware `mod-calls` check runs here, where the TypeScript compiler is available, and
+  // its verdict travels with the bundle. `mctl doctor` cannot parse source, so it checks that the
+  // staged bundle is byte for byte the one this check passed, and fails when it cannot establish that.
+  const refused = findDisallowedModCalls(root);
+  if (refused.length > 0) {
+    throw new Error(`the mod calls daemon paths outside src/mod/allowed-calls.json: ${refused.map((r) => `${r.path} (${r.file})`).join(", ")}`);
+  }
+  const bundleSha256 = createHash("sha256").update(await readFile(join(pluginDir, "hooks", "register.js"))).digest("hex");
+  await writeFile(join(pluginDir, "hooks", "mod-calls.json"), `${JSON.stringify({ checked: true, bundleSha256 }, null, 2)}\n`);
+
+  await cp(join(root, "src/mod/types/index.d.ts"), join(pluginDir, "types", "index.d.ts"));
+  await writeFile(join(pluginDir, "hooks", "hooks.json"), `${JSON.stringify({ modules: ["./register.js"] }, null, 2)}\n`);
+  await writeFile(
+    join(pluginDir, ".claude-plugin", "plugin.json"),
+    `${JSON.stringify(
+      {
+        name: MOD_NAME,
+        version: pkg.version,
+        description: DESCRIPTION,
+        author: { name: "Mission Control" },
+        modApi: MOD_API,
+        // Relative to the plugin root, not to .claude-plugin/: `claude plugin validate` requires a "./"
+        // prefix and rejects "..", so "../types/index.d.ts" is invalid.
+        types: "./types/index.d.ts",
+      },
+      null,
+      2,
+    )}\n`,
+  );
+}
+
+if (process.env.MISSION_MOD_BUILD_V1 === "1") await buildRetiredV1();
+
 await buildModV2(join(outRoot, MOD_PLUGIN_NAMES.v2));
 
-console.log(`[build:mod] wrote ${pluginDir} (version ${pkg.version}, modApi ${MOD_API})`);
+console.log(`[build:mod] wrote ${join(outRoot, MOD_PLUGIN_NAMES.v2)} (version ${pkg.version}, modApi ${MOD_API})`);

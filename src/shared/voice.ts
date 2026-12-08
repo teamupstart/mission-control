@@ -171,6 +171,13 @@ export const VoiceConfigSchema = z.object({
   /** Whether speech may fill a plan-decision form. Voice stays on elsewhere when this is off. */
   planFormsByVoice: z.boolean().default(true),
   /**
+   * "Bring Mission Control forward": a voice focus may take focus from another app. Off, the
+   * conversation is prepared behind it and a notice says to switch (plan D6).
+   */
+  focusBringsForward: z.boolean().default(false),
+  /** "Say who you focused": a voice focus speaks one short line in Mission Control's voice (D11). */
+  focusSpoken: z.boolean().default(true),
+  /**
    * Whether the text of what voice heard is kept on this machine for seven days (the heard log,
    * `src/server/voice/heard-log.ts`). Never audio. On by default: the operator asked for it.
    */
@@ -209,6 +216,8 @@ export const VoiceConfigPatchSchema = z.object({
   spokenReplies: z.strictObject(spokenReplyFields).partial(),
   whenUnsure: z.enum(VOICE_WHEN_UNSURE),
   planFormsByVoice: z.boolean(),
+  focusBringsForward: z.boolean(),
+  focusSpoken: z.boolean(),
   heardLog: z.boolean(),
   inputDevice: z.string().trim().min(1).max(VOICE_LIMITS.deviceIdChars),
   decisionProvider: z.enum(VOICE_DECISION_PROVIDERS).nullable(),

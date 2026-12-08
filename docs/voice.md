@@ -19,6 +19,8 @@ later recognition for that phrase preserves your edit, including after you retur
 Once a field has claimed
 a phrase, leaving the field keeps that phrase out of session routing. Start a new phrase outside
 an editor to address a session. Names and commands such as “cancel” are ordinary draft text while editing.
+The one exception is a [focus command](#focus-a-session-by-voice) such as “focus Steve”: it still
+moves the caret from inside any field, and its words are typed only when it cannot move it.
 
 The daemon accepts text captures from a token-authenticated listener. It resolves spoken names,
 settles ambiguous sentences with a model, holds each message for the configured cancel window,
@@ -115,6 +117,8 @@ after the separator cancels the message just before it, never an older pending o
 before it opened no message, as in “Steve, check the build, bagel, then report status, bagel,
 cancel”, Recently heard records “nothing to cancel” and Steve's message stays pending. If the word is also a call sign, a
 capture that starts with it addresses that agent, and the word still separates everywhere else.
+“focus” is not a reserved word: a separator spelled “focus” splits first, so a
+[focus command](#focus-a-session-by-voice) cannot be said in Always-on until the separator is changed.
 
 The daemon applies the separator to the final transcript, so it works with every listener
 backend and the live transcript and dictation previews show what was said, separator included.
@@ -2705,6 +2709,94 @@ any different text you have typed in the report. The cancel window applies to
 inbox actions. The voice card confirms the action after the dashboard invokes the button.
 If the card closes or the control disappears before then, the voice card reports that the
 action is unavailable. “Steve, stop” keeps its immediate interrupt behavior.
+
+### Focus a session by voice
+
+Say “focus” and a name to open that agent's conversation and put the caret at the end of its
+message box: “focus Steve”, “um, focus potato”, “we need to focus Luna”. The next thing you type or
+dictate lands in that draft. The command sends nothing and never clears or replaces a draft. It
+needs only the `voice` preview flag.
+
+The grammar is `[lead] verb [","] name [courtesy] [end]`:
+
+- **Lead**: up to four words before the verb, so the verb is within the first five words, as the
+  address window counts them. A relay word in the verb's own phrase (“Tell Luna to focus Steve”)
+  means it is not the command, and so does a roster name among the lead words (“Steve, focus on the
+  build” stays a message to Steve). The lead words are dropped and shown in Recently heard as
+  “dropped: Um,”.
+- **Verb**: exactly “focus” or “focus on”. A misheard spelling such as “folks” or “focused” is not
+  the verb.
+- **Name**: the rest, at most four words, matched whole against the [roster](#who-can-be-addressed):
+  a session's call sign, a resident's reference name or else its profile name. A name followed by
+  more words (“focus Steve on the build”, “focus Steve, check the build”) is not the command and
+  keeps today's routing.
+- **Courtesy**: a closing “please”, “thanks”, “thank you” or “now”.
+
+A roster name spelled “focus” addresses that agent as today, and the command is not read.
+
+| Heard | Outcome |
+| --- | --- |
+| An exact name, or a name several agents share with one running owner | Focus |
+| One sound-alike (“focus Steven” with only Steve on the roster) | Focus, “by sound” in Recently heard |
+| A one-edit near miss (“focus Luka” for Luna), or a name several agents share | **Focus which?** card, nothing sent |
+| A name nobody answers to | Push-to-talk: a notice. Always-on: a notice only for one uncommon word after nothing but fillers and openers (“focus Orion”); “Focus on it.” and “We should focus on testing.” are Recently heard rows |
+
+No model is ever asked. A focus has no cancel window and no chime. When it succeeds in the window
+you are looking at, no card appears: the moved view is the confirmation. Otherwise a notice says why:
+
+| Case | Notice |
+| --- | --- |
+| Prepared behind another app or browser tab | “Steve is ready in Mission Control. Switch to it to type.” |
+| Hibernated | “Steve is hibernated. Resume it in the Backlog, then say it again.” |
+| Stopped resident | “Sage isn’t running. Relaunch, then say it again.” with Relaunch |
+| Stopped or finished session | “Steve isn’t running. Nothing to focus.” |
+| No dashboard | “Open the Mission Control dashboard, then say it again.” |
+| A dialog is open | “Close the open dialog, then say it again.” |
+| A leave dialog held the page | “Mission Control stayed on this page. Say it again after you leave it.” |
+| The box is disabled | “Steve’s conversation is open. Its message box is unavailable: ” and its reason |
+| No reply from the window in time | “Mission Control could not confirm Steve’s message box opened.” |
+| The window could not find the conversation | “Mission Control could not find Steve’s conversation. Say it again.” |
+
+A notice names the agent as cards do: a resident that answers to a reference name has it in
+straight quotation marks, as in `"Sage" isn’t running. Relaunch, then say it again.`
+
+The dashboard that moves is, in order: the window whose field heard the command, while it is still
+connected; else the one that holds focus; else the one focused most recently that is still
+connected. The floating pill and tray popover show notices and the card but never move.
+Mission Control never takes focus from another app unless **Bring Mission Control forward** is on.
+
+**The dictation exception.** The command works with the caret in any field: a message box, a
+search, a settings or rename field. While a phrase spoken in a field could still be the command
+(the verb within the first five words and at most six words after it), its live preview stops at
+the verb, so a dictated phrase that starts with “focus” shows its later words a pass late. The
+final phrase is held back from the field only when a focus request goes to that field's window.
+Every other outcome (an unknown name, an agent that is not running, **Focus which?**) types the
+whole phrase into the field as dictation would have. When the window moves, the preview it showed
+is removed; when it cannot (an open dialog, a held navigation, a disabled box), it types the
+phrase. A request the window never claims (timed out, replaced by a newer focus, or its window
+gone) has its phrase typed back by the daemon. After a focus, speech dictates into the new draft
+as usual: “cancel” and names are draft text there, and nothing is sent until you press Return.
+
+**The spoken line.** With **Say who you focused** on (the default), a successful focus says one of
+ten short lines in Mission Control's own voice, never the one said last: “You're talking to Steve.”,
+“Focused on Steve.”, “Switched to Steve.”, “Now on Steve.”, “Over to Steve.”, “Here's Steve.”,
+“Opened Steve's conversation.”, “Ready for Steve.”, “Talking with Steve now.”, “Go ahead with
+Steve.” A focus prepared in the background says “Ready for Steve. Switch to Mission Control to
+type.” The line needs **Speak replies aloud**, a listener that plays speech, no mute, no held talk
+key and no call; a focus at a push-to-talk release speaks after the release. It pauses capture
+while it plays, as every spoken line does.
+
+**Settings.** **Bring Mission Control forward** (`voice.focusBringsForward`, off) in **Names &
+routing**, and **Say who you focused** (`voice.focusSpoken`, on) in **Spoken replies**.
+
+**Recently heard.** A focus is recorded under the rule `focus` (“focus command”) and an ask under
+`focus-unsure` (“focus: which agent?”). Both names are permanent.
+
+**Requests.** The daemon sends the chosen window `voice_focus_session`
+([event stream](event-stream.md#voice)); the window calls
+`POST /api/voice/focus-requests/:id/claim` and then `/complete` with its result, within 5 seconds
+each. One request per window is live; a newer one replaces it. Requests live in memory only and are
+never replayed to a reconnecting window.
 
 ### Live transcript
 

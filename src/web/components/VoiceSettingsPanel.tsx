@@ -753,6 +753,24 @@ export function VoiceSettingsPanel({
           </div>
         </div>
       </div>
+      <div className="kb-row" data-anchor="voice/focus-bring-forward">
+        <div className="kb-row-text">
+          <span className="kb-row-label">Bring Mission Control forward</span>
+          <span className="kb-row-desc">
+            When you say “focus” and a name while another app is in front, bring Mission Control
+            forward with the cursor in that message box. Off: the conversation is prepared and a
+            notice says to switch.
+          </span>
+        </div>
+        <div className="kb-row-controls">
+          <Tooltip label="Let a voice focus bring Mission Control in front of another app">
+            <label className="skill-switch">
+              <input type="checkbox" checked={config?.focusBringsForward ?? false} disabled={!config}
+                onChange={(e) => void update({ focusBringsForward: e.target.checked })} aria-label="Bring Mission Control forward" />
+            </label>
+          </Tooltip>
+        </div>
+      </div>
     </FasterRoutingGroup>
     <RosterSection roster={voice?.roster ?? []} sessions={sessions} residentProfiles={residentProfiles} />
   </>;

@@ -435,11 +435,25 @@ test("disposable retention holds the checkout when the evidence directory is ind
   assert.deepEqual(readdirSync(redirect), []);
 });
 
-test("ignored preservation reports a safe errno when a source disappears", async (t) => {
+test("ignored preservation keeps evidence and can retry after a partial move", async (t) => {
   const w = world(t);
-  assert.equal(await preserveDisposableIgnored(w.path, ["missing-notes"], () => null),
+  writeFileSync(join(w.path, "first-notes"), "first local edit");
+  writeFileSync(join(w.path, "last-notes"), "last local edit");
+  assert.equal(await preserveDisposableIgnored(w.path, ["first-notes", "missing-notes", "last-notes"], () => null),
     "ignored checkout files could not be preserved (ENOENT)");
-  assert.ok(existsSync(w.path));
+  const evidence = join(home, "worktree-ignored-evidence", w.task.id);
+  const [firstBatch] = readdirSync(evidence);
+  assert.ok(firstBatch);
+  assert.equal(existsSync(join(w.path, "first-notes")), false);
+  assert.equal(readFileSync(join(evidence, firstBatch, "first-notes"), "utf8"), "first local edit");
+  assert.equal(readFileSync(join(w.path, "last-notes"), "utf8"), "last local edit");
+
+  assert.equal(await preserveDisposableIgnored(w.path, ["last-notes"], () => null), null);
+  const [retryBatch] = readdirSync(evidence).filter((batch) => batch !== firstBatch);
+  assert.ok(retryBatch);
+  assert.equal(existsSync(join(w.path, "last-notes")), false);
+  assert.equal(readFileSync(join(evidence, retryBatch, "last-notes"), "utf8"), "last local edit");
+  assert.equal(readFileSync(join(evidence, firstBatch, "first-notes"), "utf8"), "first local edit");
 });
 
 for (const nested of [false, true]) test(`disposable retention holds new children under an ignored ${nested ? "nested repository" : "directory"}`, async (t) => {

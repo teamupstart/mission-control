@@ -472,6 +472,7 @@ export function AttentionInbox({
           focusEntryKey: focusEntryKey ?? null,
         })}
         focusOnOpen={titleBar}
+        held={held}
         openReportId={reports.openReportId}
         onToggleReport={reports.onToggle}
         renderEntry={(entry) => {

@@ -179,6 +179,9 @@ test("a written cache round-trips", () => {
     // Off their defaults: one is emptied, the other picks a set the build does not ship.
     pauseCardControls: [],
     pauseConsoleControls: ["composer", "badge"],
+    // Off their defaults, so only a copied field round-trips them.
+    achievementsEnabled: false,
+    achievementsChime: false,
     // Off both defaults, so only a copied field round-trips it.
     voice: { confirmation: "toast", indicators: ["topbar", "edge"] },
   });
@@ -228,6 +231,8 @@ test("a written cache round-trips", () => {
   // An emptied list is the operator's answer, never the default coming back.
   assert.deepEqual(config.pauseCardControls, []);
   assert.deepEqual(config.pauseConsoleControls, ["composer", "badge"]);
+  assert.equal(config.achievementsEnabled, false);
+  assert.equal(config.achievementsChime, false);
 });
 
 test("a preference this cache forgets to copy would reset on every cold paint", () => {

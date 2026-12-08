@@ -1,5 +1,20 @@
 # Changelog
 
+## [2.5.0](https://github.com/teamupstart/mission-control/compare/v2.4.0...v2.5.0) (2026-12-05)
+
+
+### Features
+
+* **headless-mode:** make the pane global, grouped by repository ([#1911](https://github.com/teamupstart/mission-control/issues/1911)) ([e42cb39](https://github.com/teamupstart/mission-control/commit/e42cb39c2b15405782bdab4891ea970e4cc5277a))
+* **setup:** add an opt-in Factory Droid readiness preview ([#1983](https://github.com/teamupstart/mission-control/issues/1983)) ([b840d14](https://github.com/teamupstart/mission-control/commit/b840d14cf42dc54be172d2a127b83c4acabba71d))
+
+
+### Bug Fixes
+
+* **shaping:** recover unbound after-work prompts after restart ([#1980](https://github.com/teamupstart/mission-control/issues/1980)) ([44dfa5f](https://github.com/teamupstart/mission-control/commit/44dfa5f29a9fbcf99e8f82f53fcee6bc1b8a962d))
+* **stacking:** complete children carried by a parent merge ([#2017](https://github.com/teamupstart/mission-control/issues/2017)) ([3cfb12b](https://github.com/teamupstart/mission-control/commit/3cfb12b84f9297daa8635e163a3c74d556c66f83))
+* **workflows:** recover Inspector PR from completed action ([#1997](https://github.com/teamupstart/mission-control/issues/1997)) ([bf3a8a0](https://github.com/teamupstart/mission-control/commit/bf3a8a06c7592724240047b119e3eb6354414ac4))
+
 ## [2.4.0](https://github.com/teamupstart/mission-control/compare/v2.3.0...v2.4.0) (2026-12-05)
 
 

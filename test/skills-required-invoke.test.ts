@@ -42,12 +42,13 @@ function deps(over: Partial<RequiredSkillCommandDeps> = {}): RequiredSkillComman
 }
 
 test("a required workflow skill uses each harness's native invocation", () => {
-  const expected: Record<AgentType, string> = {
+  const expected: Partial<Record<AgentType, string>> = {
     claude: "/pull-request",
     codex: "$pull-request - run this skill now.",
     pi: "/skill:pull-request",
+    gemini: "Activate the pull-request skill and follow it now.",
   };
-  for (const agent of Object.keys(expected) as AgentType[]) {
+  for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const result = requiredSkillCommand(
       mkSession({ agent, startedAt: config.generationAt }),
       "pull-request",

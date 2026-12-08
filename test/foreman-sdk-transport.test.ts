@@ -46,11 +46,25 @@ test("Foreman reads the daemon's resolved transports beside its runner", async (
   // BOTH transports off ONE status read. A worker that learned only Claude's would honour a
   // saved `codexTransport` in the daemon and ignore it here, so Foreman's reviews and triage
   // would quietly run on a transport the operator did not pick while the panel said they had.
-  statusBody = { runner: { id: "codex" }, claudeTransport: "sdk", codexTransport: "sdk" };
+  statusBody = {
+    runner: { id: "codex" },
+    claudeTransport: "sdk",
+    codexTransport: "sdk",
+    geminiTransport: "sdk",
+    runners: [
+      { id: "claude", label: "Claude Code", available: true },
+      { id: "codex", label: "Codex", available: true },
+      { id: "gemini", label: "Gemini", available: false },
+    ],
+  };
   assert.deepEqual(await new ForemanClient().llmSelection(), {
     runner: "codex",
     claudeTransport: "sdk",
     codexTransport: "sdk",
+    geminiTransport: "sdk",
+    // The daemon's flag-gated availability travels with the selection, since the worker
+    // never reads flags itself.
+    availableRunners: ["claude", "codex"],
   });
 });
 

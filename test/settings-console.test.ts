@@ -276,7 +276,7 @@ const FOREMAN_CONFIG: ForemanConfig = {
       shipRecoveryMinutes: 20,
   autoBacklog: false,
   backlogRespectOpenPrs: true,
-  backlogDefaultModel: { claude: null, codex: null, pi: null },
+  backlogDefaultModel: { claude: null, codex: null, pi: null, gemini: null },
   maxSessions: 3,
 };
 

@@ -163,20 +163,21 @@ test("the kind's effort is taken only where the harness offers it at launch", as
   const { launchEffortLevels } = await import("@shared/harness-capabilities.ts");
   for (const agent of AGENT_TYPES) {
     const levels = launchEffortLevels(agent, null);
+    const offered = levels[0];
+    const fallback = levels.includes("medium") ? "medium" : offered;
     const missing = THINKING_LEVELS.find((level) => !levels.includes(level));
-    if (missing) {
+    if (fallback && missing) {
       openDb().exec("DELETE FROM app_config");
       setHarnessesConfig({
-        defaultEffort: { [agent]: "medium" },
+        defaultEffort: { [agent]: fallback },
         kindDefaults: { plan: { effort: missing } },
       });
       assert.equal(
         resolveDispatchEffort(agent, null, "plan", null),
-        "medium",
+        fallback,
         `${agent} does not offer ${missing} at launch, so the harness default must win`,
       );
     }
-    const offered = levels[0];
     if (offered) {
       openDb().exec("DELETE FROM app_config");
       setHarnessesConfig({ kindDefaults: { plan: { effort: offered } } });

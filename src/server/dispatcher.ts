@@ -1,3 +1,5 @@
+import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
+import { currentOwnedRuntime } from "./owned-runtime.ts";
 import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -47,6 +49,7 @@ import type {
 } from "@shared/types.ts";
 import {
   capabilitiesFor,
+  harnessUnavailableWhy,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -137,7 +140,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -149,6 +152,7 @@ import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
 import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
+import { prepareGeminiLaunch } from "./harness/gemini/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -177,6 +181,8 @@ import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 /** How long to wait for the dispatched agent's pane to be discovered before failing. */
 const READY_TIMEOUT_MS = Number(envVar("DISPATCH_READY_MS") ?? 30000);
@@ -560,6 +566,15 @@ export class Dispatcher {
       discardTerminalReceipt(receipt);
     };
     noteDispatchStarted(taskId);
+    // Shelved for later: a task that waited in the backlog and is now launched on an agent, by
+    // anyone. Decided from the status this attempt started from (a task created and dispatched
+    // in one request never sits in the backlog, and a retry of a failed launch is not a dispatch
+    // from it), but announced only once a launch arm reports the task "launched": a launch that
+    // fails or is superseded hands nothing to an agent and earns nothing.
+    const fromBacklog = task.status === "backlog" && !isTourDemoTask(task);
+    const noteLaunchedFromBacklog = () => {
+      if (fromBacklog) noteAchievementSignal({ type: "achieved", key: "shelved-for-later" });
+    };
     // A task dispatched without a call sign takes one now, in the same write that claims it, so
     // nothing can launch between the choice and the row that holds it. Kept by every later
     // attempt: the row already has it.
@@ -631,7 +646,12 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
+      }
+      const unavailableHarness = harnessUnavailableWhy(task.agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+      if (unavailableHarness) {
+        throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
       const missionMcp = withOperatorInputTools(
@@ -1000,6 +1020,24 @@ export class Dispatcher {
               { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
+        // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
+        const geminiLaunch = task.agent === "gemini"
+          ? prepareGeminiLaunch(
+              stateHome,
+              process.env,
+              resolveOwnedRuntime(currentOwnedRuntime()),
+              {
+                cwd: wt.path,
+                // Mission's server for this launch alone, in its private Gemini home; the
+                // operator's own registration is replaced for this launch, not used.
+                descriptor: missionMcp ? await (this.deps.missionMcpDescriptor ?? missionMcpDescriptor)(wt.path, stateHome) : null,
+                // Out of band, beside every GEMINI.md it loads: the same channel the embedded
+                // runtime uses, so the block is not also in turn one (`standingPrefix`).
+                standingInstructions: standing.mechanism === "gemini-home-memory" ? standing.text : "",
+              },
+            )
+          : { args: [] as string[], env: {} as Record<string, string>, instrumented: true, missionMcp: false };
+        const launchEnv = { ...advisorEnv, ...geminiLaunch.env };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
         // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
@@ -1027,7 +1065,7 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        return { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs: [
+        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,
@@ -1035,6 +1073,7 @@ export class Dispatcher {
           ...askArgs,
           ...extraDirArgs,
           ...codexLaunch.args,
+          ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),
         ] };
       })();
@@ -1133,9 +1172,10 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
       }
-      const { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs } = terminal!;
+      const { stateHome, advisorEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs } = terminal!;
       // Pi is the one harness with no file channel: Claude and Codex load the worktree's
       // root doc themselves, and the committed `.agents/memory` reference line rides in
       // on it, but Pi's only channel is turn one. So the pointer is composed INTO the
@@ -1176,7 +1216,7 @@ export class Dispatcher {
       // A launch registration is reported by the builders that actually produced it.
       // A machine install rides no argv: reuse the pre-worktree probe's answer.
       const missionMcpRegistered = missionTools?.mechanism === "mcp-client"
-        ? codexLaunch.missionMcp || askChannel.missionMcp
+        ? codexLaunch.missionMcp || askChannel.missionMcp || geminiLaunch.missionMcp
         : toolsAvailability?.available === true;
       if (missionMcp && !missionMcpRegistered) {
         throw new Error(
@@ -1335,7 +1375,7 @@ export class Dispatcher {
       const ready = await this.awaitReady(
         wt.path,
         discovered,
-        codexLaunch.instrumented,
+        codexLaunch.instrumented && geminiLaunch.instrumented,
       );
       // Before anything reads or writes the task's terminal fields: a replacement that took the
       // task during the wait owns them.
@@ -1435,6 +1475,7 @@ export class Dispatcher {
         outcome: "launched",
         sessionId: deliverySession.id,
       });
+      noteLaunchedFromBacklog();
     } catch (err) {
       if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);

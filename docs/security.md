@@ -472,6 +472,52 @@ what that measurement does not cover, are in
 Control does not claim an operating-system sandbox against a process running as the same user as
 the daemon, which could read an owner-only file before the launcher does.
 
+## Gemini workspace trust
+
+Gemini CLI starts no MCP server, and allows no automatic approval mode, in a folder it has not
+been told to trust. An embedded Gemini session (`gemini --acp`) that carries Mission Control's
+MCP server is therefore started with `GEMINI_CLI_TRUST_WORKSPACE=true`, which trusts that
+process's workspace for its lifetime and writes nothing to `~/.gemini/trustedFolders.json`.
+A terminal Gemini session that carries Mission's server is started (and resumed) with
+`--skip-trust`, the argv spelling of the same per-process trust. A launch without Mission's
+server is not trusted.
+
+What that trust covers, as Gemini CLI 0.72.1 measures it (`scripts/probe-gemini-harness.ts
+--phase3`):
+
+- The worktree's own `.gemini/settings.json` is loaded, including any MCP servers it declares,
+  as it would be for any folder you trusted yourself. Review a repository's `.gemini/` before
+  dispatching Gemini into it, as you would before running `gemini` there.
+- The operator's own user-settings MCP servers start beside Mission's, as in any Gemini session.
+- Auto Edit and YOLO, when the dispatch asks for them, are no longer refused for the worktree.
+
+A launch policy (`--policy`, written with mode `0600` into the session's private state
+directory) allows only `request_input` and `request_plan_decisions` from Mission's server without
+an approval card, and denies Gemini's own `ask_user`. Every other Mission tool, and every other
+server's tool, still follows your Gemini approval settings. Your own `policyPaths` are passed
+along unchanged; a policy path containing a comma is refused, because `--policy` would split it.
+
+A Gemini Resident pins its MCP set by three moves, measured by `scripts/probe-resident-mcp.ts
+--gemini` against Gemini CLI 0.72.1. Its private `GEMINI_CLI_HOME` holds a copy of your settings
+without `mcpServers` or `mcp` and links no extension, because an extension can declare servers. The
+set arrives in `session/new`, with secret-bearing and global servers as scoped-launcher entries
+whose single-use credentials are minted for each process start. `--allowed-mcp-server-names`
+names exactly Mission's server and the set. The allowlist matches by name, so a server another
+layer declares under one of those names would start beside the pinned copy: a launch where the
+workspace's `.gemini/settings.json`, the system settings or the system defaults declare one is
+refused before any process starts. The settings copy is written with mode `0600` and carries the
+compaction threshold, never a secret.
+
+A Gemini session that carries standing instructions, and a terminal Gemini session that carries
+Mission's server, runs under a private `GEMINI_CLI_HOME` inside its state directory (mode `0700`).
+The overlay holds symbolic links back to every entry of your `~/.gemini`, so Gemini CLI reads your
+own credentials and extensions, and writes its chats to your own `~/.gemini/tmp`. Its real files,
+each written with mode `0600`, are the global `GEMINI.md` (your own global memory followed by the
+standing instructions) and, for a terminal launch carrying Mission's server, `settings.json`: a
+copy of yours with Mission's server added under `mission-control`, its environment naming the
+launch's loopback port and the path of its credential file. Nothing in the overlay is copied out
+of your credential files, and the overlay is removed with the session's state directory.
+
 ## Task shaping
 
 [Task shaping](task-shaping.md) is a preview behind the `task-shaping` flag, and with it off

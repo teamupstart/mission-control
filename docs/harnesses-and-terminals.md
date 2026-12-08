@@ -615,14 +615,15 @@ policy or establish support for any unverified mechanism.
 ## Resident MCP isolation
 
 `HARNESS_CAPABILITIES.mcpSelection` records how a resident run starts exactly its MCP snapshot
-plus Mission Control's own server, at launch and on every resume. Unlike skill selection, both
-harnesses passed a real-installation check, so both carry a value; Pi has no MCP client and
-records `null`.
+plus Mission Control's own server, at launch and on every resume. Unlike skill selection, each
+harness below passed a real-installation check (`scripts/probe-resident-mcp.ts`, with `--gemini`
+for Gemini CLI), so each carries a value; Pi has no MCP client and records `null`.
 
 | Harness | Mechanism | What it does |
 | --- | --- | --- |
 | Claude Code | `strict-mcp-config` | The SDK's `strictMcpConfig`, with Mission's server and the snapshot in `mcpServers`, plus `disableClaudeAiConnectors` in launch-scoped settings. The CLI reads no user, local, project or plugin MCP configuration for the run. A global remote server with no header, query, fragment or key-shaped path segment, on `https` or loopback `http`, is in `mcpServers` as configured (name, `type`, `url`, `headers: {}`), so Claude Code's own transport presents any OAuth login it holds for it; every other usable global server is a scoped-launcher entry. After start, `mcpServerStatus` is checked against the set: every server in it must be configured and connect, and one reported failed, disabled or needing a login refuses the start. So does a set Claude cannot confirm within 60 seconds: a status call that fails or goes unanswered, or a server still starting. The same check runs on the relaunch after an authentication failure. |
 | Codex | `codex-home-overlay` | A per-run `CODEX_HOME` that links every entry of the operator's Codex home except `config.toml`, which it generates on every start: the operator's file with every MCP statement removed byte for byte, `sqlite_home` pointed at the operator's home, and the snapshot under quoted keys. Before `thread/start` or `thread/resume`, `config/read` with layers is checked. |
+| Gemini CLI | `gemini-home-overlay` | A launch-private `GEMINI_CLI_HOME` that links every entry of the operator's `~/.gemini` except `extensions` and `settings.json`, which is a copy without `mcpServers` or `mcp` (and with `model.compressionThreshold`, the native compaction backstop). The snapshot rides ACP `session/new` beside Mission's server: stdio and launcher entries as stdio servers, remote ones under their configured `http` or `sse` transport when `initialize` advertises it. `--allowed-mcp-server-names` names exactly those servers. It matches by name, so before any process starts the workspace's `.gemini/settings.json`, the system settings and the system defaults are read, and one that declares a run name refuses the launch. Every process start, including the new process a compaction or a clear starts, mints its own launcher credentials. Pinned only: `allNativeSources` is `null`. |
 
 A profile on [all native sources](residents.md#all-native-sources) opts out of this table on
 purpose, and only where `mcpSelection.allNativeSources` is set. On Claude Code its mechanism is

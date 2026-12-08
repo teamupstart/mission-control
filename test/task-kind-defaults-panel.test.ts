@@ -158,7 +158,7 @@ test("an Inherit option names what it would actually give the row", () => {
   // The same honesty the sibling matrix keeps: an option reading only "Inherit" makes an
   // operator open another panel to find out what this row is running on.
   const html = render({
-    config: config({ defaultModel: { claude: "claude-opus-4-8", codex: null, pi: null } }),
+    config: config({ defaultModel: { claude: "claude-opus-4-8", codex: null, pi: null, gemini: null } }),
   });
   const model = select(html, `Model for ${TASK_KIND_INFO.ship.label} tasks`);
   assert.match(model, /Inherit - /);

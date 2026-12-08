@@ -32,6 +32,7 @@ process.env.CLAUDE_SKILLS_DIR = claudeSkills;
 process.env.CLAUDE_SETTINGS_PATH = claudeSettings;
 process.env.CODEX_SKILLS_DIR = join(home, "codex-skills");
 process.env.PI_SKILLS_DIR = join(home, "pi-skills");
+process.env.GEMINI_SKILLS_DIR = join(home, "gemini-skills");
 let handleRequest: (request: Request) => Response | Promise<Response> = () => new Response(null, { status: 503 });
 const server = serve({ hostname: "127.0.0.1", port: 0, fetch: request => handleRequest(request) });
 await new Promise<void>(resolve => server.listening ? resolve() : server.once("listening", resolve));
@@ -494,6 +495,22 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
       assert.deepEqual(getVoiceConfig().spokenReplies, before);
     } finally {
       applyFeatureFlagIntent({ kind: "flag", id: "voice-spoken-replies", enabled: false });
+    }
+  });
+
+  await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
+    const before = getVoiceConfig();
+    assert.equal(before.heardLog, true);
+    try {
+      const read = await call(claude, { ...get, key: "voice.heardLog" });
+      assert.ok(read.ok && read.operation === "get");
+      await call(claude, { ...set, key: "voice.heardLog", value: false });
+      assert.equal(getVoiceConfig().heardLog, false);
+      // Keeping ambient speech is the operator's choice: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.heardLog", value: true }, "protected", "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
+    } finally {
+      setVoiceConfig({ heardLog: true });
     }
   });
 

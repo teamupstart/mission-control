@@ -13,7 +13,7 @@ import type {
   WorktreeRepositoryView,
   WorktreeRiskKey,
 } from "@shared/worktrees.ts";
-import { needsSetupPreservation, worktreeRetryRequest } from "@shared/worktrees.ts";
+import { worktreeRetryRequest } from "@shared/worktrees.ts";
 import type { WorktreesState } from "../useWorktrees.ts";
 import { COPY_FEEDBACK_LABEL, useCopyFeedback } from "../lib/clipboard.ts";
 import { relativeTime } from "../lib/format.ts";
@@ -399,7 +399,6 @@ function PoolRow({
   const [open, setOpen] = useState(repo.status !== "ready");
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
   const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
-  const setupPreservationPending = needsSetupPreservation(repo.policy);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
   useEffect(() => setPaths(savedPaths), [savedPaths]);
@@ -473,29 +472,30 @@ function PoolRow({
               />
             </label>
           </div>
-          <Tooltip label="Reset provisioning to global defaults and keep existing preservation paths for review">
+          <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
           {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
-            {setupPreservationPending && <p className="settings-hint">
-              The sweep is paused for this pool. Save the paths existing slots need for setup tools, or save an empty list if none are needed.
-            </p>}
+            <p className="settings-hint">
+              When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.
+            </p>
             <label>Preserved dependency paths (one glob per line)
               <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
             </label>
             {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
             <Tooltip label="Save the dependency paths to keep in this repository’s pooled worktrees">
-              <button type="button" className="btn btn-secondary" disabled={!validPaths || (!setupPreservationPending && paths === savedPaths)}
+              <button type="button" className="btn btn-secondary" disabled={!validPaths || paths === savedPaths}
                 onClick={() => void updateConfig(repoPatch({ preservePaths }))}>Save paths</button>
             </Tooltip>
           </fieldset>}
           <fieldset className="wt-argv">
-            <legend>Setup argv for newly created slots</legend>
+            <legend>Setup argv for new and swept slots</legend>
             {setup.map((arg, index) => (
               <div className="wt-argv-row" key={index}>
                 <label htmlFor={`wt-setup-${repo.id}-${index}`}>Argument {index + 1}</label>
                 <input
+                  className="field-input"
                   id={`wt-setup-${repo.id}-${index}`}
                   value={arg}
                   onChange={(event) => setSetup((current) => current.map((value, at) => at === index ? event.target.value : value))}
@@ -509,7 +509,7 @@ function PoolRow({
               <Tooltip label="Add one setup command argument">
                 <button type="button" className="btn btn-ghost" disabled={setup.length >= 32} onClick={() => setSetup((current) => [...current, ""])}>Add argument</button>
               </Tooltip>
-              <Tooltip label="Save this exact setup argument vector for future slots">
+              <Tooltip label="Save this exact setup argument vector for new slots and slots whose setup output was swept">
                 <button type="button" className="btn btn-secondary" disabled={setup.some((arg) => !arg)} onClick={() => void updateConfig(repoPatch({ setupArgv: setup.length ? setup : null }))}>Save argv</button>
               </Tooltip>
             </div>

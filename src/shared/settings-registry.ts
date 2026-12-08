@@ -14,6 +14,7 @@
 
 import { CONDUCTOR_INTEGRATION_ENABLED } from "@shared/conductor-integration.ts";
 import { resolveFeatureFlag, type FeatureFlagId, type FeatureFlagsConfig } from "@shared/feature-flags.ts";
+import { ACHIEVEMENTS_FLAG_ID } from "@shared/feature-flag-registry.ts";
 
 /**
  * The groups, in rail order, and the order the whole registry is read in.
@@ -236,6 +237,19 @@ export const SETTINGS_CATEGORIES = [
     group: "sessions",
     scope: "machine",
     keywords: ["report", "post_report", "guidance", "mute", "unmute", "muted", "noisy", "chatty", "inbox", "agent reports"],
+  },
+  {
+    id: "achievements",
+    label: "Achievements",
+    icon: "✦",
+    blurb: "Goals to reach by using Mission Control, and your level",
+    // `sessions` / `machine`: the off switch and the chime are daemon-backed `UiConfig` keys, so
+    // every window reads one answer. Nothing here leaves the machine; the panel says so.
+    group: "sessions",
+    scope: "machine",
+    keywords: ["achievements", "level", "levels", "goals", "progress", "career track", "chime", "unlock", "badge"],
+    // Drawn only while this preview flag is on - see `settingsCategoryAvailable`.
+    flag: ACHIEVEMENTS_FLAG_ID,
   },
   {
     id: "inbox",

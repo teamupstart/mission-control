@@ -13,6 +13,9 @@ import { playRecording } from "../src/voice-listener/playback.ts";
 import { FakeVoiceListener } from "./helpers/fake-voice-listener.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 
+// After the helper has pointed the state home at its fixture.
+const { openDb } = await import("../src/server/db.ts");
+
 const resolved = (id: string) => registry.voiceRouter!.resolution(id) ?? Promise.resolve();
 let reportUs = 0;
 function orderedShellReport(snapshot: object, auth: string) {
@@ -1430,22 +1433,54 @@ test("a spoken pick for a departed candidate records why the unsure card stays o
   assert.deepEqual([cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name], ["pending", "Steve"]);
 });
 
-test("ignored, pending and cancelled captures leave no transcript in the daemon state directory", async () => {
-  const marker = randomUUID();
+/** Speak an ignored, a cancelled and a pending capture that all carry `marker`, and read them back. */
+async function sayMarked(marker: string, cancelId: string) {
   await say("Morning " + marker);
-  await say("Steve remember " + marker, "cancel-this");
+  await say("Steve remember " + marker, cancelId);
   await say("Will pending " + marker);
-  await act("cancel-this", "cancel");
+  await act(cancelId, "cancel");
   const response = await app.request("/api/voice/heard", { headers: { host: "localhost" } });
   assert.equal(response.headers.get("cache-control"), "no-store");
   const { entries } = await response.json() as { entries: HeardEntry[] };
-  assert.deepEqual(entries.map((entry) => entry.outcome), ["pending", "cancelled", "ignored"]);
-  assert.ok(entries.every((entry) => entry.text.includes(marker)));
+  assert.deepEqual(entries.slice(0, 3).map((entry) => entry.outcome), ["pending", "cancelled", "ignored"]);
+  assert.ok(entries.slice(0, 3).every((entry) => entry.text.includes(marker)));
+}
+
+/** The state directory's files whose bytes hold `marker`. */
+function filesHolding(marker: string) {
   const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   assert.ok(files.some((file) => file.name === "harness.db"));
-  for (const file of files) {
-    assert.equal(readFileSync(join(file.parentPath, file.name)).includes(marker), false, file.name);
-  }
+  return files.filter((file) => readFileSync(join(file.parentPath, file.name)).includes(marker)).map((file) => file.name);
+}
+
+const putVoiceConfig = (patch: object) => app.request("/api/voice/config", { method: "PUT",
+  headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(patch) });
+
+test("with the heard log off, ignored, pending and cancelled captures leave no transcript in the daemon state directory", async (t) => {
+  assert.equal((await putVoiceConfig({ heardLog: false })).status, 200);
+  t.after(async () => { await putVoiceConfig({ heardLog: true }); });
+  const marker = randomUUID();
+  await sayMarked(marker, "cancel-off");
+  assert.deepEqual(filesHolding(marker), []);
+});
+
+test("with the heard log on, the transcript is kept only in its table, and Clear log leaves none on disk", async () => {
+  const marker = randomUUID();
+  await sayMarked(marker, "cancel-on");
+  const holding = filesHolding(marker);
+  assert.ok(holding.length > 0);
+  assert.ok(holding.every((name) => /^harness\.db(-wal)?$/.test(name)), holding.join(", "));
+  // No table but the heard log holds the text.
+  const d = openDb();
+  const tables = (d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((row) => row.name);
+  const holders = tables.filter((table) => (d.prepare(`SELECT * FROM "${table}"`).all() as unknown[])
+    .some((row) => JSON.stringify(row, (_key, value) => value instanceof Uint8Array ? Buffer.from(value).toString("latin1") : value).includes(marker)));
+  assert.deepEqual(holders, ["voice_heard_log"]);
+  assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_heard_log WHERE text LIKE ?").get(`%${marker}%`) as { n: number }).n, 3);
+  assert.equal((await app.request("/api/voice/heard/log", { method: "DELETE", headers: { host: "localhost" } })).status, 204);
+  assert.deepEqual(filesHolding(marker), []);
+  // Recently heard still shows them, from memory.
+  assert.ok((await readHeard()).slice(0, 3).every((entry) => entry.text.includes(marker)));
 });
 
 test("Recently heard measures the pause between aligned words and leaves unclear timings empty", async (t) => {

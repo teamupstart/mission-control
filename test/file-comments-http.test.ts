@@ -14,6 +14,7 @@ process.env.MISSION_HOME = home;
 
 const { buildApp } = await import("../src/server/routes.ts");
 const { FileCommentManager } = await import("../src/server/file-comments.ts");
+const { onAchievementSignal } = await import("../src/server/achievements/signals.ts");
 const {
   appendFileCommentMessage,
   beginFileCommentDelivery,
@@ -291,6 +292,26 @@ test("queueing is ONE route, and it allocates the tail position", async () => {
   assert.equal(((await first.json()) as { thread: FileCommentThread }).thread.queueSeq, 0);
   assert.equal(((await second.json()) as { thread: FileCommentThread }).thread.queueSeq, 1);
   assert.equal((await post("/api/file-comments/ghost/queue")).status, 404);
+});
+
+test("Line by line: the operator's Send of a line comment is the moment; Foreman queueing one is not", async () => {
+  reset();
+  const heard: unknown[] = [];
+  const stop = onAchievementSignal((signal) => heard.push(signal));
+  try {
+    const foremans = await create();
+    const declared = await app.request(`/api/file-comments/${foremans.id}/queue`, {
+      method: "POST",
+      headers: { ...HEADERS, "x-mission-operation-id": "f".repeat(32), "x-mission-operation-surface": "automation", "x-mission-operation-actor": "foreman" },
+    });
+    assert.equal(declared.status, 200, "queued, but by Foreman");
+    assert.equal((await post("/api/file-comments/ghost/queue")).status, 404);
+    assert.deepEqual(heard, [], "Foreman's queue and a thread that is not there");
+    assert.equal((await post(`/api/file-comments/${(await create()).id}/queue`)).status, 200);
+    assert.deepEqual(heard, [{ type: "achieved", key: "line-by-line" }]);
+  } finally {
+    stop();
+  }
 });
 
 test("a refused requeue is a 409 with a reason, never an opaque 500", async () => {

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { FeatureFlagsConfigSchema, resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsConfigSchema, resolveFeatureFlag, type FeatureFlagId } from "@shared/feature-flags.ts";
 import { publishedIsCurrent, stageMod } from "../server/mod-stage.ts";
 
 /**
@@ -66,6 +66,37 @@ export async function headlessFlagOnAt(baseUrl: string, fetchImpl: typeof fetch 
   const config = FeatureFlagsConfigSchema.safeParse(body.config);
   if (!config.success) throw new Error("the flag route did not return a flag configuration");
   return resolveFeatureFlag(HEADLESS_MODE_FLAG_ID, config.data);
+}
+
+/**
+ * A feature flag as the running daemon resolves it: `true` or `false`, or `null` when the daemon
+ * could not be asked. Callers treat `null` as not on, so a preview feature never acts on a guess,
+ * and can still say that the flag was unknown rather than off.
+ */
+export type FeatureFlagAnswer = (flag: FeatureFlagId) => boolean | null;
+
+/**
+ * Every feature flag as the running daemon resolves it. A daemon that cannot be reached, does
+ * not answer in time, or answers with something other than a flag configuration answers every
+ * flag `null`.
+ */
+export async function featureFlagsAt(
+  baseUrl: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<FeatureFlagAnswer> {
+  try {
+    const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
+    if (!reply.ok) return () => null;
+    const body: unknown = await reply.json();
+    // A reply with no `config` at all is not an answer, even though the schema would default it
+    // to every flag off; `{ config: {} }` is one, and resolves every flag to its default.
+    if (typeof body !== "object" || body === null || !("config" in body)) return () => null;
+    const config = FeatureFlagsConfigSchema.safeParse(body.config);
+    if (!config.success) return () => null;
+    return (flag) => resolveFeatureFlag(flag, config.data);
+  } catch {
+    return () => null;
+  }
 }
 
 export function bundledModSource(appRoot: string): string {

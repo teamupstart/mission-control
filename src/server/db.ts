@@ -202,6 +202,7 @@ import { parseTaskHibernation } from "@shared/hibernation.ts";
 import { TASK_AUTOMATIC_CLEANUP_DETAIL_LIMIT } from "@shared/types.ts";
 import type { GoalRecentPrompt } from "@shared/types.ts";
 import { parseStackObservation, type StackObservation } from "@shared/stacking.ts";
+import { noteAchievementActivity } from "./achievements/activity.ts";
 import {
   parseReviewEnvelope,
   REVIEW_MESSAGE_TURN_PREFIX,
@@ -409,7 +410,16 @@ let db: DatabaseSync | undefined;
 // 112: settle guarded returns of ended managed checkouts through write-ahead intents and release receipts.
 // 113: Stuck rows the operator asked to be reminded about later (`attention_snoozes`), a new empty table.
 // 114: bind individually measured storage units to the physical state directory they measured.
-export const CURRENT_DATABASE_SCHEMA_VERSION = 114;
+// 115: keep the committed direct handoff receipt time for after-work recovery.
+// 116: the voice heard log (`voice_heard_log`), a new empty table: the text of what voice heard,
+//      never audio, kept for seven days and at most 5,000 entries.
+// 117: index the telemetry journal and settled deliveries for age-based retention.
+// 118: achievements (`achievement_unlocks`, `achievement_batches`, `achievement_progress`,
+//      `achievement_meta`), four new empty tables written only while the `achievements` flag is on.
+// 119: `achievement_pr_observations`, the per-pull-request CI and Inspector observations the live
+//      craft achievements read, written only by the achievements store while the flag is on.
+// 120: `worktree_slots.setup_stale`, set when the ignored-file sweep moves output out of a slot.
+export const CURRENT_DATABASE_SCHEMA_VERSION = 120;
 
 function databaseSchemaVersion(d: DatabaseSync): number {
   const row = d.prepare("PRAGMA user_version").get() as { user_version: number };
@@ -2460,14 +2470,21 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- installation fact the work queue gates on. Non-hook records need their own
     -- tables for exactly this reason.
     --
-    -- Keyed on note_key, never on session_id: a session id is synthetic (tty+pid+start)
+    -- Keyed on note_key, not on session_id: a session id is synthetic (tty+pid+start)
     -- and re-mints on every restart, while this record is meant to outlive the session
     -- that made it. OTel's session.id attribute IS the agent session id, which is what
     -- noteKeyFor already prefers.
+    --
+    -- One read also matches session_id, and only beside note_key: sessionSpendSince, the
+    -- Resident spend guardrail. A Gemini Resident's compaction starts a new agent
+    -- conversation, so its note_key changes while the Mission session id does not, and the
+    -- guardrail would otherwise lose the spend before the compaction. It passes the run's
+    -- own sdk_sessions ids, which a daemon restart keeps, so the re-mint above does not
+    -- reach it, and note_key stays the key everywhere else.
     CREATE TABLE IF NOT EXISTS usage_ledger (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key      TEXT NOT NULL,           -- agentSessionId (OTel session.id)
-      session_id    TEXT,                    -- provenance only; never joined on
+      session_id    TEXT,                    -- provenance; matched only by sessionSpendSince (see above)
       otel_session_id TEXT,                  -- automation's OTel identity when it differs from its turn key
       agent         TEXT NOT NULL DEFAULT 'claude',
       -- Both NOT NULL with an empty-string "unknown", and that is load-bearing rather
@@ -2679,6 +2696,7 @@ function createSchemaObjects(d: DatabaseSync): void {
       branch          TEXT,
       wrapup_asked_at INTEGER,            -- the drain ask fires exactly once
       wrapup_answer   TEXT,
+      direct_handoff_delivered_at INTEGER,
       prompted_goal   TEXT,               -- historical intent guard for upgrade bootstrap
       prompted_evidence TEXT,             -- historical evidence guard, compatibility only
       prompted_activity_at INTEGER,       -- historical activity watermark, compatibility only
@@ -4595,6 +4613,7 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "pending_turns", "interrupt_attempted_at", "INTEGER");
   addColumn(d, "task_session_closures", "retired_at", "INTEGER");
   migrateWorktreeOrdinalHighWater(d);
+  // Retired: the sweep no longer waits for a setup review. Kept because columns are append-only.
   addColumn(d, "worktree_pools", "setup_history_known", "INTEGER NOT NULL DEFAULT 0");
   addColumn(d, "worktree_slots", "return_cleanup_ignored", "TEXT");
   addColumn(d, "worktree_slots", "task_claim_lease_id", "TEXT");
@@ -4616,6 +4635,8 @@ function migrate(d: DatabaseSync): void {
   addColumn(d, "worktree_slots", "deps_last_error", "TEXT");
   migrateWorktreeQuarantineCategory(d);
   addColumn(d, "worktree_slots", "quarantined_at", "INTEGER");
+  // Set when the ignored-file sweep moved output out of a slot, so its setup command runs again.
+  addColumn(d, "worktree_slots", "setup_stale", "INTEGER NOT NULL DEFAULT 0");
 
   // HTML preview comments originally persisted only a line-wide quote. When compact HTML
   // puts several elements on one line, that cannot distinguish a paragraph from its inline
@@ -5479,6 +5500,9 @@ function migrate(d: DatabaseSync): void {
   // Nullable with no default: NULL means no legacy guard needs compatibility handling.
   addColumn(d, "foreman_queues", "prompted_goal", "TEXT");
 
+  // Old answer text has no trustworthy timestamp: updated_at also tracks queue edits.
+  addColumn(d, "foreman_queues", "direct_handoff_delivered_at", "INTEGER");
+
   // `prompted_evidence`: the historical proof axis paired with `prompted_goal`.
   // Current completion claims carry their own evidence fingerprint, while lifecycle
   // selection reads only `prompted_consumed_generation`. Keep the column readable for
@@ -6200,6 +6224,102 @@ function migrate(d: DatabaseSync): void {
       rule       TEXT NOT NULL,
       until      INTEGER NOT NULL,
       snoozed_at INTEGER NOT NULL
+    );
+  `);
+
+  // The voice heard log (schema 116, `src/server/voice/heard-log.ts`): one row per Recently heard
+  // entry, rewritten as its outcome settles, while Settings > Voice keeps the log on. Text only,
+  // never audio. The owner deletes rows older than seven days and past the newest 5,000 on every
+  // insert and when the daemon starts, and deletes them all on Clear. Diagnostics never read it.
+  // A new table, so it is created here beside its upgrade path, and an upgraded database opens
+  // with an empty log.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS voice_heard_log (
+      id                     TEXT PRIMARY KEY,
+      heard_at               INTEGER NOT NULL,
+      mode                   TEXT CHECK (mode IS NULL OR mode IN ('push-to-talk', 'always-on')),
+      text                   TEXT NOT NULL,
+      outcome                TEXT NOT NULL,
+      rule                   TEXT NOT NULL,
+      matched_name           TEXT,
+      matched_reference_name INTEGER NOT NULL DEFAULT 0,
+      prefix                 TEXT,
+      suggested_json         TEXT,
+      pause_ms               INTEGER,
+      detail                 TEXT NOT NULL DEFAULT '',
+      closest_name           TEXT,
+      closest_position       INTEGER,
+      closest_match          TEXT CHECK (closest_match IS NULL OR closest_match IN ('exact', 'sound-alike')),
+      closest_reference_name INTEGER NOT NULL DEFAULT 0,
+      updated_at             INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_voice_heard_log_heard ON voice_heard_log(heard_at, id);
+  `);
+
+  // Achievements (schema 118, `src/server/achievements/store.ts`, the one writer). Never pruned,
+  // and not part of a settings snapshot. An unlock row is never deleted or rewritten: an unlock is
+  // permanent even when the task, pull request or history that earned it is gone. Every unlock
+  // names the batch it arrived in, so one evaluation pass is one celebration. A batch's `status`
+  // spellings are append-only (`ACHIEVEMENT_BATCH_STATUSES`); `merged_into` names the `back-on`
+  // batch a quiet batch was folded into. `achievement_progress` holds ladder values only, and
+  // `achievement_meta` the tracker's markers (`backfilled_sources`, `first_enabled_at`). New
+  // tables, so they are created here beside their upgrade path, and an upgraded database opens
+  // with no achievements.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS achievement_unlocks (
+      key         TEXT PRIMARY KEY,
+      unlocked_at INTEGER NOT NULL,
+      source      TEXT NOT NULL CHECK (source IN ('backfill', 'live')),
+      batch_id    TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_achievement_unlocks_batch ON achievement_unlocks(batch_id);
+    CREATE TABLE IF NOT EXISTS achievement_batches (
+      id            TEXT PRIMARY KEY,
+      kind          TEXT NOT NULL,
+      status        TEXT NOT NULL,
+      created_at    INTEGER NOT NULL,
+      level_before  INTEGER NOT NULL,
+      level_reached INTEGER,
+      merged_into   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_achievement_batches_status ON achievement_batches(status, created_at);
+    CREATE TABLE IF NOT EXISTS achievement_progress (
+      key        TEXT PRIMARY KEY,
+      value      INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS achievement_meta (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+
+  // Per-pull-request observations for the live craft achievements (schema 119,
+  // `src/server/achievements/pr-observations.ts`, the one writer). GitHub keeps no history the
+  // daemon could backfill from, and the Inspector keeps only its current state, so these are
+  // recorded as the pull request poller and the Inspector see them, and only while achievements
+  // are on. Keyed by `pullRequestKey`. `pr_created_at` is null until the poller reads the pull
+  // request (the Inspector can finish a review first); only pull requests created after
+  // `first_enabled_at` count. `first_head_ci` is the rolled-up CI outcome of the first head seen,
+  // `passed` or `failed`, null until it settles (and forever, if the head moved first).
+  // `inspector_first_outcome` is `clean`, `findings`, or `late` for a first review this daemon
+  // never saw. `latest_ci` is the most recent settled reading before the merge (`passed`,
+  // `failed`, or `pending` while a new head's checks run), so Back to green can require CI to have
+  // recovered rather than a red merge. Never pruned: the rows are tiny and an unlock they earned is permanent anyway.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS achievement_pr_observations (
+      pr_key                  TEXT PRIMARY KEY,
+      pr_url                  TEXT NOT NULL,
+      pr_created_at           INTEGER,
+      first_head_sha          TEXT,
+      first_head_ci           TEXT,
+      ci_ever_failed          INTEGER NOT NULL DEFAULT 0,
+      latest_ci               TEXT,
+      inspector_first_outcome TEXT,
+      inspector_comments      INTEGER,
+      merged                  INTEGER NOT NULL DEFAULT 0,
+      first_observed_at       INTEGER NOT NULL,
+      updated_at              INTEGER NOT NULL
     );
   `);
 
@@ -10017,7 +10137,7 @@ function canonicalHost(authority: string): string {
 }
 
 /** `host/owner/repo`, lowercased, of a pull request URL; null for anything else. */
-function pullRequestRepoKey(url: string): string | null {
+export function pullRequestRepoKey(url: string): string | null {
   const match = PULL_REQUEST_URL.exec(url.trim());
   return match ? `${canonicalHost(match[1]!)}/${match[2]}/${match[3]}`.toLowerCase() : null;
 }
@@ -10422,12 +10542,14 @@ function createdBesideAnotherInItsRepo(d: DatabaseSync, prUrl: string, forTaskId
 
 /** Stamp a recorded creation merged by URL, once. Returns the task ids whose rows moved. */
 export function markWorkEpisodeSiblingPrMerged(prUrl: string, mergedAt: number, now: number): string[] {
-  return updateCreationRowsFor(
+  const tasks = updateCreationRowsFor(
     prUrl,
     "merged_at IS NULL",
     "merged_at = ?, pr_state = 'merged', closed_at = NULL, updated_at = MAX(updated_at, ?)",
     [mergedAt, now],
   );
+  if (tasks.length > 0) noteAchievementActivity();
+  return tasks;
 }
 
 /**
@@ -10797,12 +10919,14 @@ export function markWorkEpisodeMerged(
       recordManagedPrObservation(prUrl, "merged", {episodeId, sessionId});
     }
     if (ownsTransaction) d.exec("COMMIT");
-    return (
+    const stamped =
       Number(session.changes) > 0 ||
       Number(binding.changes) > 0 ||
       Number(historical.changes) > 0 ||
-      Number(repo.changes) > 0
-    );
+      Number(repo.changes) > 0;
+    // A merge is what most achievements count, and a stamp raises no registry event of its own.
+    if (stamped || created.length > 0) noteAchievementActivity();
+    return stamped;
   } catch (error) {
     if (ownsTransaction && d.isTransaction) d.exec("ROLLBACK");
     throw error;
@@ -17160,14 +17284,22 @@ export interface AutomationRoleSpend {
   runs: number;
 }
 
-/** Session-ledger spend strictly inside a rolling window; any unpriced row makes the total unknown. */
-export function sessionSpendSince(noteKeys: readonly string[], tsMs: number): {
+/**
+ * Session-ledger spend strictly inside a rolling window; any unpriced row makes the total unknown.
+ *
+ * `sessionIds` also counts rows by the Mission session that wrote them, for a caller that must
+ * follow one session across every conversation it has held: a Gemini Resident's compaction moves
+ * it to a new conversation id, and the rows of the earlier one keep that id as their note key.
+ */
+export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, sessionIds: readonly string[] = []): {
   costUsd: number | null; entries: Array<{ at: number; costUsd: number | null }>;
 } {
-  if (noteKeys.length === 0) return { costUsd: 0, entries: [] };
+  if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
+  const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
+  const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
   const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
-    WHERE spend_kind = 'session' AND note_key IN (${noteKeys.map(() => "?").join(",")}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
+    WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
   const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }
@@ -17813,6 +17945,8 @@ function settleDeliveredPendingTurn(id: string, revision: number, deliveredAt: n
       d.prepare(`INSERT INTO operator_request_deliveries
         (request_id, session_id, resident_run_id, channel, delivered_at, caller_identity, answer_policy, scan_file, scan_offset, request_fingerprints) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, retired.operatorSessionId, retired.operatorRunId, retired.spoken ? "voice" : "typed", deliveredAt, callerIdentity === AWAITING_INITIAL_SDK_IDENTITY ? retired.initialIdentity ?? callerIdentity : callerIdentity ?? null, retired.answerPolicy, retired.scanFile, retired.scanOffset, retired.fingerprint ? JSON.stringify([retired.fingerprint]) : null);
+      // A spoken delivery raises no registry event, and it is what Speak up counts.
+      if (retired.spoken) noteAchievementActivity();
     }
     if (retired && state === "uncertain") discardUnconfirmedSpokenReservation(d, retired.reservationId, deliveredAt, false);
     if (retired?.spoken && retired.generation !== null) {
@@ -17979,6 +18113,7 @@ interface QueueRow {
   branch: string | null;
   wrapup_asked_at: number | null;
   wrapup_answer: string | null;
+  direct_handoff_delivered_at: number | null;
   prompted_goal: string | null;
   prompted_evidence: string | null;
   prompted_activity_at: number | null;
@@ -17992,6 +18127,8 @@ interface QueueRow {
   updated_at: number;
 }
 
+type StoredQueue = Omit<SessionQueue, "items"> & { directHandoffDeliveredAt: number | null };
+
 /**
  * One row -> object mapping, shared by every queue reader.
  *
@@ -17999,13 +18136,14 @@ interface QueueRow {
  * reached whichever copies its author happened to grep. Missing the current consumed
  * generation in one reader would make the same completed cycle appear eligible again.
  */
-function toQueueRow(r: QueueRow): Omit<SessionQueue, "items"> {
+function toQueueRow(r: QueueRow): StoredQueue {
   return {
     noteKey: r.note_key,
     cwd: r.cwd,
     branch: r.branch,
     wrapupAskedAt: r.wrapup_asked_at,
     wrapupAnswer: r.wrapup_answer,
+    directHandoffDeliveredAt: r.direct_handoff_delivered_at,
     promptedGoal: r.prompted_goal,
     promptedEvidence: r.prompted_evidence,
     promptedActivityAt: r.prompted_activity_at,
@@ -18277,19 +18415,20 @@ function parseGaps(raw: string | null): TrackedGap[] {
   }
 }
 
-export function upsertQueue(q: Omit<SessionQueue, "items">): void {
+export function upsertQueue(q: Omit<SessionQueue, "items"> & Partial<Pick<StoredQueue, "directHandoffDeliveredAt">>): void {
   openDb()
     .prepare(
       `INSERT INTO foreman_queues
-         (note_key, cwd, branch, wrapup_asked_at, wrapup_answer, prompted_goal,
+         (note_key, cwd, branch, wrapup_asked_at, wrapup_answer, direct_handoff_delivered_at, prompted_goal,
           prompted_evidence, prompted_activity_at, prompted_legacy_cutover_generation,
           prompted_consumed_generation, prompted_direct_handoff_kind,
           prompted_direct_handoff_episode, prompted_direct_handoff_generation,
           prompted_decision, prompted_recovery, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(note_key) DO UPDATE SET
          cwd=excluded.cwd, branch=excluded.branch, wrapup_asked_at=excluded.wrapup_asked_at,
-         wrapup_answer=excluded.wrapup_answer, prompted_goal=excluded.prompted_goal,
+         wrapup_answer=excluded.wrapup_answer, direct_handoff_delivered_at=excluded.direct_handoff_delivered_at,
+         prompted_goal=excluded.prompted_goal,
          prompted_evidence=excluded.prompted_evidence,
          prompted_activity_at=excluded.prompted_activity_at,
          prompted_legacy_cutover_generation=excluded.prompted_legacy_cutover_generation,
@@ -18313,6 +18452,7 @@ export function upsertQueue(q: Omit<SessionQueue, "items">): void {
       q.branch,
       q.wrapupAskedAt,
       q.wrapupAnswer,
+      q.directHandoffDeliveredAt ?? null,
       q.promptedGoal,
       q.promptedEvidence,
       q.promptedActivityAt,
@@ -18332,7 +18472,7 @@ export function upsertQueue(q: Omit<SessionQueue, "items">): void {
     );
 }
 
-export function getQueueRow(noteKey: string): Omit<SessionQueue, "items"> | undefined {
+export function getQueueRow(noteKey: string): StoredQueue | undefined {
   const r = openDb().prepare(`SELECT * FROM foreman_queues WHERE note_key = ?`).get(noteKey) as
     | unknown as QueueRow | undefined;
   return r ? toQueueRow(r) : undefined;
@@ -18553,6 +18693,7 @@ export function consumePromptedGeneration(
          WHEN ? = 1 THEN excluded.wrapup_asked_at ELSE foreman_queues.wrapup_asked_at END,
        wrapup_answer = CASE
          WHEN ? = 1 THEN NULL ELSE foreman_queues.wrapup_answer END,
+       direct_handoff_delivered_at = NULL,
        updated_at = excluded.updated_at
      WHERE (
          foreman_queues.prompted_consumed_generation IS NULL

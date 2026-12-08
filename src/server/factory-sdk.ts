@@ -7,12 +7,22 @@ import { resolveBinPath } from "./util/exec.ts";
 interface FactoryConnectionOptions {
   executable?: string;
   apiKey: string | undefined;
-  /** Private Droid home for this probe. The caller owns its lifetime. */
+  /** Private Droid home. Reuse it when resuming a session. */
   home: string;
   cwd: string;
 }
 
 type Request = (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+
+interface FactorySessionOptions extends FactoryConnectionOptions {
+  resumeId?: string;
+}
+
+interface FactorySession {
+  id: string;
+  cwd: string;
+  request: Request;
+}
 
 const MAX_FRAME_CHARS = 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10_000;
@@ -139,23 +149,47 @@ export async function listFactoryModels(options: FactoryConnectionOptions) {
   );
 }
 
-export async function probeFactorySession(options: FactoryConnectionOptions): Promise<void> {
+/** Bind one local Droid process to a verified checkout for the lifetime of the callback. */
+export async function withFactorySession<T>(
+  options: FactorySessionOptions,
+  operation: (session: FactorySession) => Promise<T>,
+): Promise<T> {
   const cwd = await realpath(options.cwd);
-  const launch = { ...options, cwd };
-  const sessionId = await withFactoryTransport(launch, "Factory session creation failed.", async (request) => {
-    const params = { machineId: "default", cwd, ...sessionOptions };
-    const session = initializedSchema.parse(await request("droid.initialize_session", params));
-    await request("droid.close_session");
-    if (session.worktree && await realpath(session.worktree.path) !== cwd) {
-      throw new Error("Factory created the session in an unexpected directory.");
+  const resumeId = options.resumeId;
+  const failure = resumeId
+    ? "Factory session resume failed or restored a different directory."
+    : "Factory session creation or operation failed.";
+  return withFactoryTransport({ ...options, cwd }, failure, async (request) => {
+    let id: string;
+    let reportedCwd: string | undefined;
+    if (resumeId) {
+      const result = await request("droid.load_session", { sessionId: resumeId, ...sessionOptions });
+      id = resumeId;
+      reportedCwd = resumedSchema.parse(result).cwd;
+    } else {
+      const result = await request("droid.initialize_session", { machineId: "default", cwd, ...sessionOptions });
+      const session = initializedSchema.parse(result);
+      id = session.sessionId;
+      reportedCwd = session.worktree?.path;
     }
-    return session.sessionId;
-  });
-  await withFactoryTransport(launch, "Factory session resume failed or restored a different directory.", async (request) => {
-    const session = resumedSchema.parse(await request("droid.load_session", { sessionId, ...sessionOptions }));
-    await request("droid.close_session");
-    if (await realpath(session.cwd) !== cwd) {
-      throw new Error("Factory resumed the session in an unexpected directory.");
+    try {
+      if (reportedCwd === undefined) {
+        // Initialization can omit the directory. Reload the fresh session in
+        // the same child to read its cwd without changing checkout trust.
+        const result = await request("droid.load_session", { sessionId: id, ...sessionOptions });
+        reportedCwd = resumedSchema.parse(result).cwd;
+      }
+      if (await realpath(reportedCwd) !== cwd) {
+        throw new Error("Factory session opened in an unexpected directory.");
+      }
+      return await operation({ id, cwd, request });
+    } finally {
+      await request("droid.close_session");
     }
   });
+}
+
+export async function probeFactorySession(options: FactoryConnectionOptions): Promise<void> {
+  const resumeId = await withFactorySession(options, async ({ id }) => id);
+  await withFactorySession({ ...options, resumeId }, async () => {});
 }

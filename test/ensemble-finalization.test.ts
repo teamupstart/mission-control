@@ -87,6 +87,52 @@ test("a run reaches awaiting_decision and stays there - a recommendation is neve
   assert.equal(gateway.cancelled.length, 0, "no loser was reaped");
 });
 
+test("live expiry keeps an admitted finalization owned through result settlement", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const finalize = new FakeFinalize();
+  const { store, gateway, engine } = harness(finalize);
+  const runId = await driveToDecision(store, gateway, engine);
+  const verified = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const verify = finalize.verifyArtifact.bind(finalize);
+  t.mock.method(finalize, "verifyArtifact", async (input: Parameters<typeof verify>[0]) => {
+    verified.resolve();
+    await release.promise;
+    return verify(input);
+  });
+  let admitting = true;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const decision = decide(engine, runId, winnerOf(store, runId).artifactId);
+  try {
+    await verified.promise;
+    admitting = false;
+    assert.equal(store.getRun(runId)?.status, "finalizing");
+    assert.equal(liveRun.inFlight, 1, "artifact verification holds the live run open");
+  } finally {
+    release.resolve();
+    await decision;
+  }
+  assert.equal(store.getRun(runId)?.status, "completed");
+  assert.equal(liveRun.inFlight, 0);
+});
+
+test("expiry leaves an unstarted finalization durable for the next live run", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const finalize = new FakeFinalize();
+  const { store, gateway, engine } = harness(finalize);
+  const runId = await driveToDecision(store, gateway, engine);
+  let admitting = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  assert.equal((await decide(engine, runId, winnerOf(store, runId).artifactId)).ok, true);
+  assert.equal(store.getRun(runId)?.status, "finalizing");
+  assert.equal(finalize.restored.length, 0);
+  assert.equal(liveRun.inFlight, 0);
+
+  admitting = true;
+  await engine.wake(runId);
+  assert.equal(store.getRun(runId)?.status, "completed");
+});
+
 test("a decision request id is idempotent, and a conflicting replay is refused", async () => {
   const finalize = new FakeFinalize();
   finalize.safeIdle = true;

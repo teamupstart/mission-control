@@ -14,6 +14,7 @@ import { liveRun, LiveRunDraining } from "../live-run.ts";
 
 /** The two prompt routes' complete authorship vocabulary. */
 export type PromptOrigin = "human" | TurnOrigin;
+type TerminalSubmissionObserver = (sessionId: string, writeBoundaryAt: number) => void;
 
 /**
  * Delivering a turn to an embedded session - the driver arm of `/send` and `/inject`.
@@ -93,6 +94,7 @@ export async function injectPromptForRuntime(
   deps?: InjectDeps,
   beforeWrite?: PromptWriteGuard,
   origin?: PromptOrigin,
+  onTerminalSubmission?: TerminalSubmissionObserver,
 ): Promise<InjectResult> {
   if (session.runtime !== "sdk") {
     using _operation = liveRun.track();
@@ -100,7 +102,14 @@ export async function injectPromptForRuntime(
       liveRun.assertCanStart();
       // This check runs only before the paste. Once the composer owns the text,
       // it may finish submitting even if the live window closes.
-      return await injectPrompt(session, text, deps, beforeWrite, () => liveRun.assertCanStart());
+      let writeBoundaryAt = 0;
+      const result = await injectPrompt(session, text, deps, beforeWrite, () => {
+        liveRun.assertCanStart();
+        writeBoundaryAt = Date.now();
+      });
+      // Hand off to pickup tracking before releasing the transport's live-run ownership.
+      if (result.ok) onTerminalSubmission?.(session.id, writeBoundaryAt);
+      return result;
     } catch (error) {
       if (error instanceof LiveRunDraining) return drainRefusal(error);
       throw error;
@@ -110,7 +119,10 @@ export async function injectPromptForRuntime(
 }
 
 /** Bind the daemon's one supervisor into a pane-compatible injector dependency. */
-export function runtimePromptInjector(supervisor: SdkSupervisor | undefined): typeof injectPrompt {
+export function runtimePromptInjector(
+  supervisor: SdkSupervisor | undefined,
+  onTerminalSubmission?: TerminalSubmissionObserver,
+): typeof injectPrompt {
   return (session, text, deps, beforeWrite) =>
-    injectPromptForRuntime(supervisor, session, text, deps, beforeWrite);
+    injectPromptForRuntime(supervisor, session, text, deps, beforeWrite, undefined, onTerminalSubmission);
 }

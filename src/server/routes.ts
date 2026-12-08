@@ -7138,6 +7138,7 @@ export function buildApp(deps: RouteDeps, ...extra: never[]): Hono {
           ?? codeRabbitGuard() ?? stackGuard() ?? foremanBlockedNow(registry, session.id, origin)
           ?? registry.promptResourceBlockerForSession(session.id),
         origin,
+        (sessionId, boundaryAt) => pendingTurns?.retainTerminalSubmission(sessionId, boundaryAt),
       )
     ).catch((error: unknown) => ({ ok: false, error: String(error), pasted: undefined }))
       .finally(() => {

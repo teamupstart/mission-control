@@ -626,7 +626,7 @@ const workflows = new WorkflowManager(registry, personas.store, {
     checkRuntime.unresolvedLeaseForNode(submissionId, nodeId),
   checkCleanupAttention: (submissionId, nodeId) =>
     checkRuntime.cleanupAttentionForNode(submissionId, nodeId),
-  inject: runtimePromptInjector(sdkSessions),
+  inject: runtimePromptInjector(sdkSessions, (sessionId, boundaryAt) => pendingTurns.retainTerminalSubmission(sessionId, boundaryAt)),
   // A recheck of a closed-PR block asks GitHub again, because the Inspector sweep never reads
   // a row it retired as closed.
   reobservePullRequest: (prKey) => reobserveInspectorPr(registry, prKey),

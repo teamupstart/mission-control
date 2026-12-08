@@ -5,6 +5,7 @@ import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { InjectResult } from "../src/server/actions.ts";
+import type { BoundPane } from "../src/server/terminal/registry.ts";
 import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
@@ -169,7 +170,7 @@ function userPromptHook(registry: InstanceType<typeof Registry>, name: string): 
 
 function terminalFixture(
   name: string,
-  inject: (text: string, beforeWrite: () => string | null) => Promise<InjectResult>,
+  inject: (text: string, beforeWrite: () => string | null, beforePaste?: () => void) => Promise<InjectResult>,
   pickupTimeoutMs = 15,
   beforeBoundary: () => Promise<void> = async () => {},
 ) {
@@ -183,7 +184,7 @@ function terminalFixture(
     {
       idleSettleMs: 0,
       pickupTimeoutMs,
-      inject: async (_session, text, _deps, beforeWrite) => {
+      inject: async (_session, text, _deps, beforeWrite, beforePaste) => {
         await beforeBoundary();
         const guard = beforeWrite ?? (() => null);
         const blocker = guard();
@@ -191,7 +192,7 @@ function terminalFixture(
           return { ok: false, error: blocker, pasted: false, submitVerified: false };
         }
         injected.push(text);
-        return inject(text, guard);
+        return inject(text, guard, beforePaste);
       },
     },
   );
@@ -204,6 +205,62 @@ function terminalFixture(
     injected,
   };
 }
+
+test("live expiry during terminal buffer preparation keeps the unsent outbox row queued", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  let admitting = true;
+  let pasted = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const f = terminalFixture("outbox-paste-drain", async (_text, _beforeWrite, beforePaste) => {
+    beforePaste?.();
+    admitting = false;
+    beforePaste?.();
+    pasted = true;
+    return { ok: true, pasted: true, submitVerified: true };
+  });
+  t.after(() => { f.manager.stop(); clearPendingTurns(f.key); });
+  const queued = f.manager.submit(f.id, "keep this buffered prompt").pendingTurn!;
+  await until(() => f.injected.length === 1 && listPendingTurns(f.key)[0]?.state === "queued", "the refused claim to return to its queue");
+  assert.equal(listPendingTurns(f.key)[0]?.id, queued.id);
+  assert.match(listPendingTurns(f.key)[0]?.lastError ?? "", /draining/);
+  assert.equal(pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a direct terminal submit holds timed drain open through pickup and completion", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
+  const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
+  Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
+  t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
+  const f = terminalFixture("direct-inject-drain", async () => assert.fail("no outbox delivery"));
+  t.after(() => f.manager.stop());
+  const pane: BoundPane = {
+    kind: "multiplexer", backend: "tmux", label: "tmux", token: "direct-submit", capture: null, mode: null,
+    write: {
+      text: async () => assert.fail("direct inject uses paste"),
+      keys: async () => assert.fail("the paste already submitted"),
+      paste: async (_text, beforePaste) => {
+        beforePaste?.();
+        return { ok: true, outcomeUnknown: false, submitted: true };
+      },
+    },
+  };
+  const session = f.registry.getSession(f.id)!;
+  assert.equal(session.state, "idle");
+  const result = await injectPromptForRuntime(undefined, session, "direct prompt", {
+    pane: () => pane, capture: async () => null, sleep: async () => {},
+  }, undefined, "human", (id, boundaryAt) => f.manager.retainTerminalSubmission(id, boundaryAt));
+  assert.equal(result.ok, true, result.error);
+  assert.equal(liveRun.inFlight, 0, "the transport has returned");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle", "discovery has not observed pickup yet");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  userPromptHook(f.registry, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "working");
+  assert.equal(f.manager.hasInFlightTerminalWork(), true);
+  stopHook(f.registry, "direct-inject-drain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
 
 test("busy SDK sessions retain editable text until confirmed idle", async () => {
   const f = sdkFixture("busy", async () => "started");

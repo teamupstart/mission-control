@@ -2720,8 +2720,8 @@ export class EnsembleEngine {
     stage: EnsembleStageSpec & { driverKind: "finalize" },
   ): Promise<"published"> {
     const run = state.run;
-    if (!this.finalize) {
-      // No executor wired in: park at `finalizing` exactly as the launch/review-only phases did.
+    if (!this.finalize || !liveRun.allowsStart()) {
+      // Keep the durable decision for a later pass if finalization cannot start now.
       this.setRunStatus(run.id, "finalizing", { activeStageId: stage.id });
       return "published";
     }
@@ -2783,6 +2783,7 @@ export class EnsembleEngine {
     stageAttempt: EnsembleStageAttempt,
     plan: Extract<FinalizePlan, { kind: "select_one" }>,
   ): Promise<"published"> {
+    using _operation = liveRun.track();
     const deps = this.finalize!;
     const run = state.run;
     let progress = this.readFinalizationProgress(stageAttempt);

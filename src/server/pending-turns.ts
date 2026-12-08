@@ -382,6 +382,20 @@ export class PendingTurnManager {
     return this.pickup.size > 0 || this.terminalDrainBoundaries.size > 0;
   }
 
+  /** Bridge a direct submit to the same terminal pickup and completion evidence as the outbox. */
+  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number): void {
+    if (this.stopped || liveRun.deadline === null) return;
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.runtime !== "terminal") return;
+    const key = noteKeyFor(session);
+    const current = this.terminalDrainBoundaries.get(key);
+    if (current?.sessionId === sessionId && current.writeBoundaryAt > writeBoundaryAt) return;
+    const boundary = { sessionId, writeBoundaryAt, activityObservedAt: null };
+    if (this.terminalBoundarySettled(session, boundary)) return;
+    this.terminalDrainBoundaries.set(key, boundary);
+    this.cancelIdleTimer(key);
+  }
+
   /**
    * Establish reset as a delivery boundary before reset policy clears durable rows.
    *
@@ -797,30 +811,11 @@ export class PendingTurnManager {
     }
     const drainBoundary = this.terminalDrainBoundaries.get(key);
     if (drainBoundary) {
-      if (drainBoundary.sessionId !== session.id) {
+      if (drainBoundary.sessionId !== session.id || this.terminalBoundarySettled(session, drainBoundary)) {
         this.terminalDrainBoundaries.delete(key);
       } else {
-        if (session.state === "exited") {
-          this.cancelIdleTimer(key);
-          return;
-        }
-        const observedAt = this.pickupActivityAt(session, drainBoundary.writeBoundaryAt);
-        if (observedAt !== null) {
-          drainBoundary.activityObservedAt = Math.max(
-            drainBoundary.activityObservedAt ?? drainBoundary.writeBoundaryAt, observedAt,
-          );
-        }
-        // One passive read can contain both the start and completion of a fast turn.
-        if (
-          drainBoundary.activityObservedAt !== null && session.stateConfirmed &&
-          session.state === "idle" &&
-          (session.lastActivity ?? 0) >= drainBoundary.activityObservedAt
-        ) {
-          this.terminalDrainBoundaries.delete(key);
-        } else {
-          this.cancelIdleTimer(key);
-          return;
-        }
+        this.cancelIdleTimer(key);
+        return;
       }
     }
     const candidate = this.pickup.get(key);
@@ -855,6 +850,17 @@ export class PendingTurnManager {
     return session.state === "working" && (session.lastActivity ?? 0) >= boundaryAt
       ? session.lastActivity
       : null;
+  }
+
+  private terminalBoundarySettled(session: Session, boundary: TerminalDrainBoundary): boolean {
+    if (session.state === "exited") return false;
+    const observedAt = this.pickupActivityAt(session, boundary.writeBoundaryAt);
+    if (observedAt !== null) {
+      boundary.activityObservedAt = Math.max(boundary.activityObservedAt ?? boundary.writeBoundaryAt, observedAt);
+    }
+    // One passive read can contain both the start and completion of a fast turn.
+    return boundary.activityObservedAt !== null && session.stateConfirmed && session.state === "idle" &&
+      (session.lastActivity ?? 0) >= boundary.activityObservedAt;
   }
 
   private moveConversationKey(sessionId: string, fromKey: string, toKey: string): void {
@@ -1561,12 +1567,12 @@ export class PendingTurnManager {
 
     let result: InjectResult;
     try {
-      result = await this.deps.inject(session, turn.text, undefined, beforeWrite);
+      result = await this.deps.inject(session, turn.text, undefined, beforeWrite, () => liveRun.assertCanStart());
     } catch (err) {
       result = {
         ok: false,
         error: errorMessage(err),
-        pasted: true,
+        pasted: !(err instanceof LiveRunDraining),
         submitVerified: false,
       };
     }

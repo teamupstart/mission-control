@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
-import { GEMINI_HOME_OVERLAY_DIR, prepareGeminiHomeOverlay } from "../src/server/harness/gemini/home-overlay.ts";
+import { homedir } from "node:os";
+import { GEMINI_HOME_OVERLAY_DIR, operatorGeminiHome, prepareGeminiHomeOverlay } from "../src/server/harness/gemini/home-overlay.ts";
+import { geminiCliHome, geminiUserSettingsPath } from "../src/server/harness/gemini/settings-path.ts";
+import { geminiTmpDir } from "../src/server/harness/gemini/transcript.ts";
 
 // The overlay that carries standing instructions to an embedded Gemini CLI. Fixture homes only:
 // the operator's home is `GEMINI_CLI_HOME` passed as `baseEnv`, never the host's `~/.gemini`.
@@ -100,5 +103,25 @@ test("a later launch from the same state home replaces a link with its generated
   prepareGeminiHomeOverlay({ stateHome: f.stateHome, baseEnv: f.baseEnv });
   for (const entry of ["settings.json", "GEMINI.md", "extensions"]) {
     assert.equal(readlinkSync(join(dir, entry)), join(f.operatorDir, entry), entry);
+  }
+});
+
+test("one Gemini home rule: the overlay, the chat store and the settings readers agree on every spelling", () => {
+  // Pure path arithmetic: nothing here is read, so no host `~/.gemini` is touched.
+  const root = tempDir("gemini-home-rule-");
+  const cases: Array<{ env: NodeJS.ProcessEnv; home: string }> = [
+    { env: { GEMINI_CLI_HOME: join(root, "plain") }, home: join(root, "plain") },
+    { env: { GEMINI_CLI_HOME: `  ${join(root, "padded")}\n` }, home: join(root, "padded") },
+    { env: { GEMINI_CLI_HOME: "~/gemini-alt" }, home: join(homedir(), "gemini-alt") },
+    { env: { GEMINI_CLI_HOME: "~" }, home: homedir() },
+    { env: { GEMINI_CLI_HOME: "   ", HOME: join(root, "home") }, home: join(root, "home") },
+    { env: { HOME: join(root, "home") }, home: join(root, "home") },
+  ];
+  for (const { env, home } of cases) {
+    const label = JSON.stringify(env);
+    assert.equal(geminiCliHome(env), home, label);
+    assert.equal(operatorGeminiHome(env), home, label);
+    assert.equal(geminiUserSettingsPath(env), join(home, ".gemini", "settings.json"), label);
+    assert.equal(geminiTmpDir(env), join(home, ".gemini", "tmp"), label);
   }
 });

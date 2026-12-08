@@ -276,8 +276,9 @@ if (command === "claude") {
 test("Gemini CLI is registered only while its preview flag is on, with the command ahead of its --", async t => {
   // Gemini CLI 0.72.1 reads `gemini mcp add <name> -- <command> <args>` as a server whose command
   // is `--`, so its argv puts the separator after the command (`McpSpec.commandSeparator`).
-  for (const flagOn of [false, true]) {
-    await t.test(flagOn ? "flag on" : "flag off", async t => {
+  // `null` is a daemon that could not be asked: nothing registered, and not reported as off.
+  for (const flagOn of [false, null, true]) {
+    await t.test(flagOn === null ? "flag unknown" : flagOn ? "flag on" : "flag off", async t => {
       const home = tempDir("owned-gemini-");
       t.after(() => rmSync(home, {recursive: true, force: true}));
       mkdirSync(join(home, ".claude"));
@@ -296,6 +297,12 @@ test("Gemini CLI is registered only while its preview flag is on, with the comma
         encoding: "utf8",
       }));
       assert.equal(result.ok, true, result.message);
+      if (flagOn === null) {
+        assert.match(result.message, /Gemini CLI: could not confirm the gemini-integration preview flag with the running daemon, so nothing was registered\./);
+        assert.doesNotMatch(result.message, /preview feature is off/);
+        assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/);
+        return;
+      }
       if (!flagOn) {
         assert.match(result.message, /Gemini CLI: preview feature is off, so nothing was registered\./);
         assert.throws(() => readFileSync(recorded, "utf8"), /ENOENT/);

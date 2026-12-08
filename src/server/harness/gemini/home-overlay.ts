@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
+import { geminiCliHome } from "./settings-path.ts";
 
 // A launch's private `GEMINI_CLI_HOME`: the channel that carries the operator's standing
 // instructions to a dispatched Gemini CLI out of band, beside every `GEMINI.md` it already loads,
@@ -46,10 +46,9 @@ export const GEMINI_HOME_OVERLAY_DIR = "gemini-home";
 /** Gemini CLI's global memory file name when the settings name none. */
 const DEFAULT_CONTEXT_FILE = "GEMINI.md";
 
-/** The operator's Gemini CLI home, as Gemini CLI resolves it: `GEMINI_CLI_HOME`, else the home. */
+/** The operator's Gemini CLI home, by the one rule in `settings-path.ts`. */
 export function operatorGeminiHome(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.GEMINI_CLI_HOME?.trim();
-  return configured ? configured.replace(/^~(?=$|[/\\])/, homedir()) : homedir();
+  return geminiCliHome(env);
 }
 
 /** The first `context.fileName` the operator's settings name, which is the global memory file. */

@@ -2,7 +2,7 @@ import { build } from "esbuild";
 import { join } from "node:path";
 
 /** Real installer with a fixture app path; optional lookup interception injects a config race. */
-export async function buildOwnedIntegrationInstaller(directory: string, beforeCliLookup = "", previewFlagsOn = false): Promise<string> {
+export async function buildOwnedIntegrationInstaller(directory: string, beforeCliLookup = "", previewFlagsOn: boolean | null = false): Promise<string> {
   const outfile = join(directory, "install.cjs");
   await build({
     stdin: {contents: `import {installIntegrations, removeIntegrations} from './src/main/integrations.ts';

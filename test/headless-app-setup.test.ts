@@ -233,9 +233,9 @@ test("the flag is read from the flag route, and an unreachable daemon rejects", 
   } finally { await daemon.close(); }
 });
 
-test("the installer's flag predicate reads the daemon, and reads every flag off when it cannot", async () => {
+test("the installer's flag predicate reads the daemon, and answers every flag unknown when it cannot", async () => {
   // Install Claude integrations registers a preview harness only while its flag is on; a
-  // daemon that cannot answer must never register one on a guess.
+  // daemon that cannot answer must never register one on a guess, nor be reported as off.
   const reply = (body: unknown, status = 200): typeof fetch =>
     (async () => new Response(JSON.stringify(body), { status })) as typeof fetch;
   const on = await featureFlagsAt("http://daemon", reply({ config: { overrides: { "gemini-integration": true } } }));
@@ -247,7 +247,7 @@ test("the installer's flag predicate reads the daemon, and reads every flag off 
     reply({ config: "not a config" }),
     (async () => { throw new Error("refused"); }) as typeof fetch,
   ]) {
-    assert.equal((await featureFlagsAt("http://daemon", failing))("gemini-integration"), false);
+    assert.equal((await featureFlagsAt("http://daemon", failing))("gemini-integration"), null);
   }
 });
 

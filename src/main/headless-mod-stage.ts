@@ -69,22 +69,30 @@ export async function headlessFlagOnAt(baseUrl: string, fetchImpl: typeof fetch 
 }
 
 /**
- * Every feature flag as the running daemon resolves it, as a predicate. A daemon that cannot be
- * asked answers every flag off, so a preview feature never acts on a guess.
+ * A feature flag as the running daemon resolves it: `true` or `false`, or `null` when the daemon
+ * could not be asked. Callers treat `null` as not on, so a preview feature never acts on a guess,
+ * and can still say that the flag was unknown rather than off.
+ */
+export type FeatureFlagAnswer = (flag: FeatureFlagId) => boolean | null;
+
+/**
+ * Every feature flag as the running daemon resolves it. A daemon that cannot be reached, does
+ * not answer in time, or answers with something other than a flag configuration answers every
+ * flag `null`.
  */
 export async function featureFlagsAt(
   baseUrl: string,
   fetchImpl: typeof fetch = fetch,
-): Promise<(flag: FeatureFlagId) => boolean> {
+): Promise<FeatureFlagAnswer> {
   try {
     const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
-    if (!reply.ok) return () => false;
+    if (!reply.ok) return () => null;
     const body = await reply.json() as { config?: unknown };
     const config = FeatureFlagsConfigSchema.safeParse(body.config);
-    if (!config.success) return () => false;
+    if (!config.success) return () => null;
     return (flag) => resolveFeatureFlag(flag, config.data);
   } catch {
-    return () => false;
+    return () => null;
   }
 }
 

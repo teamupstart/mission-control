@@ -255,7 +255,7 @@ function registerMcp(spec: McpSpec, add: boolean, runtime: Runtime, mcp: string)
  * `null` is a real answer and gets said out loud: an installer that silently skipped a
  * harness with no MCP client would report a clean install that did half the work.
  */
-function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: FeatureFlagId) => boolean): IntegrationResult {
+function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: FeatureFlagId) => boolean | null): IntegrationResult {
   const results = AGENT_TYPES.map((agent) => {
     const capabilities = capabilitiesFor(agent);
     const spec = capabilities.mcp;
@@ -266,7 +266,13 @@ function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: Fe
     // one who turned it on without installing the CLI gets a sentence rather than a failed
     // install. Removal is never gated - it touches only a registration that already exists.
     if (add && capabilities.previewFlag) {
-      if (!flagOn(capabilities.previewFlag)) return { ok: true, message: `${label}: preview feature is off, so nothing was registered.` };
+      const flag = flagOn(capabilities.previewFlag);
+      // Unknown is not off: say which, so an operator with the flag on whose daemon was briefly
+      // unreachable is not told the flag is off.
+      if (flag === null) {
+        return { ok: true, message: `${label}: could not confirm the ${capabilities.previewFlag} preview flag with the running daemon, so nothing was registered. Install again once Mission Control is running.` };
+      }
+      if (!flag) return { ok: true, message: `${label}: preview feature is off, so nothing was registered.` };
       if (!locateCommandSync(spec.cli)) return { ok: true, message: `${label}: ${spec.cli} is not installed, so nothing was registered.` };
     }
     const result = registerMcp(spec, add, runtime, mcp);
@@ -278,10 +284,10 @@ function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: Fe
 /**
  * Wire hooks + MCP for Claude Code.
  *
- * `flagOn` answers the daemon's feature flags; omitted, every preview flag reads off, so a
- * caller that cannot reach the daemon never registers a preview harness.
+ * `flagOn` answers the daemon's feature flags, `null` for a flag it could not confirm; omitted,
+ * every preview flag reads off. Either way a preview harness is registered only on a `true`.
  */
-export function installIntegrations(flagOn: (flag: FeatureFlagId) => boolean = () => false): IntegrationResult {
+export function installIntegrations(flagOn: (flag: FeatureFlagId) => boolean | null = () => false): IntegrationResult {
   try {
     const { hook, mcp, statusline } = satellitePaths();
     if (!existsSync(hook)) {

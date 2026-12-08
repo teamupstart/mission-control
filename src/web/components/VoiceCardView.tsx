@@ -178,7 +178,7 @@ export function VoiceCardView({ card, actions, operation, surface, hidden = fals
         const resident = target.kind === "resident";
         return <><div className="vc-row"><b className="vc-grow">{named(target)} {resident ? "isn't running" : "has finished"}</b><span className="vc-meta">Nothing was sent</span></div>
           <RosterRow target={target} title={name} detail={target?.role} state={resident ? "stopped" : "completed"} />
-          <div className="vc-row"><span className="vc-hint vc-grow">{resident ? "Relaunch him, then say it again." : "Completed sessions are not resumed."}</span>
+          <div className="vc-row"><span className="vc-hint vc-grow">{resident ? "Relaunch, then say it again." : "Completed sessions are not resumed."}</span>
           {resident ? button("Relaunch " + name, "Start a new run for this resident", () => void run(() => {
             const id = launchIds.current.get(target.key) ?? newRequestId();
             launchIds.current.set(target.key, id);

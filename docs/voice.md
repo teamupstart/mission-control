@@ -593,7 +593,11 @@ and Release Captain are on the roster.
 When a later name could start a second message, or the first name is in doubt, the
 [model step](#the-model-step) resolves that question. A later name with nothing on one
 side of it (“Steve and Will, check the build”, “Steve, ping Will”) leaves the whole
-message with the first agent.
+message with the first agent. So does a later name that only agents that
+[cannot take a message](#who-can-be-addressed) answer to: with Steve running and the resident
+Homer not running, “Steve, check the build, and Homer, review the PR” goes whole to Steve
+with the ordinary cancel window, and Recently heard records it as `exact`, as if Homer were
+not a roster name.
 
 During the cancel window, the message stays in memory. After the countdown and any
 in-window speech have settled, the daemon submits the remaining text as a spoken turn.
@@ -680,7 +684,7 @@ stop?” stops Luna at once.
 | Decision | When | Examples |
 | --- | --- | --- |
 | Route | The earliest exact roster name whose first word is among the first five words. Any words can come before it. The words before it are dropped and recorded, and the rest is the message, commas and joining words included. A name may begin at word five and end at word six. A multi-word call sign must still be separated only by spaces. A noise word glued to the name by punctuation (“Mm.Sidekick,”, “Yeah-Sidekick”) is dropped up to the name, and it still counts as a word: in “one two three four Mm.Sidekick, …” Sidekick is the sixth word. Words are counted as spoken, so a hyphenated filler such as “mm-hmm” is one word. The card is the ordinary one, with its cancel window. A later name still asks split or mention with the first target fixed, exactly as without the dropped words. | “Yeah. Sidekick, check the build.” · “Mm. Yeah. Okay. Sidekick, check the build and run the tests.” · “Um so Release Captain, tag it.” · “Well, Luna, try the other branch.” · “Steven, check the build, Luna run the tests.” |
-| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when none is the sole running owner. An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
+| Ask | No exact name in the window, but a word in it, the first word included, is a sound-alike (“Steven” for Steve) or one edit from a single roster name (“Wil” for Will). In Always-on that word needs punctuation right after it, unless it is a first word the opening rule matched by sound. An unsure card waits for a pick and at most five are open, so ordinary speech that happens to contain such a word must not open one. In a push-to-talk hold the word asks wherever it is in the window. Also an exact name that several agents share when it resolves to no single owner (see [Who can be addressed](#who-can-be-addressed)). An unsure card offers the names. It holds the message after them and sends nothing until a pick. No model is asked. | “Uh, Steven, check the build.” · “Steven, check the build.” · “Hey sidekik, look at this.” · “Uh can zoom.” (Quinn, in a push-to-talk hold) |
 | Bare name | The earliest name has nothing after it. In Always-on it is recorded as `no-message` with the dropped words. | “Mm. Sidekick.” |
 | Cancel | A bare Cancel after one or two known fillers or openers (`um`, `uh`, `mm`, `okay`, `so`, `hey`, `yeah`…) is the Cancel control. | “Uh, cancel.” |
 | Leave dropped | No name in the window, or only guarded names. A relay word earlier in the name's own phrase guards it: `tell`, `told`, `ask`, `said`, `let`, `ping`, `remind`, `thanks` and the rest of `RELAY_WORDS`. A comma or a sentence or clause mark ends the phrase. A possessive (“Steve's”) guards it too, also as the first word. A later name in the window can still address. A filler or opener that only sounds like a name (“well” for Will) is not offered. In Always-on, neither is a later sound-alike or near miss with no punctuation after it. | “Mm.” · “Tell Steve, check the build.” · “So I can see the build is green.” · “Uh Stevie check the build” · “I told Steve to check it” · “Uh Steve's build broke” · “Steve's build broke” · “one two three four five Steve, go” · “one two three four Mm.Sidekick, go” |
@@ -688,7 +692,7 @@ stop?” stops Luna at once.
 Two names in the window resolve as the opening rule resolves them without the dropped words. “Um,
 Steve, ask Luna about the build.” fixes Steve and asks split or mention. “Um, Steve and Luna, check
 the build.” sends “and Luna, check the build.” to Steve, as “Steve and Luna, check the build.” does.
-A name several agents share goes to its sole running owner (PR 2016). The built-in Sidekick
+A name several agents share goes to its sole running owner (PR 2016), or else to its sole owner that can take a message. The built-in Sidekick
 resident and a running session call-signed Sidekick therefore route to the session.
 No timing, recognizer confidence or model chooses a recipient.
 
@@ -727,7 +731,8 @@ for the whole of it, process start included. It asks only what is left in doubt:
   order, including repeated uses of the same name. The first split determines the two messages.
   A “not sure” before that split leaves the card unsure. A sentence with more than eight possible
   split positions goes straight to manual selection, with every position available. A name shared
-  by two agents counts once at each place it occurs in the sentence.
+  by two agents counts once at each place it occurs in the sentence. A later name that only
+  agents that cannot take a message answer to is not a split position, so it never reaches this step.
   On an unsure card, picking the first agent keeps the whole message with that agent. Picking a
   later occurrence confirms the split there, even when both messages go to the same agent.
   If several rows share a name, their details distinguish keeping the message whole from splitting
@@ -1731,12 +1736,24 @@ region that stays mounted, so a screen reader hears the warnings change while th
 
 ### Who can be addressed
 
-A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
-is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
-is running, the same words address the built-in. A session call sign follows the same rule.
-Hibernated entries do not count as running. When there is no sole running namesake, an ambiguous
-exact match opens the usual chooser and an ambiguous phonetic match keeps the usual “Who” question.
-Different names that sound alike keep their usual routing even when only one agent is running.
+An entry **can take a message** when its state is `running` or `hibernated`: a hibernated task
+resumes when a message is delivered to it. A `not-running` entry, such as a resident with no open
+run or a session whose task stopped, cannot (`canTakeSpokenMessage` in `src/shared/voice-names.ts`).
+Routing decides this once, from the roster state, and uses it for every chooser and second target:
+
+- A duplicate can keep the built-in resident's reference name. For example, if only **Sidekick copy**
+  is running, saying “Sidekick, check the build” addresses the copy. When only the built-in Sidekick
+  is running, the same words address the built-in. A session call sign follows the same rule.
+  Hibernated entries do not count as running for this step.
+- With no sole running namesake, the namesakes that cannot take a message drop out. One left is
+  addressed with no card. Two or more open the usual chooser with only those rows. When none can
+  take a message, the chooser lists them all, as before.
+- A later name in the sentence that only `not-running` agents answer to is message text, never a
+  second target, so no split-or-mention question is asked about it. A stopped first name stays
+  the target, and a message whose only target is stopped still reports that it isn't running.
+- Different names that sound alike keep their usual routing even when only one of them can take a
+  message: the “Who” question asks which name was said, and offers a stopped agent so the card can
+  say it isn't running rather than send the words to another agent.
 
 The daemon's `VoiceNameRegistry` (`src/server/voice/names.ts`) holds the roster, `VoiceState.roster`.
 It reads the Registry's own catalogs (resident profiles, open runs, tasks and live sessions) and
@@ -2163,6 +2180,10 @@ What these runs did not establish:
   restart, stays off the roster while saved, is kept when voice goes off mid-edit, and clears.
 - `e2e/specs/voice-reference-name.spec.ts`: a resident's reference name is checked as it is typed,
   survives a restart, is listed in the roster, and clears.
+- `e2e/specs/voice-stopped-namesake.spec.ts`: with Steve running and the resident Homer stopped,
+  a sentence naming both opens a pending card to Steve with the whole message, no “Who is this
+  for?” card, and Recently heard records `exact`; with both running the same sentence asks; and
+  a message to Homer alone reports that Homer isn't running.
 - `e2e/specs/voice-flag-and-settings.spec.ts`: the flag row toggles, the Voice category appears,
   a cancel window change persists across a reload, the Setup row's button turns the three flags on
   and the row passes, and the mode line reads unavailable, then listening once a listener says

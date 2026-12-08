@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { envVar } from "../config.ts";
 import { HEADLESS_CWD } from "../claude-cli.ts";
 import { unref } from "../util/timers.ts";
+import type { LlmLitterSpec } from "@shared/llm.ts";
 
 // Every headless `claude -p` mints a session id and writes a real transcript, exactly as an
 // interactive session does. Nothing ever reads them and nothing ever deletes them: 153 of 250
@@ -77,7 +78,9 @@ export function pruneHeadlessTranscripts(
   dir = headlessTranscriptDir(),
   maxAgeMs = PRUNE_AGE_MS,
   now = Date.now(),
+  ext: LlmLitterSpec["ext"] = ".jsonl",
 ): number {
+  const suffixes: readonly string[] = typeof ext === "string" ? [ext] : ext;
   let names: string[];
   try {
     names = readdirSync(dir);
@@ -87,8 +90,9 @@ export function pruneHeadlessTranscripts(
   let removed = 0;
   for (const name of names) {
     // Only ever the transcripts. Claude puts other things under a project dir, and this
-    // module's promise is "the JSONL our own runs wrote", not "whatever is in here".
-    if (!name.endsWith(".jsonl")) continue;
+    // module's promise is "the files our own runs wrote", not "whatever is in here". An
+    // empty suffix would match everything, so it matches nothing instead.
+    if (!suffixes.some((suffix) => suffix && name.endsWith(suffix))) continue;
     const path = join(dir, name);
     try {
       // mtime, not birthtime: a run appends as it streams, so mtime is when it FINISHED.
@@ -103,18 +107,32 @@ export function pruneHeadlessTranscripts(
   return removed;
 }
 
-/** Sweep the headless transcript dir hourly. Returns a stop function. */
-export function startHeadlessPruner(): () => void {
+/**
+ * Sweep every runner's litter hourly. Returns a stop function.
+ *
+ * `litter` is each `LlmRunner.litter` the caller has (`allLlmRunners()`), passed in rather
+ * than imported so this module does not load every provider adapter. Read per tick, so a
+ * directory that depends on the environment is derived when it is swept. With none passed it
+ * sweeps Claude's directory alone, which is what it always did.
+ */
+export function startHeadlessPruner(
+  litter: () => readonly LlmLitterSpec[] = () => [{ dir: headlessTranscriptDir, ext: ".jsonl" }],
+): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
 
   const tick = (): void => {
     if (stopped) return;
-    try {
-      const n = pruneHeadlessTranscripts();
-      if (n > 0) console.log(`[prune] removed ${n} headless transcript(s)`);
-    } catch (err) {
-      console.error("[prune] sweep failed:", err);
+    for (const spec of litter()) {
+      try {
+        const dirs = spec.dir();
+        for (const dir of typeof dirs === "string" ? [dirs] : dirs) {
+          const n = pruneHeadlessTranscripts(dir, PRUNE_AGE_MS, Date.now(), spec.ext);
+          if (n > 0) console.log(`[prune] removed ${n} headless transcript(s) from ${dir}`);
+        }
+      } catch (err) {
+        console.error("[prune] sweep failed:", err);
+      }
     }
     if (stopped) return;
     timer = unref(setTimeout(tick, PRUNE_INTERVAL_MS));

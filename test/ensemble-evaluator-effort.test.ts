@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { resolveEvaluatorExecution, type ComparativeExecutionDeps } from "../src/server/ensembles/reviews/execution.ts";
 import type { EnsembleEvaluatorGuidance } from "../src/shared/ensemble.ts";
 import { EnsembleEvaluatorGuidanceSchema } from "../src/shared/protocol.ts";
+import { EVERY_LLM_RUNNER } from "../src/shared/llm.ts";
 
 const deps: ComparativeExecutionDeps = {
   appRunner: { id: "claude", source: "default", unknown: null },
@@ -10,6 +11,7 @@ const deps: ComparativeExecutionDeps = {
   jobRunner: { id: "codex", source: "config", unknown: null },
   jobModel: () => "gpt-6-luna",
   jobEffort: "high",
+  available: EVERY_LLM_RUNNER,
 };
 const pins = { runner: null, model: null };
 const builtin = { kind: "builtin", rubricId: "comparison" } satisfies EnsembleEvaluatorGuidance;

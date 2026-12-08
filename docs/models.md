@@ -34,11 +34,25 @@ path - each bills through whatever its own CLI is logged in as. It is entirely
 independent of which harness a card runs, which is the point - you can review a Codex session with
 Claude, or run the cheap jobs on the account that has quota left.
 
+A third provider, **Gemini**, is offered while the `gemini-integration` [preview flag](feature-flags.md)
+is on. Its app-owned calls have two transports, chosen under **Gemini transport** on this page or with
+[`MISSION_GEMINI_TRANSPORT`](configuration.md): `headless` (the default) runs `gemini -p` with every
+built-in tool, extension and MCP server switched off and bills through the Gemini CLI's own sign-in;
+`sdk` calls `@google/genai` with `GEMINI_API_KEY` or Vertex AI settings from Mission Control's
+environment, and is the one that validates structured replies against their schema and accepts image
+evidence. Mission Control never prompts for, stores, logs, or backs up Google credentials. Neither
+transport can bound a tool grant, so on Gemini the GitHub Inspector reviews the diff it is handed
+without repository tools, and a repository-reading Persona or the Local Inspector asks for Claude Code or
+Codex instead. Turning the flag off keeps every saved Gemini choice: each one is reported on its row and
+the next rung down runs until the flag comes back on.
+
 Every app-owned row starts on *Inherit*. Any job can leave that and choose for itself, so naming a
 task can run on Claude while compacting Workflow context runs on Codex. A job's own choice wins;
-when it has none, the app-wide provider resolution falls through to
-[`MISSION_LLM_RUNNER`](configuration.md) and then the shipped default. There is no separate
-app-wide selector on this page because it would not customize any particular row.
+when it has none, it runs on the app-wide **Default provider** at the top of **Background jobs**,
+which Foreman's roles and the GitHub Inspector's review inherit too. Left on *Default*, that
+falls through to [`MISSION_LLM_RUNNER`](configuration.md) and then the shipped default; a provider
+chosen there outranks the environment variable, and the control says when the environment is
+what is in force.
 
 That is literal, not a figure of speech: choosing a model on an *Inherit* row **records the
 provider it belongs to** in the same write, so the row stops following the app-wide default from
@@ -52,7 +66,8 @@ about exactly that row, changing it sends that row's model back to *Inherit* unl
 provider offers the same id, and the row says what it reset.
 
 Codex's shipped deep and balanced fallbacks use `gpt-6.2-sol`; cheap jobs use `gpt-6-luna`.
-Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4.5. Saved
+Claude's deep, balanced, and cheap fallbacks use Opus 5.5, Sonnet 5, and Haiku 4.5. Gemini's use
+`gemini-2.5-pro`, `gemini-2.5-flash`, and `gemini-2.5-flash-lite`. Saved
 model choices remain pinned to the exact id the operator selected.
 
 Whatever route a provider and a model arrive by - a saved config, an environment variable, an

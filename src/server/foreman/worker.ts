@@ -43,6 +43,7 @@ import {
   WrapupAnswerError,
   foremanClaudeTransportFallback,
   foremanCodexTransportFallback,
+  foremanGeminiTransportFallback,
   flushPendingSpend,
   loadSpendOutbox,
   sweepSpendOutbox,
@@ -128,7 +129,15 @@ import type { StandardsBundle } from "../standards.ts";
 import { DEFAULT_LLM_RUNNER_ID, llmRunner } from "../llm/index.ts";
 import { configureClaudeRunnerTransport } from "../llm/claude.ts";
 import { configureCodexRunnerTransport } from "../llm/codex.ts";
-import { resolveLlmEffort, type ClaudeTransport, type CodexTransport, type LlmRunnerId } from "@shared/llm.ts";
+import { configureGeminiRunnerTransport } from "../llm/gemini.ts";
+import {
+  resolveLlmEffort,
+  visibleLlmRunners,
+  type ClaudeTransport,
+  type CodexTransport,
+  type GeminiTransport,
+  type LlmRunnerId,
+} from "@shared/llm.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import { installForemanShutdown } from "./shutdown.ts";
 import {
@@ -425,6 +434,8 @@ async function main(): Promise<void> {
   // silently ignore it on the other - which is worse than not offering the choice, because
   // the panel says the choice took.
   configureCodexRunnerTransport(() => codexTransport);
+  // And Gemini's, for the same reason again.
+  configureGeminiRunnerTransport(() => geminiTransport);
   // This process's half of usage accounting, installed before anything can spend. The
   // worker never opens the database, so its runs reach the ledger the way everything else
   // it does reaches it - over a route. `void` rather than await: the runner reports on the
@@ -481,6 +492,8 @@ async function main(): Promise<void> {
     // app-wide answer so a Settings edit reaches both processes on the next pass. One status
     // request carries both facts, and a transient failure retains both last-known values.
     const llmSelection = await client.llmSelection().catch(() => null);
+    // Before the role resolution below, which walks past any provider missing from it.
+    if (llmSelection) availableRunners = llmSelection.availableRunners;
     // PER ROLE. The app-wide rung is whatever the daemon last told us; the two above it -
     // the role's own provider and Foreman's group-level one - are read straight off the
     // config this pass already fetched. When the daemon cannot answer, this role's previous
@@ -493,7 +506,7 @@ async function main(): Promise<void> {
           id: llmSelection?.runner ?? roleRunnerIds[role],
           source: "config",
           unknown: null,
-        }).id,
+        }, (runner) => availableRunners.includes(runner)).id,
       ]),
     ) as Record<ForemanModelRole, LlmRunnerId>;
     for (const role of FOREMAN_MODEL_ROLES) {
@@ -505,6 +518,7 @@ async function main(): Promise<void> {
     if (llmSelection) {
       claudeTransport = llmSelection.claudeTransport;
       codexTransport = llmSelection.codexTransport;
+      geminiTransport = llmSelection.geminiTransport;
     }
     await syncBacklogPlanner(client, cfg, roleRunnerIds.backlog);
     if (isLeader) await publishBacklogPlannerHealth(client);
@@ -3661,6 +3675,16 @@ let claudeTransport: ClaudeTransport = foremanClaudeTransportFallback();
  * and splitting their refresh is how one of them goes stale unnoticed.
  */
 let codexTransport: CodexTransport = foremanCodexTransportFallback();
+
+/** The Gemini transport, refreshed from the same status read as the two above. */
+let geminiTransport: GeminiTransport = foremanGeminiTransportFallback();
+
+/**
+ * The providers the daemon last said may run new work, so a role saved on a provider whose
+ * preview flag is now off inherits instead of spawning it. Seeded with every flag OFF: until
+ * the daemon has answered, a preview provider is not assumed to be on.
+ */
+let availableRunners: LlmRunnerId[] = visibleLlmRunners(false);
 
 /**
  * Adapt the daemon client to the cheap tier's read-only dependency surface.

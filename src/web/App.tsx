@@ -547,7 +547,7 @@ export function App(): React.JSX.Element {
   // popover and the Cost panel read the same `view` setting, so a local copy in the page
   // would leave the popover showing the old choice until the next reload - and double-poll.
   const cost = useCost();
-  const llm = useLlm();
+  const llm = useLlm(resolveFeatureFlag(GEMINI_INTEGRATION_FLAG_ID, featureFlags));
   // One uncached mount read, shared by the App-level reminder and Settings > Setup. The
   // panel's Re-check calls this same owner; there is no second hook and no polling tick.
   // Re-read when a flag Setup depends on is switched in any window (the Voice family).

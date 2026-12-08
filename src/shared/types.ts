@@ -29,7 +29,7 @@ import type { InspectorPosture, ResolvedInspectorModel } from "./inspector.ts";
 import type { LlmJobId, ResolvedLlmJobModel } from "./llm-jobs.ts";
 import type { AutomationRoleCost } from "./llm-spend.ts";
 import type { LineSummary } from "./line.ts";
-import type { ClaudeTransport, CodexTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
+import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
 import type {
   PipelineCommission,
   PipelineCommissionId,
@@ -3931,6 +3931,13 @@ export interface InspectorStatus {
 export interface LlmProviderView {
   id: LlmRunnerId;
   label: string;
+  /**
+   * Whether the daemon would run NEW work on this provider right now - false while its preview
+   * flag is off. The dashboard decides from the live flags it already holds; this is for the
+   * Foreman worker, which reads no flags and must not spawn a provider the daemon has gated.
+   * Optional so a newer worker paired with an older daemon reads every provider as available.
+   */
+  available?: boolean;
 }
 
 /**
@@ -3951,6 +3958,12 @@ export interface LlmStatus {
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */
   codexTransport: CodexTransport;
+  /**
+   * The same, for Gemini. `headless` spawns the `gemini` CLI; `sdk` calls `@google/genai`.
+   * Reported whether or not the `gemini-integration` flag is on: it is a stored preference,
+   * and the runner it configures is simply not chosen while the flag is off.
+   */
+  geminiTransport: GeminiTransport;
   /** Every live job (`liveLlmJobIds`): a job behind a preview flag that is off is absent. */
   models: Partial<Record<LlmJobId, ResolvedLlmJobModel>>;
   /**
@@ -3963,7 +3976,11 @@ export interface LlmStatus {
    * the app-wide value.
    */
   jobRunners: Partial<Record<LlmJobId, ResolvedLlmRunner>>;
-  /** Every provider this build has, in declaration order. */
+  /**
+   * Every provider this build has, in declaration order, including one behind a preview flag
+   * that is off: the browser filters with `pickableLlmRunners`, so a flag flip redraws the
+   * pickers live without another fetch, and a saved choice keeps its label.
+   */
   runners: LlmProviderView[];
 }
 

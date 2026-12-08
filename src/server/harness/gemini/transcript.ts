@@ -114,6 +114,15 @@ function readHeaderSessionId(path: string): string | null {
   }
 }
 
+/**
+ * Every project directory Gemini CLI may have used for `cwd`: the SHA-256 hash directory and
+ * any named directory whose `.project_root` marker names it. Exported for the offline runner's
+ * litter sweep, which must find the same directory this reader does.
+ */
+export function candidateGeminiProjectDirs(cwd: string, tmpDir: string): string[] {
+  return candidateProjectDirs(cwd, tmpDir);
+}
+
 function candidateProjectDirs(cwd: string, tmpDir: string): string[] {
   const dirs = new Set<string>();
   const real = resolveRealpath(cwd);

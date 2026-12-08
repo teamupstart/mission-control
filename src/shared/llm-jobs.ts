@@ -133,7 +133,7 @@ export const LLM_JOB_SPECS: Record<LlmJobId, LlmJobSpec> = {
   "voice-routing": {
     previewFlag: "voice",
     fixedThinking: "off",
-    fixedModels: { claude: "claude-haiku-4-5", codex: "gpt-6-luna" },
+    fixedModels: { claude: "claude-haiku-4-5", codex: "gpt-6-luna", gemini: "gemini-2.5-flash-lite" },
     envKey: "VOICE_ROUTING_MODEL",
     envVar: "MISSION_VOICE_ROUTING_MODEL",
     fallback: "claude-haiku-4-5",

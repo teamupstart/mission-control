@@ -401,9 +401,11 @@ const TelemetryIdentitySchema = z.object({
   epoch: z.number().int().min(1),
 });
 
-// Earlier preview builds allowed CODEX_HOME. Preserve the other names on read and restore.
+// Earlier builds allowed CODEX_HOME and GEMINI_CLI_HOME, which the launcher now reserves.
+// Preserve the other names on read and restore.
+const NOW_RESERVED_AGENT_VARIABLES = new Set(["CODEX_HOME", "GEMINI_CLI_HOME"]);
 const StoredAgentEnvironmentSchema = AgentEnvironmentConfigSchema.extend({
-  names: z.array(z.string()).transform((names) => names.filter((name) => name !== "CODEX_HOME"))
+  names: z.array(z.string()).transform((names) => names.filter((name) => !NOW_RESERVED_AGENT_VARIABLES.has(name)))
     .pipe(AgentEnvironmentConfigSchema.shape.names),
 }).default({ names: [] });
 

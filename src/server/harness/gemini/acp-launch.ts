@@ -1,10 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parse as parseJsonc } from "jsonc-parser";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
 import { OPERATOR_INPUT_TOOLS } from "../../ask-channel-prompt.ts";
 import type { MissionMcpDescriptor } from "../../mission-mcp.ts";
 import type { AcpStdioMcpServer } from "./acp-protocol.ts";
+import { geminiMissionServerProblem, geminiSystemDefaultsPath, geminiSystemSettingsPath } from "./resident-mcp.ts";
 import { geminiUserSettingsPath } from "./settings-path.ts";
 
 // What one embedded Gemini launch adds to the `gemini --acp` process and its sessions, beyond
@@ -104,8 +105,8 @@ export const GEMINI_SKIP_TRUST_FLAG = "--skip-trust";
 
 /**
  * The `--policy` arguments for a launch carrying Mission's server: the launch's own policy file,
- * written into its state home, followed by the operator's `policyPaths`, which `--policy`
- * would otherwise replace. Shared by the embedded and terminal launches.
+ * written into its state home, followed by the operator's `policyPaths` from every settings layer
+ * (system defaults, user, workspace, system), which `--policy` would otherwise replace. Shared by the embedded and terminal launches.
  */
 export function geminiMissionPolicyArgs(input: {
   cwd: string;
@@ -116,9 +117,13 @@ export function geminiMissionPolicyArgs(input: {
   mkdirSync(input.stateHome, { recursive: true, mode: 0o700 });
   const policyPath = join(input.stateHome, GEMINI_MISSION_POLICY_FILE);
   writeFileSync(policyPath, geminiMissionPolicyToml(input.serverName), { mode: 0o600 });
+  // Every layer Gemini CLI merges `policyPaths` from, lowest first: system defaults, the user,
+  // the workspace, then system settings. A rule set only at the system level still applies.
   const inherited = [
+    ...settingsPolicyPaths(resolve(input.cwd, geminiSystemDefaultsPath(input.baseEnv))),
     ...settingsPolicyPaths(geminiUserSettingsPath(input.baseEnv)),
     ...settingsPolicyPaths(join(input.cwd, ".gemini", "settings.json")),
+    ...settingsPolicyPaths(resolve(input.cwd, geminiSystemSettingsPath(input.baseEnv))),
   ];
   // `--policy` splits its value on commas, so a path holding one would arrive as two paths that
   // do not exist - and the operator's rules in it would silently stop applying. Refused instead.
@@ -148,6 +153,8 @@ export function prepareGeminiAcpLaunch(input: {
   const dirArgs = input.extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(input.extraDirs) : [];
   const mcpServers = geminiAcpMcpServers(input.mcp);
   if (!input.mcp) return { args: dirArgs, env: {}, mcpServers };
+  const clash = geminiMissionServerProblem({ cwd: input.cwd, serverName: input.mcp.serverName, env: input.baseEnv });
+  if (clash) throw new Error(`Gemini CLI would not run Mission Control's own MCP server: ${clash}`);
   const policyArgs = geminiMissionPolicyArgs({
     cwd: input.cwd,
     stateHome: input.stateHome,

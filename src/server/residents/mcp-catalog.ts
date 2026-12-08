@@ -19,6 +19,7 @@ import { RESIDENT_AGENTS, type ResidentAgent } from "@shared/residents.ts";
 import { isWorkUnitHeaderReference } from "@shared/work-unit.ts";
 import type { ResidentMcpOptions } from "../harness/types.ts";
 import { operatorCodexHome } from "../harness/codex/resident-home.ts";
+import { geminiServerNameProblem } from "../harness/gemini/resident-mcp.ts";
 import { geminiUserSettingsPath } from "../harness/gemini/settings-path.ts";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { ResidentMcpServerError, type ResidentMcpSnapshotTransport } from "./mcp-store.ts";
@@ -590,13 +591,18 @@ function geminiReferenceProblem(value: string): string | null {
  * as unavailable with that field named rather than carried without it.
  */
 export function parseGeminiServer(name: string, entry: unknown): GlobalMcpDefinition {
-  const badName = residentMcpGlobalNameProblem(name);
+  const badName = residentMcpGlobalNameProblem(name) ?? geminiServerNameProblem(name);
   if (badName) return unreadable(name, "stdio", badName);
   if (!PLAIN(entry)) return unreadable(name, "stdio", "its configuration is not an object");
   const remote = entry.httpUrl !== undefined || entry.url !== undefined;
   const type: "stdio" | "http" | "sse" = !remote ? "stdio" : entry.httpUrl !== undefined || entry.type === "http" ? "http" : "sse";
   if (entry.type !== undefined && entry.type !== "http" && entry.type !== "sse") {
     return unreadable(name, type, `its transport ${String(entry.type)} cannot be started by a resident`);
+  }
+  // Gemini CLI 0.72.1 connects a `url` with no `type` over streamable HTTP and falls back to
+  // SSE when that fails. A snapshot holds one transport, so either choice would drop the other.
+  if (entry.httpUrl === undefined && entry.url !== undefined && entry.type === undefined) {
+    return unreadable(name, "http", "its url has no type, so Gemini CLI picks HTTP or SSE when it connects; set type to http or sse to pin it");
   }
   const allowed = type === "stdio" ? GEMINI_STDIO_FIELDS : GEMINI_HTTP_FIELDS;
   const unknownField = Object.keys(entry).find((key) => !allowed.has(key));

@@ -3824,6 +3824,9 @@ const reservedAgentVariables = new Set([
   ...Object.getOwnPropertyNames(Object.prototype), "WORK_UNIT_ID", "TMUX_PANE", "WEZTERM_PANE",
   "ITERM_SESSION_ID", "TERM_PROGRAM", "TRACEPARENT", "TRACESTATE", "RESIDENT_STATE_DIR",
   "GOCACHE", "CODEX_HOME", "CLAUDE_CODE_DISABLE_ADVISOR_TOOL", "ELECTRON_RUN_AS_NODE",
+  // A Gemini launch's private home carries Mission's server and its standing instructions; an
+  // agent environment that named it would replace that home with the operator's.
+  "GEMINI_CLI_HOME",
 ]);
 
 export const AgentEnvironmentConfigSchema = z.object({

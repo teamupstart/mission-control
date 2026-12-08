@@ -6,6 +6,7 @@ import { currentOwnedRuntime } from "../../owned-runtime.ts";
 import type { MissionMcpDescriptor } from "../../mission-mcp.ts";
 import { GEMINI_SKIP_TRUST_FLAG, geminiMissionPolicyArgs } from "./acp-launch.ts";
 import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
+import { geminiMissionServerProblem } from "./resident-mcp.ts";
 import { GEMINI_HOOK_EVENTS } from "./hooks.ts";
 
 export interface GeminiLaunchPreparation {
@@ -42,6 +43,10 @@ export function geminiTerminalMissionLaunch(
 ): { args: string[]; env: Record<string, string>; missionMcp: boolean } {
   const { descriptor } = input;
   if (!descriptor && !input.standingInstructions.trim()) return { args: [], env: {}, missionMcp: false };
+  if (descriptor) {
+    const clash = geminiMissionServerProblem({ cwd: input.cwd, serverName: descriptor.serverName, env: input.baseEnv });
+    if (clash) throw new Error(`Gemini CLI would not run Mission Control's own MCP server: ${clash}`);
+  }
   const overlay = prepareGeminiHomeOverlay({
     stateHome: input.stateHome,
     standingInstructions: input.standingInstructions,

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 import { homedir } from "node:os";
@@ -124,4 +124,33 @@ test("one Gemini home rule: the overlay, the chat store and the settings readers
     assert.equal(geminiUserSettingsPath(env), join(home, ".gemini", "settings.json"), label);
     assert.equal(geminiTmpDir(env), join(home, ".gemini", "tmp"), label);
   }
+});
+
+test("an operator settings file that exists but cannot be read refuses the overlay instead of dropping it", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const f = fixture();
+  const settings = join(f.operatorDir, "settings.json");
+  writeFileSync(settings, JSON.stringify({ model: { name: "gemini-2.5-pro" } }));
+  chmodSync(settings, 0o000);
+  try {
+    assert.throws(
+      () => prepareGeminiHomeOverlay({ stateHome: f.stateHome, standingInstructions: "Block.", isolateMcp: true, baseEnv: f.baseEnv }),
+      /settings at .* could not be read/,
+    );
+  } finally {
+    chmodSync(settings, 0o600);
+  }
+});
+
+test("both skill directories are linked before they exist, so skills enabled later are found", () => {
+  const f = fixture();
+  const overlay = prepareGeminiHomeOverlay({ stateHome: f.stateHome, standingInstructions: "Block.", baseEnv: f.baseEnv });
+  const skills = join(overlay.home, ".gemini", "skills");
+  const agents = join(overlay.home, ".agents");
+  assert.equal(readlinkSync(skills), join(f.operatorDir, "skills"));
+  assert.equal(readlinkSync(agents), join(f.operatorHome, ".agents"));
+  assert.equal(existsSync(skills), false, "a dangling link until the operator has skills");
+  mkdirSync(join(f.operatorDir, "skills", "later"), { recursive: true });
+  mkdirSync(join(f.operatorHome, ".agents", "skills", "shared"), { recursive: true });
+  assert.ok(existsSync(join(skills, "later")), "a skill created afterwards resolves through the link");
+  assert.ok(existsSync(join(agents, "skills", "shared")));
 });

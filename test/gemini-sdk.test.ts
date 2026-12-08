@@ -684,6 +684,118 @@ test("a compaction whose summary turn fails leaves the session where it was", as
   await handle.stop();
 });
 
+test("a summary Gemini cut off at its token limit is refused before any new process starts", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    "session/prompt": (p: Record<string, unknown>) => {
+      first.update(p.sessionId as string, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "SUMMARY: half of" } });
+      return { stopReason: "max_tokens" };
+    },
+  }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /did not finish the summary \(max_tokens\)/);
+  assert.equal(starts.length, 1);
+  assert.equal(first.closed, false);
+  assert.equal(kinds(events, "compacted").length, 0);
+  await handle.stop();
+});
+
+test("a summary turn's capacity failure fails the compaction and arms no ordinary retry", async () => {
+  const first = new FakeAcp(replies({ "session/prompt": new Fail(429, "Rate limit exceeded. Try again later.") }));
+  const { handle, events, starts } = await launchOn([first], {});
+  await assert.rejects(handle.compact!("focus"), /Rate limit exceeded/);
+  await until(() => kinds(events, "turn_done").length === 1, "the summary's turn_done");
+  const done = kinds(events, "turn_done")[0] as Extract<SdkEvent, { kind: "turn_done" }>;
+  assert.equal(done.failure, undefined, "the supervisor's capacity continuation is not armed for a maintenance turn");
+  assert.equal(starts.length, 1);
+  await handle.stop();
+});
+
+test("a seed the new session refuses keeps the original conversation open and bound", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY: ship the parser.", { inputTokens: 90_000, outputTokens: 400 }),
+  }));
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/prompt": new Fail(-32603, "Internal error", { details: "seed refused" }),
+  }));
+  const { handle, events } = await launchOn([first, second], { residentMcp: pinned() });
+  await assert.rejects(handle.compact!("focus"), /seed refused|Gemini CLI/);
+  assert.equal(first.closed, false, "the original process is still the session's");
+  assert.equal(second.closed, true, "the refused candidate and its servers are gone");
+  assert.equal(kinds(events, "compacted").length, 0);
+  assert.equal(kinds(events, "bound").length, 1, "the card still names the original conversation");
+  await handle.send({ text: "carry on" });
+  assert.equal(first.calls("session/prompt").length, 2);
+  await handle.stop();
+});
+
+test("a compaction whose new process never answers is closed when it stalls, and queued work runs", async () => {
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "100";
+  try {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      initialize: REMOTE_INIT,
+      "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+    }));
+    const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": HOLD }));
+    const { handle } = await launchOn([first, second], { residentMcp: pinned() });
+    const compacted = handle.compact!("focus");
+    await until(() => second.calls("session/new").length === 1, "the candidate's session/new");
+    assert.equal(await handle.send({ text: "queued behind it" }), "queued");
+    await assert.rejects(compacted, /made no progress/);
+    assert.equal(second.closed, true);
+    assert.equal(first.closed, false);
+    await until(() => first.calls("session/prompt").length === 2, "the queued message on the original process");
+    await handle.stop();
+  } finally {
+    delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS;
+  }
+});
+
+test("a stop while the new process is still being configured closes both processes", async () => {
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const second = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/new": { ...NEW_SESSION, sessionId: SECOND },
+    "session/set_model": HOLD,
+  }));
+  const { handle, events, drained } = await launchOn([first, second], { residentMcp: pinned() });
+  const compacted = handle.compact!("focus");
+  await until(() => second.calls("session/set_model").length === 1, "the candidate's configuration");
+  await handle.stop();
+  await assert.rejects(compacted);
+  assert.equal(first.closed, true, "the old process is not put back after the stop");
+  assert.equal(second.closed, true);
+  await drained;
+  assert.equal(kinds(events, "exited").length, 1);
+});
+
+test("a restart re-checks the pinned names: a workspace that gained one since launch refuses it", async () => {
+  const cwd = tempDir("gemini-resident-restart-");
+  let first!: FakeAcp;
+  first = new FakeAcp(replies({
+    initialize: REMOTE_INIT,
+    "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+  }));
+  const residentMcp = pinned();
+  const { handle, starts } = await launchOn([first], { cwd, residentMcp });
+  mkdirSync(join(cwd, ".gemini"), { recursive: true });
+  writeFileSync(join(cwd, ".gemini", "settings.json"), JSON.stringify({ mcpServers: { snap: { command: "native-snap" } } }));
+  await assert.rejects(handle.compact!("focus"), /cannot be pinned: the workspace's Gemini CLI settings .* also declare the MCP server snap/);
+  assert.equal(starts.length, 1, "no second process started");
+  assert.equal(residentMcp.starts, 1, "and no credential minted for it");
+  assert.equal(first.closed, false);
+  await handle.stop();
+});
+
 test("a resident's clear starts a new process, since its credentials served the old session", async () => {
   const first = new FakeAcp(replies({ initialize: REMOTE_INIT }));
   const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { ...NEW_SESSION, sessionId: SECOND } }));

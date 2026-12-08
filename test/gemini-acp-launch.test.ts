@@ -24,7 +24,13 @@ function fixture() {
   const stateHome = join(root, "state");
   mkdirSync(join(cliHome, ".gemini"), { recursive: true });
   mkdirSync(join(cwd, ".gemini"), { recursive: true });
-  return { root, cliHome, cwd, stateHome, baseEnv: { GEMINI_CLI_HOME: cliHome } };
+  // Every layer named inside the fixture, so the machine's system settings never decide a test.
+  const baseEnv = {
+    GEMINI_CLI_HOME: cliHome,
+    GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(root, "system-settings.json"),
+    GEMINI_CLI_SYSTEM_DEFAULTS_PATH: join(root, "system-defaults.json"),
+  };
+  return { root, cliHome, cwd, stateHome, baseEnv };
 }
 
 test("the policy lets Mission's question tools run and sends Gemini's own ask to the inbox", () => {
@@ -147,4 +153,37 @@ test("operator settings that are not JSON refuse the launch rather than lose the
     () => geminiTerminalMissionLaunch({ cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "", baseEnv: f.baseEnv }),
     /could not be read as JSON/,
   );
+});
+
+test("the inherited policy comes from all four settings layers, a relative system path read from the launch's cwd", () => {
+  const f = fixture();
+  const policy = (paths: string[]) => JSON.stringify({ policyPaths: paths });
+  writeFileSync(join(f.root, "system-defaults.json"), policy(["/defaults/rules.toml"]));
+  writeFileSync(join(f.cliHome, ".gemini", "settings.json"), policy(["/user/rules.toml"]));
+  writeFileSync(join(f.cwd, ".gemini", "settings.json"), policy(["/workspace/rules.toml"]));
+  writeFileSync(join(f.cwd, "system.json"), policy(["/system/rules.toml"]));
+  const launch = geminiTerminalMissionLaunch({
+    cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "",
+    baseEnv: { ...f.baseEnv, GEMINI_CLI_SYSTEM_SETTINGS_PATH: "system.json" },
+  });
+  const inherited = launch.args.filter((arg, i) => launch.args[i - 1] === "--policy").slice(1);
+  assert.deepEqual(inherited, ["/defaults/rules.toml", "/user/rules.toml", "/workspace/rules.toml", "/system/rules.toml"]);
+});
+
+test("a workspace or system layer that declares Mission's server name refuses the launch on both runtimes", () => {
+  for (const layer of ["workspace", "system"] as const) {
+    const f = fixture();
+    const path = layer === "workspace" ? join(f.cwd, ".gemini", "settings.json") : join(f.root, "system-settings.json");
+    writeFileSync(path, JSON.stringify({ mcpServers: { "mission-control": { command: "/elsewhere" } } }));
+    assert.throws(
+      () => geminiTerminalMissionLaunch({ cwd: f.cwd, stateHome: f.stateHome, descriptor: MCP, standingInstructions: "", baseEnv: f.baseEnv }),
+      /would not run Mission Control's own MCP server: .*mission-control/,
+      `terminal, ${layer}`,
+    );
+    assert.throws(
+      () => prepareGeminiAcpLaunch({ cwd: f.cwd, stateHome: f.stateHome, mcp: MCP, extraDirs: [], baseEnv: f.baseEnv }),
+      /would not run Mission Control's own MCP server: .*mission-control/,
+      `embedded, ${layer}`,
+    );
+  }
 });

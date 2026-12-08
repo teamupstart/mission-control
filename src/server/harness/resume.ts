@@ -15,6 +15,7 @@ import { LAUNCH_SCRIPT_FILE } from "../terminal/launch-process.ts";
 import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeaseRoot,
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
+import { standingInstructionsForResume } from "../instructions/resume.ts";
 
 export interface ResumeContext {
   managed: boolean;
@@ -137,7 +138,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         if (!checked.ok) throw new Error(checked.reason);
       }
       const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
-        requiredTools });
+        requiredTools, standingInstructions: standingInstructionsForResume(session.agentSessionId ?? session.id) });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;

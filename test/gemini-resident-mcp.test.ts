@@ -6,6 +6,7 @@ import { tempDir } from "./temp-root.mjs";
 import {
   geminiResidentAcpServers,
   geminiResidentAllowlistArgs,
+  geminiServerNameProblem,
   geminiResidentMcpProblem,
   geminiSystemDefaultsPath,
   geminiSystemSettingsPath,
@@ -37,6 +38,15 @@ test("the allowlist names Mission's server and the pinned set, and is never empt
   assert.deepEqual(geminiResidentAllowlistArgs("mission-control", ["a", "b", "a"]), ["--allowed-mcp-server-names", "mission-control,a,b"]);
   const [, none] = geminiResidentAllowlistArgs(null, []);
   assert.ok(none && none.length > 0);
+});
+
+test("a name the allowlist cannot match is refused, and a dotted name is not", () => {
+  assert.equal(geminiServerNameProblem("foo.bar"), null);
+  assert.match(geminiServerNameProblem("a,b")!, /comma/);
+  assert.match(geminiServerNameProblem(" a")!, /whitespace/);
+  assert.match(geminiServerNameProblem("a\t")!, /whitespace/);
+  assert.throws(() => geminiResidentAllowlistArgs("mission-control", ["ok", "bad "]), /cannot be allowlisted/);
+  assert.deepEqual(geminiResidentAllowlistArgs(null, ["foo.bar"]), ["--allowed-mcp-server-names", "foo.bar"]);
 });
 
 test("the system paths follow Gemini CLI's own resolution", () => {

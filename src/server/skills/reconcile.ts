@@ -22,6 +22,7 @@ import { PI_EXTENSION_OUTPUT, piExtensionPath } from "../config.ts";
 import { isManagedPiExtensionTarget } from "../extensions/pi-paths.ts";
 import { commitExtensionIntent, publishExtensionLink, removeExtensionLink, type ExtensionIntentCommit } from "../extensions/pi-link-publication.ts";
 import { skillSourceDir } from "./catalog.ts";
+import { configuredHome } from "../util/configured-home.ts";
 import type { Catalog } from "./catalog.ts";
 
 // Sync `~/.claude/skills/mission-<id>` against the enabled set.
@@ -62,12 +63,14 @@ import type { Catalog } from "./catalog.ts";
  * The spec's `dirEnvVar` still wins over both, so a test (or an operator) that genuinely
  * wants a specific directory names it and gets it.
  */
-export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "isolatedDirName">): string {
+export function skillsDirFor(spec: Pick<SkillsSpec, "dirEnvVar" | "homeDir" | "homeVariable" | "isolatedDirName">): string {
   const named = process.env[spec.dirEnvVar];
   if (named) return named;
   const home = envVar("HOME");
   if (home) return join(home, spec.isolatedDirName);
-  return join(homedir(), ...spec.homeDir);
+  // The harness's own home rule, so a moved home installs where the harness will look.
+  const moved = spec.homeVariable ? configuredHome(process.env[spec.homeVariable]) : null;
+  return join(moved ?? homedir(), ...spec.homeDir);
 }
 
 /**

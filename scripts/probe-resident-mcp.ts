@@ -979,6 +979,7 @@ async function probeGemini(): Promise<void> {
     assert.deepEqual(started, SNAPSHOT_SERVERS);
     const snap = starts().find((row) => row.name === "snap")!;
     say({ harness: "gemini", phase: "launch", check: "the snapshot server ran its snapshot definition, not the native one", pass: snap.env.PLAIN === "visible" && snap.env.NATIVE_FIELD === undefined });
+    assert.equal(snap.env.PLAIN, "visible");
     assert.equal(snap.env.NATIVE_FIELD, undefined);
     serverEnvChecks("gemini launch");
     const overlay = agentEnvs.at(-1)!.GEMINI_CLI_HOME!;
@@ -990,8 +991,10 @@ async function probeGemini(): Promise<void> {
     const backstop = (JSON.parse(generated) as { model?: { compressionThreshold?: number } }).model?.compressionThreshold;
     say({ harness: "gemini", phase: "launch", check: "the native compaction backstop is in the private settings", pass: backstop === 0.7 });
     assert.equal(backstop, 0.7);
-    say({ harness: "gemini", check: "the operator's settings and workspace settings are unchanged", pass:
-      readFileSync(join(userDir, "settings.json"), "utf8") === userSettings && readFileSync(join(repo, ".gemini/settings.json"), "utf8") === workspace });
+    const untouched = readFileSync(join(userDir, "settings.json"), "utf8") === userSettings
+      && readFileSync(join(repo, ".gemini/settings.json"), "utf8") === workspace;
+    say({ harness: "gemini", check: "the operator's settings and workspace settings are unchanged", pass: untouched });
+    assert.ok(untouched, "the operator's settings and workspace settings are unchanged");
     leaks("gemini launch", {
       "process arguments": descendantArgs("gemini launch").join("\n"),
       "the agent environment": JSON.stringify(agentEnvs),

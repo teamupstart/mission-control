@@ -108,8 +108,11 @@ function readOperatorSettings(path: string): Record<string, unknown> {
   let text: string;
   try {
     text = readFileSync(path, "utf8");
-  } catch {
-    return {};
+  } catch (error) {
+    // Only an absent file is no settings. One that exists but cannot be read is the operator's
+    // configuration all the same, and a launch without it would run on settings nobody chose.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`Gemini CLI's settings at ${path} could not be read: ${(error as Error).message}`, { cause: error });
   }
   const errors: ParseError[] = [];
   const value: unknown = parseJsonc(text, errors, { allowTrailingComma: true });
@@ -166,9 +169,11 @@ export function prepareGeminiHomeOverlay(input: {
   if (isolate) rmSync(join(dir, "extensions"), { force: true, recursive: true });
   if (!standing && !existsSync(join(operatorDir, contextFile))) rmSync(join(dir, contextFile), { force: true });
   if (!settings && !existsSync(settingsPath)) rmSync(join(dir, "settings.json"), { force: true });
-  // Gemini also reads `<home>/.agents/skills`, the directory Codex shares; keep it reachable.
-  const agents = join(operatorHome, ".agents");
-  if (existsSync(agents)) link(agents, join(home, ".agents"));
+  // Both skill directories Gemini reads, linked even when absent at launch: enabling skills later
+  // creates them in the operator's home, and `/skills reload` must find them through this one.
+  // Gemini also reads `<home>/.agents/skills`, the directory Codex shares.
+  link(join(operatorDir, "skills"), join(dir, "skills"));
+  link(join(operatorHome, ".agents"), join(home, ".agents"));
   if (standing) {
     const operatorMemory = existsSync(join(operatorDir, contextFile))
       ? readFileSync(join(operatorDir, contextFile), "utf8").trimEnd()

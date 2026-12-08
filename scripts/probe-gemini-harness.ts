@@ -96,6 +96,26 @@ function safeExec(bin: string, args: string[], env: NodeJS.ProcessEnv, cwd: stri
 
 /** A placeholder Google rejects, so a recorded prompt costs no tokens. */
 const PROBE_INVALID_API_KEY = "mc-probe-invalid-key";
+/**
+ * The variables that make Gemini CLI pick another credential over the placeholder API key:
+ * Vertex AI, a Google Cloud project, application default credentials, a Google API key.
+ * Inherited from the shell running the probe, any of them could send a real request.
+ */
+const PROBE_CREDENTIAL_VARIABLES = [
+  "GOOGLE_API_KEY",
+  "GOOGLE_GENAI_USE_VERTEXAI",
+  "GOOGLE_GENAI_USE_GCA",
+  "GOOGLE_CLOUD_PROJECT",
+  "GOOGLE_CLOUD_LOCATION",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+
+/** `env` with only the placeholder key left to sign in with. */
+function placeholderCredentialEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...env, GEMINI_API_KEY: PROBE_INVALID_API_KEY };
+  for (const name of PROBE_CREDENTIAL_VARIABLES) delete out[name];
+  return out;
+}
 
 /**
  * Drive `gemini --acp` through one scripted conversation and return every frame it saw.
@@ -112,7 +132,7 @@ async function probeAcp(
   const frames: Array<{ dir: "out" | "in" | "stderr"; frame: unknown }> = [];
   const child = spawn(bin, ["--acp"], {
     cwd,
-    env: { ...env, GEMINI_API_KEY: PROBE_INVALID_API_KEY },
+    env: placeholderCredentialEnv(env),
     stdio: ["pipe", "pipe", "pipe"],
   });
   const waiting = new Map<number, (frame: Record<string, unknown> | null) => void>();
@@ -253,7 +273,17 @@ async function acpMcpStarts(
 ): Promise<AcpMcpObservation> {
   const { home, work, server, env } = mcpStartHome(root, label, opts);
   const child = spawn(bin, ["--acp", ...(opts.extraArgs ?? [])], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
-  const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
+  const waiting = new Map<number, (frame: Record<string, unknown> | null) => void>();
+  // As in `probeAcp`: a missing binary or an early exit is an `error` event, which would end the
+  // probe before it cleans up. Heard, it settles every pending request and is reported.
+  let spawnError: Error | null = null;
+  const fail = (err: Error): void => {
+    if (spawnError) return;
+    spawnError = err;
+    for (const settle of waiting.values()) settle(null);
+  };
+  child.on("error", fail);
+  child.stdin.on("error", fail);
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -273,6 +303,7 @@ async function acpMcpStarts(
   child.stderr.resume();
   let nextId = 0;
   const request = (method: string, params: unknown): Promise<Record<string, unknown> | null> => {
+    if (spawnError || child.stdin.destroyed) return Promise.resolve(null);
     const id = nextId++;
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return new Promise((resolveFrame) => {
@@ -300,6 +331,8 @@ async function acpMcpStarts(
     });
     const error = created?.error as { message?: unknown } | undefined;
     await new Promise((resolveWait) => setTimeout(resolveWait, 4_000));
+    const failure = spawnError as Error | null;
+    if (failure) return { sessionNew: `probe could not talk to ${bin} --acp: ${failure.message}`, started: startedMarkers(home) };
     return { sessionNew: created?.result ? "ok" : String(error?.message ?? "no response"), started: startedMarkers(home) };
   } finally {
     child.kill("SIGKILL");
@@ -345,7 +378,7 @@ function mcpStartHome(root: string, label: string, opts: McpStartOptions) {
     JSON.stringify({ mcpServers: Object.fromEntries(names.map((name) => [name, marker(source, name)])) });
   writeFileSync(join(home, ".gemini", "settings.json"), layer("settings", opts.settingsServers ?? ["settings-srv"]));
   if (opts.workspaceServers) writeFileSync(join(work, ".gemini", "settings.json"), layer("workspace", opts.workspaceServers));
-  const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, GEMINI_CLI_HOME: home, GEMINI_API_KEY: PROBE_INVALID_API_KEY };
+  const env = placeholderCredentialEnv({ ...process.env, HOME: home, GEMINI_CLI_HOME: home });
   delete env.GEMINI_CLI_TRUST_WORKSPACE;
   delete env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH;
   if (opts.trust) env.GEMINI_CLI_TRUST_WORKSPACE = "true";
@@ -468,14 +501,13 @@ async function overlayMemoryReachesRequest(bin: string, root: string): Promise<R
   });
   await new Promise<void>((ready) => stub.listen(0, "127.0.0.1", () => ready()));
   const port = (stub.address() as { port: number }).port;
-  const env: NodeJS.ProcessEnv = {
+  const env = placeholderCredentialEnv({
     ...process.env,
     HOME: home,
     ...overlay.env,
-    GEMINI_API_KEY: PROBE_INVALID_API_KEY,
     GEMINI_CLI_TRUST_WORKSPACE: "true",
     GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${port}`,
-  };
+  });
   const child = spawn(bin, ["--acp"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
   const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
   let buffer = "";

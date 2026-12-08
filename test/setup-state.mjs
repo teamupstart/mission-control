@@ -151,6 +151,11 @@ if (process.env.NODE_TEST_CONTEXT) {
   // registers Mission's MCP server. Pointed inside this worker's root, so no test reads the
   // developer's own `~/.gemini`; a test that needs a populated home sets its own.
   process.env.GEMINI_CLI_HOME = join(root, "gemini-cli-home");
+  // Gemini CLI's machine-wide layers, which a launch reads for a server that would clash with
+  // Mission's and for `policyPaths`: named inside the root and absent, so the machine's own
+  // system settings never decide a test.
+  process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = join(root, "gemini-system", "settings.json");
+  process.env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH = join(root, "gemini-system", "system-defaults.json");
   // Voice fixtures select their own backend. An operator override would supersede even an explicit selection.
   delete process.env.MISSION_VOICE_BACKEND;
 

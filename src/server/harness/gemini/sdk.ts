@@ -424,6 +424,11 @@ class GeminiSdkSession implements SdkSessionHandle {
   private compacting = false;
   /** A replacement process started but not yet swapped in, so a stop can close it too. */
   private incoming: GeminiProcess | null = null;
+  /**
+   * The process a pending swap replaces, while the candidate is being configured and seeded. Kept
+   * open, and closed by `stop`, until the swap commits; restored only if it fails before a stop.
+   */
+  private provisional: { client: AppServerClient; pumping: Promise<void> } | null = null;
 
   constructor(
     private client: AppServerClient,
@@ -679,10 +684,13 @@ class GeminiSdkSession implements SdkSessionHandle {
     this.cancelPending(active.sessionId);
     const usage = response ? usageFrom(response, this.modelId) : null;
     if (usage?.modelId) this.modelId = usage.modelId;
+    // A maintenance turn this driver reads itself (`done`) reports its failure to its own caller:
+    // a capacity failure here must not arm the supervisor's ordinary continuation as well.
+    const capacity = failure?.kind === "capacity" && !active.done;
     this.out.emit({
       kind: "turn_done",
       usage,
-      ...(failure?.kind === "capacity" ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
+      ...(capacity ? { failure: { kind: "capacity" as const, message: failure.message } } : {}),
     });
     if (failure && failure.kind !== "capacity") this.activity = clip(failureSentence(failure), 300);
     else this.activity = (response ? stopNote(response.stopReason) : null) ?? this.takeNotice();
@@ -785,7 +793,7 @@ class GeminiSdkSession implements SdkSessionHandle {
       // A pinned set's credentials served the session being cleared; a new one needs a process.
       try {
         await this.interrupt();
-        await this.replaceProcess();
+        await this.replaceProcess(null, () => false);
         this.bind(true);
       } finally {
         this.clearing = false;
@@ -844,12 +852,19 @@ class GeminiSdkSession implements SdkSessionHandle {
     if (this.busy()) return Promise.reject(new Error("Cannot compact a busy session."));
     if (!this.restart) return Promise.reject(new Error("This Gemini CLI session cannot start the new process a compaction needs."));
     let abandoned = false;
+    let run: Promise<void> = Promise.resolve();
     const completed = this.compaction.begin(async () => {
       abandoned = true;
+      // A candidate that never answers has no turn to interrupt: close it, so its pending
+      // `session/new`, configuration or seed rejects and the swap rolls back.
+      const candidate = this.incoming?.client ?? (this.provisional ? this.client : null);
+      if (candidate) await candidate.close().catch(() => {});
       await this.interrupt();
+      await run.catch(() => {});
     });
     this.compacting = true;
-    void this.runCompaction(focus, () => abandoned)
+    run = this.runCompaction(focus, () => abandoned);
+    void run
       .then(
         () => this.compaction.finish(),
         (err: unknown) => this.compaction.fail(err instanceof Error ? err.message : String(err)),
@@ -865,24 +880,37 @@ class GeminiSdkSession implements SdkSessionHandle {
     const summary = await this.runTurn(geminiCompactionPrompt(focus));
     if (abandoned() || this.stopped) throw new Error("Compaction was interrupted.");
     if (summary.failure) throw new Error(failureSentence(summary.failure));
+    // Only a summary Gemini finished: one cut off at its token limit (or refused) streams text and
+    // ends without an error, and would replace the conversation with part of it.
+    const stopReason = summary.response?.stopReason ?? null;
+    if (stopReason !== "end_turn") {
+      throw new Error(`Gemini CLI did not finish the summary (${stopReason ?? "no stop reason"}), so the conversation was kept as it was.`);
+    }
     const text = summary.text.trim();
     if (!text) throw new Error("Gemini CLI returned no summary to compact into.");
-    await this.replaceProcess();
+    // Seeded BEFORE the swap commits: until the new session has accepted the summary, the
+    // original conversation stays open and is what a failure leaves the session on.
+    const seeded = await this.replaceProcess(geminiCompactedSeed(text), abandoned);
     this.bind();
     this.out.emit({ kind: "compacted" });
-    const seeded = await this.runTurn(geminiCompactedSeed(text));
-    if (abandoned() || this.stopped) throw new Error("Compaction was interrupted.");
-    if (seeded.failure) throw new Error(failureSentence(seeded.failure));
-    const usage = seeded.response ? usageFrom(seeded.response, this.modelId) : null;
+    const usage = seeded?.response ? usageFrom(seeded.response, this.modelId) : null;
     this.compaction.observe(usage ? usage.input + usage.cacheRead + usage.output : null, geminiContextWindowSize(this.modelId));
   }
 
   /**
    * Move this session onto a NEW `gemini --acp` process with a new conversation, then close the
-   * old process and every MCP server it started. Nothing changes until the new session is open
-   * and configured, so a failed start leaves the old one running as it was.
+   * old process and every MCP server it started.
+   *
+   * The swap is provisional until it commits: the candidate is opened, configured and, when a
+   * `seed` is given, has run that turn to its end, while the old process stays open. Any failure
+   * before the commit closes the candidate and puts the session back on the old process exactly as
+   * it was, unless the driver stopped meanwhile, in which case `stop` closes both. Resolves with
+   * the seed turn, or null when there was none.
    */
-  private async replaceProcess(): Promise<void> {
+  private async replaceProcess(
+    seed: string | null,
+    abandoned: () => boolean,
+  ): Promise<{ response: AcpPromptResponse | null } | null> {
     const restart = this.restart;
     if (!restart) throw new Error("This Gemini CLI session cannot start a new process.");
     const next = await restart.start();
@@ -901,32 +929,61 @@ class GeminiSdkSession implements SdkSessionHandle {
       if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
         throw new Error("Gemini CLI started a session without naming it");
       }
+      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
     } catch (err) {
       await discard();
       throw geminiLaunchError("start a fresh session", err);
     }
-    const old = { client: this.client, pumping: this.pumping, sessionId: this.sessionId, config: this.config };
+    const old = {
+      client: this.client,
+      pumping: this.pumping,
+      sessionId: this.sessionId,
+      config: this.config,
+      modelId: this.modelId,
+      currentModeId: this.currentModeId,
+      notice: this.notice,
+    };
     // Answered on the process that asked, before it stops being this session's.
     if (old.sessionId) this.cancelPending(old.sessionId);
+    this.provisional = { client: old.client, pumping: old.pumping };
     this.client = next.client;
     this.pumping = next.pumping;
     this.incoming = null;
     this.config = { ...this.config, mcpServers, imagesAccepted: next.init.agentCapabilities?.promptCapabilities?.image === true };
-    if (old.sessionId) this.retired.add(old.sessionId);
     this.sessionId = created.sessionId;
     this.tools.clear();
+    let seeded: { response: AcpPromptResponse | null } | null = null;
     try {
       await this.configure(created.modes ?? null, created.models?.currentModelId ?? null);
+      if (seed !== null) {
+        const turn = await this.runTurn(seed);
+        if (turn.failure) throw new Error(failureSentence(turn.failure));
+        seeded = { response: turn.response };
+      }
+      if (abandoned()) throw new Error("Compaction was interrupted.");
+      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
     } catch (err) {
-      this.client = old.client;
-      this.pumping = old.pumping;
-      this.config = old.config;
-      this.sessionId = old.sessionId;
-      if (old.sessionId) this.retired.delete(old.sessionId);
-      await discard();
+      this.provisional = null;
+      this.retired.add(created.sessionId);
+      // After a stop the old process is `stop`'s to close; putting it back would leave it running.
+      if (!this.stopped) {
+        this.client = old.client;
+        this.pumping = old.pumping;
+        this.config = old.config;
+        this.sessionId = old.sessionId;
+        this.modelId = old.modelId;
+        this.currentModeId = old.currentModeId;
+        this.notice = old.notice;
+        this.tools.clear();
+      }
+      await next.client.close().catch(() => {});
+      await next.pumping.catch(() => {});
       throw err;
     }
+    this.provisional = null;
+    if (old.sessionId) this.retired.add(old.sessionId);
     await old.client.close().catch(() => {});
+    return seeded;
   }
 
   async answer(requestId: string, answer: SessionRequestAnswer): Promise<void> {
@@ -964,6 +1021,10 @@ class GeminiSdkSession implements SdkSessionHandle {
     const incoming = this.incoming;
     this.incoming = null;
     if (incoming) await incoming.client.close().catch(() => {});
+    // A swap still pending holds two processes; both are this session's to stop.
+    const provisional = this.provisional;
+    this.provisional = null;
+    if (provisional) await provisional.client.close().catch(() => {});
     // Ending the connection is Gemini CLI's graceful stop; the pump reports `exited`.
     await this.client.close();
   }
@@ -1252,6 +1313,12 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
       // One `gemini --acp`, initialized. The launch starts one; a compaction, and a Resident's
       // clear, start another with the same argv and environment.
       const start = async (): Promise<GeminiProcess> => {
+        // Every start, not only the launch's: a compaction or a Resident's clear starts a new
+        // process, and a workspace that gained a pinned server's name since would start it too.
+        if (resident) {
+          const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names });
+          if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
+        }
         const transport = await deps.connect(args, opts.cwd, opts.stateHome, {
           ...(opts.childOwner ? { childOwner: opts.childOwner } : {}),
           ...(opts.namedEnvironment ? { namedEnvironment: opts.namedEnvironment } : {}),

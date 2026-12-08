@@ -723,9 +723,12 @@ measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` pre
   same private home, so its turn one is the intent alone too, and its chat is still written under
   your own `~/.gemini/tmp`, where a later resume finds it. On Agent SDK, if the private home cannot
   be written, the block is sent as a first-turn preamble instead and the session's record says
-  so; a terminal launch that cannot write it is refused with the reason. Edits Gemini makes to
-  its global memory or settings during that session stay in the private home and are discarded
-  with it.
+  so; a terminal launch that cannot write it is refused with the reason. Your settings file is
+  linked into the private home rather than copied, except on a terminal launch, which writes
+  Mission's server into a copy, and for a Resident, whose copy drops your MCP servers. Gemini
+  CLI saves a settings change by writing a new file over the link, so a setting it changes
+  during the session stays in the private home and is discarded with it, as is an edit to the
+  global memory file the standing instructions were written into.
 - **Spend comes from Gemini's own chat file.** The usage poller reads each model response's
   tokens from the chat file under `~/.gemini/tmp/` and records one `usage_ledger` row per
   request, priced at Google's Standard API rates (cached prompt tokens at the cached rate, tool

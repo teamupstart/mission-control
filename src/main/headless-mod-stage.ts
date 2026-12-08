@@ -87,7 +87,10 @@ export async function featureFlagsAt(
   try {
     const reply = await fetchImpl(`${baseUrl}/api/feature-flags`, { signal: AbortSignal.timeout(3000) });
     if (!reply.ok) return () => null;
-    const body = await reply.json() as { config?: unknown };
+    const body: unknown = await reply.json();
+    // A reply with no `config` at all is not an answer, even though the schema would default it
+    // to every flag off; `{ config: {} }` is one, and resolves every flag to its default.
+    if (typeof body !== "object" || body === null || !("config" in body)) return () => null;
     const config = FeatureFlagsConfigSchema.safeParse(body.config);
     if (!config.success) return () => null;
     return (flag) => resolveFeatureFlag(flag, config.data);

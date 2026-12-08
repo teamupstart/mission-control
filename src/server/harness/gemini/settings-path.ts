@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { configuredHome } from "../../util/configured-home.ts";
 
 /**
  * The home Gemini CLI keeps `.gemini` under: `GEMINI_CLI_HOME` trimmed, with a leading `~`
@@ -10,9 +11,7 @@ import { join } from "node:path";
  * them can read a different settings file from the one the others write.
  */
 export function geminiCliHome(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env.GEMINI_CLI_HOME?.trim();
-  if (configured) return configured.replace(/^~(?=$|[/\\])/, homedir());
-  return env.HOME?.trim() || homedir();
+  return configuredHome(env.GEMINI_CLI_HOME) ?? (env.HOME?.trim() || homedir());
 }
 
 /**

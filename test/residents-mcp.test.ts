@@ -294,17 +294,22 @@ test("Gemini's catalog reads user settings with comments, carries plain servers 
       "mission-control": { "command": "node" },
       "github": { "command": "/usr/local/bin/github-mcp", "args": ["--stdio"], "env": { "GITHUB_TOKEN": "${SECRET}" } },
       "stream": { "httpUrl": "https://mcp.example.com/mcp?key=${SECRET}", "headers": { "X-Api-Key": "${SECRET}" } },
-      "events": { "url": "https://mcp.example.com/sse" },
+      "events": { "url": "https://mcp.example.com/sse", "type": "sse" },
       "filtered": { "command": "srv", "excludeTools": ["delete"] },
       "inherited": { "command": "srv", "env": { "TOKEN": "$GITHUB_TOKEN" } },
-      "both": { "url": "https://a.example", "httpUrl": "https://b.example" }
+      "both": { "url": "https://a.example", "httpUrl": "https://b.example" },
+      "untyped": { "url": "https://mcp.example.com/mcp" },
+      "typed-http": { "url": "https://mcp.example.com/mcp", "type": "http" },
+      "dotted.name": { "command": "srv" },
+      "a,b": { "command": "srv" },
+      "padded ": { "command": "srv" }
     }
   }`);
   const read = catalog.readGeminiGlobalMcp(path, 1);
   assert.equal(read.problem, null);
   assert.equal(read.agent, "gemini");
   const names = read.servers.map((server) => server.summary.name);
-  assert.deepEqual(names, ["github", "stream", "events", "filtered", "inherited", "both"], "mission-control is hidden");
+  assert.deepEqual(names, ["github", "stream", "events", "filtered", "inherited", "both", "untyped", "typed-http", "dotted.name", "a,b", "padded "], "mission-control is hidden");
   const summaries = read.servers.map((server) => server.summary);
   assert.ok(!JSON.stringify(summaries).includes(SECRET), "no value reaches the projection");
   assert.deepEqual(summaries[0], { name: "github", transport: "stdio", commandBasename: "github-mcp", urlOrigin: null, envNames: ["GITHUB_TOKEN"], headerNames: [], enabled: true, unavailable: null });
@@ -316,12 +321,18 @@ test("Gemini's catalog reads user settings with comments, carries plain servers 
   assert.equal(stream.secrets.get("header:X-Api-Key"), SECRET);
   assert.equal(stream.harnessLogin, false);
   const events = read.servers[2]!;
-  assert.equal(events.summary.transport, "sse", "url alone is SSE");
+  assert.equal(events.summary.transport, "sse", "url with type sse is SSE");
   assert.equal(events.harnessLogin, true, "nothing private: Gemini CLI's own login for it may apply");
   assert.match(summaries[3]!.unavailable!, /excludeTools/);
   assert.match(summaries[4]!.unavailable!, /reads GITHUB_TOKEN from the environment/);
   assert.equal(read.servers[4]!.secrets.size, 0, "an unavailable server binds nothing");
   assert.match(summaries[5]!.unavailable!, /both url and httpUrl/);
+  // A bare url is HTTP with an SSE fallback in Gemini CLI, which one pinned transport cannot keep.
+  assert.match(summaries[6]!.unavailable!, /url has no type/);
+  assert.equal(read.servers[7]!.transport?.type, "http", "an explicit type pins the transport");
+  assert.equal(summaries[8]!.unavailable, null, "a dotted name is a name the allowlist carries");
+  assert.match(summaries[9]!.unavailable!, /comma/);
+  assert.match(summaries[10]!.unavailable!, /whitespace/);
   assert.deepEqual(catalog.readGeminiGlobalMcp(join(dir, "missing.json"), 1), { agent: "gemini", servers: [], problem: null, readAt: 1 });
   writeFileSync(path, "{ not json");
   assert.match(catalog.readGeminiGlobalMcp(path, 1).problem!, /not valid JSON/);

@@ -134,7 +134,7 @@ test("Codex resumes retain each permission posture, exact scope and coupled hook
 });
 
 test("Pi uses its extension capability and refuses an unavailable installation", async () => {
-  assert.deepEqual(await HARNESSES.pi.resumeTools({ descriptor: null, stateHome: home, cwd: home, requiredTools: MISSION_MCP_TOOLS }),
+  assert.deepEqual(await HARNESSES.pi.resumeTools({ descriptor: null, stateHome: home, cwd: home, requiredTools: MISSION_MCP_TOOLS, standingInstructions: "" }),
     { args: [], instrumented: true });
   process.env.PI_EXTENSIONS_DIR = join(home, "missing-pi-extensions");
   try {

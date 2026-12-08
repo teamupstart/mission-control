@@ -241,6 +241,11 @@ export interface SkillsSpec {
    */
   homeDir: readonly string[];
   /**
+   * Env var that moves the home `homeDir` is under, as the harness itself reads it. Absent
+   * means the harness always uses the account's home.
+   */
+  homeVariable?: string;
+  /**
    * The single directory name used when the daemon runs on an explicit home override. An
    * isolated daemon has its own, usually empty, config and no business reconciling the
    * real install's symlinks against it - see `claudeSkillsDir`, which records the data
@@ -315,7 +320,12 @@ export interface McpSpec {
   /** The name we register under - also the name an uninstall removes. */
   serverName: string;
   /** Read-back contract used to retarget an existing registration during an app move. */
-  migration: { kind: "jsonc"; homeFile: string; key: string } | { kind: "cli-json"; homeFile: string; homeVariable: string };
+  /**
+   * `homeVariable`, when the CLI honours one, names the variable that moves its configuration
+   * home. A set value that resolves elsewhere is refused rather than checked in the default file:
+   * the CLI wrote the registration there, so the default file cannot prove ownership.
+   */
+  migration: { kind: "jsonc"; homeFile: string; key: string; homeVariable?: string } | { kind: "cli-json"; homeFile: string; homeVariable: string };
   /**
    * Where `mcp add` takes the `--` that ends its own options. `"before-command"` is
    * `<name> <env flags> -- <command> <args>` (Claude, Codex). `"after-command"` is
@@ -1236,6 +1246,8 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       reference: (name) => name,
       dirEnvVar: "GEMINI_SKILLS_DIR",
       homeDir: [".gemini", "skills"],
+      // Gemini CLI reads `.gemini` under `GEMINI_CLI_HOME` when it is set (`geminiCliHome`).
+      homeVariable: "GEMINI_CLI_HOME",
       isolatedDirName: "gemini-skills",
     },
     skillSelection: null,
@@ -1260,7 +1272,7 @@ export const HARNESS_CAPABILITIES: Record<AgentType, HarnessCapabilities> = {
       scope: "user",
       envFlag: "-e",
       serverName: "mission-control",
-      migration: { kind: "jsonc", homeFile: ".gemini/settings.json", key: "mcpServers" },
+      migration: { kind: "jsonc", homeFile: ".gemini/settings.json", key: "mcpServers", homeVariable: "GEMINI_CLI_HOME" },
       commandSeparator: "after-command",
     },
     // Per launch on both runtimes (measured, 0.72.1, `probe-gemini-harness.ts --phase3`).

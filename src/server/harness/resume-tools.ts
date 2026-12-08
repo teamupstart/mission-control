@@ -7,6 +7,8 @@ export interface ResumeToolsContext {
   /** The resumed session's checkout. */
   cwd: string;
   requiredTools: readonly MissionMcpTool[];
+  /** The launch's out-of-band standing instructions, as `standingInstructionsForResume` reads them. */
+  standingInstructions: string;
 }
 export interface ResumeToolsRender {
   args: string[];
@@ -49,7 +51,9 @@ export async function geminiResumeTools(context: ResumeToolsContext): Promise<Re
     cwd: context.cwd,
     stateHome: context.stateHome,
     descriptor: context.descriptor,
-    standingInstructions: "",
+    // The snapshot this conversation launched with, so a resume neither drops the rules nor
+    // swaps in an edit the session was never sent.
+    standingInstructions: context.standingInstructions,
   });
   return { args: launch.args, env: launch.env, instrumented: false };
 }

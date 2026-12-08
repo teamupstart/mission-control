@@ -105,9 +105,15 @@ test("a claim whose answer was lost is asked again, and an unanswerable one type
   // Three attempts, then the phrase is typed back: if the daemon never saw the claim it types it
   // back too, and the editor applies a phrase's final once.
   assert.deepEqual(lost.calls, ["claim", "claim", "claim", "type:Focus Luna."]);
+  // The lost answer may have been a claim the daemon took before a newer focus replaced the request:
+  // the daemon then leaves the phrase to this window, so the window types it back.
   const refusedAfterRetry = fake({ claim: ["unknown", false] });
   assert.equal(await runVoiceFocus(event({ dictation: phrase }), refusedAfterRetry.actions), null);
-  assert.deepEqual(refusedAfterRetry.calls, ["claim", "claim"], "a refusal is the daemon's answer: it has typed the phrase back");
+  assert.deepEqual(refusedAfterRetry.calls, ["claim", "claim", "type:Focus Luna."]);
+  // A plain refusal, with every answer heard, is the daemon's: it kept the phrase and typed it back.
+  const refused = fake({ claim: false });
+  assert.equal(await runVoiceFocus(event({ dictation: phrase }), refused.actions), null);
+  assert.deepEqual(refused.calls, ["claim"]);
 });
 
 test("App's steps are read when they run, not when the event arrived", () => {

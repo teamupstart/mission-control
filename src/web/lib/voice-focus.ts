@@ -87,14 +87,20 @@ export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusA
   const phrase = event.dictation;
   // A claim is idempotent, so one whose answer was lost is simply asked again.
   let claim = await actions.receipt(event.requestId, "claim");
-  for (let attempt = 1; claim === "unknown" && attempt < CLAIM_ATTEMPTS; attempt++) claim = await actions.receipt(event.requestId, "claim");
-  if (claim === "unknown") {
-    // Whether the daemon holds the claim is unknowable now. Type the phrase back here: if the daemon
+  let uncertain = false;
+  for (let attempt = 1; claim === "unknown" && attempt < CLAIM_ATTEMPTS; attempt++) {
+    uncertain = true;
+    claim = await actions.receipt(event.requestId, "claim");
+  }
+  if (claim !== true) {
+    // A refusal after a lost answer can mean the daemon took the claim and the request was then
+    // replaced: the daemon then leaves the phrase to this window. When no answer ever came, whether
+    // it holds the claim is unknowable. Either way the phrase is typed back here. If the daemon
     // never saw the claim it types it back too, and the editor applies a phrase's final only once.
-    if (phrase) actions.typeBack(phrase);
+    // A plain refusal, with every answer heard, means the daemon kept the phrase and typed it back.
+    if (phrase && (claim === "unknown" || uncertain)) actions.typeBack(phrase);
     return null;
   }
-  if (!claim) return null;
   // The phrase is settled before the completion is posted, and the completion is not awaited: the
   // window's next request waits only for this one's phrase, never for a slow acknowledgement that
   // could outlast its own claim window.

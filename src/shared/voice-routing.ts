@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { VOICE_BACKENDS } from "./voice.ts";
-import { normalizeSpokenName, type SpokenName } from "./voice-names.ts";
+import { canTakeSpokenMessage, normalizeSpokenName, type SpokenName } from "./voice-names.ts";
 import { heardForm, matchHeardName, nearHeardNames, preferRunningName, VOICE_PREFIX_FILLERS, VOICE_PREFIX_NOISE_WORDS, VOICE_PREFIX_OPENERS } from "./voice-heard-words.ts";
 import { recognizeResend, type HeardMessage, type ResendOf, type ResendRecipient, type ResentBy, type VoiceCardResend } from "./voice-resend.ts";
 
@@ -410,8 +410,14 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
       const heard = laterNames[length - 1];
       // A quote around the name alone can mark an address. Words inside a quoted sentence belong to the message.
       if (quote && quote.start < nameOffset && heard !== quote.name) continue;
-      const matches = names.filter(({ name }) => name === heard).map(({ target }) => target);
-      if (!matches.length) continue;
+      const named = names.filter(({ name }) => name === heard).map(({ target }) => target);
+      if (!named.length) continue;
+      const matches = named.filter(canTakeSpokenMessage);
+      // A name only stopped agents answer to is message text, its words included: no shorter name inside it splits.
+      if (!matches.length) {
+        addressLength = Math.max(addressLength, length);
+        break;
+      }
       const preceding = text.slice(offset, at.index);
       const wrappers = preceding.match(/(?:^|[,\s])([\p{Ps}\p{Pi}"'\s]+)$/u)?.[1] ?? "";
       const wrapperStart = at.index - wrappers.length;

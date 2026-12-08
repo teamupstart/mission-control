@@ -5,12 +5,30 @@ import type { Session } from "../../src/shared/types.ts";
 import type { DaemonHandle } from "./daemon.ts";
 import { expect } from "./test.ts";
 import { artifactsDir } from "./artifacts.ts";
-import { enableVoice, voiceToken } from "./voice.ts";
+import { beListener, beVoiceShortcut, enableVoice, listenerDirective, submitDirectHold, voiceToken } from "./voice.ts";
 
 export async function setupCards(page: Page, daemon: DaemonHandle, seconds = 30) {
   await enableVoice(daemon);
   expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { muted: false, cancelWindow: { enabled: true, seconds } } })).ok()).toBe(true);
   expect((await page.request.put(daemon.baseURL + "/api/voice/confirmation", { data: { confirmation: "toast" } })).ok()).toBe(true);
+}
+
+/** Push-to-talk with the address window on, a fixture listener and its shortcut armed for direct holds. */
+export async function holdToTalk(page: Page, daemon: DaemonHandle) {
+  await setupCards(page, daemon);
+  expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: {
+    kind: "flag", id: "voice-prefix-recovery", enabled: true,
+  } })).ok()).toBe(true);
+  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
+  const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
+  const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
+  const shortcut = await beVoiceShortcut(daemon, state);
+  const hold = async (text: string) => {
+    const { localHold } = await listenerDirective(daemon);
+    expect(localHold).toBeDefined();
+    await submitDirectHold(daemon, localHold!.grant, text);
+  };
+  return { hold, stop: () => { shortcut.stop(); listener.stop(); } };
 }
 
 export async function allowStreamDisconnect(page: Page) {

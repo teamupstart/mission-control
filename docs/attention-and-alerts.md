@@ -169,7 +169,8 @@ runs:
   agent replaces the report while you are writing, the new version takes its place on screen
   and keeps your words; a reply to a version that was replaced or already read is refused. A
   session that cannot take the message refuses it, and the report stays in **to read**. A
-  resident's reply goes to whichever run of that resident is up now.
+  resident's reply goes to whichever run of that resident is up now. In the inbox a reply moves
+  on to the next row like any other submit; see [Moving on](#unified-split-inbox).
 - **A resident that is not running.** The card says "Steve isn't running" and that you can launch
   it again from the Residents drawer. That is text, not a control.
 - **A standard session that has ended.** A box with **Start a follow-up task**, which stays
@@ -341,8 +342,17 @@ and **2 of 2**, and each report is its own row with a dot while it is unread. Th
 opens in the pane with its card and controls, so answering, **Mark read**, **Accept**, **Nudge** and the rest work exactly as described above.
 
 - **Moving on.** When the open row is settled and leaves the list (you answered it, accepted it,
-  marked it read or dismissed it), the row after it opens on its own and the pane says so. With
-  nothing after it, the row before it opens.
+  marked it read or dismissed it), the row below it opens on its own and the pane says so. When
+  it was the last row, the row at the top of the list opens. Both refer to the list on the
+  selected tab. When the row was the last one its tab listed and other rows remain, such as a
+  report after the last question on **To answer**, the inbox switches to **All** and opens the top
+  row there.
+- **Submitting never closes the inbox early.** Submitting the open row with **Cmd+Enter**
+  (**Ctrl+Enter** also works) or with its own button (**Send answer**, **Submit**, **Submit &
+  chat**, **Approve**, **Send reply**) moves on as above while anything is left, reports and
+  snoozed rows included. Only a submit that leaves nothing at all closes the inbox. A question
+  moved to chat is settled here like any other answer: the inbox does not leave for the
+  conversation, as the review modal does.
 - **Moving around.** Click a row, or press **J** for the next row and **K** for the previous one
   (not while typing in a field). The arrow keys move through the list when it has focus.
   **Previous** and **Next** in the pane do the same, and **Up next** lists the next two rows.
@@ -376,6 +386,8 @@ opens in the pane with its card and controls, so answering, **Mark read**, **Acc
 
 Nothing is stored by the split view itself. `e2e/specs/inbox-split.spec.ts` covers selecting,
 moving on after an answer and a **Mark read**, **J**, the tabs and the narrow layout.
+`e2e/specs/inbox-submit-moves-on.spec.ts` covers **Cmd+Enter** and **Send reply** moving on,
+wrapping at the end, switching to **All** from an emptied tab, and closing only when nothing is left.
 
 ### Dismiss a row without resolving it
 

@@ -1,9 +1,7 @@
-import type { Page } from "@playwright/test";
 import type { HeardEntry } from "../../src/shared/voice-routing.ts";
 import { FILLER_ONLY_HOLDS, REPORTED_SIDEKICK_MESSAGES, REPORTED_SIDEKICK_NAME_ONLY, reportedText } from "../../test/fixtures/voice-prefix-corpus.ts";
-import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { withDaemonDb } from "../fixtures/daemon-db.ts";
-import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
+import { captureCard, holdToTalk, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { expect, test } from "../fixtures/test.ts";
 import { beListener, beVoiceShortcut, enableVoice, listenerDirective, say, submitDirectHold } from "../fixtures/voice.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
@@ -61,24 +59,6 @@ test("a missing direct hold acknowledgement explains the failed delivery and pre
   }
 });
 
-/** Push-to-talk with the address window on, a fixture listener and its shortcut armed for direct holds. */
-async function holdToTalk(page: Page, daemon: DaemonHandle) {
-  await setupCards(page, daemon);
-  expect((await page.request.put(daemon.baseURL + "/api/feature-flags", { data: {
-    kind: "flag", id: "voice-prefix-recovery", enabled: true,
-  } })).ok()).toBe(true);
-  expect((await page.request.put(daemon.baseURL + "/api/voice/config", { data: { listeningMode: "push-to-talk" } })).ok()).toBe(true);
-  const listener = await beListener(daemon, { backend: "fluidaudio", version: "4.3" });
-  const { state } = await (await page.request.get(daemon.baseURL + "/api/voice/mute")).json();
-  const shortcut = await beVoiceShortcut(daemon, state);
-  const hold = async (text: string) => {
-    const { localHold } = await listenerDirective(daemon);
-    expect(localHold).toBeDefined();
-    await submitDirectHold(daemon, localHold!.grant, text);
-  };
-  return { hold, stop: () => { shortcut.stop(); listener.stop(); } };
-}
-
 test("a push-to-talk hold with no call sign asks who it is for, or shows a not-sent notice, and never drops the words", async ({ daemon, dashboard: page }) => {
   const { hold, stop } = await holdToTalk(page, daemon);
   try {
@@ -86,6 +66,8 @@ test("a push-to-talk hold with no call sign asks who it is for, or shows a not-s
     await hold(text);
     const notice = page.getByRole("status").filter({ hasText: "Not sent. No recipients are running." });
     await expect(notice).toContainText(text);
+    // The notice keeps the words on screen to copy, so the card is not one Dismiss button.
+    await expect(notice.getByRole("button", { name: /^Dismiss/ })).toHaveCount(0);
     await captureCard(notice, "unaddressed-hold-not-sent");
 
     await runningAgent(page, daemon, "Steve");

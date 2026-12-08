@@ -38,24 +38,28 @@ export function launchRuleTests() {
         series(REPORTING, { service_instance_id: 'c', profile: 'user' }, hours(24, 144), steps),
         series(SESSIONS, { service_instance_id: 'c', origin: 'discovered' }, { 30: 1 }, steps),
         series(DISPATCHES, { service_instance_id: 'c', outcome: 'failed' }, { 31: 1 }, steps),
-        // d: a stream re-sent unchanged every hour counts only on day 4, when it grows.
-        series(DISPATCHES, { service_instance_id: 'd', outcome: 'launched' }, hours(0, 144, (h) => h < 100 ? 5 : 6), steps),
+        // d: a shape change restarts its stream, so day 4's launch exports a lower total than day 1's.
+        series(DISPATCHES, { service_instance_id: 'd', outcome: 'launched' }, { 30: 5, 100: 1 }, steps),
+        // r: re-enabling collection restarts its stream at the same total it had on day 2.
+        series(SESSIONS, { service_instance_id: 'r', origin: 'dispatch' }, { 50: 1, 110: 1 }, steps),
       ],
       promql_expr_test: [
-        day(daily, 29, 2), day(daily, 24, 2), day(daily, 47, 2),
+        day(daily, 29, 3), day(daily, 24, 3), day(daily, 47, 3),
         day(daily, 29, 1, 'a'), day(daily, 29, 0, 'c'),
-        day(daily, 53, 1), day(daily, 77, 1), day(daily, 72, 1), day(daily, 101, 1),
+        day(daily, 53, 2), day(daily, 77, 1), day(daily, 72, 1),
+        // Day 4: both restarted streams' launches count, whatever total they export.
+        day(daily, 101, 2), day(daily, 101, 1, 'd'), day(daily, 113, 1, 'r'),
         // Day 5: installations reported, nobody launched. Day 6: nothing reported at all.
         day(daily, 125, 0), day(daily, 149, null),
-        // (48h, 96h] holds a's day-3 launch and b's day-2 launches; d did not grow.
-        day(launchedInRange.expr, 96, 2), day(launchedInRange.expr, 168, 0),
-        // Over (0h, 168h]: a and b launched, and d grew from its value at 0h.
-        { expr: query(launchedInRange.expr, '.*', '7d'), eval_time: '168h', exp_samples: value(3) },
+        // (48h, 96h] holds a's day-3 launch and b's and r's day-2 launches.
+        day(launchedInRange.expr, 96, 3), day(launchedInRange.expr, 168, 0),
+        // Over (0h, 168h]: a, b, d and r launched; c only opened Mission Control.
+        { expr: query(launchedInRange.expr, '.*', '7d'), eval_time: '168h', exp_samples: value(4) },
       ],
     },
     {
       // A stream gets a point only when a launch contributes (pinned in test/telemetry-task-launch-adoption.test.ts).
-      name: 'a stream silent for more than 30 days, and a range longer than the 30-day lookback',
+      name: 'a stream silent for more than 30 days, and a range longer than 30 days',
       interval: '1h',
       input_series: [
         // g launches on day 0, is silent for 35 days, reports from day 35 and launches again on day 36.

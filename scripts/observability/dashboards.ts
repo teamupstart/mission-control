@@ -90,19 +90,15 @@ const REPORTING = 'mission.telemetry.health.observed_at';
 // is exactly [t-1d, t): a point at 00:00:00.000 belongs to the day it starts.
 const rangeOf = (range: string, end: string) => end ? `[${range}] offset ${end}` : `[${range}]`;
 function launchedInstallations(range: string, end: string): string {
-  const series = TASK_LAUNCH_SOURCES.map(({ instrument, label, value }) => {
-    const selector = `${metricName(instrument)}{${scope},${label}="${value}"}`;
-    const inside = `last_over_time(${selector}${rangeOf(range, end)})`;
-    const before = `last_over_time(${selector}[30d] offset ${range}${end})`;
-    // Grew in the window, or first appeared in it (exact because a stream gets a point only when a
-    // launch contributes; growth also rejects an unchanged re-send). Not increase(): it drops a new stream's first launch.
-    return `((${inside} - ${before} > 0) or (${inside} unless ${before}))`;
-  });
+  // A launch stream gets a point only when a launch contributes, so any point in the window is a
+  // launch, including after a counter restart. Not increase(): it drops first launches and resets.
+  const series = TASK_LAUNCH_SOURCES.map(({ instrument, label, value }) =>
+    `last_over_time(${metricName(instrument)}{${scope},${label}="${value}"}${rangeOf(range, end)})`);
   const reporting = `last_over_time(${metricName(REPORTING)}{${scope},profile="user"}${rangeOf(range, end)})`;
   // Zero only when some installation reported in the window; no report at all stays absent.
   return `(count(max by (service_instance_id) (${series.join(' or ')})) or (0 * count(max by (service_instance_id) (${reporting}))))`;
 }
-const launchDefinition = 'A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. A launch stream gets a point only when a launch contributes, so a stream first seen in a window, including after more than 30 days of silence or in a range longer than retained history, is a launch. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.';
+const launchDefinition = 'A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. A launch stream gets a point only when a launch contributes, so any point in a window is a launch, including after a counter restart, a long silence or in a range longer than retained history. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.';
 export const launchedInRange: PanelSpec = {
   title: 'Installations that launched a task', unit: 'short', kind: 'stat',
   source: [...TASK_LAUNCH_SOURCES.map((s) => s.instrument), REPORTING],

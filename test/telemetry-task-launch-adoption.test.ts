@@ -90,6 +90,37 @@ for (const temporality of ["cumulative", "delta"] as const) {
   });
 }
 
+// A restart resets the stream, so the panels count any point in a window instead of growth.
+test("a shape cycle or a re-enable restarts the launch stream without a point until the next launch", () => {
+  const endpoint = "http://127.0.0.1:9/";
+  assert.equal(setTelemetryConfig({ enabled: true, user: { enabled: true, endpoint } }, T0).ok, true);
+  for (const [i, at] of [T0 + 3_600_000, T0 + 7_200_000].entries()) { launch(`task-before-${i}`, at); runProjectionPass(at + 1000); }
+  const restarts: Array<[string, () => void]> = [
+    ["shape cycle", () => {
+      assert.equal(setTelemetryConfig({ user: { enabled: true, endpoint, exportShape: "datadog-lean" } }, T0 + DAY).ok, true);
+      assert.equal(setTelemetryConfig({ user: { enabled: true, endpoint, exportShape: "full" } }, T0 + DAY + 1000).ok, true);
+    }],
+    ["re-enable", () => {
+      assert.equal(setTelemetryConfig({ enabled: false }, T0 + DAY).ok, true);
+      assert.equal(setTelemetryConfig({ enabled: true }, T0 + DAY + 1000).ok, true);
+    }],
+  ];
+  const launched = () => exportedDispatchPoints().filter((p) => p.attributes.outcome === "launched");
+  for (const [name, restart] of restarts) {
+    const priorTotal = launched().at(-1)!.value;
+    restart();
+    // Withdrawal purges queued batches, so count from what remains after the restart.
+    const baseline = launched().length;
+    captureTelemetryHealth(T0 + DAY + 60_000);
+    runProjectionPass(T0 + DAY + 61_000);
+    assert.equal(launched().length, baseline, `${name}: no point without a launch`);
+    launch(`task-after-${name}`, T0 + DAY + 3_600_000);
+    runProjectionPass(T0 + DAY + 3_601_000);
+    assert.equal(launched().length, baseline + 1, `${name}: the next launch exports one point`);
+    assert.ok(launched().at(-1)!.value <= priorTotal, `${name}: restarted at or below the earlier total ${priorTotal}`);
+  }
+});
+
 test("the launch sources are catalog instruments whose filter label and value the source event can carry", () => {
   const events = { "mission.dispatches": DISPATCH_FINISHED_EVENT, "mission.sessions.started": SESSION_STARTED_EVENT };
   for (const { instrument, label, value } of TASK_LAUNCH_SOURCES) {

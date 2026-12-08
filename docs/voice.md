@@ -803,6 +803,11 @@ share the resume. Each message still has its own outbox row and receipt. Recentl
 Replaying a capture while its outbox row exists reuses that row for the same conversation and spoken words.
 Confirmation changes the outcome to `sent`. Recalling an unsent message changes it to `cancelled`.
 An outstanding card still receives that outcome after its entry leaves Recently heard.
+Once the outbox row has committed, the message counts as queued. If a later step of the handoff
+fails, such as refreshing the session or filing a waiting question, the card and Recently heard
+still show `queued` rather than `failed`. The row still delivers, and its receipt settles the
+card, so such a message is never [resent](#resending-a-lost-message) while its row is still
+on its way. A failure before the row commits is still `failed`, and its words can be resent.
 If writing the delivery receipt fails, the card keeps its queue status while the daemon retries
 the database write. A successful retry publishes the receipt without sending the message again.
 A confirmed transport refusal requeues its outbox claim and withdraws its transcript reservation
@@ -960,9 +965,12 @@ words are. No decision model or routing job is asked.
 **Recognizer spellings.** The second test in `e2e/specs/voice-resend.spec.ts` speaks the corpus's
 resend and none phrases (`test/fixtures/voice-resend-corpus.ts`) in two macOS voices through the
 production listener and writes how each was transcribed and routed. It needs the installed models
-(`MISSION_LONG_VOICE_MODELS`) and skips without them. It has not been run yet, so the measured
-spellings and hit rate are still to be recorded here. Phrases the grammar misses route as before,
-and the heard log shows them, so the grammar can be widened from real data.
+(`MISSION_LONG_VOICE_MODELS`) and skips without them. As of December 7, 2026, when the resend
+command shipped (pull request #2048), it had not been run: the Mac the change was written and
+verified on had no speech models installed, so the test skipped there and in CI. The measured
+spellings and hit rate are still to be recorded here, with the date, models and voices of the
+run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
+be widened from real data.
 
 ## Turning voice on
 

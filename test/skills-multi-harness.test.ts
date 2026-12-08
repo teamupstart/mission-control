@@ -33,13 +33,16 @@ const codexSkills = join(home, "codex-skills");
 // `skillsDirs()`, so an unpinned `PI_SKILLS_DIR` would write into the operator's real
 // `~/.pi/agent/skills` (the same trap this file's comment already warns about for Codex).
 const piSkills = join(home, "pi-skills");
+// Gemini declares one too, behind its preview flag; pinned for the same reason.
+const geminiSkills = join(home, "gemini-skills");
 const catalogDir = join(home, "catalog");
 process.env.CLAUDE_SKILLS_DIR = claudeSkills;
 process.env.CODEX_SKILLS_DIR = codexSkills;
 process.env.PI_SKILLS_DIR = piSkills;
+process.env.GEMINI_SKILLS_DIR = geminiSkills;
 process.env.FLEET_SKILLS_DIR = catalogDir;
 
-const { reconcileSkillLinks, uninstallSkillLinks, skillsDirs, skillDrift, skillBlockers } =
+const { reconcileSkillLinks, uninstallSkillLinks, skillsDirs, allSkillsDirs, heldSkillsDirs, skillDrift, skillBlockers } =
   await import("../src/server/skills/reconcile.ts");
 
 after(() => rmSync(home, { recursive: true, force: true }));
@@ -61,7 +64,7 @@ function mkCfg(over: Partial<SkillsConfig> = {}): SkillsConfig {
 }
 
 beforeEach(() => {
-  for (const dir of [claudeSkills, codexSkills, piSkills, catalogDir]) {
+  for (const dir of [claudeSkills, codexSkills, piSkills, geminiSkills, catalogDir]) {
     rmSync(dir, { recursive: true, force: true });
   }
   for (const s of SKILLS) {
@@ -337,6 +340,7 @@ test("an isolated home keeps EVERY harness's directory inside itself", () => {
   delete env.CLAUDE_SKILLS_DIR;
   delete env.CODEX_SKILLS_DIR;
   delete env.PI_SKILLS_DIR;
+  delete env.GEMINI_SKILLS_DIR;
 
   const out = execFileSync(
     process.execPath,
@@ -346,7 +350,7 @@ test("an isolated home keeps EVERY harness's directory inside itself", () => {
       "--input-type=module",
       "-e",
       'const r = await import("./src/server/skills/reconcile.ts");' +
-        "console.log(JSON.stringify(r.skillsDirs()));",
+        "console.log(JSON.stringify(r.allSkillsDirs()));",
     ],
     { cwd: fileURLToPath(new URL("..", import.meta.url)), env, encoding: "utf8" },
   );
@@ -358,9 +362,30 @@ test("an isolated home keeps EVERY harness's directory inside itself", () => {
       join(isolated, "claude-skills"),
       join(isolated, "codex-skills"),
       join(isolated, "pi-skills"),
+      join(isolated, "gemini-skills"),
     ].sort(),
   );
   for (const dir of dirs) {
     assert.ok(dir.startsWith(isolated), `${dir} escaped the isolated home`);
   }
+});
+
+test("Gemini's skills directory joins the reconcile only while its preview flag is on", () => {
+  // Off: Mission Control writes nothing into `~/.gemini/skills` for an operator who has not
+  // opted in. On: it is reconciled like every other declaring harness. Either way teardown
+  // reaches it, because a link written while the flag was on is still ours to remove.
+  assert.equal(skillsDirs(false).includes(geminiSkills), false);
+  assert.equal(skillsDirs(true).includes(geminiSkills), true);
+  assert.deepEqual(heldSkillsDirs(false), [geminiSkills]);
+  assert.deepEqual(heldSkillsDirs(true), []);
+  assert.ok(allSkillsDirs().includes(geminiSkills));
+
+  const on = reconcileSkillLinks(mkCfg({ skills: { alpha: true } }), CATALOG, skillsDirs(true));
+  assert.deepEqual(on.problems, []);
+  assert.deepEqual(readdirSync(geminiSkills), ["mission-alpha"]);
+  // The flag goes off: the held directory gives its links back and nothing else moves.
+  const cleared = uninstallSkillLinks(heldSkillsDirs(false));
+  assert.deepEqual(cleared.problems, []);
+  assert.deepEqual(readdirSync(geminiSkills), []);
+  assert.deepEqual(readdirSync(claudeSkills), ["mission-alpha"]);
 });

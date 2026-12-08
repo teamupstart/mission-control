@@ -405,16 +405,28 @@ finished work never reaches an automatic completion action:
 - **Skip automatic completion for Scout tasks** uses the task's durable `Kind`. A Scout is
   retired once its findings are ready, without showing Ship it, running No-Mistakes Review,
   or typing the Straight-to-PR instruction.
-- **Skip automatic completion for mockups and review artifacts** recognizes explicit output
-  contracts such as `Output: mockups`, natural-language requests for reports, plans, research,
-  wireframes or prototypes, and completed diffs containing only conventional artifact paths.
-  Mixed contracts that also request source code, tests, components or another implementation
-  action still follow the configured completion path.
+- **Skip automatic completion for mockups and review artifacts** retires completed diffs
+  containing only conventional artifact paths (mockups, wireframes, prototypes, plans and
+  research). For a Scout, or a session with no task, it also reads the resolved objective:
+  explicit output contracts such as `Output: mockups`, and natural-language requests for
+  reports, plans, research, wireframes or prototypes. Mixed contracts that also request source
+  code, tests, components or another implementation action still follow the configured
+  completion path. A **ship** or **bugfix** task, and a **chat** with an explicit Workflow, is
+  judged by its diff alone. Its kind and Workflow already state that its output ships for
+  review, so a sentence in its description that begins "Review", "Compare" or "Study" never
+  retires its code change.
 
 The safeguards are independent. A task matching either one is retired while that switch is
 on; turn a switch off to let that class of work use the ordinary **Trigger on → Then** action.
 A retirement takes no handoff action, so it also applies when the Goal records an
 [operator-only handoff](sessions.md#goal). The hold keeps an otherwise eligible completion pending.
+
+A ship or bugfix task's wording is never read as a review artifact, so a recurring mission on
+the default **ship** kind whose run writes a report under a no-PR instruction is held rather
+than retired. The run stays open, and a `skip-active` mission skips its next occurrences until
+the operator acts. Foreman writes `prompted automatic wrap-up pending - ...; send Resume
+automatic handoff to release it` to `foreman.log` once per completed turn. Give report missions
+the **Scout** kind so their runs conclude on their own.
 
 When you authorize implementing a selected mockup, the reconciled [Goal](sessions.md#goal)
 describes the product change. Foreman applies the same artifact-only diff safeguard and then
@@ -443,7 +455,8 @@ confirmed misclassification and honor any outstanding stop or no-PR instruction.
 its completion boundary, but it retires that automatic pass without offering or sending a
 shipping action. The agent remains available for another conversational turn until you choose
 **Complete**. Explicitly selecting a Workflow in Dispatch opts that chat into the ordinary
-completion path, including the review-artifact safeguard above.
+completion path. Like a ship task, it is then judged by the review-artifact safeguard's
+diff check alone, never by its wording.
 
 **A `plan` task is exempt from the second safeguard**, and only from that one. Its objective
 says "write a plan" and its diff lands entirely under `docs/plans/`, so it would match both
@@ -451,8 +464,8 @@ halves of the review-artifact test and be retired - which is the wrong answer fo
 mockup is produced *for* a review and then discarded; a plan is a durable document whose
 landing on the default branch is what releases the phase tasks depending on its paths. So a
 completed plan task reaches the ordinary **Ship it / Straight to PR** handling a ship task
-gets. The exemption is keyed on the durable `Kind`, so a **ship** task that produces only
-mockups - or only plans - is judged exactly as it was before.
+gets. The exemption is keyed on the durable `Kind`, so a **ship** task whose diff holds only
+mockups - or only plans - is still retired by the diff check.
 
 In the [Console and Board](ui.md#layout-console-or-board-in-settings) detail, a standalone Foreman
 decision is arranged differently because a permanent conversation gives it somewhere better

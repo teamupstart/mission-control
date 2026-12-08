@@ -100,6 +100,8 @@ export interface TopbarProps {
    */
   didNotStart?: number;
   onShowDidNotStart?: () => void;
+  /** The `inbox-launch-failures` preview: the figure opens the inbox on the newest failure. */
+  didNotStartOpensInbox?: boolean;
   /**
    * Running tasks with no agent session attached - nothing will finish them, so they wait on
    * the operator to cancel them from Sitrep. Optional for the same reason as `didNotStart`.
@@ -124,6 +126,12 @@ export interface TopbarProps {
   onOpenDispatch: () => void;
   dispatchRef?: Ref<HTMLButtonElement>;
   onOpenFeedback: () => void;
+  /**
+   * Opens `#/achievements`. Present only while achievements are available - the `achievements`
+   * preview flag is on and Settings > Achievements has not turned them off - so an absent
+   * handler draws no ✦ glyph, whatever the operator's Top bar choice says.
+   */
+  onOpenAchievements?: () => void;
   gearDot: SettingsDotTone | null;
   gearPhrase: string | null;
   onGear: () => void;
@@ -242,6 +250,7 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
         onOpenInbox={props.onOpenInbox}
         didNotStart={props.didNotStart ?? 0}
         onShowDidNotStart={props.onShowDidNotStart ?? (() => {})}
+        didNotStartOpensInbox={props.didNotStartOpensInbox ?? false}
         lostTasks={props.lostTasks ?? 0}
         onOpenLostTasks={props.onOpenLostTasks ?? (() => {})}
       />
@@ -334,6 +343,20 @@ export function Topbar(props: TopbarProps): React.JSX.Element {
                 aria-label="Report product feedback"
               >
                 <span aria-hidden>☺</span>
+              </button>
+            </Tooltip>
+          )}
+          {/* Before the gear, carrying no level, count or dot: the level never rides persistent
+              chrome. Tinted like the gear while its page is open. */}
+          {props.onOpenAchievements && isTopbarItemShown(layout, "achievements") && (
+            <Tooltip label="Achievements">
+              <button
+                className={`ghost-btn glyph-btn achievements-btn${page === "achievements" ? " is-active" : ""}`}
+                onClick={props.onOpenAchievements}
+                aria-label="Achievements"
+                {...(page === "achievements" ? { "aria-current": "page" as const } : {})}
+              >
+                <span aria-hidden>✦</span>
               </button>
             </Tooltip>
           )}
@@ -476,6 +499,7 @@ function FleetPulse({
   onOpenInbox,
   didNotStart,
   onShowDidNotStart,
+  didNotStartOpensInbox,
   lostTasks,
   onOpenLostTasks,
 }: {
@@ -518,6 +542,8 @@ function FleetPulse({
    */
   didNotStart: number;
   onShowDidNotStart: () => void;
+  /** See `TopbarProps.didNotStartOpensInbox`. */
+  didNotStartOpensInbox: boolean;
   /** See `TopbarProps.lostTasks`. Last, so its card hangs off the pulse's trailing edge. */
   lostTasks: number;
   onOpenLostTasks: () => void;
@@ -593,7 +619,9 @@ function FleetPulse({
           label="did not start"
           tone="failed"
           onClick={onShowDidNotStart}
-          tip={`${didNotStart} dispatch${didNotStart === 1 ? "" : "es"} did not start. Show the newest`}
+          tip={`${didNotStart} dispatch${didNotStart === 1 ? "" : "es"} did not start. ${
+            didNotStartOpensInbox ? "Open the inbox on the newest: why, and what happens next" : "Show the newest"
+          }`}
         />
       )}
       {lostTasks > 0 && <LostTasksControl count={lostTasks} onOpenSitrep={onOpenLostTasks} />}

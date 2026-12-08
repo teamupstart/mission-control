@@ -2,7 +2,7 @@ import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mj
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
-import { claudeResumeTools, codexResumeTools, piResumeTools } from "./resume-tools.ts";
+import { claudeResumeTools, codexResumeTools, geminiResumeStandingInstructions, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -47,6 +47,15 @@ import { piBin } from "./pi/bin.ts";
 import { piControl } from "./pi/control.ts";
 import { discoverConfiguredPiModels } from "./pi/model-catalog.ts";
 import { piSdk } from "./pi/sdk.ts";
+import { geminiTranscript } from "./gemini/transcript.ts";
+import { geminiHooks } from "./gemini/hooks.ts";
+import { geminiDetect } from "./gemini/detect.ts";
+import { geminiBin } from "./gemini/bin.ts";
+import { geminiControl } from "./gemini/control.ts";
+import { geminiTui } from "./gemini/tui.ts";
+import { discoverGeminiModels } from "./gemini/model-catalog.ts";
+import { geminiSdk } from "./gemini/sdk.ts";
+import { geminiUsage } from "./gemini/usage.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -97,6 +106,24 @@ const CLAUDE_MODES: ReadonlySet<PermissionMode> = new Set([
 function claudeResumeModeArgs(mode: PermissionMode | null): string[] {
   const spec = HARNESS_CAPABILITIES.claude.permissionModes;
   if (!mode || !spec?.launchArgs || !CLAUDE_MODES.has(mode)) return [];
+  return [...spec.launchArgs(mode)];
+}
+
+/**
+ * The four permission modes that map cleanly onto Gemini CLI's `--approval-mode` flag
+ * (`default`, `auto_edit`, `plan`, `yolo`). Any mode outside this allowlist (e.g. a
+ * Claude-only `dontAsk` or a Codex profile) rides as no flag rather than guessing.
+ */
+const GEMINI_MODES: ReadonlySet<PermissionMode> = new Set([
+  "default",
+  "acceptEdits",
+  "plan",
+  "bypassPermissions",
+]);
+
+export function geminiResumeModeArgs(mode: PermissionMode | null): string[] {
+  const spec = HARNESS_CAPABILITIES.gemini.permissionModes;
+  if (!mode || !spec?.launchArgs || !GEMINI_MODES.has(mode)) return [];
   return [...spec.launchArgs(mode)];
 }
 
@@ -268,6 +295,37 @@ export const HARNESSES: Record<AgentType, Harness> = {
         },
       };
     },
+  },
+  gemini: {
+    resumeTools: geminiResumeTools,
+    resumeStandingInstructions: geminiResumeStandingInstructions,
+    ...HARNESS_CAPABILITIES.gemini,
+    transcript: geminiTranscript,
+    // The chat file both runtimes write is the one ledger writer; `geminiSdk` reports a
+    // turn's tokens for the card only, with no `turnId`, so no request is counted twice.
+    usage: geminiUsage,
+    hooks: geminiHooks,
+    detect: geminiDetect,
+    bin: geminiBin,
+    models: {
+      shipped: MODEL_CATALOG.gemini,
+      discover: (signal) => discoverGeminiModels(resolveAgentBin("gemini"), { signal }),
+    },
+    tui: geminiTui,
+    control: geminiControl,
+    // `gemini --acp`, the Agent Client Protocol over stdio. A transferred session reopens in a
+    // terminal through `resume` below, with the same session id the driver bound.
+    sdk: geminiSdk,
+    resume: {
+      argv: (agentSessionId, permissionMode) => [
+        "--resume",
+        agentSessionId,
+        ...geminiResumeModeArgs(permissionMode),
+      ],
+    },
+    advisorEnvironment: null,
+    turnOne: { sdk: DRIVER_TURN_ONE, terminal: PASTE_TURN_ONE },
+    terminalInputGuidance: null,
   },
 };
 

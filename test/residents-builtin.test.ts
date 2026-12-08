@@ -80,6 +80,8 @@ test("Agent Shepherd ships as a launchable built-in whose whole role is its docu
     shepherd.settings.instructions.markdown,
     readFileSync(join(root, "residents", "agent-shepherd.md"), "utf8"),
   );
+  assert.equal(shepherd.settings.identity.name, "Agent Shepherd");
+  assert.equal(shepherd.settings.identity.referenceName, "Shepherd");
   assert.equal(shepherd.settings.authority.controlOtherSessions, true);
   assert.equal(shepherd.settings.loop.spendCapUsd, 40);
   assert.equal(shepherd.settings.mcp.nativeSources, "pinned", "upgrades preserve the shipped profile’s server set");

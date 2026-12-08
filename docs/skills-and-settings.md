@@ -67,8 +67,10 @@ off across later restarts and upgrades; the rollout is not repeated for each rel
 Skills are ordinary native harness skills, living in `skills/<id>/SKILL.md` in this repo
 so they're versioned and reviewed with the app. Enabling one symlinks it into
 `mission-<id>` under **each declaring harness's own directory** - `~/.claude/skills` for
-Claude, `~/.agents/skills` for Codex, and `~/.pi/agent/skills` for Pi - which is that
-agent's own loading path; the harness never reimplements it.
+Claude, `~/.agents/skills` for Codex, `~/.pi/agent/skills` for Pi, and `~/.gemini/skills` for
+Gemini CLI while the `gemini-integration` preview flag is on - which is that agent's own loading
+path; the harness never reimplements it. Turning the Gemini preview off takes Mission Control's
+links back out of `~/.gemini/skills`.
 
 The **Pull Request** row applies whenever a session prepares, opens, or reports a
 PR. GitHub Inspector-gated workflows also require it for **Prepare PR in session** and invoke it
@@ -225,7 +227,11 @@ typed at it at all, and is deliberately excluded from the pane broadcast rather 
 slash command that would land in its composer as text. Pi's reload is launch-scoped: a Pi
 session dispatched by Mission Control has an injected identity, so its exact transcript can
 prove idle and the daemon can safely type `/reload`; an operator-started Pi session has no
-such binding and picks changes up only on its next launch or restart.
+such binding and picks changes up only on its next launch or restart. A Gemini CLI terminal
+session is sent `/skills reload` once its transcript proves it idle. An embedded Gemini session
+(`gemini --acp`) has no such command, so it is owed nothing and reads the directory at its next
+launch. Gemini has no typed skill invocation either: a workflow that requires a skill asks it to
+activate the skill by name.
 
 Three things worth knowing before you switch one on:
 

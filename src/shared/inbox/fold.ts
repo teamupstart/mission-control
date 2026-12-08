@@ -20,6 +20,7 @@ import { activePaneDialog } from "../session.ts";
 import type { AttentionDismissalKey } from "../protocol.ts";
 import { reportAuthorLabel, reportToRead, type ReportItem } from "../reports.ts";
 import { legacyStallFingerprint, type ObservedStall, type Stall } from "../stall.ts";
+import { openLaunchFailureGroups, type LaunchFailureGroup } from "../launch-failure.ts";
 import { stateDisplay, type StateDisplay } from "./tone.ts";
 import { asQuestionAgent, pausedResidentSessionIds, stoppedOnQuestions } from "./questions.ts";
 import { inboxCategoryOn, type InboxCategories, type InboxCategory } from "./categories.ts";
@@ -196,6 +197,17 @@ export type AttentionItem =
     }
   | {
       /**
+       * A dispatch that did not start: one open launch-failure group (`openLaunchFailureGroups`),
+       * under the `inbox-launch-failures` preview. Claims no session and is never in `total`: the
+       * top bar already counts it as `did not start`, and an answer is not what it is owed.
+       */
+      kind: "launch_failure";
+      /** `launch-failure:<group key>`, stable while the same work fails for the same reason. */
+      id: string;
+      group: LaunchFailureGroup;
+    }
+  | {
+      /**
        * One agent's reports waiting to be read. Something to READ, never something
        * owed: these rows count toward `toRead` and never toward `total`, and they claim no session,
        * so a report can neither turn a session amber nor hide one from the backstop.
@@ -219,8 +231,8 @@ export type AttentionItem =
  * so the fold builds its rows in whatever order it must and then sorts them by this.
  *
  * A later section is inserted at its fixed place, never appended by push order: Stuck goes
- * directly after Waiting on you, and Reports directly after Stuck finalizations as the final
- * entry. Snoozed is not a fold kind: the inbox draws it after every fold section, so Reports
+ * directly after Waiting on you, Did not start directly after Stuck finalizations, and Reports
+ * after it as the final entry. Snoozed is not a fold kind: the inbox draws it after every fold section, so Reports
  * always sits immediately before it.
  */
 export const INBOX_SECTION_ORDER = [
@@ -233,6 +245,7 @@ export const INBOX_SECTION_ORDER = [
   "session_blocked",
   "session_stuck",
   "parked_finalization",
+  "launch_failure",
   "agent_reports",
 ] as const satisfies readonly AttentionItem["kind"][];
 
@@ -245,8 +258,9 @@ const SECTION_RANK: ReadonlyMap<AttentionItem["kind"], number> = new Map(
 );
 
 /**
- * The inbox category each kind of row belongs to, or null for agents' questions, which no
- * category can leave out. Every kind is named, so a new kind fails to compile until it is placed.
+ * The inbox category each kind of row belongs to, or null for a kind no category can leave out:
+ * agents' questions, and Did not start rows, which have their own preview flag and their own
+ * Dismiss. Every kind is named, so a new kind fails to compile until it is placed.
  */
 export const INBOX_CATEGORY_OF_KIND = {
   session_control_request: "sessionControl",
@@ -259,6 +273,7 @@ export const INBOX_CATEGORY_OF_KIND = {
   session_blocked: "waitingOnYou",
   agent_reports: "reports",
   session_reviews: null,
+  launch_failure: null,
 } as const satisfies Record<AttentionItem["kind"], InboxCategory | null>;
 
 /**
@@ -384,6 +399,11 @@ export interface AttentionInput {
    */
   stalls?: readonly Stall[];
   /**
+   * The `inbox-launch-failures` preview: one Did not start row per open launch-failure group in
+   * `tasks`. Absent, the fold has no such rows and is the fold every other caller already gets.
+   */
+  launchFailures?: boolean;
+  /**
    * The inbox categories the operator turned off (`InboxCategories`). A missing key, or no
    * record at all, means on. A category set to `false` leaves its rows out of the list, `total`
    * and `toRead`, without resolving, dismissing or reading anything. Agents' questions are not a
@@ -467,6 +487,10 @@ export function attentionDismissalKeys(item: AttentionItem): AttentionDismissalK
       return [];
     case "agent_reports":
       // Mark read is a report row's dismissal; there is nothing to dismiss without reading.
+      return [];
+    case "launch_failure":
+      // Its Dismiss sets the failure's own `dismissedAt`, so the row, the board and `did not start`
+      // clear together; a second dismissal store here could disagree with them.
       return [];
     case "session_stuck":
       return [stallDismissalKey(item.session.id, item.stall)];
@@ -615,7 +639,9 @@ function isDismissed(item: AttentionItem, dismissed: ReadonlyMap<string, string>
  *  7. **Stuck sessions** - the daemon's stall rules fired; derived before the
  *     backstop so a stuck session is not drawn twice.
  *  8. **Parked finalizations** - a stuck destructive step.
- *  9. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
+ *  9. **Did not start** - open launch failures, under `launchFailures` only. Counted in neither
+ *     figure: the top bar's `did not start` already counts them.
+ * 10. **Reports** - agent reports waiting to be read, grouped by author. Last, so the inbox's own
  *     Snoozed heading always follows it, and counted in `toRead` rather than `total`. A muted
  *     author's reports are left out (`mutedAuthors`) without being marked read.
  *
@@ -870,7 +896,14 @@ export function foldAttention(input: AttentionInput): AttentionFold {
     });
   }
 
-  // (8) Agent reports waiting to be read, one row per author. A report that replaced another keeps
+  // (9) Dispatches that did not start, oldest failure first like every other section.
+  if (input.launchFailures) {
+    for (const group of openLaunchFailureGroups(input.tasks ?? []).reverse()) {
+      items.push({ kind: "launch_failure", id: launchFailureItemId(group), group });
+    }
+  }
+
+  // (10) Agent reports waiting to be read, one row per author. A report that replaced another keeps
   // the place of the first report of its chain (`rootCreatedAt`), so an update does not jump the
   // queue; authors are ordered by their oldest report, so the longest wait still leads.
   const reportsByAuthor = new Map<string, ReportItem[]>();
@@ -914,12 +947,14 @@ export function foldAttention(input: AttentionInput): AttentionFold {
       ? listed
       // Report rows are never dismissed: Mark read is how a report leaves, and their empty key
       // list must never be read as "every key dismissed" by a later change to `isDismissed`.
-      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" || !isDismissed(item, dismissed, input.inboxRules));
+      : listed.filter((item) => item.kind === "session_reviews" || item.kind === "agent_reports" ||
+        item.kind === "launch_failure" || !isDismissed(item, dismissed, input.inboxRules));
   let total = 0;
   let toRead = 0;
   for (const item of visible) {
     if (item.kind === "agent_reports") toRead += item.reports.length;
-    else total += item.kind === "session_reviews" ? item.reviews.length : 1;
+    // Counted by the top bar's own `did not start` figure, never as an answer owed.
+    else if (item.kind !== "launch_failure") total += item.kind === "session_reviews" ? item.reviews.length : 1;
   }
   if (!input.inboxRules) return { items: visible, total, toRead };
   snoozedStuck.sort((a, b) => a.until - b.until || (a.id < b.id ? -1 : 1));
@@ -934,6 +969,11 @@ function controlRequestItems(sessions: readonly Session[]) {
   }).sort((a, b) => a.request.requestedAt - b.request.requestedAt || a.id.localeCompare(b.id));
 }
 
+/** A Did not start row's id, so an entry point can ask the inbox to open on that row. */
+export function launchFailureItemId(group: Pick<LaunchFailureGroup, "key">): string {
+  return "launch-failure:" + group.key;
+}
+
 const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
 
 /**
@@ -945,12 +985,14 @@ const NOTHING_DISMISSED: ReadonlyMap<string, string> = new Map();
  * `rules` is the `inbox-title-bar` preview's: its `categories` leave out a category that is off,
  * as the full fold does, and with `inboxRules` a report can be dismissed by its root, so reports
  * are held back with every other dismissible row. Without `rules` the result is unchanged.
+ * `launchFailureTasks`, under the `inbox-launch-failures` preview, keeps the Did not start rows:
+ * their dismissal is the failure's own, so nothing about them is unknown.
  */
 export function foldWhileDismissalsUnknown(
   reports?: readonly ReportItem[],
   controlRequestSessions: readonly Session[] = [],
   mutedAuthors?: ReadonlySet<string>,
-  rules?: { categories?: InboxCategories; inboxRules?: boolean },
+  rules?: { categories?: InboxCategories; inboxRules?: boolean; launchFailureTasks?: readonly Task[] },
 ): AttentionFold {
   const heldReports = rules?.inboxRules || !inboxCategoryOn(rules?.categories, "reports") ? undefined : reports;
   const reportFold = foldAttention({
@@ -959,6 +1001,7 @@ export function foldWhileDismissalsUnknown(
     ensembles: [],
     ...(heldReports ? { reports: heldReports } : {}),
     ...(mutedAuthors ? { mutedAuthors } : {}),
+    ...(rules?.launchFailureTasks ? { tasks: rules.launchFailureTasks, launchFailures: true } : {}),
   });
   const requests = inboxCategoryOn(rules?.categories, "sessionControl") ? controlRequestItems(controlRequestSessions) : [];
   const held = { ...reportFold, items: [...requests, ...reportFold.items], total: requests.length };

@@ -40,7 +40,27 @@ export const SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID = "sessionless-failed-task-
  */
 export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
 
+/**
+ * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
+ * saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start-preview`.
+ */
+export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+
 export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
+/**
+ * The one owner of the Gemini CLI and SDK preview's id. Persisted schemas and registries
+ * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
+ * dispatches, Setup checks, and dashboard pickers gate on this flag live.
+ */
+export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+
+/**
+ * The one owner of the Achievements preview's id. The daemon's tracker, `GET /api/achievements`
+ * and the dashboard's achievements store gate on it. See `docs/achievements.md`.
+ */
+export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
 
 export const FEATURE_FLAGS = [
   {
@@ -50,6 +70,14 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "read-write",
     keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: INBOX_LAUNCH_FAILURES_FLAG_ID,
+    label: "Did not start in the inbox",
+    description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
   },
   {
     id: SESSIONLESS_FAILED_TASK_HISTORY_FLAG_ID,
@@ -226,12 +254,14 @@ export const FEATURE_FLAGS = [
     id: VOICE_PREFIX_RECOVERY_FLAG,
     label: "Voice prefix recovery",
     description:
-      "When a stray word comes before the call sign, look past it: \"Um, Steve, check the build.\" goes to Steve. " +
-      "When the word might be part of the sentence, such as a cough heard as \"The\", the card asks who it is for " +
-      "instead. Speech that only mentions a name stays unrouted, and routes that already work never change.",
+      "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
+      "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
+      "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
+      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
     stage: "preview",
     sessionSetting: "read-write",
-    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
+      "first five words", "phantom", "push-to-talk", "who is this for"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,
@@ -241,6 +271,22 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: ACHIEVEMENTS_FLAG_ID,
+    label: "Achievements",
+    description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["achievements", "levels", "goals", "progress"],
+  },
+  {
+    id: GEMINI_INTEGRATION_FLAG_ID,
+    label: "Gemini CLI and SDK",
+    description: "Enable Google Gemini CLI sessions across Setup, Harnesses, Dispatch, and backlog pickers.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Gemini CLI integration.",
+    keywords: ["gemini", "google", "harness", "agent", "sdk", "cli"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

@@ -4,6 +4,7 @@ import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import { TaskShapingPanel } from "./TaskShapingPanel.tsx";
 import { ReportsSettingsPanel } from "./ReportsSettingsPanel.tsx";
 import { InboxSettingsPanel } from "./InboxSettingsPanel.tsx";
+import { AchievementsSettingsPanel } from "./AchievementsSettingsPanel.tsx";
 import type { ReportMute } from "@shared/reports.ts";
 import { VoiceSettingsPanel } from "./VoiceSettingsPanel.tsx";
 import type { VoiceConfigState } from "../useVoiceConfig.ts";
@@ -669,6 +670,8 @@ export function SettingsPage({
         return <ReportsSettingsPanel mutes={reportMutes} />;
       case "inbox":
         return <InboxSettingsPanel />;
+      case "achievements":
+        return <AchievementsSettingsPanel onNavigate={navigateWithAnchor} />;
       case "skills":
         return <SkillsPanel state={skills} />;
       case "harnesses":

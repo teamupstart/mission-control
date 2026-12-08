@@ -356,7 +356,8 @@ test("a dry run of a registered repository-files gatherer returns the entries, s
   assert.deepEqual(run.summary.shapers.map((entry) => [entry.id, entry.outcome, entry.origin, entry.entries]), [["repo-files", "ok", "registered", 1]]);
   assert.equal(run.summary.shapers[0]!.reason, 'Skipped include 2 "MISSING.md" (missing).');
   assert.deepEqual(run.entries.map((entry) => [entry.id, entry.title, entry.body]), [["AGENTS.md", "AGENTS.md", "# Agents\nRun the tests first.\n"]]);
-  assert.match(run.section, /### Repository files: AGENTS\.md\n# Agents\nRun the tests first\.\n$/);
+  // The entry keeps the file's closing newline; the section drops it, so Claude's parser keeps it whole.
+  assert.match(run.section, /### Repository files: AGENTS\.md\n# Agents\nRun the tests first\.$/);
   assert.doesNotMatch(run.section, /never read|A billing service|django/, "the summary and facts go to selectors, never into the section");
 
   // The summary and facts reach a selector that runs after it, in a launch.

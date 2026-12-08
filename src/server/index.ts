@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -57,18 +57,21 @@ import { ensureToken } from "./auth.ts";
 import { Registry } from "./registry.ts";
 import { observeInjections, onAutomatedDelivery, onPersonDelivery } from "./injections.ts";
 import { journalScoutPrompt } from "./scouts/prompt-journal.ts";
-import { killLiveLlmRuns, llmRunner } from "./llm/index.ts";
+import { allLlmRunners, killLiveLlmRuns, llmRunner } from "./llm/index.ts";
 import { retainedTurnOperation } from "./telemetry/experience.ts";
 import {
   claudeTransportChoice,
   codexTransportChoice,
+  geminiTransportChoice,
   getLlmConfig,
+  liveLlmRunnerAvailable,
   llmJobModel,
   llmJobRunner,
   llmRunnerChoice,
 } from "./llm/config.ts";
 import { configureClaudeRunnerTransport } from "./llm/claude.ts";
 import { configureCodexRunnerTransport } from "./llm/codex.ts";
+import { configureGeminiRunnerTransport } from "./llm/gemini.ts";
 import { WORKFLOW_PERSONA_MODEL_ENV } from "@shared/workflow.ts";
 import { desktopVoiceEndpointPath, envVar } from "@shared/harness-runtime.mjs";
 import { DESKTOP_VOICE_DAEMON_STOPPING, removeDesktopVoiceEndpoint, serveDesktopVoice } from "./voice/desktop-endpoint.ts";
@@ -99,6 +102,8 @@ import { setLlmSpendSink } from "./llm/spend.ts";
 import { recordSpendReport } from "./spend-ledger.ts";
 import { startGoalRefiner } from "./goal/refiner.ts";
 import { startAwayWatcher } from "./away/watcher.ts";
+import { startAchievementTracker } from "./achievements/tracker.ts";
+import { achievementAwayAlerts } from "./achievements/digest.ts";
 import { createUnpushedObserver } from "./away/unpushed-observer.ts";
 import { startHeadlessPruner } from "./goal/prune.ts";
 import { buildApp } from "./routes.ts";
@@ -111,6 +116,7 @@ import { getCostConfig, reconcileCostTelemetry, warnIfSessionAttributionDisabled
 import { refreshManagedMetricsPolicy } from "./environment/claude-managed.ts";
 import { reconcilePiExtension } from "./extensions/config.ts";
 import { reconcileSkills } from "./skills/config.ts";
+import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
@@ -198,6 +204,7 @@ for (const problem of pendingPlanWriteWarnings()) console.warn("Plan write recov
 // config edit reaches the next call in both processes.
 configureClaudeRunnerTransport(claudeTransportChoice);
 configureCodexRunnerTransport(codexTransportChoice);
+configureGeminiRunnerTransport(geminiTransportChoice);
 ensureToken();
 // Register the telemetry catalog projection and the daemon's own sources, before anything in
 // this process can capture or project. Registration only - no timers, no network, no capture:
@@ -214,6 +221,8 @@ sweepUploads();
 // onto a fresh machine. Idempotent, so the healthy case writes nothing and reloads
 // nobody. Best-effort - it touches the operator's home directory, and a daemon that
 // refused to start because of it would be worse than one running without a skill.
+// The reconciler leaves a preview harness's skills directory alone until it is told the flag.
+setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 try {
   reconcileSkills();
 } catch (err) {
@@ -262,6 +271,7 @@ try {
 const registry = new Registry();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
@@ -278,6 +288,17 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   if (available !== inspectorAvailable) {
     inspectorAvailable = available;
     registry.replaceResidentProfiles(listLiveResidentProfiles());
+  }
+  // A preview harness's skills directory joins the reconcile when its flag turns on and
+  // has our links taken back when it turns off.
+  const gemini = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
+  if (gemini !== geminiAvailable) {
+    geminiAvailable = gemini;
+    try {
+      reconcileSkills();
+    } catch (err) {
+      console.error("[skills] could not reconcile after the Gemini preview flag changed:", err);
+    }
   }
 });
 // Mission Control's own deliveries, stored on a waiting session's wait as they are claimed, so
@@ -481,6 +502,7 @@ const afterWorkSkills: AfterWorkSkills = new AfterWorkSkills({
   workflowSkills: (sessionId): ReadonlySet<string> => workflows.sessionActionSkills(sessionId),
   // Read at start and when task shaping is turned on again, after `workflows` exists.
   owedSessions: () => workflows.afterWorkOwedSessions(),
+  unboundWrapup: (session) => workflows.afterWorkUnboundWrapup(session),
 });
 wireAfterWorkSkills(afterWorkSkills, queues, (key) => registry.sessionForNoteKey(key)?.id ?? null);
 const personas = new PersonaManager(registry);
@@ -715,6 +737,7 @@ ensembles = new EnsembleManager(registry, undefined, {
         jobRunner: llmJobRunner("ensemble-comparison", cfg),
         jobModel: (runnerId) => llmJobModel("ensemble-comparison", cfg, runnerId).id,
         jobEffort: cfg.efforts?.["ensemble-comparison"],
+        available: liveLlmRunnerAvailable,
       });
     },
     runModel: (runnerId, prompt, opts) =>
@@ -814,12 +837,21 @@ const away = startAwayWatcher(registry, undefined, {
   reportsDigestClaimed: () => reports.digestClaimed(),
   // A stall is no registry event, so a new or cleared one reaches the tray's Inbox figure here.
   stallsChanged: () => registry.invalidateReportCounts(),
+  // Achievements earned while away, counted in the open window's summary.
+  achievementAlerts: achievementAwayAlerts,
 });
+// Achievements: inert in a demo daemon and while the `achievements` flag is off. It follows the
+// flag itself, backfilling the first time each of its sources is on, and owns every write to the
+// achievements tables.
+const achievements = startAchievementTracker({ registry });
 // The Inbox figures fold the watcher's stalls into Stuck rows, and read the UI config, whose
 // writes broadcast no registry event (`followUiConfig`).
 registry.configureInboxFigures({ stalls: () => away.stalls() });
 registry.followUiConfig();
-const stopHeadlessPruner = startHeadlessPruner();
+// Every runner that leaves files behind declares where (`LlmRunner.litter`); the sweep reads
+// that rather than a list of its own.
+const stopHeadlessPruner = startHeadlessPruner(() =>
+  allLlmRunners().flatMap((runner) => runner.litter ? [runner.litter] : []));
 // Check-domain crash recovery rides the native manager's cadence. It still runs when no
 // native pool exists because persisted legacy check rows remain domain-owned resources.
 worktrees.startMaintenance(() => checkLeases.reclaimLeaked(checkRuntime.groupRecovery));
@@ -1363,6 +1395,7 @@ async function shutdown(): Promise<void> {
   await stoppingWorkflows;
   ensembles.stop();
   away.stop();
+  achievements.stop();
   stopHeadlessPruner();
   // Before `worktrees.stop()`, for the reason the workflow engine is: a probe in flight is
   // reading checkouts the allocator is about to reconcile, and one still running past that

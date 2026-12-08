@@ -370,14 +370,22 @@ test("YOLO merges a locally reviewed head in a merge-grant repository once the w
   writeGithubState();
   matching = new Set(["head-1"]);
 
+  // A YOLO merge raises no registry event, so it notes achievement activity (Trusted hands).
+  const { onAchievementActivity } = await import("../src/server/achievements/activity.ts");
+  let activity = 0;
+  const stopActivity = onAchievementActivity(() => { activity += 1; });
+
   // The first sweep records the head as local; the merge check ran before that, on no review.
   await runOneSweep();
   assert.equal(getInspectorPr(key)?.reviewPosture, "local", "the merge grant no longer keeps the GitHub review");
   assert.equal(getInspectorPr(key)?.mergeBlock, "not-reviewed");
   assert.deepEqual(github().merges, []);
+  assert.equal(activity, 0, "nothing merged, so nothing is noted");
 
   await runOneSweep();
+  stopActivity();
   assert.deepEqual(github().merges, ["head-1"], "the locally reviewed head merged");
+  assert.ok(activity > 0, "the YOLO merge stamp noted achievement activity");
   assert.equal(modelCalls(), 0, "no GitHub review was spent on it");
   assert.deepEqual(github().posts, [], "nothing was posted");
   const row = getInspectorPr(key)!;

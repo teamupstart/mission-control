@@ -1,0 +1,185 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  GEMINI_PRICE_VERSION,
+  GEMINI_STANDARD_PRICES,
+  estimateGeminiCostUsd,
+  geminiTokenPrice,
+  normalizeGeminiTokenUsage,
+} from "../src/shared/gemini-pricing.ts";
+import { estimateGeminiApiUsage } from "../src/server/harness/gemini/pricing.ts";
+import { MODEL_CATALOG } from "../src/shared/model.ts";
+import type { HarnessUsageEvent } from "../src/server/harness/types.ts";
+
+function usage(modelId: string | null, patch: Partial<HarnessUsageEvent> = {}): HarnessUsageEvent {
+  return {
+    vendorCostUsd: null,
+    identity: "request",
+    ts: 1,
+    modelId,
+    querySource: "main",
+    input: 1_000,
+    cacheRead: 2_000,
+    cacheWrite: 0,
+    output: 500,
+    reasoningOutput: 100,
+    ...patch,
+  };
+}
+
+test("every shipped Gemini catalog model has an exact verified Standard API price", () => {
+  for (const { id } of MODEL_CATALOG.gemini) {
+    assert.ok(geminiTokenPrice(id), `missing price for ${id}`);
+    const priced = estimateGeminiApiUsage(usage(id));
+    assert.ok(priced, `unpriced event for ${id}`);
+    assert.equal(priced.pricingModel, id);
+    assert.equal(priced.pricingVersion, GEMINI_PRICE_VERSION);
+    assert.ok(priced.costUsd > 0, `expected positive cost for ${id}`);
+  }
+});
+
+test("hand-checkable Standard API pricing for <=200k requests across Pro, Flash, and Flash-Lite", () => {
+  // 1M uncached input + 1M cached input + 1M output:
+  const oneM = { input: 1_000_000, cacheRead: 1_000_000, output: 1_000_000 };
+  // For flat-rate models, 2M total input does not trigger a multiplier:
+  assert.ok(Math.abs(estimateGeminiCostUsd("gemini-3-flash-preview", oneM)! - (0.5 + 0.05 + 3)) < 1e-12);
+  assert.ok(Math.abs(estimateGeminiCostUsd("gemini-2.5-flash", oneM)! - (0.3 + 0.03 + 2.5)) < 1e-12);
+  assert.ok(Math.abs(estimateGeminiCostUsd("gemini-2.5-flash-lite", oneM)! - (0.1 + 0.01 + 0.4)) < 1e-12);
+
+  // Under the 200k threshold on Pro models:
+  const small = { input: 100_000, cacheRead: 100_000, output: 50_000 };
+  assert.ok(
+    Math.abs(
+      estimateGeminiCostUsd("gemini-3.1-pro-preview", small)! -
+        (0.1 * 2 + 0.1 * 0.2 + 0.05 * 12),
+    ) < 1e-12,
+  );
+  assert.ok(
+    Math.abs(
+      estimateGeminiCostUsd("gemini-2.5-pro", small)! -
+        (0.1 * 1.25 + 0.1 * 0.125 + 0.05 * 10),
+    ) < 1e-12,
+  );
+});
+
+test("Pro long-context multipliers apply strictly above 200k full input (uncached + cached)", () => {
+  // Exactly 200,000 full input -> standard tier (1x).
+  const atLimit = usage("gemini-3.1-pro-preview", {
+    input: 120_000,
+    cacheRead: 80_000,
+    output: 10_000,
+    reasoningOutput: 4_000,
+  });
+  const atLimitCost = (120_000 * 2 + 80_000 * 0.2 + 10_000 * 12) / 1_000_000;
+  assert.ok(Math.abs(estimateGeminiApiUsage(atLimit)!.costUsd - atLimitCost) < 1e-12);
+  assert.equal(
+    estimateGeminiApiUsage({ ...atLimit, reasoningOutput: 0 })!.costUsd,
+    estimateGeminiApiUsage(atLimit)!.costUsd,
+    "reasoningOutput is already included in output and must not be billed twice",
+  );
+
+  // 200,001 full input -> 2x input/cached, 1.5x output.
+  const overLimit = usage("gemini-3.1-pro-preview", {
+    input: 120_001,
+    cacheRead: 80_000,
+    output: 10_000,
+  });
+  const overLimitCost = (120_001 * 4 + 80_000 * 0.4 + 10_000 * 18) / 1_000_000;
+  assert.ok(Math.abs(estimateGeminiApiUsage(overLimit)!.costUsd - overLimitCost) < 1e-12);
+
+  // Same boundary for Gemini 2.5 Pro ($1.25/$0.125/$10 -> $2.50/$0.25/$15).
+  const over25 = estimateGeminiCostUsd("gemini-2.5-pro", {
+    input: 150_000,
+    cacheRead: 60_000,
+    output: 20_000,
+  });
+  const expected25 = (150_000 * 2.5 + 60_000 * 0.25 + 20_000 * 15) / 1_000_000;
+  assert.ok(Math.abs(over25! - expected25) < 1e-12);
+});
+
+test("unknown, absent, and prototype-property model ids decline cleanly without guessing", () => {
+  for (const id of [
+    null,
+    "",
+    "gemini-9.9-ultra",
+    "gemini-2.5-pro-custom",
+    "constructor",
+    "toString",
+    "__proto__",
+  ]) {
+    assert.equal(geminiTokenPrice(id), null, String(id));
+    assert.equal(estimateGeminiApiUsage(usage(id)), null, String(id));
+  }
+  // Explicit verified preview aliases resolve cleanly.
+  assert.deepEqual(geminiTokenPrice("gemini-2.5-pro-preview"), GEMINI_STANDARD_PRICES["gemini-2.5-pro"]);
+  assert.deepEqual(geminiTokenPrice("gemini-2.5-flash-preview"), GEMINI_STANDARD_PRICES["gemini-2.5-flash"]);
+});
+
+test("normalizeGeminiTokenUsage converts both GenAI API and CLI transcript envelopes cleanly", () => {
+  // Google GenAI API usageMetadata convention:
+  assert.deepEqual(
+    normalizeGeminiTokenUsage({
+      promptTokenCount: 12_000,
+      cachedContentTokenCount: 4_000,
+      candidatesTokenCount: 800,
+      thoughtsTokenCount: 250,
+    }),
+    {
+      input: 8_000,
+      cacheRead: 4_000,
+      cacheWrite: 0,
+      output: 1_050,
+      reasoningOutput: 250,
+    },
+  );
+
+  // Gemini CLI transcript tokens convention (`thoughts` and legacy `thought` compatibility):
+  assert.deepEqual(
+    normalizeGeminiTokenUsage({
+      input: 12_000,
+      cached: 4_000,
+      output: 800,
+      thoughts: 250,
+    }),
+    {
+      input: 8_000,
+      cacheRead: 4_000,
+      cacheWrite: 0,
+      output: 1_050,
+      reasoningOutput: 250,
+    },
+  );
+  assert.deepEqual(
+    normalizeGeminiTokenUsage({
+      input: 12_000,
+      cached: 4_000,
+      output: 800,
+      thought: 250,
+    }),
+    {
+      input: 8_000,
+      cacheRead: 4_000,
+      cacheWrite: 0,
+      output: 1_050,
+      reasoningOutput: 250,
+    },
+  );
+
+  // Valid boundary envelopes with omitted optional counters resolve to all zeroes.
+  const allZero = {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    reasoningOutput: 0,
+  };
+  assert.deepEqual(normalizeGeminiTokenUsage({ input: 0 }), allZero);
+  assert.deepEqual(normalizeGeminiTokenUsage({ promptTokenCount: 0 }), allZero);
+
+  // Reject impossible envelopes (cacheRead > fullInput, negative, non-numeric).
+  assert.equal(normalizeGeminiTokenUsage({ promptTokenCount: 100, cachedContentTokenCount: 200 }), null);
+  assert.equal(normalizeGeminiTokenUsage({ input: -1, output: 10 }), null);
+  assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: -1 }), null);
+  assert.equal(normalizeGeminiTokenUsage({ input: 100, thoughts: null }), null);
+  assert.equal(normalizeGeminiTokenUsage({ output: 10 }), null);
+});

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
-import { listFactoryModels, probeFactorySession } from "../src/server/factory-sdk.ts";
+import { listFactoryModels, probeFactorySession, withFactorySession } from "../src/server/factory-sdk.ts";
 import { tempDir } from "./temp-root.mjs";
 
 const testKey = "synthetic-factory-key";
@@ -13,7 +13,7 @@ const framingFailures = [
   "no response",
 ] as const;
 
-async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | typeof framingFailures[number]) {
+async function fixture(mode: "success" | "vendor-error" | "wrong-cwd" | "wrong-initial-cwd" | typeof framingFailures[number]) {
   const root = await realpath(tempDir("factory-sdk-"));
   const cwd = join(root, "checkout");
   const home = join(root, "home");
@@ -37,6 +37,7 @@ const mode = ${JSON.stringify(mode)};
 const sessionId = "factory-fixture-session";
 const session = { messages: [] };
 const settings = { modelId: "fixture-model", reasoningEffort: "low" };
+let initialized = false;
 const models = [{
   id: "fixture-model", displayName: "Fixture Model", shortDisplayName: "Fixture",
   modelProvider: "anthropic", supportedReasoningEfforts: ["low"], defaultReasoningEffort: "low",
@@ -78,6 +79,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       result = { models };
       break;
     case "droid.initialize_session":
+      initialized = true;
       assert.equal(params.cwd, process.cwd());
       assert.equal(params.autoRejectPermissionRequests, true);
       result = { sessionId, session, settings };
@@ -85,7 +87,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "droid.load_session":
       assert.equal(params.sessionId, sessionId);
       assert.equal(params.autoRejectPermissionRequests, true);
-      result = { session, settings, cwd: mode === "wrong-cwd" ? process.env.HOME : process.cwd() };
+      result = { session, settings, cwd: mode === "wrong-cwd" || (initialized && mode === "wrong-initial-cwd")
+        ? process.env.HOME : process.cwd() };
       break;
     case "droid.close_session":
       result = {};
@@ -119,7 +122,7 @@ test("discovers models and opens and resumes through Droid's stdio protocol", as
   const requests = await calls();
   assert.deepEqual(requests.map(({ method }) => method), [
     "droid.list_models",
-    "droid.initialize_session", "droid.close_session",
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
     "droid.load_session", "droid.close_session",
   ]);
   const children = new Set(requests.map(({ pid }) => pid));
@@ -145,11 +148,52 @@ test("reports a vendor failure without including its potentially sensitive detai
 
 test("rejects a resumed session in another directory and closes its child", async () => {
   const { options, calls } = await fixture("wrong-cwd");
-  await assert.rejects(probeFactorySession(options), /Factory session resume failed or restored a different directory/);
+  let entered = false;
+  await assert.rejects(
+    withFactorySession({ ...options, resumeId: "factory-fixture-session" }, async () => {
+      entered = true;
+    }),
+    /Factory session resume failed or restored a different directory/,
+  );
+  assert.equal(entered, false);
   const requests = await calls();
   const resumed = requests.find(({ method }) => method === "droid.load_session");
   assert.ok(resumed);
   assert.throws(() => process.kill(resumed.pid, 0), { code: "ESRCH" });
+});
+
+test("checks the directory Droid selects when initialization omits the worktree", async () => {
+  const { options, calls } = await fixture("wrong-initial-cwd");
+  let entered = false;
+  await assert.rejects(withFactorySession(options, async () => { entered = true; }), /Factory session creation or operation failed/);
+  assert.equal(entered, false);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+});
+
+test("keeps the verified session alive inside the callback and closes it on failure", async () => {
+  const { options, calls } = await fixture("success");
+  let observed = false;
+  await assert.rejects(
+    withFactorySession(options, async ({ id, cwd }) => {
+      assert.equal(id, "factory-fixture-session");
+      assert.equal(cwd, options.cwd);
+      const [opened] = await calls();
+      assert.ok(opened);
+      assert.doesNotThrow(() => process.kill(opened.pid, 0));
+      observed = true;
+      throw new Error("callback failed");
+    }),
+    /Factory session creation or operation failed/,
+  );
+  assert.ok(observed);
+  const requests = await calls();
+  assert.deepEqual(requests.map(({ method }) => method), [
+    "droid.initialize_session", "droid.load_session", "droid.close_session",
+  ]);
+  for (const { pid } of requests) assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 
 for (const mode of framingFailures) {

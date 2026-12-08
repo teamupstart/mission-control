@@ -570,6 +570,17 @@ test("Foreman completion safeguards default on and persist independently", async
   await expect(artifacts).toBeVisible();
   await expect(scout).toBeChecked();
   await expect(artifacts).toBeChecked();
+  // A ship or bugfix task's wording never retires it: the tooltip names the diff as its only evidence.
+  await artifacts.hover();
+  await expect(dashboard.locator(".tooltip")).toContainText(
+    "Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research.",
+  );
+  if (process.env.MC_E2E_EVIDENCE) {
+    await dashboard.screenshot({ path: `${EVIDENCE}review-artifact-safeguard-tooltip.png` });
+    console.log("CAPTURED e2e/.artifacts/dispatch-and-converse/review-artifact-safeguard-tooltip.png");
+  }
+  await dashboard.mouse.move(0, 0);
+  await expect(dashboard.locator(".tooltip")).toHaveCount(0);
   const recoveryWait = dashboard.getByRole("spinbutton", {
     name: "Quiet minutes before first recovery",
   });

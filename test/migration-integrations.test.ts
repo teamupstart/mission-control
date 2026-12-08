@@ -11,6 +11,7 @@ import { createMigrationConfigPort } from '../src/main/migration-integration-con
 import { createRotatingUpdateLogger } from '../src/main/update-log.ts';
 import type { MigrationPlan, MigrationJournal } from '../scripts/install-migration.mjs';
 import { tempDir } from "./temp-root.mjs";
+import { capabilitiesFor } from '../src/shared/harness-capabilities.ts';
 
 function fixture(t: test.TestContext) {
   const home = tempDir('mission-integrations-');
@@ -238,6 +239,23 @@ test('a custom CLI configuration home cannot inventory one file and write a diff
   f.ports.environment = {CODEX_HOME: join(f.home, 'custom-codex')};
   assert.throws(() => f.journal(), /custom configuration home/);
   assert.deepEqual(f.calls, []);
+});
+
+test('a moved Gemini CLI home is refused instead of read in the default settings file; the default spellings still read', (t) => {
+  // `gemini mcp add` writes under GEMINI_CLI_HOME, so ~/.gemini/settings.json proves nothing there.
+  const f = fixture(t);
+  const gemini = capabilitiesFor('gemini').mcp!;
+  const config = () => createMigrationConfigPort(f.ports);
+  mkdirSync(join(f.home, '.gemini'), {recursive: true});
+  writeFileSync(join(f.home, '.gemini/settings.json'), '{}');
+  for (const moved of [join(f.home, 'elsewhere'), ' ~/elsewhere ']) {
+    f.ports.environment = {GEMINI_CLI_HOME: moved};
+    assert.throws(() => config().readMcp(gemini, ''), /custom configuration home/, moved);
+  }
+  for (const same of [f.home, ` ${f.home}/ `, '~', '']) {
+    f.ports.environment = {GEMINI_CLI_HOME: same};
+    assert.equal(config().readMcp(gemini, '').registration, null, JSON.stringify(same));
+  }
 });
 
 test('inventory failures block before the move; skill conflicts and unverifiable login become named repair items', async (t) => {

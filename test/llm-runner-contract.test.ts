@@ -1142,7 +1142,9 @@ test("the runner declares the litter its runs leave behind", () => {
   // to say where, or the sweeper learns about it when someone's disk fills.
   assert.ok(claudeRunner.litter, "the claude runner leaves transcripts and must declare them");
   assert.equal(claudeRunner.litter.ext, ".jsonl");
-  assert.ok(claudeRunner.litter.dir().startsWith("/"), "the litter directory must be absolute");
+  for (const dir of [claudeRunner.litter.dir()].flat()) {
+    assert.ok(dir.startsWith("/"), "the litter directory must be absolute");
+  }
   assert.equal(typeof claudeRunner.killLiveRuns, "function");
   // Null rather than a throwing stub, so a caller can branch on the absence. If it is ever
   // implemented the key must be one supervised session, never a shared thread.

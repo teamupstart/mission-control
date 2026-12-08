@@ -25,6 +25,7 @@ export const VOICE_SETTINGS_TABS = [
     hint: "What happens when a sentence is unclear, and who can be addressed by name",
     anchors: [
       "voice/when-unsure",
+      "voice/focus-bring-forward",
       "voice/faster-routing",
       "voice/decision-provider",
       "voice/key-openai",
@@ -36,7 +37,7 @@ export const VOICE_SETTINGS_TABS = [
     id: "replies",
     label: "Spoken replies",
     hint: "The voice that speaks questions aloud, and answering forms by voice",
-    anchors: ["voice/spoken-replies", "voice/inbox-announcements", "voice/plan-forms"],
+    anchors: ["voice/spoken-replies", "voice/focus-spoken", "voice/inbox-announcements", "voice/plan-forms"],
   },
   {
     id: "screen",
@@ -48,7 +49,7 @@ export const VOICE_SETTINGS_TABS = [
     id: "heard",
     label: "Recently heard",
     hint: "What voice heard recently, who it matched, and what happened",
-    anchors: ["voice/heard"],
+    anchors: ["voice/heard-log", "voice/heard"],
   },
 ] as const;
 

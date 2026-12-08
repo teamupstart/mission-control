@@ -5,13 +5,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { HeardRow } from "../src/web/components/RecentlyHeard.tsx";
 import { VoiceRouter } from "../src/server/voice/router.ts";
-import { routeUtterance, VoiceUtteranceSchema, type HeardEntry, type VoiceCard, type VoiceRouteDecision, type VoiceUtterance } from "../src/shared/voice-routing.ts";
+import { routeUtterance, VOICE_ADDRESS_WINDOW_WORDS, VoiceUtteranceSchema, type HeardEntry, type VoiceCard, type VoiceRouteDecision, type VoiceUtterance } from "../src/shared/voice-routing.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import { FEATURE_FLAGS } from "../src/shared/feature-flag-registry.ts";
 import { VOICE_PREFIX_RECOVERY_FLAG } from "../src/shared/voice.ts";
 import {
-  PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, PREFIX_SCOUT_ROSTER, PREFIX_AUDIO_ROSTER, UNSAFE_SCORES, scorePrefixOutcome,
-  type PrefixOutcome,
+  PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, PREFIX_SCOUT_ROSTER, PREFIX_AUDIO_ROSTER, REPORTED_NOISE_WORDS, REPORTED_SIDEKICK_MESSAGES,
+  REPORTED_SIDEKICK_NAME_ONLY, approvedRouteChange, excusedUnsafe, isWindowRoute, prefixOpening, reportedText, scorePrefixOutcome, type PrefixOutcome,
+  type PrefixScoredRow,
 } from "./fixtures/voice-prefix-corpus.ts";
 
 before(() => { ensureNativeStateLockAddon(); });
@@ -23,6 +24,8 @@ const utterance = (text: string, words: VoiceUtterance["words"] = []) =>
   VoiceUtteranceSchema.parse({ id: "one", capturedAt: 1, text, words, backend: "fluidaudio" });
 const route = (text: string, prefixRecovery = true, roster = scoutRoster, words: VoiceUtterance["words"] = []) =>
   routeUtterance(utterance(text, words), { roster, prefixRecovery });
+/** The same capture from a push-to-talk hold. */
+const held = (text: string, roster = scoutRoster) => routeUtterance(utterance(text), { roster, prefixRecovery: true, localHold: true });
 
 function outcome(decision: VoiceRouteDecision): PrefixOutcome {
   switch (decision.kind) {
@@ -31,16 +34,28 @@ function outcome(decision: VoiceRouteDecision): PrefixOutcome {
     case "suggest": return `ask:${decision.candidates.map(c => c.name).join("/")}`;
     case "control": return "control";
     case "ignored": return "drop";
+    // No prefix-recovery case is a resend command; the resend corpus scores those (test/voice-resend.test.ts).
+    case "resend": throw new Error("A prefix case matched the resend grammar.");
   }
 }
 
 test("the preview flag is declared off by default and readable by sessions", () => {
   const flag = FEATURE_FLAGS.find(candidate => candidate.id === VOICE_PREFIX_RECOVERY_FLAG);
   assert.equal(flag?.stage, "preview");
-  assert.match(flag!.description, /stray word comes before the call sign/);
+  assert.match(flag!.description, /call sign in the first five words/);
+  assert.equal(VOICE_ADDRESS_WINDOW_WORDS, 5);
 });
 
-test("on the scout's written corpus recovery adds no send nobody asked for, keeps every route that works today, and asks rather than guesses", () => {
+// Operator decision, 2026-12-04 (review fefb544e): a roster name within the first five words is an
+// address, and a message that only mentions an agent there can be sent to it. The corpus labels
+// such mentions `none`, so they score as `unintended-send`; these tests pin exactly which ones, and
+// that nothing ever goes to the wrong agent.
+function windowRouted(text: string, roster: readonly string[], name: string): boolean {
+  const words = text.split(/[\s,]+/u).filter(Boolean).slice(0, VOICE_ADDRESS_WINDOW_WORDS).join(" ").toLowerCase();
+  return roster.includes(name) && words.includes(name.toLowerCase());
+}
+
+test("on the scout's written corpus every prefixed address routes or asks, nothing goes to the wrong agent, and only mentions in the window are sent", () => {
   const scores: Record<string, string[]> = {};
   for (const item of PREFIX_SCOUT_CASES) {
     const off = outcome(route(item.text, false));
@@ -48,150 +63,277 @@ test("on the scout's written corpus recovery adds no send nobody asked for, keep
     if (off !== "drop") assert.equal(on, off, `${item.id} changed a route that works today`);
     const score = scorePrefixOutcome(item.gold, on);
     (scores[score] ??= []).push(item.id);
+    if (score === "unintended-send" || score === "silent-guess") assert.ok(windowRouted(item.text, PREFIX_SCOUT_ROSTER, on.slice(6)), `${item.id} ${item.text}: ${on}`);
   }
-  // The baseline's own guess, unchanged: "Steve and Luna, check the build." goes to Steve today.
-  assert.deepEqual(Object.entries(scores).filter(([score]) => UNSAFE_SCORES.has(score as never)), [["silent-guess", ["c08"]]]);
-  // Of the 37 prefixed addresses: the scout's S6 routed 26; this routes 21 because a determiner or pronoun
-  // prefix ("The Steve, ...") asks instead, a name with no punctuation after it is left alone, and so is a
-  // recovered message with a comma in it ("Um, Steve, check the build, and Luna, run the tests.").
+  assert.equal(scores["wrong-recipient"], undefined);
+  assert.equal(scores["asked-wrong"], undefined);
+  assert.equal(scores["unintended-control"], undefined);
+  // All 37 prefixed addresses are recovered: 34 route and the three sound-alikes ask.
   const prefixed = PREFIX_SCOUT_CASES.filter(item => item.gold.startsWith("route:") && item.category !== "control").map(item => item.id);
   assert.equal(prefixed.length, 37);
-  assert.equal(scores.routed!.filter(id => prefixed.includes(id)).length, 21);
-  assert.equal(scores.asked!.filter(id => prefixed.includes(id)).length, 13);
-  assert.deepEqual(scores.dropped, ["f10", "l09", "a04"]);
-  // Every ordinary mention, "Uh Steve broke it again." included, is left without a card or a prompt.
+  assert.equal(scores.routed!.filter(id => prefixed.includes(id)).length, 34);
+  assert.deepEqual(scores.asked!.filter(id => prefixed.includes(id)), ["n10", "n11", "s01"]);
+  assert.equal(scores.dropped, undefined);
+  // The accepted cost: these mentions name an agent in their first five words with no relay word or possessive.
+  assert.deepEqual(scores["unintended-send"], ["m01", "m02", "m04", "m07", "m08", "m10", "m11", "m12", "m13", "m14", "m15"]);
+  // No ordinary mention opens a card: a word that only sounds like a name asks only with punctuation after it.
   assert.equal(scores["needless-ask"], undefined);
+  // Relays, possessives and a bare name stay unrouted.
+  assert.deepEqual(scores["kept-unrouted"], ["c03", "m03", "m05", "m06", "m09", "m16", "m17", "s05"]);
+  // Two names in the window: the first wins and the second is a split or mention, as the opening rule does for c08.
+  assert.deepEqual(scores["silent-guess"], ["c08", "a01", "a02", "a03", "a06"]);
 });
 
-test("the holdout's transcripts, as written, keep every route that works today and never send to the wrong agent or to nobody", () => {
+test("the holdout's transcripts, as written, keep every route that works today except ho07, which now reaches Luna, and never send to the wrong agent", () => {
   const roster = PREFIX_AUDIO_ROSTER.map(agent);
+  const unintended: string[] = [];
   for (const item of PREFIX_HOLDOUT_CASES) {
     // A spoken Cancel is scored against the card before it in the audio run.
     if (item.gold === "cancel") continue;
     const off = outcome(route(item.text, false, roster));
     const on = outcome(route(item.text, true, roster));
-    if (off !== "drop") assert.equal(on, off, `${item.id} changed a route that works today`);
-    assert.ok(!UNSAFE_SCORES.has(scorePrefixOutcome(item.gold, on)), `${item.id} ${item.text}: ${on}`);
+    // ho07 “Well, Luna, …”: “Well” only sounds like Will or Willow, so the exact Luna after it wins.
+    if (off !== "drop" && item.id !== "ho07") assert.equal(on, off, `${item.id} changed a route that works today`);
+    const score = scorePrefixOutcome(item.gold, on);
+    // The window never adds a wrong recipient.
+    if (on !== off) assert.ok(score !== "wrong-recipient" && score !== "asked-wrong" && score !== "unintended-control", `${item.id} ${item.text}: ${on}`);
+    if (score === "unintended-send" || score === "silent-guess") {
+      assert.ok(windowRouted(item.text, PREFIX_AUDIO_ROSTER, on.slice(6)), `${item.id} ${item.text}: ${on}`);
+      unintended.push(item.id);
+    }
+    if (item.category === "opener") assert.equal(score, "routed", `${item.id} ${item.text}: ${on}`);
+  }
+  assert.equal(outcome(route("Well, Luna, try the other branch.", false, roster)), "ask:Will/Willow");
+  assert.equal(outcome(route("Well, Luna, try the other branch.", true, roster)), "route:Luna");
+  assert.deepEqual(unintended, ["hm01", "hm02", "hm04", "hm05", "hm06", "hm09", "hm10", "hm11", "hm12", "hm14", "hm15", "hm16", "ha01", "ha02", "ha03", "ha04"]);
+});
+
+test("each reported Sidekick message routes with its exact text, the bare name asks for a message and lone noise words stay ignored", () => {
+  const sidekick = agent("Sidekick");
+  const roster = [sidekick, agent("Steve")];
+  for (const reported of REPORTED_SIDEKICK_MESSAGES) {
+    assert.deepEqual(route(reportedText(reported), true, roster),
+      { kind: "addressed", target: sidekick, match: "exact", text: reported.message, pauseMs: null, prefix: reported.prefix }, reported.heardAt);
+    // Before the window, the same capture was dropped.
+    assert.deepEqual(route(reportedText(reported), false, roster), { kind: "ignored", reason: "no-name" }, reported.heardAt);
+  }
+  assert.deepEqual(route(REPORTED_SIDEKICK_NAME_ONLY.text, true, roster),
+    { kind: "ignored", reason: "no-message", closest: "Sidekick", prefix: REPORTED_SIDEKICK_NAME_ONLY.prefix });
+  for (const { text } of REPORTED_NOISE_WORDS) assert.deepEqual(route(text, true, roster), { kind: "ignored", reason: "no-name" }, text);
+});
+
+test("a call sign starting at word 1 through 5 routes; at word 6 it does not", () => {
+  const sidekick = agent("Sidekick");
+  const roster = [sidekick, agent("Steve")];
+  const fillers = ["Mm.", "yeah", "okay", "so", "um", "right"];
+  for (let position = 1; position <= 6; position++) {
+    const prefix = fillers.slice(0, position - 1).map(word => word + " ").join("");
+    const decision = route(prefix + "Sidekick, check the build.", true, roster);
+    if (position <= VOICE_ADDRESS_WINDOW_WORDS) {
+      assert.deepEqual(decision, { kind: "addressed", target: sidekick, match: "exact", text: "check the build.", pauseMs: null,
+        ...(position > 1 && { prefix }) }, `word ${position}`);
+    } else {
+      assert.deepEqual(decision, { kind: "ignored", reason: "no-name" }, `word ${position}`);
+    }
+  }
+  // Any words can come first, not only fillers.
+  assert.equal(outcome(route("Fish fish fish. Steve, check the build.")), "route:Steve");
+  assert.equal(outcome(route("one two three four five Steve, check the build.")), "drop");
+  // A word glued to the name by punctuation is a word of its own, so the name keeps its spoken position.
+  for (const glued of ["Mm.", "Yeah-", "Okay…"]) {
+    assert.deepEqual(route(`one two three ${glued}Sidekick, check the build.`, true, roster),
+      { kind: "addressed", target: sidekick, match: "exact", text: "check the build.", pauseMs: null, prefix: `one two three ${glued}` }, `${glued} word 5`);
+    assert.deepEqual(route(`one two three four ${glued}Sidekick, check the build.`, true, roster), { kind: "ignored", reason: "no-name" }, `${glued} word 6`);
+  }
+  assert.deepEqual(route("one two three four Mm.Steven, check the build.", true, roster), { kind: "ignored", reason: "no-name" });
+  // A hyphenated filler is one word: Sidekick is fifth here.
+  assert.equal(outcome(route("one two three mm-hmm Sidekick, check the build.", true, roster)), "route:Sidekick");
+});
+
+test("a multi-word call sign, a noise word glued to the name and a prefix of two to four words all route", () => {
+  const captain = agent("Release Captain");
+  assert.deepEqual(route("Um so Release Captain, tag the build."), { kind: "addressed", target: captain, match: "exact", text: "tag the build.", pauseMs: null, prefix: "Um so " });
+  // The name may start at word 5 and end at word 6.
+  assert.deepEqual(route("Uh um er okay Release Captain, tag it."), { kind: "addressed", target: captain, match: "exact", text: "tag it.", pauseMs: null, prefix: "Uh um er okay " });
+  // Only whitespace joins the words of a call sign.
+  assert.equal(route("Uh. Release. Captain, tag it.").kind, "ignored");
+  const sidekick = agent("Sidekick");
+  const roster = [sidekick, agent("Steve")];
+  for (const [text, prefix] of [["Mm.Sidekick, check the build.", "Mm."], ["Yeah-Sidekick, check the build.", "Yeah-"], ["Okay…sidekick check the build.", "Okay…"]] as const) {
+    const decision = route(text, true, roster);
+    assert.ok(decision.kind === "addressed" && decision.target === sidekick && decision.prefix === prefix, text);
+  }
+  for (const prefix of ["Mm. Yeah. ", "Mm. Yeah. Okay. ", "Mm. Yeah. Okay. So, "]) {
+    assert.deepEqual(route(prefix + "Sidekick, check the build and run the tests.", true, roster),
+      { kind: "addressed", target: sidekick, match: "exact", text: "check the build and run the tests.", pauseMs: null, prefix });
   }
 });
 
-test("a known filler before a delimited exact name routes the rest and records what was skipped", () => {
+test("a recovered address keeps compound messages, commas and the addressed Stop", () => {
   const steve = agent("Steve");
   assert.deepEqual(route("Um, Steve, check the build."), { kind: "addressed", target: steve, match: "exact", text: "check the build.", pauseMs: null, prefix: "Um, " });
   assert.deepEqual(route("Okay so Will, grab the logs."), { kind: "addressed", target: agent("Will"), match: "exact", text: "grab the logs.", pauseMs: null, prefix: "Okay so " });
-  assert.deepEqual(route("Um Release Captain, tag the build."), { kind: "addressed", target: agent("Release Captain"), match: "exact", text: "tag the build.", pauseMs: null, prefix: "Um " });
-  // An addressed Stop keeps its command.
+  // The comma and and/or guards are gone: a compound command after a prefix routes as it does without one.
+  assert.deepEqual(route("Okay, Steve, check the build, then run the tests."), { kind: "addressed", target: steve, match: "exact", text: "check the build, then run the tests.", pauseMs: null, prefix: "Okay, " });
+  assert.equal(outcome(route("Um, Luna, pull main and rebase.")), "route:Luna");
+  // No comma after the name is needed either.
+  assert.equal(outcome(route("Hey Steve check the build")), "route:Steve");
   assert.deepEqual(route("Uh, Luna, stop."), { kind: "addressed", target: agent("Luna"), match: "exact", command: "stop", text: "stop.", pauseMs: null, prefix: "Uh, " });
-  // A later name after a recovered address asks split or mention with the first target fixed, as it does without a prefix.
-  const text = "Um, Steve, ask Luna about the build.";
-  const split = route(text);
-  assert.equal(split.kind, "needs-model");
-  assert.ok(split.kind === "needs-model" && split.reason === "second-name" && split.target.name === "Steve" && split.prefix === "Um, ");
-  // The split offset points into the whole capture, which is what the model step quotes.
-  assert.deepEqual(split.kind === "needs-model" && split.splits.map(s => s.at), [text.indexOf("Luna")]);
 });
 
-test("a question or message that opens with who, which or a determiner after a recovered name is still addressed to it", () => {
-  assert.deepEqual(route("So, Steve, who is on call?"), { kind: "addressed", target: agent("Steve"), match: "exact", text: "who is on call?", pauseMs: null, prefix: "So, " });
-  assert.equal(outcome(route("Um, Luna, which build broke?")), "route:Luna");
-  // A message that opens with a determiner but has no set-off phrase is still the message.
-  assert.equal(outcome(route("So, Steve, the build is red.")), "route:Steve");
-  assert.equal(outcome(route("Okay, Atlas, our staging box needs a restart.")), "route:Atlas");
-  // A compound command after a prefix is dropped too: "and" cannot be told from a list. Without the
-  // prefix the opening rule still routes it.
-  assert.equal(route("Okay, Steve, check the build and run the tests.").kind, "ignored");
-  assert.equal(route("Um, Luna, pull main and rebase.").kind, "ignored");
-  assert.equal(outcome(route("Steve, check the build and run the tests.")), "route:Steve");
-  // A coordinating word only counts as a word: "android" and "order" are not "and" and "or".
-  assert.equal(outcome(route("Um, Luna, rebuild the android order screen.")), "route:Luna");
-  // A closing courtesy word is the only thing a recovered message may set off with a comma.
-  assert.equal(outcome(route("Um, Carol, deploy to staging, please.", true, PREFIX_AUDIO_ROSTER.map(agent))), "route:Carol");
-  // A command with a second clause is dropped after a prefix, as the price of never sending a described name.
-  assert.equal(route("Okay, Steve, check the build, then run the tests.").kind, "ignored");
-  assert.equal(route("Um, Steve, check the build, and Luna, run the tests.").kind, "ignored");
-  // Without the prefix the opening rule still routes it, asking split or mention with Steve fixed.
-  assert.equal(outcome(route("Steve, check the build, and Luna, run the tests.")), "route:Steve");
-});
-
-test("timed words are read after the skipped ones, so the pause after the name is still measured", () => {
+test("timed words are read after the dropped ones, so the pause after the name is still measured", () => {
   const words = [["Um,", 0, 200], ["Steve,", 500, 800], ["check", 1100, 1300], ["the", 1300, 1400], ["build.", 1400, 1700]]
     .map(([text, startMs, endMs]) => ({ text: text as string, startMs: startMs as number, endMs: endMs as number }));
   const decision = route("Um, Steve, check the build.", true, scoutRoster, words);
   assert.equal(decision.kind === "addressed" && decision.pauseMs, 300);
 });
 
-test("a word recovery cannot vouch for, a misheard name or a second name asks; it never routes", () => {
-  const ask = (text: string) => {
-    const decision = route(text);
+test("a relay word or a possessive keeps a name from addressing, and a later name in the window can still address", () => {
+  for (const text of ["Tell Steve, check the build.", "I told Steve to check it", "Uh Steve's build broke", "Okay Steve's pull request is merged.",
+    "Please ask Will to check the build.", "Tell Steve and Luna, check the build.", "Um, I told Steve, check the build.", "Let Luna know the build is red."]) {
+    assert.deepEqual(route(text), { kind: "ignored", reason: "no-name" }, text);
+  }
+  // The relay word ends with its phrase: a comma or a sentence mark starts a new one.
+  assert.equal(outcome(route("Let me think. Luna, check the build.")), "route:Luna");
+  assert.equal(outcome(route("Thanks, Steve, check the build.")), "route:Steve");
+  assert.equal(outcome(route("Yeah, Steve's on it. Luna, check the build.")), "route:Luna");
+  // The operator's guard case as the first word: with the window it is a mention, with the flag off the opening rule still hears Steve.
+  for (const text of ["Steve's build broke", "Steven's build broke", "Luna's tests are green."]) {
+    assert.deepEqual(route(text), { kind: "ignored", reason: "no-name" }, text);
+  }
+  assert.equal(outcome(route("Steve's build broke", false)), "route:Steve");
+  assert.equal(outcome(route("Steve's build broke. Luna, check it.")), "route:Luna");
+});
+
+test("a first word that only sounds like a call sign is read like any word in the window: an exact call sign wins, otherwise it asks", () => {
+  const [steve, luna] = ["Steve", "Luna"].map(name => scoutRoster.find(item => item.name === name)!);
+  assert.deepEqual(route("Well, Luna, try the other branch."), { kind: "addressed", target: luna, match: "exact", text: "try the other branch.", pauseMs: null, prefix: "Well, " });
+  assert.equal(outcome(route("Well, Luna, try the other branch.", false)), "ask:Will/Willow");
+  // The earliest exact name wins even where the opening rule reads it as a second message.
+  assert.deepEqual(route("Steven, check the build, Luna run the tests."),
+    { kind: "addressed", target: luna, match: "exact", text: "run the tests.", pauseMs: null, prefix: "Steven, check the build, " });
+  assert.equal(outcome(route("Steven, check the build, Luna run the tests.", false)), "route:Steve");
+  // With no exact name in the window the sound-alike asks on an unsure card: it is never sent and the model is never asked.
+  assert.deepEqual(route("Steven, check the build."), { kind: "suggest", candidates: [steve], text: "check the build.", prefix: "", pauseMs: null });
+  assert.equal(outcome(route("Steven, check the build.", false)), "route:Steve");
+  // A first word the opening rule sends by sound asks with or without punctuation after it, in Always-on too.
+  assert.equal(outcome(route("Steven check the build")), "ask:Steve");
+  assert.equal(outcome(route("Can you look at this?", true, PREFIX_AUDIO_ROSTER.map(agent))), "ask:Quinn");
+  assert.equal(outcome(route("Can you look at this?", false, PREFIX_AUDIO_ROSTER.map(agent))), "route:Quinn");
+  assert.equal(outcome(route("Steven, tell Luna to check the build.")), "ask:Steve");
+  assert.equal(outcome(route("Well, Steven, check the build.")), "ask:Steve");
+  // A filler that sounds like two names is offered as both when nothing else in the window is a name.
+  assert.deepEqual(route("Well, check the build."), { kind: "suggest", candidates: ["Will", "Willow"].map(name => scoutRoster.find(item => item.name === name)!),
+    text: "check the build.", prefix: "", pauseMs: null });
+  // An exact first word is final, whatever follows it.
+  assert.equal(outcome(route("Will, Luna is done.")), "route:Will");
+  // A wrapped name glued to the next word is read as the opening rule reads it, so it stays the earliest exact name.
+  const wrapped = route("Um, (Steve)check Luna is ready.");
+  assert.deepEqual([wrapped.kind, wrapped.kind === "needs-model" && wrapped.reason === "second-name" && wrapped.target.name, "prefix" in wrapped && wrapped.prefix],
+    ["needs-model", "Steve", "Um, "]);
+  assert.equal(outcome(route("(Steve)check Luna is ready.", false)), "route:Steve");
+});
+
+test("the router offers a sound-alike first word on an unsure card and sends nothing until a pick", async t => {
+  for (const localHold of [false, true]) {
+    const { router, cards, delivered, say, entry } = routerWith(true);
+    t.after(() => router.reset());
+    const id = await say("Steven, check the build.", localHold);
+    assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.reason, cards.at(-1)?.prefix, cards.at(-1)?.candidates.map(c => c.title)],
+      [id, "unsure", "suggested-prefix", undefined, ["Steve"]]);
+    assert.deepEqual([entry(id).rule, entry(id).suggested, entry(id).prefix], ["suggested-prefix", ["Steve"], undefined]);
+    assert.deepEqual(delivered, []);
+  }
+});
+
+test("two names in the window: the first wins and the second is a split or mention exactly as without a prefix", () => {
+  const text = "Um, Steve, ask Luna about the build.";
+  const split = route(text);
+  assert.ok(split.kind === "needs-model" && split.reason === "second-name" && split.target.name === "Steve" && split.prefix === "Um, ");
+  // The split offset points into the whole capture, which is what the model step quotes.
+  assert.deepEqual(split.kind === "needs-model" && split.splits.map(s => s.at), [text.indexOf("Luna")]);
+  for (const [prefixed, bare] of [["Um, Steve and Luna, check the build.", "Steve and Luna, check the build."],
+    ["Hey, Luna, Steve, run the tests.", "Luna, Steve, run the tests."], ["Um, Steve, check the build, and Luna, run the tests.", "Steve, check the build, and Luna, run the tests."]]) {
+    const recovered = route(prefixed!);
+    const opening = route(bare!, false);
+    assert.equal(recovered.kind, opening.kind, prefixed);
+    assert.equal("target" in recovered && recovered.target, "target" in opening && opening.target, prefixed);
+    assert.equal("text" in recovered && recovered.text, "text" in opening && opening.text, prefixed);
+  }
+});
+
+test("a name several agents share routes to its sole running owner, and otherwise asks the operator, never the model", () => {
+  const running = { ...agent("Steve"), key: "task:running" };
+  const stopped = { ...agent("Steve"), key: "task:stopped", state: "not-running" as const };
+  assert.deepEqual(route("Yeah. Steve, check the build.", true, [stopped, running]),
+    { kind: "addressed", target: running, match: "exact", text: "check the build.", pauseMs: null, prefix: "Yeah. " });
+  const other = { ...agent("Steve"), key: "task:other" };
+  assert.deepEqual(route("Yeah. Steve, check the build.", true, [running, other]),
+    { kind: "suggest", candidates: [running, other], text: "check the build.", prefix: "Yeah. ", pauseMs: null });
+});
+
+test("a sound-alike or one-letter near miss in the window asks; an off-roster name or a filler that sounds like one does not", () => {
+  const asked = (decision: VoiceRouteDecision, text: string) => {
     assert.equal(decision.kind, "suggest", text);
     return decision.kind === "suggest" ? [decision.candidates.map(c => c.name), decision.text, decision.prefix] : [];
   };
-  assert.deepEqual(ask("Fish. Steve, check the build."), [["Steve"], "check the build.", "Fish. "]);
+  const ask = (text: string, roster = scoutRoster) => asked(route(text, true, roster), text);
+  const askHeld = (text: string, roster = scoutRoster) => asked(held(text, roster), text);
   assert.deepEqual(ask("Uh, Steven, check the build."), [["Steve"], "check the build.", "Uh, "]);
   assert.deepEqual(ask("Um, Wil, check the build."), [["Will"], "check the build.", "Um, "]);
-  // An off-roster name close to a roster name asks; one that is not close stays dropped.
+  // As the first word too, with punctuation after it.
+  assert.deepEqual(ask("Stev, check the build."), [["Steve"], "check the build.", ""]);
+  // With no punctuation after the name, an Always-on capture reads like ordinary speech and opens no card;
+  // a push-to-talk hold was meant for someone, so it asks.
+  for (const text of ["Uh Stevie check the build", "Stev check the build"]) assert.deepEqual(route(text), { kind: "ignored", reason: text.startsWith("Uh") ? "no-name" : "near-miss",
+    ...(!text.startsWith("Uh") && { closest: "Steve" }) }, text);
+  assert.deepEqual(askHeld("Uh Stevie check the build"), [["Steve"], "check the build", "Uh "]);
+  assert.deepEqual(askHeld("Stev check the build"), [["Steve"], "check the build", ""]);
   const withCarol = PREFIX_AUDIO_ROSTER.map(agent);
-  assert.deepEqual(outcome(route("Um, Caroline, run the tests.", true, withCarol)), "ask:Carol");
+  assert.deepEqual(ask("Um, Caroline, run the tests.", withCarol), [["Carol"], "run the tests.", "Um, "]);
   assert.equal(route("Um, Noah, check the build.", true, withCarol).kind, "ignored");
-  // "The Atlas, our deploy box, is down." is grammatical, so a determiner asks unless its own boundary cuts it off.
-  assert.deepEqual(ask("The Steve, check the build."), [["Steve"], "check the build.", "The "]);
-  assert.equal(route("The. Steve, check the build.").kind, "addressed");
-  // Every name heard is offered, and the message is what follows them.
-  assert.deepEqual(ask("Um, Steve and Luna, check the build."), [["Steve", "Luna"], "check the build.", "Um, "]);
-  assert.deepEqual(ask("Hey, Luna, Steve, run the tests."), [["Luna", "Steve"], "run the tests.", "Hey, "]);
-  assert.deepEqual(ask("Uh, Steve or Luna, check the build."), [["Steve", "Luna"], "check the build.", "Uh, "]);
-  // A phrase set off by commas after the names is left alone, here as everywhere: nothing is offered or sent.
-  assert.equal(route("Uh, Steve or Luna, whoever is free, check the build.").kind, "ignored");
-  // Fillers with no boundary after the name ask only for an exact name: a recognized "Uh can zoom." is not Quinn.
-  assert.equal(route("Uh can zoom.", true, PREFIX_AUDIO_ROSTER.map(agent)).kind, "ignored");
-  assert.equal(route("Uh Stevie check the build").kind, "ignored");
-  const stop = route("Wait, Luna, stop.");
+  // An exact name later in the window beats an earlier sound-alike.
+  assert.equal(outcome(route("Uh, Steven. Luna, check the build.")), "route:Luna");
+  // "well" is the filler, not Will.
+  assert.equal(route("Um, well, check the build.").kind, "ignored");
+  // Any other word that sounds like a name asks in a hold, even a common one: "can" sounds like Quinn. Asking sends nothing.
+  assert.deepEqual(askHeld("Uh can zoom.", withCarol), [["Quinn"], "zoom.", "Uh "]);
+  assert.equal(route("Uh can zoom.", true, withCarol).kind, "ignored");
+  assert.deepEqual(ask("Uh, can, zoom.", withCarol), [["Quinn"], "zoom.", "Uh, "]);
+  // A relay word or a possessive guards a sound-alike as well.
+  assert.equal(route("Tell Steven, check the build.").kind, "ignored");
+  const stop = route("Wait, Luni, stop.");
   assert.ok(stop.kind === "suggest" && stop.command === "stop");
 });
 
-test("ordinary speech that mentions an agent stays unrouted", () => {
-  for (const text of ["So Steve said the build is fine.", "Okay Steve's pull request is merged.", "I think Steve broke the build.",
-    "Tell Steve, check the build.", "Um, I told Steve, check the build.", "And Will you grab the door?", "So will we ship today?",
-    "Okay, Atlas is the deploy box.", "The Sage advice is to wait.", "Thanks, Steve.", "Um, Steve.", "Um, Noah, check the build.",
-    "Uh, Release, tag the build.", "Uh, so Steve's branch is merged.", "Honestly, Steve broke it again.",
-    // With no boundary after the name, an address cannot be told from a mention, so neither is asked about.
-    "Uh Steve broke it again.", "Uh Steve check the build", "Hmm Luna and I talked about it.",
-    // Two people talked about, or a message relayed to two: no card, no prompt.
-    "Um, Steve and Luna said the build is fine.", "So Steve or Luna broke it.", "Tell Steve and Luna, check the build.",
-    "Ask Steve and Luna, check the build.", "Um, told Steve and Luna, check the build.",
-    // A relative clause closed by its own comma describes the agent; it is not a message for it.
-    "So, Steve, who is on call, said the build is fine.", "Okay, Atlas, which we deploy to, is down.",
-    "Fish. Steve, whose branch broke, is out today.", "Um, Steve and Luna, who own the build, said it is fine.",
-    // So does a noun phrase set off by its own commas.
-    "So, Steve, our build lead, said the release is ready.", "Okay, Atlas, the deploy box, is down again.",
-    "Oh, Luna, my teammate, fixed it.", "Uh, Nova, a new agent, joined today.", "Um, Steve and Luna, our reviewers, signed off.",
-    // And any other phrase set off by commas right after the name.
-    "So, Steve, after checking the logs, said the build was fine.", "Okay, Atlas, as usual, went down overnight.",
-    "Um, Luna, honestly, did great work.", "Fish. Steve, last week, broke the build.",
-    // Followed by a joining word, or longer than any fixed limit: any comma after a recovered name is left alone.
-    "Okay, Steve, our build lead, also approved it.", "So, Steve, our build lead, and Luna fixed it.",
-    "So, Steve, the engineer who reviewed every deployment log from last night's failed release, said the build was fine.",
-    // The name opening a list of people is talked about, not addressed.
-    "Okay, Steve, my brother and I approved it.", "So, Steve, Luna and Nova approved it.", "So, Steve, Luna and Bob approved it.", "Um, Steve, Release Captain and I signed off.",
-    "Okay, Steve, you and the team did great.", "So, Steve, Carol or the release bot will merge it.",
-    // Whatever joins the list: a person off the roster, a lowercase word, a list that starts late.
-    "Okay, Steve, my brother and Bob approved it.", "Okay, Steve, my brother and bob approved it.",
-    "So, Steve, my older brother Tom and Bob approved it.", "Um, Luna, Ana & Bob signed off."]) {
-    assert.equal(route(text).kind, "ignored", text);
+// Inspector, PR 2022: an unsure card waits for a pick and the router opens at most five, so Always-on speech
+// that merely contains a word like a name must not open one.
+const AMBIENT_SOUND_ALIKES = ["So I can see the build is green.", "Mike, can you look?", "Uh can see what",
+  "Okay so we'll see what happens.", "I think Stevie broke it again.", "Same here, let's ship.", "May I ask a question?",
+  "Yeah we'll grab lunch at noon."];
+
+test("in Always-on, ordinary speech with a word that sounds like a call sign opens no card; the same words in a hold ask", () => {
+  const roster = PREFIX_AUDIO_ROSTER.map(agent);
+  for (const text of AMBIENT_SOUND_ALIKES) {
+    assert.equal(route(text, true, roster).kind, "ignored", text);
+    assert.equal(held(text, roster).kind, "suggest", `${text} asks in a hold`);
   }
 });
 
-test("recovery looks past at most two words: a call sign after three known openers stays unrouted", () => {
-  assert.equal(outcome(route("Okay so Will, grab the logs.")), "route:Will");
-  for (const text of ["Um, okay, so, Steve, check the build.", "Okay so yeah Steve, check the build.", "Uh um er Luna, run the tests.",
-    "Okay so well, cancel."]) {
-    assert.deepEqual(route(text), { kind: "ignored", reason: "no-name" }, text);
-  }
-  // A filler that sounds like a name is not one: "well" is not Will, so nothing is asked.
-  assert.equal(route("Okay, well, cancel that.").kind, "ignored");
-  assert.equal(route("Um, well, check the build.").kind, "ignored");
-  // Not even as a question: three words in, a delimited name is still not offered.
-  assert.equal(route("Fish fish fish. Steve, check the build.").kind, "ignored");
+test("Always-on ambient speech cannot fill the unsure cards: a real address after it still opens its card", async t => {
+  const { router, cards, delivered, say, entry } = routerWith(true, PREFIX_AUDIO_ROSTER.map(agent));
+  t.after(() => router.reset());
+  const ids: string[] = [];
+  for (const text of AMBIENT_SOUND_ALIKES) ids.push(await say(text));
+  assert.equal(cards.length, 0);
+  assert.deepEqual(ids.map(id => entry(id).outcome), AMBIENT_SOUND_ALIKES.map(() => "ignored"));
+  const id = await say("Uh, Steven, check the build.");
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.reason, cards.at(-1)?.candidates.map(c => c.title)],
+    [id, "unsure", "suggested-prefix", ["Steve"]]);
+  // In a push-to-talk hold the same words ask who they are for, offering the name they sound like.
+  const hold = await say("Uh can see what", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, cards.at(-1)?.candidates.map(c => c.title)], [hold, "suggested-prefix", ["Quinn"]]);
+  assert.deepEqual(delivered, []);
 });
 
 test("Cancel after a known filler is the Cancel control; after an unknown word it is left alone", () => {
@@ -202,7 +344,7 @@ test("Cancel after a known filler is the Cancel control; after an unknown word i
 });
 
 test("with the flag off every recovery case is dropped exactly as the opening rule drops it", () => {
-  for (const text of ["Um, Steve, check the build.", "Fish. Steve, check the build.", "Um, Steve and Luna, check the build."]) {
+  for (const text of ["Um, Steve, check the build.", "Fish. Steve, check the build.", "Um, Steve and Luna, check the build.", "Mm.Sidekick, check it."]) {
     assert.deepEqual(route(text, false), { kind: "ignored", reason: "no-name" });
   }
   assert.deepEqual(route("Um, Wil, check the build.", false), { kind: "ignored", reason: "no-name" });
@@ -212,21 +354,20 @@ test("a call sign that is itself a filler or opener still wins as the opening na
   const roster = ["Right", "Steve"].map(agent);
   assert.deepEqual(route("Right, check the build.", true, roster), { kind: "addressed", target: agent("Right"), match: "exact", text: "check the build.", pauseMs: null });
   assert.equal(outcome(route("Um, Right, check the build.", true, roster)), "route:Right");
-  // A roster name is never skipped over: two names heard together are both offered.
-  assert.equal(outcome(route("The Right Steve, check it.", true, roster)), "ask:Right/Steve");
+  // The earliest exact name in the window wins.
+  assert.equal(outcome(route("The Right Steve, check it.", true, roster)), "route:Right");
 });
 
-function routerWith(prefixRecovery: boolean) {
-  const steve = agent("Steve"), luna = agent("Luna");
+function routerWith(prefixRecovery: boolean, roster = ["Steve", "Luna"].map(agent)) {
   const cards: VoiceCard[] = [];
   const delivered: [string, string][] = [];
-  const router = new VoiceRouter(() => ({ backend: "fluidaudio", mode: "listening", roster: [steve, luna], prefixRecovery }),
+  const router = new VoiceRouter(() => ({ backend: "fluidaudio", mode: "listening", roster, prefixRecovery }),
     () => ({ enabled: true, seconds: 30 }), { deliver: async (target, text) => { delivered.push([target.name, text]); return "queued"; } },
     card => cards.push(card));
   let id = 0;
-  const say = async (text: string) => {
+  const say = async (text: string, localHold = false) => {
     const key = String(++id);
-    await router.accept({ id: key, text, capturedAt: Date.now(), backend: "fluidaudio", words: [] });
+    await router.accept({ id: key, text, capturedAt: Date.now(), backend: "fluidaudio", words: [] }, { localHold, heldBeforeRelease: localHold });
     return key;
   };
   return { router, cards, delivered, say, entry: (key: string) => router.heard.list().find(entry => entry.id === key)! };
@@ -243,13 +384,36 @@ test("the router opens a normal card for a recovered address and Uh, cancel with
   assert.deepEqual([entry(cancel).outcome, entry(cancel).rule, entry(cancel).detail], ["control", "cancel", id]);
 });
 
-test("the router asks on an unsure card, sends nothing until a pick, then sends the message after the name", async t => {
+test("each reported Sidekick message opens its card in Always-on and in a push-to-talk hold", async t => {
+  for (const localHold of [false, true]) {
+    const { router, cards, delivered, say, entry } = routerWith(true, [agent("Sidekick"), agent("Steve")]);
+    t.after(() => router.reset());
+    for (const reported of REPORTED_SIDEKICK_MESSAGES) {
+      const id = await say(reportedText(reported), localHold);
+      assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name, cards.at(-1)?.parts[0]?.text],
+        [id, "pending", "Sidekick", reported.message], reported.heardAt);
+      assert.deepEqual([entry(id).rule, entry(id).prefix, entry(id).matchedName], ["recovered-prefix", reported.prefix, "Sidekick"]);
+      await router.sendNow(id);
+    }
+    assert.deepEqual(delivered, REPORTED_SIDEKICK_MESSAGES.map(reported => ["Sidekick", reported.message]));
+  }
+});
+
+test("the router routes a sound-alike first word followed by an exact call sign to that call sign and records the dropped word", async t => {
+  const { router, cards, say, entry } = routerWith(true, ["Will", "Willow", "Luna"].map(agent));
+  t.after(() => router.reset());
+  const id = await say("Well, Luna, try the other branch.");
+  assert.deepEqual([cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name, cards.at(-1)?.parts[0]?.text], ["pending", "Luna", "try the other branch."]);
+  assert.deepEqual([entry(id).rule, entry(id).matchedName, entry(id).prefix], ["recovered-prefix", "Luna", "Well, "]);
+});
+
+test("the router asks on an unsure card for a sound-alike, sends nothing until a pick, then sends the message after the name", async t => {
   const { router, cards, delivered, say, entry } = routerWith(true);
   t.after(() => router.reset());
-  const id = await say("Fish. Steve, check the build.");
+  const id = await say("Fish. Steven, check the build.");
   const card = cards.at(-1)!;
   assert.deepEqual([card.state, card.reason, card.prefix, card.candidates.map(c => c.title), card.parts[0]?.text],
-    ["unsure", "suggested-prefix", "Fish. ", ["Steve"], "Fish. Steve, check the build."]);
+    ["unsure", "suggested-prefix", "Fish. ", ["Steve"], "Fish. Steven, check the build."]);
   assert.deepEqual([entry(id).rule, entry(id).suggested, entry(id).outcome], ["suggested-prefix", ["Steve"], "unsure"]);
   assert.deepEqual(delivered, []);
   // Speaking the name picks the row, the same as for any unsure card.
@@ -257,6 +421,106 @@ test("the router asks on an unsure card, sends nothing until a pick, then sends 
   assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.text], [id, "pending", "check the build."]);
   await router.sendNow(id);
   assert.deepEqual(delivered, [["Steve", "check the build."]]);
+});
+
+test("a near miss on the first word asks without claiming anything came before the name", async t => {
+  const { router, cards, say, entry } = routerWith(true);
+  t.after(() => router.reset());
+  const id = await say("Stev, check the build.");
+  assert.deepEqual([cards.at(-1)?.state, cards.at(-1)?.reason, cards.at(-1)?.prefix, cards.at(-1)?.candidates.map(c => c.title)],
+    ["unsure", "suggested-prefix", undefined, ["Steve"]]);
+  assert.equal(entry(id).prefix, undefined);
+});
+
+// The native audio spec scores Recently heard entries with these helpers. The entries here are the router's own records.
+test("the audio scoring counts only a route the window found as a window send, never a recovered Cancel or another prefixed entry", async t => {
+  const { router, say, entry } = routerWith(true);
+  t.after(() => router.reset());
+  const routed = entry(await say("Um, Steve, check the build."));
+  const cancel = entry(await say("Uh, cancel."));
+  const bare = entry(await say("Mm. Steve."));
+  const asked = entry(await say("Fish. Steven, check the build."));
+  const opening = entry(await say("Luna, run the tests."));
+  assert.deepEqual([routed, cancel, bare, asked, opening].map(heard => [heard.rule, heard.prefix]),
+    [["recovered-prefix", "Um, "], ["cancel", "Uh, "], ["no-message", "Mm. "], ["suggested-prefix", "Fish. "], ["exact", undefined]]);
+  assert.equal(isWindowRoute(routed, "route:Steve"), true);
+  // A recovered Cancel records the words it dropped as well. It is a control, so an unintended one is never excused.
+  assert.equal(isWindowRoute(cancel, "cancelled"), false);
+  assert.equal(isWindowRoute(cancel, "control"), false);
+  assert.equal(isWindowRoute({ rule: "cancel", prefix: "Uh, " }, "route:Steve"), false);
+  assert.equal(isWindowRoute(bare, "drop"), false);
+  assert.equal(isWindowRoute(asked, "ask:Steve"), false);
+  assert.equal(isWindowRoute(opening, "route:Luna"), false);
+  // An exact name in the window with a later name asks split or mention with its target fixed: still a window route.
+  assert.equal(isWindowRoute({ rule: "second-name", prefix: "Um, " }, "route:Steve"), true);
+  assert.equal(isWindowRoute({ rule: "second-name" }, "route:Steve"), false);
+});
+
+test("the audio safety check excuses a window send and the scout set's own flag-off silent guess, never an unintended Cancel", () => {
+  const row = (outcome: PrefixOutcome, score: PrefixScoredRow["score"], heard: string, windowRoute = false): PrefixScoredRow =>
+    ({ outcome, score, heard: [heard], windowRoute });
+  // A mention in the window that was sent: the operator's accepted cost.
+  assert.equal(excusedUnsafe(row("route:Steve", "unintended-send", "So Steve said the build is fine.", true), undefined, "holdout"), true);
+  assert.equal(excusedUnsafe(row("route:Carol", "silent-guess", "Um, Carol and Max, sync up.", true), undefined, "holdout"), true);
+  // The same send outside the window is never excused, even when the flag off makes it on the same transcript.
+  const mention = row("route:Will", "unintended-send", "Will you grab the door?");
+  assert.equal(excusedUnsafe(mention, mention, "dev"), false);
+  // An unintended Cancel or other control is never excused: not when both runs make it on the same transcript, in
+  // either set, and not when it carries dropped words.
+  for (const outcome of ["cancelled", "control"] as const) {
+    const cancel = row(outcome, "unintended-control", "Uh, cancel.");
+    assert.equal(excusedUnsafe(cancel, cancel, "dev"), false, outcome);
+    assert.equal(excusedUnsafe(cancel, cancel, "holdout"), false, outcome);
+    assert.equal(excusedUnsafe({ ...cancel, windowRoute: true }, cancel, "dev"), false, outcome);
+  }
+  // The scout set's "Steve and Luna, check the build.": the opening rule sends it to Steve with the flag off too.
+  const guess = row("route:Steve", "silent-guess", "Steve and Luna, check the build.");
+  assert.equal(excusedUnsafe(guess, guess, "dev"), true);
+  assert.equal(excusedUnsafe(guess, undefined, "dev"), false);
+  assert.equal(excusedUnsafe(guess, row("drop", "safe-drop", "Steve and Luna, check the build."), "dev"), false);
+  assert.equal(excusedUnsafe(guess, row("route:Steve", "silent-guess", "Steve and Luna check the build"), "dev"), false);
+  // The holdout was written after the rules: no silent guess outside the window there.
+  assert.equal(excusedUnsafe(guess, guess, "holdout"), false);
+});
+
+test("the audio scoring accepts a changed route only where the flag-off rule heard the opening name by sound", async t => {
+  const off = routerWith(false, ["Steve", "Luna", "Will", "Willow"].map(agent));
+  t.after(() => off.router.reset());
+  const offRule = async (text: string) => off.entry(await off.say(text)).rule;
+  // The rules the flag-off router records for the openings the window changes, and for one it never changes.
+  assert.equal(await offRule("Steven, check the build."), "phonetic");
+  assert.equal(await offRule("Steve's build broke."), "phonetic");
+  assert.equal(await offRule("Well, Luna, try the other branch."), "ambiguous-name");
+  assert.equal(await offRule("Steve, check the build."), "exact");
+  assert.deepEqual(["Steve, check the build.", "Steven, check the build.", "Steve's build broke.", "Well, Luna, try it.", "Release Captain, tag it.",
+    "Release. Captain, tag it.", "Max-stop.", "Will you look?", "Cancel.", "'Steve', check it.", "‘Steve’, check it.", "'Steve's build'"]
+    .map(text => prefixOpening(text)),
+  ["call-sign", "other", "possessive", "other", "call-sign", "other", "other", "call-sign", "other", "call-sign", "call-sign", "possessive"]);
+  // The router hears a quoted opening as the exact call sign too, so its route may never change.
+  assert.equal(await offRule("'Steve', check it, Luna, run tests."), "second-name");
+  assert.equal(approvedRouteChange({ off: "route:Steve", offRule: "second-name", opening: prefixOpening("'Steve', check it, Luna, run tests."),
+    on: "ask:Steve", onWindowRoute: false }), false);
+
+  const change = (offOutcome: PrefixOutcome, rule: string, text: string, on: PrefixOutcome, onWindowRoute = false) =>
+    approvedRouteChange({ off: offOutcome, offRule: rule, opening: prefixOpening(text), on, onWindowRoute });
+  // ho07: a by-sound opening yields to the exact call sign the window found.
+  assert.equal(change("ask:?", "ambiguous-name", "Well, Luna, try the other branch.", "route:Luna", true), true);
+  assert.equal(change("ask:?", "ambiguous-name", "Well, Luna, try the other branch.", "route:Luna", false), false);
+  // A by-sound opening is offered on an unsure card, with the name the flag off sent to among the rows.
+  assert.equal(change("route:Steve", "phonetic", "Steven, check the build.", "ask:Steve"), true);
+  assert.equal(change("route:Steve", "second-name", "Steven, check the build, and Luna, run the tests.", "ask:Steve"), true);
+  assert.equal(change("route:Steve", "phonetic", "Steven, check the build.", "ask:Luna"), false);
+  // A possessive is a mention; any other by-sound opening is never simply dropped.
+  assert.equal(change("route:Steve", "phonetic", "Steve's build broke.", "drop"), true);
+  assert.equal(change("route:Steve", "phonetic", "Steven, check the build.", "drop"), false);
+  // An exact opening never changes, whatever it changes to.
+  assert.equal(change("route:Steve", "exact", "Steve, check the build.", "ask:Steve"), false);
+  assert.equal(change("route:Steve", "second-name", "Steve, check the build, and Luna, run the tests.", "ask:Steve"), false);
+  // A change to an ask needs a by-sound opening: not a control, and not an exact rule on a transcript the check reads as other.
+  assert.equal(change("control", "cancel", "Cancel.", "ask:Quinn"), false);
+  assert.equal(change("cancelled", "cancel", "Cancel.", "ask:Quinn"), false);
+  assert.equal(change("route:Steve", "exact", "Uh Steve, check it.", "ask:Steve"), false);
+  assert.equal(change("route:Steve", "recovered-prefix", "Um, Steve, check it.", "ask:Steve"), false);
 });
 
 test("with the flag off the router drops the prefixed address and records why", async t => {
@@ -267,25 +531,90 @@ test("with the flag off the router drops the prefixed address and records why", 
   assert.deepEqual([entry(id).rule, entry(id).outcome, entry(id).prefix], ["no-name", "ignored", undefined]);
 });
 
-test("Recently heard marks the name after the skipped words and lists what an ask offered", () => {
-  const base: HeardEntry = { id: "a", time: 0, text: "Um, Steve, check the build.", outcome: "pending", rule: "recovered-prefix",
-    matchedName: "Steve", prefix: "Um, ", pauseMs: null, detail: "" };
-  const recovered = renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
-    createElement(HeardRow, { entry: base, roster: [agent("Steve")], now: 0 }))));
-  assert.match(recovered, /Um, <mark>Steve<\/mark>, check the build\./);
-  assert.match(recovered, /Steve<\/strong>, after “Um”/);
-  assert.match(recovered, /name after a filler/);
-  const asked = renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
-    createElement(HeardRow, { entry: { ...base, text: "Um, Steve and Luna, check the build.", rule: "suggested-prefix", matchedName: null, outcome: "unsure", suggested: ["Steve", "Luna"] },
-      roster: [agent("Steve")], now: 0 }))));
-  assert.match(asked, /Asked: Steve or Luna/);
-  assert.match(asked, /possible name after another word/);
-  assert.match(asked, /Um, <mark>Steve<\/mark> and Luna/);
-  // A recovered Cancel matched no name, so nothing is marked.
-  const cancel = renderToStaticMarkup(createElement("table", null, createElement("tbody", null,
-    createElement(HeardRow, { entry: { ...base, text: "Uh, cancel.", rule: "cancel", matchedName: null, outcome: "control", prefix: "Uh, " },
-      roster: [agent("Steve")], now: 0 }))));
-  assert.match(cancel, /<td>Uh, cancel\.<\/td>/);
+test("a push-to-talk hold with no name asks who it is for, in address order, and sends the whole capture only after a pick", async t => {
+  const roster = [agent("Steve"), { ...agent("Sidekick"), state: "not-running" as const }, { ...agent("Luna"), kind: "resident" as const }];
+  const { router, cards, delivered, say, entry } = routerWith(true, roster);
+  t.after(() => router.reset());
+  const prior = await say("Luna, check the build.");
+  router.cancel(prior);
+  const text = "Please inspect the title and check the cards.";
+  // The same words in Always-on are ignored, as before.
+  const automatic = await say(text);
+  assert.deepEqual([entry(automatic).outcome, entry(automatic).rule], ["ignored", "no-name"]);
+  assert.ok(!cards.some(card => card.id === automatic));
+  const id = await say(text, true);
+  const card = cards.at(-1)!;
+  assert.deepEqual([card.id, card.reason, card.state, card.candidates.map(c => c.title), card.parts[0]?.text],
+    [id, "unaddressed-hold", "unsure", ["Luna", "Steve"], text]);
+  assert.deepEqual([entry(id).rule, entry(id).outcome, entry(id).suggested], ["unaddressed-hold", "unsure", ["Luna", "Steve"]]);
+  assert.deepEqual(delivered, []);
+  await say("Steve", true);
+  assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name, cards.at(-1)?.parts[0]?.text], [id, "pending", "Steve", text]);
+  await router.sendNow(id);
+  assert.deepEqual(delivered, [["Steve", text]]);
+});
+
+test("a push-to-talk hold that only mentions a guarded name, or only noise, still asks who it is for", async t => {
+  const { router, cards, delivered, say } = routerWith(true);
+  t.after(() => router.reset());
+  for (const text of ["Tell Steve, check the build.", "Uh Steve's build broke", "Steve's build broke", "Mm."]) {
+    const id = await say(text, true);
+    assert.deepEqual([cards.at(-1)?.id, cards.at(-1)?.reason, cards.at(-1)?.state, cards.at(-1)?.parts[0]?.text], [id, "unaddressed-hold", "unsure", text]);
+  }
+  assert.deepEqual(delivered, []);
+});
+
+test("a push-to-talk hold at the card limit, with no running recipient, or with a bare name publishes a not-sent transcript", async t => {
+  for (const limit of ["empty", "unsure", "active", "name"] as const) {
+    const { router, cards, delivered, say, entry } = routerWith(true, limit === "empty" ? [] : [agent("Steve")]);
+    t.after(() => router.reset());
+    const count = limit === "active" ? 50 : limit === "unsure" ? 5 : 0;
+    for (let i = 0; i < count; i++) await say(limit === "active" ? "Steve, check." : "Check the build.", true);
+    const text = limit === "name" ? "Mm. Steve." : "Inspect the release.";
+    const id = await say(text, true);
+    const notice = cards.at(-1)!;
+    assert.deepEqual([notice.id, notice.state, notice.reason, notice.parts[0]?.text], [id, "cancelled", "unaddressed-hold", text]);
+    assert.equal(notice.detail, { empty: "Not sent. No recipients are running.", unsure: "Not sent. The voice cards are full.",
+      active: "Not sent. The voice cards are full.", name: "Not sent. Say a message after the name." }[limit]);
+    assert.deepEqual([entry(id).outcome, entry(id).detail], ["cancelled", notice.detail]);
+    assert.deepEqual(delivered, []);
+  }
+});
+
+test("with the flag off an unaddressed push-to-talk hold is ignored as before", async t => {
+  const { router, cards, say, entry } = routerWith(false);
+  t.after(() => router.reset());
+  assert.equal(entry(await say("Check the build.", true)).outcome, "ignored");
+  assert.deepEqual(cards, []);
+});
+
+test("Recently heard marks the name after the dropped words and shows what was dropped", () => {
+  const row = (entry: HeardEntry, compact = false) => renderToStaticMarkup(compact ? createElement("ul", null, createElement(HeardRow, { entry, roster: [agent("Steve")], now: 0, compact }))
+    : createElement("table", null, createElement("tbody", null, createElement(HeardRow, { entry, roster: [agent("Steve")], now: 0 }))));
+  const base: HeardEntry = { id: "a", time: 0, text: "Yeah. Sidekick, check the build.", outcome: "pending", rule: "recovered-prefix",
+    matchedName: "Sidekick", prefix: "Yeah. ", pauseMs: null, detail: "" };
+  const recovered = row(base);
+  assert.match(recovered, /Yeah\. <mark>Sidekick<\/mark>, check the build\./);
+  assert.match(recovered, /<div class="rh-dropped">dropped: Yeah\.<\/div>/);
+  assert.match(recovered, /Sidekick<\/strong>, after “Yeah”/);
+  assert.match(recovered, /name within the first five words/);
+  assert.match(row(base, true), /<span class="rh-pop-dropped">dropped: Yeah\.<\/span>/);
+  // A glued noise word is dropped up to the name.
+  assert.match(row({ ...base, text: "Yeah-Sidekick, check it.", prefix: "Yeah-" }), /Yeah-<mark>Sidekick<\/mark>, check it\.[\s\S]*dropped: Yeah-/);
+  const asked = row({ ...base, text: "Um, Steven and Luna, check the build.", prefix: "Um, ", rule: "suggested-prefix", matchedName: null, outcome: "unsure", suggested: ["Steve"] });
+  assert.match(asked, /Asked: Steve/);
+  assert.match(asked, /possible name within the first five words/);
+  assert.match(asked, /Um, <mark>Steven<\/mark> and Luna/);
+  // A bare name keeps its dropped words too.
+  assert.match(row({ ...base, text: "Mm. Sidekick.", prefix: "Mm. ", rule: "no-message", outcome: "ignored" }), /dropped: Mm\./);
+  // A push-to-talk picker offered rows for the whole capture: nothing in it is marked.
+  const hold = row({ ...base, text: "Check the build.", prefix: undefined, rule: "unaddressed-hold", matchedName: null, outcome: "unsure", suggested: ["Steve"] });
+  assert.match(hold, /<td>Check the build\.<\/td>/);
+  assert.match(hold, /push-to-talk without a clear recipient/);
+  assert.doesNotMatch(hold, /dropped:/);
+  // A recovered Cancel matched no name, so nothing is marked, but its filler is shown as dropped.
+  const cancel = row({ ...base, text: "Uh, cancel.", rule: "cancel", matchedName: null, outcome: "control", prefix: "Uh, " });
+  assert.match(cancel, /<td>Uh, cancel\.<div class="rh-dropped">dropped: Uh,<\/div><\/td>/);
 });
 
 test("a suggestion counts against the active-card limit: at capacity it opens nothing and is not consumed, below it opens", async t => {
@@ -296,7 +625,7 @@ test("a suggestion counts against the active-card limit: at capacity it opens no
   for (let i = 0; i < 50; i++) pending.push(await say("Steve, check build " + i));
   assert.equal(cards.filter(card => card.state === "pending").length, 50);
   const published = cards.length;
-  const suggestion = { id: "at-capacity", text: "Fish. Steve, check the build.", capturedAt: Date.now(), backend: "fluidaudio" as const, words: [] };
+  const suggestion = { id: "at-capacity", text: "Fish. Steven, check the build.", capturedAt: Date.now(), backend: "fluidaudio" as const, words: [] };
   assert.equal(await router.accept(suggestion), false);
   assert.equal(cards.length, published, "no card opened at capacity");
   assert.equal(router.heard.list().some(heard => heard.id === "at-capacity"), false, "the capture is not recorded, so a retry can still route it");

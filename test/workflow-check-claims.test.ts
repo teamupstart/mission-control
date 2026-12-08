@@ -1800,7 +1800,7 @@ test("report-only check acquisition reports outgoing debris and releases the res
   });
   assert.equal(checked.kind, "infrastructure", JSON.stringify(checked));
   assert.equal(checked.started, false);
-  assert.match(checked.reason, /Report-only sweep found ignored residue\. Check deferred/);
+  assert.match(checked.reason, /Report-only sweep found ignored residue\. Slot not used/);
   const prefix = "[worktrees] ";
   const manifests = log.mock.calls.map(call => call.arguments[0])
     .filter(line => typeof line === "string" && line.startsWith(prefix))

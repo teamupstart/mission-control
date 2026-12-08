@@ -1,12 +1,14 @@
 import { TaskSourceSync } from "./TaskSourceSync.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  AGENT_TYPES,
   type AgentType,
   type TaskKind,
   type TaskPriority,
 } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
+import { pickableAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   BACKLOG_TASK_KINDS,
   PRIORITY_LABELS,
@@ -833,6 +835,7 @@ export function SourceCard({
   state: TaskSourcesState;
 }): React.JSX.Element {
   const { val, edit, commit, draft } = useDraftText();
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const [busy, setBusy] = useState<string | null>(null);
   /**
    * Whether the discard confirm is up.
@@ -1055,7 +1058,7 @@ export function SourceCard({
                 }
               >
                 <option value="">Inherit - this kind's agent</option>
-                {AGENT_TYPES.map((a) => (
+                {pickableAgentTypes(geminiEnabled, src.defaults.agent).map((a) => (
                   <option key={a} value={a}>
                     {AGENT_IDENTITY[a].label}
                   </option>

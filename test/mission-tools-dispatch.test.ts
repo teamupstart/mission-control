@@ -417,3 +417,84 @@ test("workflow-required evidence is refused early, while one successful probe re
   assert.equal(verified, 1, "an extension still owes the existing bundle tool check");
   assert.equal(spawned, true, registry.getTask("installed-pi")!.error!);
 });
+
+test("a terminal Gemini carries Mission tools and standing instructions in its own launch home", async () => {
+  // Gemini CLI 0.72.1 has no flag for an MCP server or for system text, so a terminal launch
+  // carries both in a private `GEMINI_CLI_HOME`: Mission's server in a copy of the operator's
+  // settings, the standing block in its global `GEMINI.md`. Nothing on the machine is consulted.
+  const { applyFeatureFlagIntent } = await import("../src/server/feature-flags/index.ts");
+  const { GEMINI_INTEGRATION_FLAG_ID } = await import("../src/shared/feature-flag-registry.ts");
+  process.env.MISSION_GEMINI_BIN = "/bin/echo";
+  assert.equal(applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: true }).ok, true);
+  try {
+    const clone = repo();
+    const registry = new Registry();
+    const standingInstructions = async () => ({ text: "Never force-push.", mechanism: "gemini-home-memory" as const, sources: [] });
+    // Read while the launch's state home still exists; a failed launch removes it.
+    const capture = (args: readonly string[], env: Readonly<Record<string, string>> | undefined) => {
+      const home = env?.GEMINI_CLI_HOME ?? "";
+      const settings = home && existsSync(join(home, ".gemini", "settings.json"))
+        ? readFileSync(join(home, ".gemini", "settings.json"), "utf8")
+        : "";
+      const memory = home && existsSync(join(home, ".gemini", "GEMINI.md")) ? readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8") : "";
+      const policy = args.includes("--policy") ? readFileSync(args[args.indexOf("--policy") + 1]!, "utf8") : "";
+      return { args: [...args], home, settings, memory, policy };
+    };
+
+    // A scout, which requires Mission's tools: the server rides the launch home, with the
+    // trust it starts under and the policy its operator-input tools run under.
+    registry.upsertTask(mkTask({ id: "gemini-terminal-scout", kind: "scout", agent: "gemini", status: "backlog", repoRoot: clone }));
+    let scout: ReturnType<typeof capture> | null = null;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      standingInstructions,
+      verifyMissionMcpTools: async () => ({ ok: true }),
+      spawn: async (_label, _short, _cwd, _bin, args, _stateHome, _backend, env) => {
+        scout = capture(args ?? [], env);
+        throw new Error("captured terminal launch");
+      },
+    }).dispatch("gemini-terminal-scout");
+    assert.match(registry.getTask("gemini-terminal-scout")!.error!, /captured terminal launch/);
+    const launched = scout ?? capture([], undefined);
+    assert.ok(launched.args.includes("--skip-trust"), JSON.stringify(launched.args));
+    assert.match(launched.policy, /mcpName = "mission-control"\ntoolName = "request_input"/);
+    // The launch's own descriptor: the bundled server, with the loopback route as explicit env.
+    const servers = (JSON.parse(launched.settings) as {
+      mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+    }).mcpServers;
+    assert.equal(servers["mission-control"]?.args.length, 1, launched.settings);
+    assert.ok(servers["mission-control"]?.env.MISSION_PORT, launched.settings);
+    assert.equal(launched.memory, "Never force-push.\n");
+
+    // An ordinary task carries the operator-input tools the same way, as every launch-scoped
+    // harness's dispatch does, so its questions reach the inbox rather than the pane.
+    registry.upsertTask(mkTask({ id: "gemini-plain", agent: "gemini", status: "backlog", repoRoot: clone }));
+    let plain: ReturnType<typeof capture> | null = null;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "terminal",
+      standingInstructions,
+      verifyMissionMcpTools: async () => ({ ok: true }),
+      spawn: async (_label, _short, _cwd, _bin, args, _stateHome, _backend, env) => {
+        plain = capture(args ?? [], env);
+        throw new Error("captured plain launch");
+      },
+    }).dispatch("gemini-plain");
+    assert.match(registry.getTask("gemini-plain")!.error!, /captured plain launch/);
+    const ordinary = plain ?? capture([], undefined);
+    assert.ok(ordinary.args.includes("--skip-trust"), JSON.stringify(ordinary.args));
+    assert.match(ordinary.settings, /"mission-control"/);
+    assert.equal(ordinary.memory, "Never force-push.\n");
+
+    // The same scout on the Agent SDK runtime passes the availability check and reaches provisioning.
+    registry.upsertTask(mkTask({ id: "gemini-sdk-scout", kind: "scout", agent: "gemini", status: "backlog", repoRoot: clone }));
+    let reached = false;
+    await new Dispatcher(registry, async () => {}, {
+      resolveRuntime: () => "sdk",
+      resolveBases: async () => { reached = true; throw new Error("captured after the tools check"); },
+    }).dispatch("gemini-sdk-scout");
+    assert.equal(reached, true, registry.getTask("gemini-sdk-scout")!.error!);
+  } finally {
+    applyFeatureFlagIntent({ kind: "flag", id: GEMINI_INTEGRATION_FLAG_ID, enabled: false });
+    delete process.env.MISSION_GEMINI_BIN;
+  }
+});

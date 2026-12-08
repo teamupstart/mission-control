@@ -46,11 +46,13 @@ export const RESIDENT_NEEDS_YOU_PAUSE_REASON = "needs-you";
 /**
  * The harnesses a resident may run on, in picker order.
  *
- * A product decision rather than a capability inference: Pi also has an SDK runtime, and the
- * first release deliberately ships Claude Code and Codex only. The daemon additionally
+ * A product decision rather than a capability inference: Pi also has an SDK runtime, and is
+ * deliberately not offered. Gemini CLI joined with its pinned MCP set and compaction
+ * (`HARNESS_CAPABILITIES.gemini`), and only while its preview feature flag is on: the editor
+ * does not offer it and the daemon refuses to save or launch it otherwise. The daemon also
  * requires the harness to declare an SDK driver before it saves or launches a profile.
  */
-export const RESIDENT_AGENTS = ["claude", "codex"] as const satisfies readonly AgentType[];
+export const RESIDENT_AGENTS = ["claude", "codex", "gemini"] as const satisfies readonly AgentType[];
 export type ResidentAgent = (typeof RESIDENT_AGENTS)[number];
 
 export function isResidentAgent(agent: AgentType): agent is ResidentAgent {

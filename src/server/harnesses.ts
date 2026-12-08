@@ -36,6 +36,7 @@ const LEGACY_SESSION_RUNTIMES: HarnessesConfig["sessionRuntime"] = {
   claude: "terminal",
   codex: "terminal",
   pi: "terminal",
+  gemini: "terminal",
 };
 
 function isPreRuntimeHarnessesConfig(value: unknown): value is Record<string, unknown> {

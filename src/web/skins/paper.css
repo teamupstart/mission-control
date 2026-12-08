@@ -41,6 +41,8 @@
   --neutral: #6e6352;
   --select: #3a7334;
   --find: #c9971f;
+  /* Gold words on a light page: the achievements gold, darkened to clear 4.5:1 on every surface. */
+  --achievement-ink: #7a5a00;
   --purple: #74468a;
   --delegated: #a3306a;
   --syntax-type: #9c4a22;

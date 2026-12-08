@@ -133,6 +133,15 @@ export function spawnAppServer(
  */
 const MAX_FRAME_CHARS = bufferConstants.MAX_STRING_LENGTH;
 
+function codexOversizeFrame(mib: number): string {
+  return (
+    `the Codex app-server sent one message longer than ${mib} MiB, ` +
+    "which is more than this daemon can hold as a single string. Resuming a thread answers with " +
+    "the thread's whole history in one message, so a session whose history has grown this large " +
+    "cannot be restored through that call."
+  );
+}
+
 /**
  * The server's stdout as parsed frames: JSONL, one object per line.
  *
@@ -156,6 +165,8 @@ export async function* readFrames(
   child: { stdout: NodeJS.ReadableStream | null },
   failure: { error: Error | null },
   maxFrameChars: number = MAX_FRAME_CHARS,
+  /** The refusal for a frame past the ceiling, for a server other than Codex's. */
+  oversize: (mib: number) => string = codexOversizeFrame,
 ): AsyncGenerator<unknown> {
   if (failure.error) throw failure.error;
   const stdout = child.stdout;
@@ -166,12 +177,7 @@ export async function* readFrames(
   const hold = (piece: string): void => {
     held += piece.length;
     if (held > maxFrameChars) {
-      throw new Error(
-        `the Codex app-server sent one message longer than ${Math.round(maxFrameChars / (1024 * 1024))} MiB, ` +
-          "which is more than this daemon can hold as a single string. Resuming a thread answers with " +
-          "the thread's whole history in one message, so a session whose history has grown this large " +
-          "cannot be restored through that call.",
-      );
+      throw new Error(oversize(Math.round(maxFrameChars / (1024 * 1024))));
     }
     pieces.push(piece);
   };

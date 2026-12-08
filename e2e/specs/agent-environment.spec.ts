@@ -190,6 +190,8 @@ test.describe("Agent environment Settings failures", () => {
   for (const scenario of [
     { title: "an invalid draft", draft: "AN_ASSIGNMENT=invalid", sendsPut: false,
       error: "Enter one valid variable name. Assignments and reserved names are unavailable.", image: "invalid-draft.png" },
+    { title: "a reserved launch home", draft: "GEMINI_CLI_HOME", sendsPut: false,
+      error: "Enter one valid variable name. Assignments and reserved names are unavailable.", image: "reserved-launch-home.png" },
     { title: "two names on one line", draft: "VALID_NAME ANNOTATION", sendsPut: false,
       error: "Enter one valid variable name. Assignments and reserved names are unavailable.", image: "one-per-line.png" },
     { title: "a duplicate name", draft: savedName, sendsPut: false,
@@ -315,7 +317,7 @@ test.describe("Agent environment Settings failures", () => {
     expect(await invalid.text()).not.toContain(extraValue);
     expect(await (await request.get(endpoint)).json()).toEqual({ names: [savedName], revision: expect.any(String), variables: [{ name: savedName, present: true, source: "loginShell" }] });
     await expect(await request.put(endpoint, { data: valid })).toBeOK();
-    for (const reserved of ["MISSION_API_TOKEN", "CODEX_HOME"]) {
+    for (const reserved of ["MISSION_API_TOKEN", "CODEX_HOME", "GEMINI_CLI_HOME"]) {
       expect((await request.put(endpoint, { data: { names: [reserved] } })).status()).toBe(400);
     }
   });

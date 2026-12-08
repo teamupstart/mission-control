@@ -38,6 +38,7 @@ import { claudeHooks, isMissionHookCommand } from "../server/harness/claude/hook
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import type { FeatureFlagId } from "@shared/feature-flags.ts";
 import type { McpSpec } from "@shared/harness-capabilities.ts";
 import { stateDir } from "@shared/harness-runtime.mjs";
 import { OPERATOR_SATELLITES } from "@shared/owned-runtime.mjs";
@@ -185,6 +186,19 @@ function editHooks(uninstall: boolean, runtime: Runtime, hook: string, statuslin
 }
 
 /**
+ * The `mcp add` argv for one harness's CLI. Where the `--` goes is the harness's measured
+ * grammar (`McpSpec.commandSeparator`): Gemini CLI refuses a `--` ahead of the command.
+ */
+export function mcpAddArgs(spec: McpSpec, env: readonly string[], argv: readonly string[]): string[] {
+  const head = ["mcp", "add", ...(spec.scope ? ["-s", spec.scope] : []), spec.serverName, ...env.flatMap((e) => [spec.envFlag, e])];
+  if (spec.commandSeparator === "after-command") {
+    const [command, ...args] = argv;
+    return [...head, command!, "--", ...args];
+  }
+  return [...head, "--", ...argv];
+}
+
+/**
  * Register (or remove) the MCP review server via the harness's own CLI, best-effort.
  *
  * `spec` rather than a literal `"claude"` for the reason the whole capability layer
@@ -226,12 +240,7 @@ function registerMcp(spec: McpSpec, add: boolean, runtime: Runtime, mcp: string)
     const executable = locateCommandSync(spec.cli);
     if (!executable) throw new Error(`${spec.cli} was not found`);
     const { env, argv } = runtime.mcpArgs(mcp);
-    const envFlags = env.flatMap((e) => [spec.envFlag, e]);
-    execFileSync(
-      executable.path,
-      ["mcp", "add", ...(spec.scope ? ["-s", spec.scope] : []), spec.serverName, ...envFlags, "--", ...argv],
-      { stdio: "ignore", timeout: 15000, env: executable.env },
-    );
+    execFileSync(executable.path, mcpAddArgs(spec, env, argv), { stdio: "ignore", timeout: 15000, env: executable.env });
     return { ok: true, message: "MCP review server registered." };
   } catch (error) {
     return { ok: false, message: add
@@ -246,19 +255,39 @@ function registerMcp(spec: McpSpec, add: boolean, runtime: Runtime, mcp: string)
  * `null` is a real answer and gets said out loud: an installer that silently skipped a
  * harness with no MCP client would report a clean install that did half the work.
  */
-function applyMcp(add: boolean, runtime: Runtime, mcp: string): IntegrationResult {
+function applyMcp(add: boolean, runtime: Runtime, mcp: string, flagOn: (flag: FeatureFlagId) => boolean | null): IntegrationResult {
   const results = AGENT_TYPES.map((agent) => {
-    const spec = capabilitiesFor(agent).mcp;
+    const capabilities = capabilitiesFor(agent);
+    const spec = capabilities.mcp;
     const label = AGENT_IDENTITY[agent].label;
     if (!spec) return { ok: true, message: `${label}: no MCP client to register with.` };
+    // A preview harness is registered only while its flag is on, and only where its CLI is
+    // installed: an operator who never turned Gemini on gets no Gemini settings written, and
+    // one who turned it on without installing the CLI gets a sentence rather than a failed
+    // install. Removal is never gated - it touches only a registration that already exists.
+    if (add && capabilities.previewFlag) {
+      const flag = flagOn(capabilities.previewFlag);
+      // Unknown is not off: say which, so an operator with the flag on whose daemon was briefly
+      // unreachable is not told the flag is off.
+      if (flag === null) {
+        return { ok: true, message: `${label}: could not confirm the ${capabilities.previewFlag} preview flag with the running daemon, so nothing was registered. Install again once Mission Control is running.` };
+      }
+      if (!flag) return { ok: true, message: `${label}: preview feature is off, so nothing was registered.` };
+      if (!locateCommandSync(spec.cli)) return { ok: true, message: `${label}: ${spec.cli} is not installed, so nothing was registered.` };
+    }
     const result = registerMcp(spec, add, runtime, mcp);
     return { ...result, message: `${label}: ${result.message}` };
   });
   return { ok: results.every(result => result.ok), message: results.map(result => result.message).join(" ") };
 }
 
-/** Wire hooks + MCP for Claude Code. */
-export function installIntegrations(): IntegrationResult {
+/**
+ * Wire hooks + MCP for Claude Code.
+ *
+ * `flagOn` answers the daemon's feature flags, `null` for a flag it could not confirm; omitted,
+ * every preview flag reads off. Either way a preview harness is registered only on a `true`.
+ */
+export function installIntegrations(flagOn: (flag: FeatureFlagId) => boolean | null = () => false): IntegrationResult {
   try {
     const { hook, mcp, statusline } = satellitePaths();
     if (!existsSync(hook)) {
@@ -266,7 +295,7 @@ export function installIntegrations(): IntegrationResult {
     }
     const runtime = resolveRuntime();
     editHooks(false, runtime, hook, statusline);
-    const mcpResult = applyMcp(true, runtime, mcp);
+    const mcpResult = applyMcp(true, runtime, mcp, flagOn);
     return {
       ok: mcpResult.ok,
       message: `${mcpResult.ok ? "Claude integrations" : "Claude hooks"} installed via ${runtime.label}. ${mcpResult.message}\n\nStart a NEW Claude Code session for hooks to take effect.`,
@@ -289,7 +318,7 @@ export function removeIntegrations(): IntegrationResult {
     // is unconditional, because an env block left pointing at a daemon that is no longer
     // installed makes every session on the machine retry an export forever.
     const telemetry = writeOtelEnv(null);
-    const mcpResult = applyMcp(false, runtime, mcp);
+    const mcpResult = applyMcp(false, runtime, mcp, () => true);
     const telemetryMsg = telemetry === "removed" ? " Cost telemetry env block removed." : "";
     return { ok: mcpResult.ok, message: `${mcpResult.ok ? "Claude integrations" : "Claude hooks"} removed. ${mcpResult.message}${telemetryMsg}` };
   } catch (err) {

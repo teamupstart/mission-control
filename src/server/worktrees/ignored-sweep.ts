@@ -15,7 +15,6 @@ const conventions: ReadonlyArray<[string, string[]]> = [
 ];
 
 export class DependencyInventoryError extends Error {}
-export class PausedSweepResetConflict extends Error {}
 
 async function records(path: string, args: string[], git: typeof isolatedGit): Promise<string[]> {
   const result = await git(args, path);
@@ -899,33 +898,6 @@ export async function verifyArchiveOmissions(path: string, sha: string, omitted:
     if (await tree.resetEntry(entry.replace(/\/$/, ""))) {
       throw new Error(`Reset would replace a dependency omitted from the archive: ${entry}`);
     }
-  }
-}
-
-/** A paused pool cannot move output to make a checkout safe. Check before resetting HEAD or ignore rules. */
-export async function verifyPausedSweepReset(path: string, sha: string, git = isolatedGit): Promise<void> {
-  const ignored = await listUntracked(path, true, git);
-  const ordinary = await listUntracked(path, false, git);
-  if (ignored.length && (await records(path, ["diff", "--name-only", "-z", sha, "--", ":(glob)**/.gitignore"], git)).length) {
-    throw new PausedSweepResetConflict("The target changes Git ignore rules while the slot has ignored output");
-  }
-  if (!ignored.length && !ordinary.length) return;
-  const tree = await dependencyTree(path, sha, git);
-  const budget = createSweepBudget();
-  async function verify(entry: string): Promise<void> {
-    budget();
-    const incoming = await tree.resetEntry(entry);
-    if (!incoming) return;
-    const local = await lstat(join(path, entry)).catch(missingPath);
-    if (!local) return;
-    if (incoming === "directory" && local.isDirectory()) {
-      for (const name of await tree.resetChildren(entry)) await verify(join(entry, name));
-      return;
-    }
-    throw new PausedSweepResetConflict(`The target may replace untracked output: ${entry}`);
-  }
-  for (const entry of [...ignored, ...ordinary]) {
-    await verify(entry.replace(/\/$/, ""));
   }
 }
 

@@ -45,9 +45,14 @@ export function InboxSplitView({
   reportsHeadAction,
   emptyText,
   focusOnOpen = false,
+  held = false,
 }: {
   entries: readonly InboxSplitEntry[];
+  /** The entry the open asked for, from `initialSplitKey` over the entries as they are now. */
   initialKey: string | null;
+  /** The fold cannot be read yet (`AttentionInbox`'s `held`); an open made while held is decided
+   * again from `initialKey` once it can be, unless the operator picked a row or tab by then. */
+  held?: boolean;
   /**
    * Take focus on open (the `inbox-title-bar` preview): the selected row when the list is laid
    * out, the pane when the stacking rule has hidden the list behind it, and the list itself when
@@ -74,6 +79,9 @@ export function InboxSplitView({
   const [movedOn, setMovedOn] = useState(false);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
   const [detail, setDetail] = useState(initialKey !== null);
+  // Whether this open was made over a held fold, and whether the operator has picked a row or tab since.
+  const [openHeld, setOpenHeld] = useState(held);
+  const operatorChose = useRef(false);
   const counts = inboxSplitTabCounts(entries);
   const visible = entriesForTab(entries, tab);
   const keys = visible.map((entry) => entry.key);
@@ -89,7 +97,18 @@ export function InboxSplitView({
   const listedOpen = openReportId === null ? undefined : entries.map(entryReport).find((report) => report?.id === openReportId);
   if (listedOpen) lastOpen.current = listedOpen;
   const openRootId = lastOpen.current?.id === openReportId ? lastOpen.current.rootId : null;
-  const change = nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
+  // Opened while held: the open's own target, once listed, wins over the top row the held list
+  // fell back to. Focus follows the selection while it is in the list.
+  const reopened = openHeld && !held;
+  if (reopened) {
+    setOpenHeld(false);
+    if (!operatorChose.current && initialKey !== selected) {
+      setSelection((now) => ({ ...now, selected: initialKey }));
+      setMovedOn(false);
+      setDetail(initialKey !== null);
+    }
+  }
+  const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
@@ -124,6 +143,7 @@ export function InboxSplitView({
   }, [movedOn, selected]);
 
   const select = (key: string) => {
+    operatorChose.current = true;
     setSelected(key);
     setMovedOn(false);
     setDetail(true);
@@ -134,6 +154,7 @@ export function InboxSplitView({
   };
   const chooseTab = (next: InboxSplitTab) => {
     const listed = entriesForTab(entries, next);
+    operatorChose.current = true;
     setTab(next);
     setSelected(listed.some((entry) => entry.key === selected) ? selected : listed[0]?.key ?? null);
     setMovedOn(false);

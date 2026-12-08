@@ -230,3 +230,94 @@ export function scorePrefixOutcome(gold: PrefixGold, outcome: PrefixOutcome): Pr
   // A bare control Cancel ("Okay, cancel." with nothing pending) counts as the control.
   return outcome === "control" || outcome === "cancelled" ? "control" : outcome.startsWith("route:") ? "unintended-send" : "control-missed";
 }
+
+/**
+ * How a transcript opens. An exact call sign as the first word keeps the route it has today. A first word
+ * that only sounds like one, or names one as a possessive, is what the operator changed (2026-12-04, review
+ * fefb544e): it yields to an exact call sign in the address window, asks, or, as a possessive, is a mention.
+ */
+export type PrefixOpening = "call-sign" | "possessive" | "other";
+
+export function prefixOpening(text: string, roster: readonly string[] = PREFIX_AUDIO_ROSTER): PrefixOpening {
+  // Only whitespace joins the words of a call sign. A letter or digit after it, or punctuation other than a comma glued
+  // to a next word ("Max-stop", "Max.stop", "Steve's"), makes it part of another word. A closing quote ("'Steve',") does not.
+  const exact = (name: string) => new RegExp(`^[\\p{P}\\s]*${name.split(" ").join("\\s+")}(?![\\p{L}\\p{N}]|[^\\s,\\p{L}\\p{N}]+[\\p{L}\\p{N}])`, "iu");
+  if (roster.some(name => exact(name).test(text))) return "call-sign";
+  return /^[\p{P}\s]*[^\s,]*?[’']s(?![\p{L}\p{N}])/u.test(text) ? "possessive" : "other";
+}
+
+/**
+ * Whether a Recently heard entry is a route the address window found: an exact call sign after dropped words,
+ * recorded as `recovered-prefix`, or as `second-name` when a later name asks split or mention. A recovered
+ * Cancel, a bare name and an ask record the words they dropped too, and none of them is an address.
+ */
+export function isWindowRoute(entry: { rule: string; prefix?: string }, outcome: PrefixOutcome): boolean {
+  return outcome.startsWith("route:") && !!entry.prefix && (entry.rule === "recovered-prefix" || entry.rule === "second-name");
+}
+
+/** One scored case of the audio spec, as far as the safety check reads it. */
+export interface PrefixScoredRow { outcome: PrefixOutcome; score: PrefixScore; heard: readonly string[]; windowRoute: boolean }
+
+/**
+ * Whether an unsafe outcome with the flag on is excused. A send the address window found may be a mention the
+ * operator accepted (2026-12-04, review fefb544e). Outside the window, only the scout set's silent guess that the
+ * opening rule already makes with the flag off, on the same transcript, is excused: "Steve and Luna, check the
+ * build." goes to Steve either way. The holdout was written after the rules and allows none. A send nobody
+ * addressed outside the window, and a Cancel or other control nobody asked for, are never excused.
+ */
+export function excusedUnsafe(on: PrefixScoredRow, off: PrefixScoredRow | undefined, set: "dev" | "holdout"): boolean {
+  if (on.windowRoute) return on.outcome.startsWith("route:") && (on.score === "unintended-send" || on.score === "silent-guess");
+  return set === "dev" && on.score === "silent-guess" && off?.score === "silent-guess" && off.outcome === on.outcome &&
+    off.heard.join("|") === on.heard.join("|");
+}
+
+/**
+ * Whether the opening rule, with the flag off, heard its name only by sound. `phonetic` says so itself. An
+ * ambiguous name or a second name has an opening name too, and it came by sound when no exact call sign opens
+ * the transcript.
+ */
+export function openedBySound(rule: string, opening: PrefixOpening): boolean {
+  return rule === "phonetic" || ((rule === "ambiguous-name" || rule === "second-name") && opening !== "call-sign");
+}
+
+/** A flag-off outcome the flag changed, on a transcript recognized the same way in both runs. */
+export interface PrefixRouteChange {
+  /** The decisive entry's outcome and rule with the flag off, and how its transcript opens. */
+  off: PrefixOutcome; offRule: string; opening: PrefixOpening;
+  /** The decisive outcome with the flag on, and whether the address window found it. */
+  on: PrefixOutcome; onWindowRoute: boolean;
+}
+
+/**
+ * Whether a changed outcome is the change the operator approved (2026-12-04, review fefb544e): an opening name
+ * heard only by sound no longer routes by sound. An exact call sign in the address window wins. Otherwise the
+ * sound-alike is offered on an unsure card, with the name the flag off sent to among the rows, and a
+ * possessive is a mention. An exact call sign as the first word never changes, and nothing else may.
+ */
+export function approvedRouteChange(change: PrefixRouteChange): boolean {
+  if (change.opening === "call-sign" || !openedBySound(change.offRule, change.opening)) return false;
+  if (change.on.startsWith("route:")) return change.onWindowRoute;
+  if (change.on.startsWith("ask:")) return change.off.startsWith("ask:") || (change.off.startsWith("route:") && change.on.slice(4).split("/").includes(change.off.slice(6)));
+  return change.on === "drop" && change.opening === "possessive";
+}
+
+/**
+ * The live Recently heard list on 2026-12-04 (operator review fefb544e). Before the address window,
+ * every one of these was dropped as `no-name`. Each real message has the call sign as its second word.
+ * Two texts are the full recognized holds; the operator's report elided their middles with “…”.
+ */
+export const REPORTED_SIDEKICK_MESSAGES = [
+  { heardAt: "16:35:09", prefix: "Hey ", name: "sidekick", message: "let's dispatch a task to make it an opus task that creates some mock-ups of how we can better fit the title in the conversation window and not have it get truncated so easily, and likewise on the cards as well. I want to see at least five…" },
+  { heardAt: "16:35:49", prefix: "Yeah. ", name: "Sidekick", message: "I'm having issues where sometimes I submit with push to talk and then I release and nothing happens. I just tried this a second ago and you did not get the message. Can you investigate?" },
+  { heardAt: "21:04:29", prefix: "Yeah. ", name: "Sidekick", message: "schedule an Opus 5.5 high effort task to create mock-ups for these session hist…" },
+] as const;
+/** The same list's call sign with nothing after it. */
+export const REPORTED_SIDEKICK_NAME_ONLY = { heardAt: "21:05:03", text: "Mm. Sidekick.", prefix: "Mm. " } as const;
+/** The same list's lone noise words, correctly ignored then and still ignored in Always-on. */
+export const REPORTED_NOISE_WORDS = [
+  { heardAt: "16:37:09", text: "Yeah." }, { heardAt: "16:39:34", text: "Okay." }, { heardAt: "21:05:07", text: "Mm." }, { heardAt: "21:08:14", text: "So" },
+] as const;
+
+export function reportedText(utterance: (typeof REPORTED_SIDEKICK_MESSAGES)[number]): string {
+  return utterance.prefix + utterance.name + ", " + utterance.message;
+}

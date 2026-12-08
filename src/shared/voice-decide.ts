@@ -246,21 +246,31 @@ export const VOICE_CONFIDENCE_FLOOR = 0.98;
 export const VOICE_ROUTING_JOB_RUNGS: Record<LlmRunnerId, { enabled: boolean; floor: number; why: string }> = {
   claude: { enabled: false, floor: 0.9, why: "Haiku routing is off: its retest missed the five-second deadline" },
   codex: { enabled: true, floor: VOICE_CONFIDENCE_FLOOR, why: "" },
+  // Gemini is reachable only as the Voice routing job's chosen provider (a Gemini roster is a
+  // mixed roster to `voiceRoutingRunner`). No retest has measured it against the five-second
+  // deadline, so it ships off, like Haiku before its retest.
+  gemini: { enabled: false, floor: VOICE_CONFIDENCE_FLOOR, why: "Gemini routing is off: it has not been measured against the five-second deadline" },
 };
 
-/** The model each provider's job runs by default, as a person reads it. */
-const VOICE_ROUTING_MODEL_NAME: Record<LlmRunnerId, { model: string; agents: string }> = {
+/**
+ * The model each homogeneous-roster provider's job runs by default, as a person reads it.
+ * Only the runners `voiceRoutingRunner` picks from a roster have a row: any other provider is
+ * reached through the mixed-roster rule, which the sentence below already describes.
+ */
+const VOICE_ROUTING_MODEL_NAME: Partial<Record<LlmRunnerId, { model: string; agents: string }>> = {
   claude: { model: "Haiku", agents: "Claude" },
   codex: { model: "Luna", agents: "Codex" },
 };
 
 /** What routing does with no decision model: the job rungs that are on, or the roster rows. */
 export function voiceRoutingWithoutProvider(rungs = VOICE_ROUTING_JOB_RUNGS): string {
-  const on = (Object.keys(rungs) as LlmRunnerId[]).filter((runner) => rungs[runner].enabled);
-  if (on.length === Object.keys(rungs).length) return `routing uses ${on.map((r) => VOICE_ROUTING_MODEL_NAME[r].model).join(" or ")}`;
+  const roster = (Object.keys(rungs) as LlmRunnerId[]).filter((runner) => VOICE_ROUTING_MODEL_NAME[runner]);
+  const name = (runner: LlmRunnerId) => VOICE_ROUTING_MODEL_NAME[runner]!;
+  const on = roster.filter((runner) => rungs[runner].enabled);
+  if (on.length === roster.length) return `routing uses ${on.map((r) => name(r).model).join(" or ")}`;
   if (on.length === 0) return "routing shows the candidates for you to pick";
-  const parts = on.map((r) => `${VOICE_ROUTING_MODEL_NAME[r].model} for ${VOICE_ROUTING_MODEL_NAME[r].agents} sessions`);
-  const off = (Object.keys(rungs) as LlmRunnerId[]).filter(r => !rungs[r].enabled);
-  const manual = off.map(r => VOICE_ROUTING_MODEL_NAME[r].agents).join(" and ");
+  const parts = on.map((r) => `${name(r).model} for ${name(r).agents} sessions`);
+  const off = roster.filter(r => !rungs[r].enabled);
+  const manual = off.map(r => name(r).agents).join(" and ");
   return `routing uses ${parts.join(" and ")}. ${manual} sessions show roster choices. Mixed rosters use the Voice routing job if its model is enabled, or show roster choices.`;
 }

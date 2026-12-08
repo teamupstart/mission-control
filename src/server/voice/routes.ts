@@ -2,10 +2,15 @@ import { OpenCardsSchema, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, 
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
-import { askAloudPossible, askSentence, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { spokenNameLabel } from "@shared/voice-names.ts";
+import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
+import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
+import { VoiceHeardLog } from "./heard-log.ts";
+import { heardLogQueryRequested, HeardLogQuerySchema } from "@shared/voice-heard-log.ts";
 import { defaultVoiceDecider, type VoiceDecider } from "./decide.ts";
 import { decisionKeyAvailability, decisionKeyRevisions, removeDecisionKey, saveDecisionKey, savedDecisionKeys } from "./decision-key.ts";
 import {
@@ -22,6 +27,7 @@ import { endedOnShutdown } from "../http-shutdown.ts";
 import { trustedLoopbackJsonRequest } from "../loopback.ts";
 import { createMiddleware } from "hono/factory";
 import {
+  heardCaptureMode,
   VOICE_FLAG,
   VOICE_BACKENDS,
   VOICE_CAPTURE_LOCK_HEADER, VOICE_CAPTURE_PID_HEADER,
@@ -513,6 +519,8 @@ export function registerVoiceUtteranceRoutes(
   questions?: VoiceQuestions,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
+  // The confirmation line spoken last, so the next voice focus says a different one.
+  let lastFocusLine: number | null = null;
   const router = new VoiceRouter(() => voiceStateStore.routingState(), () => getVoiceConfig().cancelWindow, deliverer, publish, decider,
     () => voiceStateStore.hostNowUs(), questions, {
       resolving() { voiceStateStore.warmForAsk(); },
@@ -522,7 +530,25 @@ export function registerVoiceUtteranceRoutes(
         if (sentence) voiceStateStore.speech.open("ask", sentence, card.id);
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
+      focused(target, background) {
+        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.callDetected())) return;
+        const name = spokenNameLabel(target);
+        if (background) {
+          voiceStateStore.speech.open("confirmation", focusBackgroundLine(name), null);
+          return;
+        }
+        const { line, index } = focusConfirmationLine(name, lastFocusLine);
+        lastFocusLine = index;
+        voiceStateStore.speech.open("confirmation", line, null);
+      },
     }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
+  // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
+  const heardLog = new VoiceHeardLog({
+    enabled: () => getVoiceConfig().heardLog,
+    roster: () => voiceStateStore.routingState().roster,
+    mode: () => heardCaptureMode(voiceStateStore.routingState().mode),
+  });
+  router.heard.log = heardLog;
   app.post("/api/voice/form-submit/:id/refuse", gate, limitBody, async c => {
     const parsed = await parseBody(c, z.object({ missing: z.int().positive() }).strict());
     if (!parsed.ok) return parsed.res;
@@ -537,6 +563,16 @@ export function registerVoiceUtteranceRoutes(
     const parsed = await parseBody(c, z.object({ invoked: z.boolean() }).strict());
     if (!parsed.ok) return parsed.res;
     const ok = router.completeInbox(c.req.param("id"), parsed.data.invoked);
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/claim", gate, c => {
+    const ok = router.claimFocus(c.req.param("id"));
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/complete", gate, limitBody, async c => {
+    const parsed = await parseBody(c, z.object({ result: z.enum(VOICE_FOCUS_RESULTS), reason: z.string().max(512).optional() }).strict());
+    if (!parsed.ok) return parsed.res;
+    const ok = router.completeFocus(c.req.param("id"), parsed.data.result, parsed.data.reason);
     return c.json({ ok }, ok ? 200 : 409);
   });
   app.put("/api/voice/open-cards", gate, limitBody, async c => {
@@ -698,18 +734,36 @@ export function registerVoiceUtteranceRoutes(
       const authorized = heldBeforeRelease ? voiceStateStore.releasedCapture(release.revision)?.at === release.at
         : current.capture && voiceStateStore.resolveCaptureRevision(submitted, current) === current.revision;
       if (!authorized) return c.json({ accepted: false });
-      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, startHostUs: startUs, speechStartHostUs: onsetUs,
+      // A local hold is speech captured under a verified direct push-to-talk grant and released by its key.
+      const localHold = heldBeforeRelease && releaseUs !== undefined;
+      return c.json({ accepted: await router.accept(parsed.data, { heldBeforeRelease, localHold, startHostUs: startUs, speechStartHostUs: onsetUs,
         captureKey, dictation: dictation ?? null, onCapacity: allowRetry }) });
     } finally {
       if (captureKey) router.speechFinished(captureKey);
     }
   });
+  // Recently heard, and the heard log behind it. `since`, `before`/`beforeId`, `ids` and `limit` ask
+  // for a page of the log as well, paged over the log alone. Ambient speech: the same gate as every
+  // voice route, never cached.
   app.get("/api/voice/heard", gate, (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ entries: router.heard.list() });
+    const raw = c.req.query();
+    const entries = router.heard.list();
+    if (!heardLogQueryRequested(raw)) return c.json({ entries, log: heardLog.status() });
+    const { since, before, beforeId, ids, limit } = raw;
+    const query = HeardLogQuerySchema.safeParse({ since, before, beforeId, ids, limit });
+    if (!query.success) return c.json({ error: query.error.issues[0]?.message ?? "Invalid heard log query." }, 400);
+    return c.json({ entries, log: heardLog.list(query.data) });
   });
+  // Clear in Recently heard deletes what it shows: the in-memory list and the stored log.
   app.delete("/api/voice/heard", gate, (c) => {
     router.clearHistory();
+    heardLog.clear();
+    return c.body(null, 204);
+  });
+  // Clear log in Settings > Voice deletes the stored log only.
+  app.delete("/api/voice/heard/log", gate, (c) => {
+    heardLog.clear();
     return c.body(null, 204);
   });
   app.post("/api/voice/cards/:id/cancel", gate, (c) => {

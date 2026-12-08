@@ -56,6 +56,7 @@ const BUILTIN_RESIDENT_SETTINGS: Record<string, BuiltinResidentSettings> = {
     authority: { inspectOtherSessions: true },
   },
   "agent-shepherd": {
+    identity: { referenceName: "Shepherd" },
     // Preserve this shipped profile’s existing server set when reconciling an upgrade.
     mcp: { nativeSources: "pinned" },
     execution: { agent: "claude", model: "claude-sonnet-5-5", effort: "xhigh" },

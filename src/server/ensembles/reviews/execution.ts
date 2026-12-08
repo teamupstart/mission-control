@@ -1,6 +1,6 @@
-import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
+import { resolveLlmEffort, resolveLlmRunner, type LlmRunnerAvailability, type LlmRunnerId, type ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
-import { providerModelDefault } from "@shared/model.ts";
+import { guardProviderModel, providerModelDefault } from "@shared/model.ts";
 import { workflowPersonaModelSpec } from "@shared/workflow.ts";
 import type { ThinkingLevel } from "@shared/types.ts";
 import type { EnsembleEvaluatorGuidance } from "@shared/ensemble.ts";
@@ -34,6 +34,8 @@ export interface ComparativeExecutionDeps {
   jobModel(runnerId: LlmRunnerId): string;
   jobRunner: ResolvedLlmRunner;
   jobEffort?: ThinkingLevel | null;
+  /** The daemon's live runner gate. A pinned runner behind a flag that is off falls back. */
+  available: LlmRunnerAvailability;
 }
 
 export function resolveEvaluatorExecution(
@@ -45,13 +47,19 @@ export function resolveEvaluatorExecution(
   const explicitModel = pins.model ?? (guidance.kind === "persona" ? guidance.model : null);
   const pinned = explicitRunner !== null || explicitModel !== null;
   const runner = explicitRunner !== null
-    ? resolveLlmRunner(explicitRunner, undefined)
+    ? resolveLlmRunner(explicitRunner, undefined, deps.available)
     : pinned ? deps.appRunner : deps.jobRunner;
+  // A pinned model is checked against the provider that actually runs: a judge pinned to
+  // Gemini whose provider fell back must not hand `gemini-2.5-pro` to Claude.
   const modelId = pinned
-    ? resolveModelChoice(
-        { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced") },
-        explicitModel,
-        deps.personaEnvModel,
+    ? guardProviderModel(
+        runner.id,
+        resolveModelChoice(
+          { ...workflowPersonaModelSpec(runner.id), fallback: providerModelDefault(runner.id, "balanced") },
+          explicitModel,
+          deps.personaEnvModel,
+        ).id,
+        "balanced",
       ).id
     : deps.jobModel(runner.id);
   const personaEffort = guidance.kind === "persona" ? guidance.effort : undefined;

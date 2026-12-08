@@ -1002,12 +1002,16 @@ for (const scenario of [
     assert.equal(await tick(), true);
     assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision?.outcome, "retired");
     assert.equal(verifyPrompts.length, 0);
-    assert.equal(diffRead.mock.callCount(), 0, "artifact-only retirement occurs before evidence collection");
+    // A bugfix task's wording never retires it; its mockup-only diff does, before verification.
+    assert.equal(diffRead.mock.callCount(), 1, "the artifact-only diff retires the first turn");
     assert.deepEqual(runs(), []);
 
     refiner();
     recordTranscript([["user", MOCKUP_OBJECTIVE], offered, ["user", selection], ["assistant", "Counts are implemented in the product."]]);
-    implemented = true;
+    // A stated preference authorizes nothing, so that session's checkout still holds only the
+    // mockup; the diff, not the wording of the unchanged mockup objective, is what retires it.
+    // Recovery starts from an artifact retirement, so its implementation lands only afterwards.
+    implemented = scenario !== "preference only" && scenario !== "recovery";
     submitEcho(d.registry, d.noteKey, selection, now + 4, transcriptPath);
     workAndPark(d.registry, d.noteKey, now + 5);
     assert.equal(await tick(), false, "unreconciled instructions cannot consume the new generation");
@@ -1019,6 +1023,7 @@ for (const scenario of [
       assert.equal(d.registry.getQueue(d.sessionId)?.promptedDecision?.outcome, "retired");
       assert.equal(await tick(), false, "the consumed generation never reopens");
       assert.deepEqual(runs(), []);
+      implemented = true;
 
       revision = 3;
       instruction = "The requested deliverable is the product implementation of counts on section headings. Verify the existing change and hand it to the bound workflow.";
@@ -1092,7 +1097,7 @@ for (const scenario of [
       assert.ok(verifyPrompts[0]?.includes("focused tests and verification"));
     } else {
       assert.equal(verifyPrompts.length, 0);
-      assert.equal(diffRead.mock.callCount(), scenario === "artifact diff" ? 1 : 0);
+      assert.equal(diffRead.mock.callCount(), 1 + (retired ? 1 : 0));
     }
     const completion = d.registry.getQueue(d.sessionId)?.promptedDecision;
     if (claimed) {

@@ -505,7 +505,7 @@ test("standing-instruction mechanisms preserve every persisted index", () => {
   assert.deepEqual(STANDING_INSTRUCTIONS_MECHANISMS, [
     "none", "prompt-prefix", "claude-append-system-prompt",
     "claude-sdk-system-prompt-append", "codex-developer-instructions",
-    "pi-append-system-prompt",
+    "pi-append-system-prompt", "gemini-home-memory",
   ]);
   // Both Pi runtimes name the SAME mechanism, and that is the point rather than a
   // coincidence: `--append-system-prompt` is the CLI spelling of the resource-loader option
@@ -515,4 +515,8 @@ test("standing-instruction mechanisms preserve every persisted index", () => {
   assert.equal(standingInstructionsChannel("pi", "sdk"), "pi-append-system-prompt");
   // Codex terminal is now the live prover of the prompt-prefix fallback.
   assert.equal(standingInstructionsChannel("codex", "terminal"), null);
+  // Gemini CLI carries the block out of band on both runtimes, in the global memory file of
+  // the launch's private home, so neither runtime's turn one carries it.
+  assert.equal(standingInstructionsChannel("gemini", "sdk"), "gemini-home-memory");
+  assert.equal(standingInstructionsChannel("gemini", "terminal"), "gemini-home-memory");
 });

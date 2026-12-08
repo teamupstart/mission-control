@@ -1,5 +1,7 @@
 import { useState } from "react";
-import type { LlmRunnerId } from "@shared/llm.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { pickableLlmProviders, type LlmRunnerId } from "@shared/llm.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { LlmProviderView, ThinkingLevel } from "@shared/types.ts";
 import { personaEffortLevels } from "@shared/workflow.ts";
 import type { WorkflowNodeExecutionOverride } from "@shared/workflow.ts";
@@ -86,6 +88,7 @@ export function NodeExecutionEditor({
   /** Called only with a complete pair, or with null to restore inheritance. */
   onChange: (override: WorkflowNodeExecutionOverride | null) => void;
 }): React.JSX.Element {
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const [state, setState] = useState<NodeExecutionFormState>(
     () => nodeExecutionFormState(override, seed),
   );
@@ -154,7 +157,7 @@ export function NodeExecutionEditor({
                 {!providers.some((provider) => provider.id === state.runner) && (
                   <option value={state.runner}>{state.runner}</option>
                 )}
-                {providers.map((provider) => (
+                {pickableLlmProviders(providers, geminiEnabled, state.runner).map((provider) => (
                   <option key={provider.id} value={provider.id}>{provider.label}</option>
                 ))}
               </select>

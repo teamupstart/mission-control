@@ -315,6 +315,7 @@ function ReportAnswer({
                 tooltip="Send this reply to the agent as your message. It marks the report read"
                 disabled={busy || !draft.trim()}
                 cardOpen
+                dialogDefault
                 onDictate={text => run(onReply, text)}
                 dictateDisabled={busy}
                 onClick={() => run(onReply, draft)}

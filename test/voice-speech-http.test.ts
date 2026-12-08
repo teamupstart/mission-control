@@ -24,7 +24,7 @@ import { Hono } from "hono";
 import { act, app, applyFeatureFlagIntent, capture, home, listenerId, post, readHeard, registry, token, utterancePath, voiceStateStore as store } from "./helpers/voice-http.ts";
 import { VoiceStateStore } from "../src/server/voice/state.ts";
 import { registerVoiceRoutes } from "../src/server/voice/routes.ts";
-import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE } from "../src/shared/voice.ts";
+import { VOICE_CONFIG_DEFAULTS, VOICE_HELLO_LAPSE_MS, VOICE_LISTENER_PROTOCOL_VERSION, VOICE_MODEL_STATE_NONE, VoiceShellReportSchema } from "../src/shared/voice.ts";
 import { VOICE_INSTANCE_HEADER, VOICE_SPEECH_DEFAULT_NEURAL } from "../src/shared/voice-speech.ts";
 
 Object.assign(process.env, fixtureSupervisorEnv);
@@ -2184,6 +2184,26 @@ for (const playing of [false, true]) {
     assert.equal(ask.state, "stopped");
     assert.equal(store.speech.held, false);
     assert.equal((await p.poll()).capture, true, "the held shortcut captures once the player confirms silence");
+  });
+}
+
+for (const playing of [false, true]) {
+  test(`a call that starts stops a ${playing ? "playing" : "ready"} focus confirmation through the holder`, async t => {
+    const p = player();
+    await p.announce(); await p.hello();
+    t.after(() => store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: false })));
+    const line = store.speech.open("confirmation", "You're talking to Steve.", null)!;
+    assert.equal(line.state, "ready");
+    if (playing) {
+      assert.equal((await p.pickup()).speak.id, line.id);
+      assert.equal((await p.event(line.id, "started")).status, 200);
+      assert.equal(line.state, "speaking");
+    }
+    store.acceptShellReport(VoiceShellReportSchema.parse({ callActive: true }));
+    assert.equal(line.state, "stopping", "already handed to the listener, it stops through the stop handshake");
+    assert.deepEqual((await p.poll()).speak, { id: line.id, stop: true });
+    assert.equal((await p.event(line.id, "ended")).status, 200);
+    assert.equal(line.state, "stopped");
   });
 }
 

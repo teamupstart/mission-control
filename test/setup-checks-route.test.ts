@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { rmSync } from "node:fs";
 import { availableSetupDependencyIds } from "../src/shared/conductor-integration.ts";
-import { SETUP_DEPENDENCY_INFO, setupFamilyFlagOn } from "../src/shared/setup-catalog.ts";
+import { setupDependencyFlagOn } from "../src/shared/setup-catalog.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Setup reports every dependency the build offers; ai-conductor is withheld while its
-// integration is hidden (`shared/conductor-integration.ts`), and a family behind a preview flag
-// (Voice) while that flag is off, which it is in this fixture's fresh database.
+// integration is hidden (`shared/conductor-integration.ts`), and any family or dependency behind
+// a preview flag (Voice, Gemini CLI) while that flag is off, which it is in this fixture's fresh database.
 const SETUP_DEPENDENCY_IDS = availableSetupDependencyIds()
-  .filter((id) => setupFamilyFlagOn(SETUP_DEPENDENCY_INFO[id].family, () => false));
+  .filter((id) => setupDependencyFlagOn(id, () => false));
 
 const home = tempDir("mission-setup-route-");
 process.env.MISSION_HOME = home;

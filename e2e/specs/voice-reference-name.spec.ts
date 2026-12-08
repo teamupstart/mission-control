@@ -54,6 +54,15 @@ test("Bug Fix Inspector ships with Bugfix as its reference name", async ({ dashb
   await shoot(identity, "bug-fix-inspector-reference-name");
 });
 
+test("Agent Shepherd ships with Shepherd as its reference name", async ({ dashboard: page, daemon }) => {
+  await setFlag(daemon, "voice", true);
+  await page.goto(`${daemon.baseURL}/#/residents/builtin%3Aagent-shepherd`);
+  const editor = page.getByRole("region", { name: "Resident profile Agent Shepherd" });
+  const identity = editor.getByRole("region", { name: "Identity", exact: true });
+  await expect(identity.getByLabel("Name", { exact: true })).toHaveValue("Agent Shepherd");
+  await expect(referenceNameOf(identity)).toHaveValue("Shepherd");
+});
+
 test("a reference name set on a resident's profile is checked as it is typed, survives a restart, and the roster says it", async ({ dashboard: page, daemon }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 1500, height: 1100 });

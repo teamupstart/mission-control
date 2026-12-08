@@ -1,8 +1,10 @@
 import type { OpenCardsReport, VoiceAnswer, VoiceTimeBounds } from "@shared/voice-answers.ts";
 import { optionLetter, VOICE_DASHBOARD_CONFIRM_MS, voiceFocusClockSkewMs, voiceReplyState } from "@shared/voice-answers.ts";
-import type { ReviewItem } from "@shared/types.ts";
+import type { ReviewItem, ServerEvent } from "@shared/types.ts";
 import type { SpokenName } from "@shared/voice-names.ts";
 import type { VoiceDecider } from "./decide.ts";
+
+export type VoiceFocusSessionEvent = Extract<ServerEvent, { type: "voice_focus_session" }>;
 
 export interface VoiceQuestions {
   inbox?: {
@@ -21,6 +23,8 @@ export interface VoiceQuestions {
   dictate?(windowId: string, target: string, text: string, capture: string, interim: boolean): void;
   probeDictation?(windowId: string, sequence: number): void;
   confirmFocus(windowId: string, sequence: number): void;
+  /** Ask one dashboard window to open a session's conversation with the caret in its message box. */
+  focusSession?(event: VoiceFocusSessionEvent): void;
 }
 
 interface CardReportTiming {
@@ -59,6 +63,10 @@ export class VoiceOpenCards {
   private confirmationSequence = 0;
   private readonly confirmations = new Map<number, { windowId: string; finish: (ok: boolean) => void; dictation?: (target?: string) => void }>();
   private readonly openingQuestions = new Set<() => void>();
+  /** When each dashboard window last reported focus, for a voice focus while none holds it. */
+  private readonly lastFocusUs = new Map<string, number>();
+  /** Called when a window's stream closes, so a focus request sent to it stops waiting on it. */
+  readonly closed = new Set<(windowId: string) => void>();
 
   constructor(private readonly changed: () => void = () => {}, private readonly observed?: (report: OpenCardsReport) => void) {}
 
@@ -74,6 +82,7 @@ export class VoiceOpenCards {
       if (this.streams.get(windowId) !== token) return;
       this.streams.delete(windowId);
       for (const request of this.confirmations.values()) if (request.windowId === windowId) request.finish(false);
+      for (const listener of this.closed) listener(windowId);
       // Keep the report for reconnection, but its footer cannot show a live countdown.
       if (this.reports.has(windowId)) this.reportChanged();
       setTimeout(() => {
@@ -114,7 +123,10 @@ export class VoiceOpenCards {
     this.reports.set(report.windowId, { report: withdraw ? null : report, focusAtUs, revision, clockOffsetUs: stream.clockOffsetUs,
       observation, observationId, receivedAt, calibrating });
     if (!withdraw) this.observed?.(report);
-    if (!withdraw && report.focused) this.latestFocusUs = Math.max(this.latestFocusUs, focusAtUs);
+    if (!withdraw && report.focused) {
+      this.latestFocusUs = Math.max(this.latestFocusUs, focusAtUs);
+      this.lastFocusUs.set(report.windowId, focusAtUs);
+    }
     // The question was already drawn by the first receipt of this observation.
     const clamp = (stamp: number) => Math.max(stream.connectedAt, Math.min(stamp, receivedAt));
     const observedAt = this.current === report && observation
@@ -327,6 +339,28 @@ export class VoiceOpenCards {
     return live.length === 1 ? live[0] : undefined;
   }
 
+  /**
+   * The dashboard a voice focus moves: `owner`, the window whose field heard the command, while its
+   * stream is live; else the dashboard that holds focus; else the one focused most recently whose
+   * stream is still live. A standalone surface (the floating pill, the tray popover) is never one.
+   */
+  focusWindow(owner?: string): string | undefined {
+    if (owner && this.streams.has(owner)) return owner;
+    const current = this.current;
+    if (current) return current.windowId;
+    let latest: { windowId: string; at: number } | undefined;
+    for (const [windowId, at] of this.lastFocusUs) {
+      if (!this.streams.has(windowId) || !this.reports.get(windowId)?.report) continue;
+      if (!latest || at > latest.at) latest = { windowId, at };
+    }
+    return latest?.windowId;
+  }
+
+  /** Whether a window's stream is connected now. */
+  live(windowId: string): boolean {
+    return this.streams.has(windowId);
+  }
+
   footerOwner(reviewId: string): string | undefined {
     const current = this.current;
     return current?.cards.some(card => card.id === reviewId) ? current.windowId : undefined;
@@ -358,6 +392,7 @@ export class VoiceOpenCards {
       delete stream.resume;
     }
     this.reports.clear();
+    this.lastFocusUs.clear();
   }
 }
 

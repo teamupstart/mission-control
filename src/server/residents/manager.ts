@@ -3,7 +3,9 @@ import { residentProfileTasks } from "./store.ts";
 import { residentSpendProblem } from "./spend.ts";
 import { residentSkillIndex } from "./skill-index.ts";
 import { randomUUID } from "node:crypto";
-import { capabilitiesFor, harnessOffersRuntime } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessOffersRuntime, harnessUnavailableWhy } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import type {
   CreateResidentMcpServer,
@@ -353,6 +355,8 @@ export class ResidentManager {
     if (!isResidentAgent(settings.execution.agent)) {
       return `${settings.execution.agent} cannot run a resident`;
     }
+    const preview = harnessUnavailableWhy(settings.execution.agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+    if (preview) return preview;
     if (!harnessOffersRuntime(settings.execution.agent, "sdk")) {
       return `${settings.execution.agent} has no Agent SDK driver, so it cannot run a resident`;
     }

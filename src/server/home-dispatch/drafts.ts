@@ -24,7 +24,7 @@ import { PlanStoreError } from "../plans/store.ts";
 import { planDispatchBlock } from "../plans/skills.ts";
 import { listRepos, resolveRepoRoot } from "../repos.ts";
 import { prepareTaskRepositories } from "../task-repository-preparation.ts";
-import { TaskDependencyError, TaskEffortUnsupportedError, TaskPersonaError } from "../tasks.ts";
+import { TaskDependencyError, TaskEffortUnsupportedError, TaskHarnessUnavailableError, TaskPersonaError } from "../tasks.ts";
 import { getWorkflowPolicy } from "../workflows/config.ts";
 import { defaultPlanStorage, publishedWorkflows } from "./options.ts";
 import { requireHomeSession, type HomeSessionRow } from "./sessions.ts";
@@ -309,7 +309,11 @@ async function fileTask(
     return { ok: true, task };
   } catch (error) {
     if (error instanceof TaskDependencyError || error instanceof PlanStoreError) return fail(409, error.message);
-    if (error instanceof TaskEffortUnsupportedError || error instanceof TaskPersonaError) return fail(400, error.message);
+    if (
+      error instanceof TaskEffortUnsupportedError ||
+      error instanceof TaskHarnessUnavailableError ||
+      error instanceof TaskPersonaError
+    ) return fail(400, error.message);
     throw error;
   }
 }

@@ -1917,6 +1917,13 @@ with unparseable result text leaves the final call unspent.
 An unparseable legacy record with no evidence of clipping keeps its original generic retry.
 Every new reply must pass frozen-manifest validation.
 
+Direct Claude SDK Persona reviews allow three turns with built-in tools disabled. If the SDK
+reports that the turn limit was reached, the attempt records `persona_turn_limit` and the SDK
+diagnostic. A frozen review with a correction available retries once with an instruction to
+answer directly, if it fits the prompt. If the limit still prevents a verdict, the workflow follows the Persona's failure edge with no model verdict. Session
+feedback identifies the incomplete review so the next round can use a smaller scope or a
+different Persona model.
+
 A host that sleeps mid-call does not spend that budget. Model call timeouts count only time the
 host was awake, so a Mac that idle-sleeps on battery no longer times a call out on the next wake.
 A Persona call that fails anyway while the host slept through it, for example because its

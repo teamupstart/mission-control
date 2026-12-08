@@ -35,7 +35,10 @@ obligation:
 8. **Stuck** - a session the daemon's [stuck rules](#stuck-sessions) flagged, with the fix on
    the row. See [Stuck rows](#stuck-rows). Idle stalls are drawn in Idle instead of here.
 9. **Stuck finalizations** - a promotion that stopped on an error.
-10. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
+10. **Did not start** - a dispatch that did not start, with the `inbox-launch-failures` preview on.
+   See [Did not start (preview)](#did-not-start-preview). These rows are counted by the top bar's
+   **did not start**, never in **to answer**.
+11. **Reports** - agent reports waiting to be read. See [Agent reports](#agent-reports) below. They are read, not answered, so they are never
    in the **to answer** count.
 
 The count is the obligations the inbox is showing you, not its rows: a session holding three
@@ -156,7 +159,8 @@ nothing waits on it.
 An open report offers the answer its agent can take now, read from the live sessions and resident
 runs:
 
-- **The agent is running.** A reply box with **Send reply**. The reply is delivered through the
+- **The agent is running.** Use **Send reply** or press **Cmd+Enter** (**Ctrl+Enter** also works).
+  Plain Enter adds a line in the reply box. The reply is delivered through the
   session's outbox as your own message, exactly like one typed in the composer: queued behind a
   busy turn, echoed and captured the same way, and it counts toward the agent's Goal. It names the
   report it answers and restates it, then gives your words:
@@ -474,6 +478,36 @@ from its report card, stops its notifications. Its reports stay listed in the in
 tab and in the Inbox mark's neutral unread-reports badge; use the Reports category or a report's
 **Dismiss** to take them out.
 
+### Did not start (preview)
+
+With the `inbox-launch-failures` [preview](feature-flags.md#shipped-flags) on, every open
+[launch failure](dispatch-and-backlog.md#when-a-dispatch-does-not-start) is also a row in the
+**Did not start** section, after **Stuck finalizations**. Attempts of the same work that failed
+for the same reason share one row, as they share one tile. Each row names the task, its kind and
+the phase it stopped in, prints the whole reason, says how many attempts failed that way and how
+long ago the last one did, and says what Mission Control will do next:
+
+- **Back in Backlog**: it starts again on its next dispatch.
+- **Did not start** with nothing kept: nothing retries it until you press **Retry** (or, for a
+  resident, **Launch again**).
+- **Session kept** or **worktree kept**: nothing retries it, because a retry would reclaim the
+  worktree the agent may still be using or discard the kept checkout. Open the session, or look at
+  the checkout, before you retry or cancel the task.
+
+The row carries the same **Retry**, **Launch again**, **Open profile**, **Open**, **Report bug**
+and **Dismiss** buttons as the board, plus **Show**, which closes the inbox and shows the failure
+on the board. **Dismiss** dismisses the launch failure itself, so the row, the board tile and
+**did not start** clear together, and the task keeps its reason. The inbox's own dismissal store
+is not used. Inbox categories do not filter these rows, and they are listed even while your inbox
+dismissals are still loading.
+
+A row is never counted in **to answer** or the Inbox mark, because **did not start** already
+counts it, and it is listed under the inbox's **All** tab only, never **To answer**. The inbox header adds **N did not start** instead. With the preview on, clicking
+**did not start** in the top bar opens the inbox on the newest failure's row instead of the board.
+With the preview off, the inbox and **did not start** are unchanged.
+`e2e/specs/inbox-launch-failures.spec.ts` covers a real failed dispatch reaching the row and
+Dismiss clearing the row and the top bar figure.
+
 ### Inbox in the title bar (preview)
 
 With the `inbox-title-bar` [preview](feature-flags.md#shipped-flags) on, the title bar ends in an
@@ -520,6 +554,10 @@ way into an ask opens the Inbox on that ask:
 
 Without the preview, these routes open the session's review queue. A Board card's ask flags open
 it too; before, they were labels only.
+
+An Inbox opened while it is held lists no question yet. Once it can be read, it selects the item
+that open asked for, as if it had just opened. If you picked a row or a tab in the meantime, your
+choice stays.
 
 **Focus.** At full width, the selected row takes focus and scrolls into view. When the Inbox is
 narrow enough that the selected item fills it, the item pane takes focus instead. With nothing to
@@ -856,6 +894,14 @@ of sentences written by Haiku over what actually happened, a deterministic rollu
 beneath it ("1 stuck · 3 finished"), and the per-event lines with what needs you
 first. Repeats coalesce, so a session that finished twice is one line with a count,
 not two notifications. A quiet window produces nothing at all.
+
+With the [Achievements](achievements.md) preview on, achievements earned while you were away are
+lines in the same card, before the event lines, and no celebration follows: a level reached leads
+on a gold band, the rollup gains "2 achievements · 1 level", and **Open achievements** opens your
+track. Unlike the rest of the digest these lines are not read once: the daemon rebuilds them from
+the achievements store on every read until a dashboard has shown them, so a lost response or a
+restart never loses them, and a dashboard opened after you came back still shows them (see
+[Celebrations](achievements.md#celebrations)).
 
 Away state lives in the daemon, not the browser, so it survives closing the tab -
 which is the case it exists for. The digest is read once; a refresh won't re-announce

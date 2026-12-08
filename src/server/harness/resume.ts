@@ -15,6 +15,7 @@ import { LAUNCH_SCRIPT_FILE } from "../terminal/launch-process.ts";
 import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeaseRoot,
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
+import { standingInstructionsForResume } from "../instructions/resume.ts";
 
 export interface ResumeContext {
   managed: boolean;
@@ -110,13 +111,21 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
   const dispose = () => { preparing.delete(lease.id); return revokeResumeLease(lease); };
   try {
     const harness = harnessFor(session.agent);
-    // SDK launch history has no durable subset ledger. Preserve the complete vocabulary.
+    // SDK launch history has no durable subset ledger. Preserve the complete vocabulary - for a
+    // harness that has one. A harness with no Mission tools integration (`missionTools: null`)
+    // launched this conversation without tools on either runtime, so being managed asks it to
+    // carry nothing; tools the task itself requires still refuse below, exactly as dispatch does.
+    const carriesTools = harness.missionTools !== null;
     const requiredTools = [...new Set([...context.requiredTools,
-      ...(session.runtime === "sdk" ? MISSION_MCP_TOOLS : [])])];
-    const needsTools = context.managed || requiredTools.length > 0;
+      ...(session.runtime === "sdk" && carriesTools ? MISSION_MCP_TOOLS : [])])];
+    const needsTools = (carriesTools && context.managed) || requiredTools.length > 0;
     if (needsTools && requiredTools.length === 0) requiredTools.push(...MISSION_MCP_TOOLS);
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;
+    let toolsEnv: Record<string, string> = {};
+    // The launch's snapshot, carried whether or not this resume is managed: a conversation whose
+    // task is gone resumes unmanaged and still has the rules it launched with.
+    const standingInstructions = standingInstructionsForResume(session.agentSessionId ?? session.id);
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -131,10 +140,15 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         const checked = await verifyMissionMcpTools(requiredTools, descriptor);
         if (!checked.ok) throw new Error(checked.reason);
       }
-      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home,
-        requiredTools });
+      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
+        requiredTools, standingInstructions });
       argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
+    } else if (standingInstructions && harness.resumeStandingInstructions) {
+      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions });
+      argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
@@ -144,7 +158,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     argv.push(...advisor.args);
     const workUnitId = context.workUnitId ?? null;
     const env = agentSubprocessEnv({}, { stateHome: lease.home, loopbackAccess: true, cwd: session.cwd,
-      extraEnv: { ...advisor.env, ...workUnitEnv(workUnitId) } });
+      extraEnv: { ...advisor.env, ...toolsEnv, ...workUnitEnv(workUnitId) } });
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;

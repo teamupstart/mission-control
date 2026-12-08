@@ -6,6 +6,7 @@ import {
   decidePromptedWrapup,
   planPromptedWrapup,
   promptedVerificationHistory,
+  promptedWrapupBlock,
 } from "../src/server/foreman/prompted-wrapup.ts";
 import type { PromptedConfig, PromptedInput } from "../src/server/foreman/prompted-wrapup.ts";
 import { VERIFY_FAILURE_CAP, tickTargets } from "../src/server/foreman/queue-machine.ts";
@@ -22,6 +23,7 @@ import type {
   WorkItem,
 } from "../src/shared/types.ts";
 import { mkMuxHandle, mkTaskSummary } from "./helpers/session-fixture.ts";
+import { PERSONA_REVIEW_BUG_INTENT, SYMPTOMS_ONLY_BUG_INTENT } from "./fixtures/foreman-bug-report-intents.ts";
 
 // The `prompted` wrap-up trigger. Same discipline as queue-machine.test.ts: the
 // decision is pure with `now` injected, so the whole policy is a table.
@@ -299,17 +301,86 @@ test("a report the operator kept off a PR still retires, so a recurring mission 
   // #1807. The reconciled objective of a weekday report mission carried the operator's
   // "Do not open a PR." as an operator-only handoff. A skip leaves the generation armed and
   // records nothing, so the mission task stayed running and blocked its next occurrence.
-  // Retiring sends nothing to the agent, which is all the hold reserves.
+  // Retiring sends nothing to the agent, which is all the hold reserves. A report mission
+  // concludes as a Scout, or as a session whose wording is the evidence of its output; a ship
+  // task's wording no longer retires it, so the same report under a ship kind is held.
   const objective = "Write the weekly dependency report. Do not open a PR.\nAutomatic handoff: operator only";
-  const r = decide({ session: mkSession({ task: mkTaskSummary({ kind: "ship" }) }), intent: mkIntent({ objective }) });
+  const r = decide({ intent: mkIntent({ objective }) });
   assert.equal(r.kind, "retire");
   assert.match(r.kind === "retire" ? r.why : "", /review artifact/);
+  const scout = decide({ session: mkSession({ task: mkTaskSummary({ kind: "scout" }) }), intent: mkIntent({ objective }) });
+  assert.equal(scout.kind, "retire");
+  assert.match(scout.kind === "retire" ? scout.why : "", /scout/);
+  assert.deepEqual(
+    decide({ session: mkSession({ task: mkTaskSummary({ kind: "ship" }) }), intent: mkIntent({ objective }) }),
+    { kind: "skip", why: "the operator reserved the completion handoff", operatorHold: true },
+  );
 
   const shippable = decide({
     session: mkSession({ task: mkTaskSummary({ kind: "ship" }) }),
     intent: mkIntent({ objective: "Add retry handling to the uploader. Do not open a PR." }),
   });
   assert.deepEqual(shippable, { kind: "skip", why: "the operator reserved the completion handoff", operatorHold: true });
+});
+
+/**
+ * The prompted trigger asks the eligibility question twice: `decidePromptedWrapup` before any
+ * evidence, and the worker again once it has read the diff (`promptedWrapupBlock` with the
+ * changed paths). The second ask may only ADD the diff's evidence: for every case below, a
+ * completion the first ask retires is retired by the second for the same reason, and one the
+ * first lets through is let through by the second unless the diff is all review artifacts.
+ */
+test("the prompted decision and the worker's diff check agree on every kind and text", () => {
+  const SOURCE_DIFF = ["src/server/workflows/persona-runner.ts", "test/persona-runner.test.ts"];
+  const ARTIFACT_DIFF = ["docs/mockups/session/a.html", "docs/plans/session/plan.md"];
+  const WORKFLOW = "builtin-workflow:no-mistakes-review";
+  const cases: Array<{
+    name: string;
+    task: ReturnType<typeof mkTaskSummary> | null;
+    objective: string;
+    first: "check" | RegExp;
+    second: { diff: readonly string[]; block: null | RegExp };
+  }> = [];
+  for (const kind of ["ship", "bugfix"] as const) {
+    for (const workflowId of [null, WORKFLOW]) {
+      for (const [label, objective] of [
+        ["persona-review intent", PERSONA_REVIEW_BUG_INTENT],
+        ["symptoms-only report", SYMPTOMS_ONLY_BUG_INTENT],
+      ] as const) {
+        const task = mkTaskSummary({ kind, workflowId });
+        const name = `${kind}, workflow ${workflowId ?? "none"}, ${label}`;
+        cases.push({ name, task, objective, first: "check", second: { diff: SOURCE_DIFF, block: null } });
+        cases.push({
+          name: `${name}, artifact-only diff`, task, objective, first: "check",
+          second: { diff: ARTIFACT_DIFF, block: /diff contains only review artifacts/ },
+        });
+      }
+    }
+  }
+  const SCOUT_REVIEW = "Review the auth module for bugs.";
+  cases.push(
+    { name: "scout review", task: mkTaskSummary({ kind: "scout" }), objective: SCOUT_REVIEW, first: /scout/, second: { diff: SOURCE_DIFF, block: /scout/ } },
+    { name: "chat without a Workflow", task: mkTaskSummary({ kind: "chat", workflowId: null }), objective: SCOUT_REVIEW, first: /chat/, second: { diff: SOURCE_DIFF, block: /chat/ } },
+    { name: "chat with a Workflow, review wording", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: SCOUT_REVIEW, first: "check", second: { diff: SOURCE_DIFF, block: null } },
+    { name: "chat with a Workflow, persona-review intent", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: PERSONA_REVIEW_BUG_INTENT, first: "check", second: { diff: SOURCE_DIFF, block: null } },
+    { name: "chat with a Workflow, artifact-only diff", task: mkTaskSummary({ kind: "chat", workflowId: WORKFLOW }), objective: SCOUT_REVIEW, first: "check", second: { diff: ARTIFACT_DIFF, block: /diff contains only review artifacts/ } },
+    { name: "no task, persona-review intent", task: null, objective: PERSONA_REVIEW_BUG_INTENT, first: /review artifact/, second: { diff: SOURCE_DIFF, block: /review artifact/ } },
+  );
+
+  for (const c of cases) {
+    const session = mkSession({ task: c.task });
+    const first = decide({ session, intent: mkIntent({ objective: c.objective }) });
+    const second = promptedWrapupBlock(session, c.objective, CFG, c.second.diff);
+    if (c.first === "check") {
+      assert.equal(first.kind, "check", `${c.name}: first ask`);
+    } else {
+      assert.equal(first.kind, "retire", `${c.name}: first ask`);
+      assert.match(first.kind === "retire" ? first.why : "", c.first, c.name);
+      assert.equal(second?.reason, first.kind === "retire" ? first.why : null, `${c.name}: same reason twice`);
+    }
+    if (c.second.block === null) assert.equal(second, null, `${c.name}: second ask`);
+    else assert.match(second?.reason ?? "", c.second.block, `${c.name}: second ask`);
+  }
 });
 
 test("disabled completion safeguards let prompted work reach verification", () => {

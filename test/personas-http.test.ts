@@ -76,6 +76,7 @@ test("Persona defaults publish the shipped model for each runner", async () => {
   assert.deepEqual((await response.json()).models, {
     claude: { id: "claude-sonnet-5-5", source: "default" },
     codex: { id: "gpt-6.2-sol", source: "default" },
+    gemini: { id: "gemini-2.5-flash", source: "default" },
   });
 });
 

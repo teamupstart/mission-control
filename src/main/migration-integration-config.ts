@@ -76,7 +76,28 @@ function registration(value: unknown): Registration | null {
   return {command: r.command, args: r.args as string[], ...(r.env ? {env: r.env as Record<string, string>} : {})};
 }
 
+/**
+ * Refuse a configuration home the CLI was told to move: its registration is written there,
+ * so the default file can neither prove ownership nor be repaired in its place. A leading `~`
+ * and surrounding whitespace are read as the CLI reads them.
+ */
+function refuseMovedHome(spec: McpSpec, ports: ConfigEnvironment): void {
+  const migration = spec.migration;
+  if (!migration.homeVariable) return;
+  const raw = ports.environment?.[migration.homeVariable];
+  if (migration.kind === "cli-json") {
+    if (raw && resolve(raw) !== dirname(join(ports.home, migration.homeFile))) throw new Error(MOVED_HOME);
+    return;
+  }
+  // A JSONC home names the directory holding the vendor folder (`GEMINI_CLI_HOME` holds `.gemini`).
+  const configured = raw?.trim();
+  if (configured && resolve(configured.replace(/^~(?=$|[/\\])/, ports.home)) !== resolve(ports.home)) throw new Error(MOVED_HOME);
+}
+
+const MOVED_HOME = "MCP uses a custom configuration home. Retarget that registration manually before migrating; its files were preserved.";
+
 function readMcp(spec: McpSpec, ports: ConfigEnvironment): McpSnapshot {
+  refuseMovedHome(spec, ports);
   const path = integrationFile(ports.home, spec.migration.homeFile);
   let revision = fileRevision(path);
   let raw: unknown;
@@ -87,8 +108,6 @@ function readMcp(spec: McpSpec, ports: ConfigEnvironment): McpSnapshot {
     raw = servers?.[spec.serverName];
     if (raw && typeof raw === "object" && "enabled" in raw && raw.enabled === false) return {registration: null, revision, present: true};
   } else {
-    const configuredHome = ports.environment?.[spec.migration.homeVariable];
-    if (configuredHome && resolve(configuredHome) !== dirname(join(ports.home, spec.migration.homeFile))) throw new Error("MCP uses a custom configuration home. Retarget that registration manually before migrating; its files were preserved.");
     if (!existsSync(integrationFile(ports.home, spec.migration.homeFile))) return {registration: null, revision};
     const output = ports.command(spec, ["mcp", "list", "--json"]);
     let list: unknown;
@@ -202,6 +221,7 @@ export function createMigrationConfigPort(ports: ConfigEnvironment): MigrationCo
       return readMcp(spec, ports);
     },
     writeMcp(spec, nonce, before, desired) {
+      refuseMovedHome(spec, ports);
       const path = integrationFile(ports.home, spec.migration.homeFile);
       if (!before.registration || fileRevision(path) !== before.revision) throw new Error("The MCP registration changed during repair. Your edit was preserved.");
       if (spec.migration.kind === "jsonc") {

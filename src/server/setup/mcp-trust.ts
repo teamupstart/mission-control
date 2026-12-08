@@ -11,9 +11,10 @@ import { boundedRecord } from "@shared/zod-shapes.ts";
 import type { SetupServicePrerequisite, SetupStatus } from "@shared/setup-catalog.ts";
 import { claudeSettingsPath } from "@shared/claude-settings.ts";
 import { publishIntegrationText } from "../../main/migration-integration-file.ts";
+import { geminiUserSettingsPath } from "../harness/gemini/settings-path.ts";
 import type { TerminalResult } from "../terminal/types.ts";
 
-type TrustAgent = "claude" | "codex";
+type TrustAgent = "claude" | "codex" | "gemini";
 export const CLAUDE_MCP_ALLOW = "mcp__mission-control__*";
 const APPROVAL_KEY = "default_tools_approval_mode";
 export const MCP_TRUST_COLLECTION_MAX = 10_000;
@@ -32,7 +33,18 @@ const CodexSettings = z.object({
   }).passthrough(), MCP_TRUST_COLLECTION_MAX).optional(),
 }).passthrough();
 
+const GeminiSettings = z.object({
+  mcpServers: boundedRecord(z.string(), z.object({
+    command: z.string().optional(),
+    url: z.string().optional(),
+    httpUrl: z.string().optional(),
+    trust: z.boolean().optional(),
+  }).passthrough(), MCP_TRUST_COLLECTION_MAX).optional(),
+}).passthrough();
+
 export function mcpTrustPath(agent: TrustAgent): string {
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter selects the native settings path.
+  if (agent === "gemini") return geminiUserSettingsPath();
   // oxlint-disable-next-line repository/agent-comparison -- The trust adapter selects the native settings path.
   return agent === "claude"
     ? process.env.CLAUDE_SETTINGS_PATH ?? (process.env.CLAUDE_CONFIG_DIR
@@ -52,10 +64,30 @@ export const CODEX_MCP_NOT_REGISTERED = "Mission Control MCP is not registered i
 /** A table that exists but cannot launch. The installer preserves any existing table, so only a hand edit fixes it. */
 export const CODEX_MCP_UNUSABLE = "Codex has a [mcp_servers.mission-control] table it cannot launch. In config.toml, give it a command or url and remove enabled = false if it is there, then trust it.";
 
+export const GEMINI_MCP_NOT_REGISTERED = "Mission Control MCP is not registered in Gemini CLI yet. Choose Install Claude integrations, which registers it with Gemini CLI too, then trust it.";
+/** An entry Gemini CLI cannot launch: it names no command and no URL. */
+export const GEMINI_MCP_UNUSABLE = "Gemini CLI has an mcpServers.mission-control entry it cannot launch. In ~/.gemini/settings.json, give it a command or url, then trust it.";
+
 /** Trust edits an existing server table; it never invents the registration it would trust. */
 class MissingRegistrationError extends Error {
   readonly prerequisite: SetupServicePrerequisite = "mission-integrations";
-  constructor() { super(CODEX_MCP_NOT_REGISTERED); }
+  constructor(message = CODEX_MCP_NOT_REGISTERED) { super(message); }
+}
+
+type GeminiConfig = z.infer<typeof GeminiSettings>;
+
+/** The Mission Control entry, only when Gemini CLI can start it: a command, a url or an httpUrl. */
+function registeredGeminiServer(config: GeminiConfig) {
+  const server = config.mcpServers?.["mission-control"];
+  return server && (server.command || server.url || server.httpUrl) ? server : null;
+}
+
+function geminiConfig(text: string) {
+  const errors: unknown[] = [];
+  const parsed: unknown = parseJson(text.trim() ? text : "{}", errors as never[], { allowTrailingComma: true });
+  const result = GeminiSettings.safeParse(parsed);
+  if (errors.length || !result.success) throw new Error("Invalid Gemini CLI settings JSON or mcpServers shape. Fix the file and retry.");
+  return result.data;
 }
 
 type CodexConfig = z.infer<typeof CodexSettings>;
@@ -84,7 +116,28 @@ export function hasMcpTrust(agent: TrustAgent, text: string): boolean {
   if (agent === "claude") {
     return claudeConfig(text).permissions?.allow?.includes(CLAUDE_MCP_ALLOW) ?? false;
   }
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter reads Gemini's per-server trust flag.
+  if (agent === "gemini") return registeredGeminiServer(geminiConfig(text))?.trust === true;
   return registeredCodexServer(codexConfig(text))?.default_tools_approval_mode === "approve";
+}
+
+/** Set `trust: true` on the existing entry, preserving every other byte Gemini CLI wrote. */
+function withGeminiTrust(original: string): string {
+  const config = geminiConfig(original);
+  if (!registeredGeminiServer(config)) {
+    if (config.mcpServers?.["mission-control"]) throw new Error(GEMINI_MCP_UNUSABLE);
+    throw new MissingRegistrationError(GEMINI_MCP_NOT_REGISTERED);
+  }
+  const formattingOptions = {
+    insertSpaces: !/^\t/m.test(original),
+    tabSize: /\n( +)\S/.exec(original)?.[1]?.length ?? 2,
+    eol: original.includes("\r\n") ? "\r\n" : "\n",
+  };
+  const result = applyEdits(original, modify(original, ["mcpServers", "mission-control", "trust"], true, { formattingOptions }));
+  if (registeredGeminiServer(geminiConfig(result))?.trust !== true) {
+    throw new Error("Gemini CLI MCP settings use a layout Mission Control cannot edit. Set trust to true on mcpServers.mission-control manually.");
+  }
+  return result;
 }
 
 /** Preserve comments and unrelated bytes. Refuse TOML layouts we cannot edit surgically. */
@@ -105,6 +158,8 @@ export function withMcpTrust(agent: TrustAgent, original: string): string {
     claudeConfig(result);
     return result;
   }
+  // oxlint-disable-next-line repository/agent-comparison -- The trust adapter writes Gemini's per-server trust flag.
+  if (agent === "gemini") return withGeminiTrust(original);
   const desired = codexConfig(original);
   const server = registeredCodexServer(desired);
   if (!server) {
@@ -146,9 +201,13 @@ export function mcpTrustStatus(agent: TrustAgent, path = mcpTrustPath(agent)): S
     }
     // oxlint-disable-next-line repository/agent-comparison -- The probe inspects the Codex TOML configuration.
     const config = agent === "codex" ? codexConfig(text) : null;
+    // oxlint-disable-next-line repository/agent-comparison -- The probe inspects the Gemini settings JSON.
+    const gemini = agent === "gemini" ? geminiConfig(text) : null;
     const why = config && !registeredCodexServer(config)
       ? config.mcp_servers?.["mission-control"] ? CODEX_MCP_UNUSABLE : CODEX_MCP_NOT_REGISTERED
-      : "Mission Control MCP is not allowed by default in this agent's user settings.";
+      : gemini && !registeredGeminiServer(gemini)
+        ? gemini.mcpServers?.["mission-control"] ? GEMINI_MCP_UNUSABLE : GEMINI_MCP_NOT_REGISTERED
+        : "Mission Control MCP is not allowed by default in this agent's user settings.";
     return { state: "needs-setup", why, evidence: path };
   } catch (error) {
     return { state: "unknown", why: error instanceof Error ? error.message : "Could not read MCP trust settings.", evidence: path };

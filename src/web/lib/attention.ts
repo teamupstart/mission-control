@@ -13,6 +13,7 @@ export {
   inboxCategoryOn,
   inboxFigures,
   isReportDismissed,
+  launchFailureItemId,
   isStallDismissed,
   legacyStallDismissalUpgrade,
   pipelineSessionDisplay,

@@ -9,6 +9,12 @@ import type { MissionMcpRequirement } from "./mission-mcp.ts";
 import type { CreateTaskInput } from "./tasks.ts";
 
 /**
+ * The label every task a tour creates carries. A tour's own work never counts toward anything the
+ * operator earns: the achievements tracker excludes tasks and sessions with this label.
+ */
+export const TOUR_DEMO_LABEL = "tour-demo";
+
+/**
  * The two operations a tour may ask the daemon for.
  *
  * `dispatch` launches the tour's live demonstration task; `preview` creates the fixed
@@ -55,13 +61,13 @@ const SEE_WORK_DEMO: TourTaskRecipe = {
     backlog: true,
     dependencies: [],
     priority: null,
-    labels: ["tour-demo"],
+    labels: [TOUR_DEMO_LABEL],
   },
   dispatch: { overrideDisabled: true, missionMcp: { tools: ["request_input"] } },
   outcome: "Tour demo",
   identifies: (task) =>
     task.title === "Tour demo" &&
-    task.labels.includes("tour-demo") &&
+    task.labels.includes(TOUR_DEMO_LABEL) &&
     task.intent.startsWith("[Mission Control See the work tour demo]"),
 };
 
@@ -76,7 +82,7 @@ const SEE_WORK_PREVIEW: TourTaskRecipe = {
     backlog: false,
     dependencies: [],
     priority: null,
-    labels: ["tour-demo", "tour-preview"],
+    labels: [TOUR_DEMO_LABEL, "tour-preview"],
   },
   outcome: "Tour conversation",
   identifies: (task) =>
@@ -104,7 +110,7 @@ const WORKFLOWS_PREVIEW: TourTaskRecipe = {
     backlog: false,
     dependencies: [],
     priority: null,
-    labels: ["tour-demo", "tour-preview"],
+    labels: [TOUR_DEMO_LABEL, "tour-preview"],
   },
   outcome: "Tour conversation",
   identifies: (task) =>

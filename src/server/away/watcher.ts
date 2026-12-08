@@ -1,7 +1,7 @@
 import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
-import type { AlertScope } from "@shared/alerts.ts";
+import type { Alert, AlertScope } from "@shared/alerts.ts";
 import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
@@ -39,6 +39,8 @@ const AWAY_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   "resident_profile_upsert", "resident_profile_remove", "resident_run_upsert", "resident_run_remove",
   "report_upsert", "report_mutes",
   "feature_flags", "settings_restored",
+  // A batch routed to the digest while away: folded below as `achievement` alerts.
+  "achievements",
 ]);
 
 /** Just the slice of the registry this needs - narrowed so tests can supply a fake. */
@@ -106,6 +108,13 @@ export interface AwayDeps {
    * reaches the tray.
    */
   stallsChanged?: () => void;
+  /**
+   * One `achievement` alert per unlock still waiting for the digest, rebuilt from the achievements
+   * store each pass. Folded into the open window only, so the away card's summary counts them;
+   * the return digest reads its achievement lines from the store itself. Because they are read
+   * from the store, a daemon restarted while away folds them into its new window too.
+   */
+  achievementAlerts?: () => Alert[];
 }
 
 /**
@@ -314,6 +323,17 @@ export function startAwayWatcher(
       const base = opened ? { ...(prev ?? scope), stalls: [] } : prev;
       if (base && buffer) {
         buffer = foldAlerts(buffer, detectAlerts(base, scope), t);
+      }
+      if (buffer && deps.achievementAlerts) {
+        // Only the unlocks not folded yet: each is one occurrence, never a repeat.
+        let unlocks: Alert[] = [];
+        try {
+          unlocks = deps.achievementAlerts();
+        } catch (err) {
+          console.error("[away] reading achievements for the away window failed:", err);
+        }
+        const held = new Set(buffer.events.map((e) => e.key));
+        buffer = foldAlerts(buffer, unlocks.filter((a) => !held.has(a.id)), t);
       }
 
       // Stalls are the one buffered thing that keeps getting WORSE after it is

@@ -194,6 +194,15 @@ export function codexHookPath(): string {
   return envVar("CODEX_HOOK") ?? fileURLToPath(new URL("../../dist/satellites/codex-hook.mjs", import.meta.url));
 }
 
+/**
+ * The bundled Gemini hook bridge (`dist/satellites/gemini-hook.mjs`) - the command a
+ * dispatched Gemini session's launch-scoped `GEMINI_CLI_SYSTEM_DEFAULTS_PATH` invokes.
+ * Resolved here beside `codexHookPath()` so `import.meta.url` matches the collapsed daemon bundle.
+ */
+export function geminiHookPath(): string {
+  return envVar("GEMINI_HOOK") ?? fileURLToPath(new URL("../../dist/satellites/gemini-hook.mjs", import.meta.url));
+}
+
 export { resumeGuardPath } from "./resume-guard-path.ts";
 
 /**

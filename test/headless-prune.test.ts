@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { headlessTranscriptDir, pruneHeadlessTranscripts } from "../src/server/goal/prune.ts";
+import { headlessTranscriptDir, pruneHeadlessTranscripts, startHeadlessPruner } from "../src/server/goal/prune.ts";
 import { HEADLESS_CWD } from "../src/server/claude-cli.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -84,4 +84,36 @@ test("nothing but .jsonl is touched", () => {
 test("a machine that has never run one sweeps cleanly", () => {
   // The normal case on a fresh install - absence is not an error.
   assert.equal(pruneHeadlessTranscripts(join(root, "does-not-exist"), DAY, now), 0);
+});
+
+test("a runner's litter may name several suffixes, and only those are swept", () => {
+  // Gemini's headless chats land as `.json` or `.jsonl` depending on the CLI version, so its
+  // litter spec names both; anything else in the directory is still not ours to remove.
+  const dir = join(root, "gemini-chats");
+  transcript(dir, "session-a.json", 3 * DAY);
+  transcript(dir, "session-b.jsonl", 3 * DAY);
+  const recent = transcript(dir, "session-c.json", 0);
+  const other = transcript(dir, "logs.txt", 3 * DAY);
+  assert.equal(pruneHeadlessTranscripts(dir, DAY, now, [".json", ".jsonl"]), 2);
+  assert.equal(existsSync(recent), true, "deleted a recent chat");
+  assert.equal(existsSync(other), true, "deleted a file with neither suffix");
+});
+
+test("an empty suffix matches nothing rather than everything", () => {
+  const dir = join(root, "empty-suffix");
+  const kept = transcript(dir, "anything.bin", 3 * DAY);
+  assert.equal(pruneHeadlessTranscripts(dir, DAY, now, ""), 0);
+  assert.equal(pruneHeadlessTranscripts(dir, DAY, now, [""]), 0);
+  assert.equal(existsSync(kept), true);
+});
+
+test("a runner whose litter spans several directories has each of them swept", () => {
+  const hashed = join(root, "litter-hashed");
+  const named = join(root, "litter-named");
+  const a = transcript(hashed, "session-a.json", 3 * DAY);
+  const b = transcript(named, "session-b.jsonl", 3 * DAY);
+  const stop = startHeadlessPruner(() => [{ dir: () => [hashed, named], ext: [".json", ".jsonl"] }]);
+  stop();
+  assert.equal(existsSync(a), false, "the first directory was swept");
+  assert.equal(existsSync(b), false, "and so was the second");
 });

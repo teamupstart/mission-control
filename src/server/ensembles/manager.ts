@@ -31,7 +31,9 @@ import {
 } from "@shared/protocol.ts";
 import type { Registry } from "../registry.ts";
 import { AGENT_TYPES, type AgentType, type Session } from "@shared/types.ts";
-import { supportsEffort } from "@shared/harness-capabilities.ts";
+import { harnessUnavailableWhy, supportsEffort } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "../feature-flags/index.ts";
 import { agentBinPresent } from "../dispatcher.ts";
 import { resolveDispatchEffort } from "../harnesses.ts";
 import { harnessFor } from "../harness/index.ts";
@@ -990,6 +992,10 @@ export class EnsembleManager {
     for (const [index, role] of plan.roles.entries()) {
       const agent = role.agent ?? AGENT_TYPES[0];
       agents.add(agent);
+      // The gate `TaskManager.create` applies to each member, checked here so an Ensemble whose
+      // member would be refused never starts its first round.
+      const unavailable = harnessUnavailableWhy(agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+      if (unavailable) return { ok: false, issues: [{ path: `roles.${index}.agent`, message: unavailable }] };
       // Model is deliberately NOT validated against MODEL_CATALOG: that catalog is documented
       // incomplete, and ordinary dispatch preserves a valid off-catalog model id rather than
       // rejecting it. Preflight matches that - it refuses only DEMONSTRABLE harness

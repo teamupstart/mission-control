@@ -36,7 +36,12 @@ export interface LlmState {
   error: string | null;
 }
 
-export function useLlm(): LlmState {
+/**
+ * `geminiEnabled` is passed in rather than read with `useFeatureFlag`, because the one owner of
+ * this hook is `App`, which renders the feature-flag context's provider: a context read in
+ * App's own body sees the default and never changes.
+ */
+export function useLlm(geminiEnabled: boolean): LlmState {
   const [config, setConfigState] = useState<LlmConfig | null>(null);
   const [status, setStatus] = useState<LlmStatus | null>(null);
   const [personaDefaults, setPersonaDefaults] = useState<PersonaDefaultsView | null>(null);
@@ -56,6 +61,8 @@ export function useLlm(): LlmState {
   }, []);
 
   const settingsRevision = useSettingsConfigRevision("llm");
+  // The daemon resolves a saved Gemini choice back to the default while the flag is off, so
+  // a flip changes what every row is running on. Re-read at once rather than a poll later.
   useEffect(() => {
     let alive = true;
     const tick = async (): Promise<void> => {
@@ -79,7 +86,7 @@ export function useLlm(): LlmState {
       alive = false;
       clearInterval(id);
     };
-  }, [setConfig, settingsRevision]);
+  }, [setConfig, settingsRevision, geminiEnabled]);
 
   /**
    * Apply a change optimistically, and take it back if the daemon refuses.

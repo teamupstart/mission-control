@@ -39,7 +39,7 @@ const { chordYieldsToSelection, resolveKeybindings } = await import(
   "../src/web/lib/keybindings.ts"
 );
 const { canInterruptSession } = await import("../src/shared/session.ts");
-const { interruptUnsupportedWhy, canInterrupt } = await import(
+const { harnessOffersRuntime, interruptUnsupportedWhy, canInterrupt } = await import(
   "../src/shared/harness-capabilities.ts"
 );
 const { AGENT_TYPES, SESSION_RUNTIMES } = await import("../src/shared/types.ts");
@@ -190,14 +190,18 @@ test("the offer needs both a mechanism and a turn to stop", () => {
 
 test("every shipped harness and runtime pair resolves to an interrupt mechanism", () => {
   // The gesture resolves on every pair that exists: the driver primitive for an embedded
-  // session, `Escape` into the pane for a terminal one. Pi was the harness that made the
-  // per-runtime refusal reachable, and its managed driver closed that gap - so what is
-  // pinned now is the completeness, and `harness-sdk.test.ts` is what stops a declaration
-  // from outrunning the driver behind it.
+  // session, `Escape` into the pane for a terminal one. Harnesses without a shipped driver
+  // for a runtime (such as Phase 1 Gemini on `sdk`) must refuse cleanly on that runtime,
+  // and `harness-sdk.test.ts` stops a declaration from outrunning the driver behind it.
   for (const agent of AGENT_TYPES) {
     for (const runtime of SESSION_RUNTIMES) {
-      assert.equal(canInterrupt(agent, runtime), true, `${agent} · ${runtime}`);
-      assert.equal(interruptUnsupportedWhy(agent, runtime), null, `${agent} · ${runtime}`);
+      if (harnessOffersRuntime(agent, runtime)) {
+        assert.equal(canInterrupt(agent, runtime), true, `${agent} · ${runtime}`);
+        assert.equal(interruptUnsupportedWhy(agent, runtime), null, `${agent} · ${runtime}`);
+      } else {
+        assert.equal(canInterrupt(agent, runtime), false, `${agent} · ${runtime}`);
+        assert.notEqual(interruptUnsupportedWhy(agent, runtime), null, `${agent} · ${runtime}`);
+      }
     }
   }
 });

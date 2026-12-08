@@ -26,7 +26,7 @@ import {
   SETUP_DEPENDENCY_DISPLAY_ORDER,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  setupFamilyFlagOn,
+  setupDependencyFlagOn,
   SETUP_FLAG_INPUTS,
   setupReadingFlags,
   TERMINAL_PAIR_INFO,
@@ -92,12 +92,14 @@ const DEPENDENCY_AGENT: Partial<Record<SetupDependencyId, AgentType>> = {
   "claude-cli": "claude",
   "codex-cli": "codex",
   "pi-cli": "pi",
+  "gemini-cli": "gemini",
 };
 
 const AGENT_EXECUTABLE: Record<AgentType, ExecutableId> = {
   claude: "claude",
   codex: "codex",
   pi: "pi",
+  gemini: "gemini",
 };
 
 async function present(bin: string, deps: SetupDeps, id?: ExecutableId): Promise<SetupStatus> {
@@ -533,10 +535,12 @@ async function codeRabbitAuthStatus(deps: SetupDeps): Promise<SetupStatus | Setu
 export const SETUP_PROBES: Record<ActiveSetupDependencyId, SetupProbe> = {
   "claude-mcp-trust": async (deps) => deps.mcpTrust?.("claude") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "codex-mcp-trust": async (deps) => deps.mcpTrust?.("codex") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
+  "gemini-mcp-trust": async (deps) => deps.mcpTrust?.("gemini") ?? { state: "unknown", why: "MCP trust check unavailable.", evidence: null },
   "coderabbit-cli": codeRabbitStatus,
   "claude-cli": (deps) => agentStatus("claude-cli", deps),
   "codex-cli": (deps) => agentStatus("codex-cli", deps),
   "pi-cli": (deps) => agentStatus("pi-cli", deps),
+  "gemini-cli": (deps) => agentStatus("gemini-cli", deps),
   tmux: (deps) => terminalStatus("tmux", deps),
   cmux: cmuxStatus,
   herdr: herdrStatus,
@@ -753,7 +757,7 @@ export async function setupChecksView(deps: SetupDeps = defaultSetupDeps()): Pro
   const targets = deps.terminalTargets();
   const showMacosTerminal = targets.some(({ id }) => id === MACOS_TERMINAL_ID);
   const dependencyIds = availableSetupDependencyIds(deps.conductorIntegration?.() ?? conductorIntegrationEnabled())
-    .filter((id) => setupFamilyFlagOn(SETUP_DEPENDENCY_INFO[id].family, flagEnabled))
+    .filter((id) => setupDependencyFlagOn(id, flagEnabled))
     .filter((id) => id !== MACOS_TERMINAL_ID || showMacosTerminal);
   const [probed, environment, repositories, catalog] = await Promise.all([
     // A fresh object per check: per-check readings shared between rows key on it.

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AGENT_TYPES, type AgentType, type ThinkingLevel } from "@shared/types.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
-import { capabilitiesFor } from "@shared/harness-capabilities.ts";
+import { capabilitiesFor, harnessAvailable } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../../useFeatureFlag.ts";
 import { withAttachments } from "@shared/attachments.ts";
 import type { EnsembleLaunchEstimate } from "@shared/ensemble.ts";
 import type {
@@ -716,6 +718,7 @@ function Roster({
   resolveModels: ResolveHarnessModelCatalog;
   onChange: (rows: Record<string, unknown>[]) => void;
 }): React.JSX.Element {
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const setRow = (index: number, patch: Record<string, unknown>): void => {
     onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
   };
@@ -775,7 +778,11 @@ function Roster({
                     }
                   >
                     <option value="">Default agent</option>
-                    {AGENT_TYPES.map((a) => (
+                    {AGENT_TYPES.filter(
+                      (a) =>
+                        (harnessAvailable(a, geminiEnabled) && capabilitiesFor(a).mcp !== null) ||
+                        a === agent,
+                    ).map((a) => (
                       <option key={a} value={a}>
                         {AGENT_IDENTITY[a].label}
                       </option>

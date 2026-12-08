@@ -548,6 +548,7 @@ async function smokeSatellitePaths() {
   const expected = [
     ["MCP server", "dist/mcp/server.mjs"],
     ["Codex hook bridge", "dist/satellites/codex-hook.mjs"],
+    ["Gemini hook bridge", "dist/satellites/gemini-hook.mjs"],
     ["Managed resume guard", "dist/satellites/resume-guard.mjs"],
     ["resident MCP scoped launcher", "dist/satellites/resident-mcp-launcher.mjs"],
     ["Pi extension", "dist/pi-integration/extension.js"],

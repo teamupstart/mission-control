@@ -90,6 +90,7 @@ export function InboxActionButton({
   className = "btn btn-ghost",
   disabled = false,
   cardOpen = false,
+  dialogDefault = false,
   ariaLabel,
   ariaExpanded,
   ariaControls,
@@ -105,6 +106,8 @@ export function InboxActionButton({
   className?: string;
   disabled?: boolean;
   cardOpen?: boolean;
+  /** Let the enclosing dialog activate this button with Cmd+Enter or Ctrl+Enter. */
+  dialogDefault?: boolean;
   ariaLabel?: string;
   /** For a control that shows and hides something: whether it is shown now. */
   ariaExpanded?: boolean;
@@ -121,6 +124,7 @@ export function InboxActionButton({
           aria-label={ariaLabel}
           aria-expanded={ariaExpanded}
           aria-controls={ariaControls}
+          data-dialog-default={dialogDefault || undefined}
           data-inbox-action={spec.id}
           data-voice-action={spec.spoken && !(onDictate ? dictateDisabled : disabled) ? spec.id : undefined}
           ref={button => {

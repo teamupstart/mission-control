@@ -64,7 +64,9 @@ function resultFailure(frame: ClaudeSdkMessage): Error {
   const reason = typeof frame.terminal_reason === "string" ? frame.terminal_reason : "";
   const subtype = typeof frame.subtype === "string" ? frame.subtype : "error";
   const message = `Claude Agent SDK ${subtype}${reason ? ` (${reason})` : ""}${errors ? `: ${errors}` : ""}`;
-  return new Error(message);
+  return subtype === "error_max_turns"
+    ? new ProviderFailure(message, null, "turn_limit")
+    : new Error(message);
 }
 
 /**
@@ -249,7 +251,9 @@ export async function runClaudeSdkOneShot(
         //      unconstrained while the tool still Ajv-validates the whole schema.
         // `maxTurns: 2` measured 6/6 and 2/2 only because it never reached step 3.
         //
-        // EVERYTHING ELSE costs one, and that is the shape the old claim was actually true
+        // Direct persona reviews also get three turns: large tool-less reviews have
+        // reached the single-turn limit before returning their verdict (#1966).
+        // Other plain text calls get one turn, and that is the shape the old claim was actually true
         // of: with no grant there is no tool result to wait for, and with no schema there is
         // no enforcement or revalidation to pay for.
         //
@@ -259,7 +263,7 @@ export async function runClaudeSdkOneShot(
         // internal on a surface that has already moved, and this block exists to say which
         // bounds are OURS. Inheriting theirs silently would make the next move invisible
         // from here.
-        ...(grant ? {} : { maxTurns: opts.schema ? 3 : 1 }),
+        ...(grant ? {} : { maxTurns: opts.schema || opts.role === "workflow:persona" ? 3 : 1 }),
         cwd,
         pathToClaudeCodeExecutable: executable,
         // A headless Claude run fires the same machine-installed hooks as an interactive

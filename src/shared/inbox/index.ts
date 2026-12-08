@@ -53,6 +53,7 @@ export {
   INBOX_CATEGORY_OF_KIND,
   INBOX_SECTION_ORDER,
   isReportDismissed,
+  launchFailureItemId,
   isStallDismissed,
   legacyStallDismissalUpgrade,
   pipelineSessionDisplay,

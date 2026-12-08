@@ -1099,8 +1099,8 @@ test("Cost preflight is read-only and startup reconciliation is idempotent", () 
 });
 
 test("Skills preflight refuses known blockers and startup reconciliation retries idempotently", () => {
-  const dirs = ["claude", "codex", "pi"].map((name) => join(home, `skills-${name}`));
-  [process.env.CLAUDE_SKILLS_DIR, process.env.CODEX_SKILLS_DIR, process.env.PI_SKILLS_DIR] = dirs;
+  const dirs = ["claude", "codex", "pi", "gemini"].map((name) => join(home, `skills-${name}`));
+  [process.env.CLAUDE_SKILLS_DIR, process.env.CODEX_SKILLS_DIR, process.env.PI_SKILLS_DIR, process.env.GEMINI_SKILLS_DIR] = dirs;
   for (const dir of dirs) mkdirSync(dir, { recursive: true });
   const blocked = join(dirs[0]!, "mission-pull-request");
   mkdirSync(blocked);

@@ -83,13 +83,15 @@ The standalone Swift test suite uses XCTest. If it reports `no such module 'XCTe
 [full Xcode](https://developer.apple.com/xcode/) with Swift 6.2 or newer and select it for the
 test command with `DEVELOPER_DIR`. This keeps the machine-wide toolchain selection intact. Use the
 actual installation path if Xcode is installed elsewhere. Build the listener first so the tests
-can reuse the verified archive.
+can reuse the verified archive. Pass `--disable-swift-testing`: the suite has no swift-testing
+tests, and with Swift 6.3 that second pass starts the listener's own entry point, which exits 1
+without a daemon after every XCTest case has passed.
 
 ```sh
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -version
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test -c release \
   --package-path native/voice-listener \
-  --cache-path "$PWD/native/voice-listener/.build/swift-cache"
+  --cache-path "$PWD/native/voice-listener/.build/swift-cache" --disable-swift-testing
 ```
 
 For the recognizer test, generate clips with `python3 scripts/voice-spike/corpus.py`, set

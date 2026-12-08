@@ -247,7 +247,7 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
 
   let active = 0;
   let maxActive = 0;
-  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [] };
+  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [], gemini: [] };
   const runner = (id: LlmRunnerId): LlmRunner => ({
     id,
     label: id,
@@ -1018,6 +1018,96 @@ test("provider retry delays double through the sixty second cap", async () => {
     }
   } finally {
     store.cancelRun("run-provider-ladder", "test_cleanup", clock);
+    await engine.stop();
+  }
+});
+
+test("a turn-limited persona can return a verdict on its bounded correction", async () => {
+  const store = seedSubmission("turn-limit-correction", providerRetryGraph);
+  let calls = 0;
+  const runner = providerRetryRunner(async prompt => {
+    if (++calls === 1) throw new ProviderFailure("error_max_turns", null, "turn_limit");
+    assert.match(prompt, /prior call reached its turn limit/);
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit-correction");
+    await waitFor(() => store.getRun("run-turn-limit-correction")?.status === "completed");
+    assert.deepEqual(personaCallCodes("run-turn-limit-correction"), ["persona_turn_limit", null]);
+  } finally {
+    await engine.stop();
+  }
+});
+
+for (const outcome of ["pass", "turn_limit", "already_exhausted"] as const)
+test(`restart preserves the turn-limit budget, frozen evidence and diagnostic: ${outcome}`, async () => {
+  const id = `turn-limit-restart-${outcome}`;
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const artifact = { id: "txt_frozen_review", ordinal: 0, displayName: "review.txt", caption: "Review evidence",
+    repositoryScope: "repo-01" as const, mimeType: "text/plain" as const, bytes: 2, content: "ok",
+    sha256: createHash("sha256").update("ok").digest("hex"), availability: "retained" as const, createdAt: 1, prunedAt: null };
+  const frozen = { ...context, evidence: { ...context.evidence, artifacts: [artifact] } };
+  const store = seedSubmission(id, providerRetryGraph, frozen);
+  seedPinnedTextArtifact(store, submissionId, artifact);
+  const inactive = new WorkflowEngine(store);
+  inactive.activateSubmission(submissionId);
+  const attempt = store.latestAttemptForNode(submissionId, "p")!;
+  store.claimAttempt(attempt.id, "claude", "fake", 4);
+  const replacement = { ...frozen.evidence, artifacts: [{ ...artifact, id: "txt_replacement_review" }] };
+  store.updateSubmissionCapture(submissionId, { context: workflowJson({ ...frozen, evidence: replacement }), evidence: workflowJson(replacement) }, 5);
+  const diagnostic = "Claude Agent SDK error_max_turns: Reached maximum number of turns (3)";
+  const spent = outcome === "already_exhausted" ? 2 : 1;
+  for (let number = 1; number <= spent; number++) {
+    const callId = `${id}-${number}`;
+    store.insertLlmCall({ id: callId, runId, submissionId, nodeAttemptId: attempt.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: number, state: "running",
+      startedAt: number + 5, finishedAt: null, durationMs: null, inputBytes: 100, outputBytes: 0, costUsd: null, errorCode: null });
+    store.finishLlmCall(callId, "failed", 0, "persona_turn_limit", number + 6, `${diagnostic} on call ${number}`);
+  }
+  const prompts: string[] = [];
+  const engine = providerRetryEngine(store, providerRetryRunner(async prompt => {
+    prompts.push(prompt);
+    if (outcome === "turn_limit") throw new ProviderFailure(`${diagnostic} on call 2`, null, "turn_limit");
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  }), Date.now);
+  engine.start();
+  try {
+    await waitFor(() => store.getRun(runId)?.status === (outcome === "pass" ? "completed" : "waiting_for_session"));
+    assert.equal(prompts.length, 2 - spent);
+    for (const prompt of prompts) {
+      assert.match(prompt, /prior call reached its turn limit/);
+      assert.match(prompt, /txt_frozen_review/);
+      assert.doesNotMatch(prompt, /txt_replacement_review/);
+    }
+    assert.deepEqual(personaCallCodes(runId), ["persona_turn_limit", outcome === "pass" ? null : "persona_turn_limit"]);
+    if (outcome !== "pass") assert.ok(store.latestAttemptForNode(submissionId, "p")?.error?.includes(`${diagnostic} on call 2`));
+  } finally {
+    await engine.stop();
+  }
+});
+
+test("a turn-limited persona leaves its verdict absent and the round follows its failure edge", async () => {
+  const store = seedSubmission("turn-limit", providerRetryGraph);
+  const runner = providerRetryRunner(async () => {
+    throw new ProviderFailure("Claude Agent SDK error_max_turns: Reached maximum number of turns (3)", null, "turn_limit");
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit");
+    await waitFor(() => store.getRun("run-turn-limit")?.status === "waiting_for_session");
+    const attempt = store.latestAttemptForNode("submission-turn-limit", "p")!;
+    assert.equal(attempt.verdict, null);
+    assert.match(attempt.error ?? "", /different persona model.*error_max_turns/);
+    assert.deepEqual(personaCallCodes("run-turn-limit"), ["persona_turn_limit", "persona_turn_limit"]);
+    assert.ok(store.listReceipts("submission-turn-limit").some(receipt => receipt.edgeId === "p-fail"));
+    assert.ok(!store.listEvents("run-turn-limit").some(event => event.kind === "persona_infrastructure_exhausted"));
+  } finally {
     await engine.stop();
   }
 });

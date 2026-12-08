@@ -286,6 +286,9 @@ function coerce(raw: Partial<UiConfig> | null): UiConfig {
     pauseConsoleControls: Array.isArray(raw?.pauseConsoleControls)
       ? raw.pauseConsoleControls.filter((id): id is string => typeof id === "string")
       : [...UI_CONFIG_DEFAULTS.pauseConsoleControls],
+    // Only a stored `false` turns either off: a miss is the shipped default, which is on.
+    achievementsEnabled: raw?.achievementsEnabled !== false,
+    achievementsChime: raw?.achievementsChime !== false,
     // Read through the daemon's own schema, so an unknown placement is the pill and a miss is
     // the shipped status line, exactly as `UiConfigSchema` reads them. `safeParse`, and the
     // defaults for this field alone on a failure: a cached value this build cannot read (a newer

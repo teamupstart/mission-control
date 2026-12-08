@@ -58,6 +58,7 @@ import type {
   PersonaVerdict,
   SessionActionAttemptState,
   SessionActionBlockCode,
+  SessionActionContinuationExpectation,
   SessionActionSnapshot,
   SessionActionWaitReason,
   WorkflowBinding,
@@ -282,6 +283,7 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  getQueueRow,
   loadInspectorComments,
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
@@ -291,6 +293,7 @@ import {
   primaryRepoPrForTask,
   workEpisodeRepoPr,
   taskReposFor,
+  workCycleFor,
 } from "../db.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
@@ -3668,6 +3671,43 @@ export class WorkflowManager {
     return null;
   }
 
+  private completedPullRequestAction(submission: WorkflowSubmission) {
+    const action = submission.continuationNodeAttemptId
+      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
+    if (action?.state !== "completed" || action.sessionAction?.completion.kind !== "pull_request"
+      || action.submissionId !== submission.parentSubmissionId) return null;
+    const completed = SessionActionCompletedOutputSchema.safeParse(action.output);
+    return completed.success && completed.data.continuationSubmissionId === submission.id
+      ? completed.data.expectation : null;
+  }
+
+  private pendingPublicationKey(runId: string): string | null {
+    const submission = this.store.latestSubmission(runId);
+    const publication = submission ? this.completedPullRequestAction(submission) : null;
+    return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
+  }
+
+  /** Resolve the submitted head in the same repository as the action's adoption. */
+  private async completedPublicationHead(
+    binding: WorkflowBinding,
+    submission: WorkflowSubmission,
+    expectation: Extract<SessionActionContinuationExpectation, { kind: "pull_request" }>,
+    adoptedRepoRoot: string,
+  ): Promise<string | null> {
+    const root = binding.sessionRepoRoot;
+    if (!root || !submission.prHeadSha) return null;
+    const identify = this.options.readRepositoryId ?? readWorkflowRepositoryId;
+    const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
+    const [repository, adoptedRepository, head] = await Promise.all([
+      identify(root).catch(() => null),
+      identify(adoptedRepoRoot).catch(() => null),
+      resolve(root, submission.prHeadSha).catch(() => null),
+    ]);
+    return repository && repository === adoptedRepository
+      && (expectation.repositoryRoot === null || expectation.repositoryRoot === repository)
+      && head && FULL_OBJECT_ID.test(head) ? head : null;
+  }
+
   /**
    * Claim a successful Persona End for the immutable Inspector completion policy.
    * Session PR state is a lookup hint only; adoption is proved exclusively by inspector_prs.
@@ -3689,14 +3729,8 @@ export class WorkflowManager {
     const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), { enteringGate: true });
     // A sealed no-change continuation has no publication for Inspector to review. Its
     // completed action already verified this exact child's clean HEAD and content tree.
-    const sourceAction = submission.continuationNodeAttemptId
-      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
-    const completedAction = SessionActionCompletedOutputSchema.safeParse(sourceAction?.output);
-    if (!candidate && sourceAction?.state === "completed"
-      && sourceAction.sessionAction?.completion.kind === "pull_request"
-      && sourceAction.submissionId === submission.parentSubmissionId
-      && completedAction.success && completedAction.data.continuationSubmissionId === submission.id
-      && completedAction.data.expectation?.kind === "no_change") return false;
+    const publication = this.completedPullRequestAction(submission);
+    if (!candidate && publication?.kind === "no_change") return false;
     const adopted = candidate ? getInspectorPr(candidate.key) : null;
     const cfg = getInspectorConfig();
     const waitReason: WorkflowInspectorGateState["waitReason"] = !candidate
@@ -3745,37 +3779,39 @@ export class WorkflowManager {
       if (waitReason === "awaiting_fresh_observation" && adopted?.state === "closed") {
         this.scheduleGateEvaluation(run.id, null);
       }
-      if (
-        waitReason === "missing_pr"
-        && version.completionPolicy.missingPrAction === "prepare_pr"
-        && binding.sessionId
-      ) {
-        // Automatic PR preparation is Live-only, and stays that way: preparing a pull request
-        // is done by TYPING the pull-request skill into the agent's pane, which is exactly the
-        // terminal write Preview exists to withhold. There is no Preview-shaped version of it -
-        // a "preview" of a handoff is a packet nobody sent.
-        //
-        // What changed is that the skip is now RECORDED. Silently doing nothing left a run
-        // sitting in `waiting_for_pr` with a published policy that says `prepare_pr` and no
-        // trace of why it had not, which reads as a stuck daemon rather than as the consent
-        // boundary working. The operator's remedy is a real one - switch the binding to Live,
-        // or click Prepare PR - so run detail has to be able to say it.
-        if (binding.deliveryMode === "live") {
-          this.scheduleAutomaticPr(run.id, submission.id, now);
-        } else {
-          this.store.appendEvent(run.id, "pr_handoff_automatic_deferred", {
-            submissionId: submission.id,
-            reason: "preview_delivery",
-            message:
-              "This binding delivers in Preview, which never types into the session, "
-              + "so the pull-request handoff was not sent. Switch it to Live or prepare the "
-              + "pull request yourself.",
-          }, now);
-          this.publishRun(run.id);
-        }
+      if (waitReason === "missing_pr") {
+        this.recoverMissingPr(run.id, submission.id, publication?.kind === "pull_request",
+          version.completionPolicy.missingPrAction === "prepare_pr", now);
       }
     }
     return true;
+  }
+
+  private recoverMissingPr(runId: string, submissionId: string, hasPublication: boolean, prepare: boolean, now = Date.now()): void {
+    const evaluation = hasPublication ? this.scheduleGateEvaluation(runId, null) : undefined;
+    if (!prepare) return;
+    const offer = () => this.offerAutomaticPrHandoff(runId, submissionId, now);
+    if (evaluation) this.trackBackgroundTask(evaluation.then(offer));
+    else offer();
+  }
+
+  private offerAutomaticPrHandoff(runId: string, submissionId: string, now = Date.now()): void {
+    const run = this.store.getRun(runId);
+    if (run?.status !== "waiting_for_pr" || this.gateState(run)?.waitReason !== "missing_pr"
+      || this.store.latestSubmissionIdentity(runId)?.id !== submissionId) return;
+    const binding = this.store.getBinding(run.bindingId);
+    if (binding?.state !== "active" || !binding.sessionId) return;
+    if (binding.deliveryMode === "live") {
+      this.scheduleAutomaticPr(runId, submissionId, now);
+      return;
+    }
+    this.store.appendEvent(runId, "pr_handoff_automatic_deferred", {
+      submissionId,
+      reason: "preview_delivery",
+      message: "This binding delivers in Preview, which never types into the session, "
+        + "so the pull-request handoff was not sent. Switch it to Live or prepare the pull request yourself.",
+    }, now);
+    this.publishRun(runId);
   }
 
   /**
@@ -4668,6 +4704,35 @@ export class WorkflowManager {
    */
   afterWorkOwedSessions(): Array<{ sessionId: string; submittedAt: number }> {
     return this.store.afterWorkOwedSessions();
+  }
+
+  /** Completion recovery for the other caller: Foreman's wrap-up on an unbound conversation. */
+  afterWorkUnboundWrapup(session: Session): { hold: boolean; notAfter: number } | null {
+    const key = noteKeyFor(session);
+    const queue = getQueueRow(key);
+    if (!queue || this.store.activeBindingForNote(key)) return null;
+    const generation = queue.promptedConsumedGeneration;
+    const cycle = generation === null ? null : workCycleFor(key);
+    const hold = queue.wrapupAnswer === null;
+    const decision = queue.promptedDecision;
+    const askedAt = queue.wrapupAskedAt;
+
+    if (askedAt !== null && (!decision || askedAt >= decision.decidedAt)) {
+      // A drain ask can follow a prompted handoff without consuming another generation.
+      // A fresh ask must follow the latest completion if the prompted generation changed.
+      if (generation !== null && cycle?.generation !== generation &&
+        (!cycle || cycle.generation < generation || cycle.completedAt === null || askedAt < cycle.completedAt)) {
+        return null;
+      }
+      return { hold, notAfter: askedAt };
+    }
+
+    // A direct handoff does not stamp an ask. Only its own delivery receipt releases
+    // the prompt; ordinary answer writes do not establish that receipt.
+    if (decision?.outcome !== "direct_handoff" || cycle?.generation !== generation) return null;
+    const deliveredAt = queue.directHandoffDeliveredAt;
+    return !hold && deliveredAt !== null && deliveredAt >= decision.decidedAt
+      ? { hold: false, notAfter: decision.decidedAt } : null;
   }
 
   /** The live session a submission's run is bound to, or null. */
@@ -5655,7 +5720,8 @@ export class WorkflowManager {
       }
       if (!binding) continue;
       const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), { gate: state });
-      if (candidate?.key === event.prKey) this.scheduleGateEvaluation(run.id, event);
+      if (candidate?.key === event.prKey || (!candidate && state.waitReason === "missing_pr"
+        && this.pendingPublicationKey(run.id) === event.prKey)) this.scheduleGateEvaluation(run.id, event);
     }
   }
 
@@ -5677,7 +5743,7 @@ export class WorkflowManager {
     { refreshPreparedFeedback = false, recoveryRequestId }: {
       refreshPreparedFeedback?: boolean; recoveryRequestId?: string;
     } = {},
-  ): void {
+  ): Promise<void> | undefined {
     const run = this.store.getRunMetadata(runId);
     const state = run && this.gateState(run);
     const head = state?.grantObservation?.verifiedHeadSha;
@@ -5754,6 +5820,7 @@ export class WorkflowManager {
         this.publishRun(runId);
       });
     this.trackBackgroundTask(task);
+    return task;
   }
 
   private transitionInspectorGate(
@@ -6024,7 +6091,7 @@ export class WorkflowManager {
       observation = grantedHeadObservation(state, recoveryCheck?.observation ?? observation);
       if (!observation) return;
     }
-    const now = Date.now();
+    let now = Date.now();
     // A closed-PR block moves on one thing only: the pull request seen open again. Until then
     // nothing else may rewrite it, so this runs before every other branch below.
     if (run.status === "blocked" && run.currentPhase === "inspector_pr_closed") {
@@ -6032,9 +6099,34 @@ export class WorkflowManager {
       if (!reopened) return;
       ({ run, state } = reopened);
     }
-    const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
+    let candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
       gate: state, signalledAdoption: observation?.ledger,
     });
+    let recoveredAdoption: InspectorPr | null = null;
+    if (!candidate && !state.prKey && state.waitReason === "missing_pr" && binding.state === "active") {
+      const submission = this.store.latestSubmission(run.id);
+      const publication = submission ? this.completedPullRequestAction(submission) : null;
+      const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
+      if (submission && publication?.kind === "pull_request" && original?.repoRoot && inspectorPrSeenOpen(original, null)) {
+        const head = await this.completedPublicationHead(binding, submission, publication, original.repoRoot);
+        const currentRun = this.store.getRunMetadata(runId);
+        const currentBinding = this.store.getBinding(run.bindingId);
+        if (currentRun?.status !== run.status || currentRun.currentPhase !== run.currentPhase
+          || currentBinding?.updatedAt !== binding.updatedAt || transferForNote(binding.noteKey)
+          || this.store.latestSubmissionIdentity(runId)?.id !== submission.id) return;
+        now = Date.now();
+        // The action can finish with a warning. Use the submitted head and the current ledger,
+        // which may have advanced while Git was resolving the repository and commit.
+        const current = head ? getInspectorPr(publication.pullRequestKey) : null;
+        if (current && current.repoRoot === original.repoRoot && current.url === publication.pullRequestUrl
+          && inspectorPrSeenOpen(current, null) && current.observedAt !== null
+          && current.mergedAt === null && current.observedHeadSha === head
+          && (publication.branch === null || current.headRefName === publication.branch)) recoveredAdoption = current;
+        candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
+          gate: state, signalledAdoption: observation?.ledger,
+        }) ?? recoveredAdoption;
+      }
+    }
 
     if (state.prKey && candidate && candidate.key !== state.prKey) {
       this.transitionInspectorGate(
@@ -6064,7 +6156,7 @@ export class WorkflowManager {
         return;
       }
       const adopted = getInspectorPr(candidate.key);
-      if (!adopted || !this.matchesUnpinnedGate(binding, state, adopted)) {
+      if (!adopted || (adopted.key !== recoveredAdoption?.key && !this.matchesUnpinnedGate(binding, state, adopted))) {
         this.transitionInspectorGate(
           run,
           state,
@@ -6096,6 +6188,11 @@ export class WorkflowManager {
       if (!updated) return;
       run = updated;
       state = pinned;
+      // A queued event may predate the durable read used for this recovery pin.
+      if (recoveredAdoption?.key === state.prKey && observation?.prKey === state.prKey
+        && (observation.observedAt !== recoveredAdoption.observedAt
+          || observation.observedHeadSha !== recoveredAdoption.observedHeadSha
+          || observation.observedState !== recoveredAdoption.observedState)) observation = null;
     }
 
     // Adoption proves the handoff opened a PR, but the agent may still be finishing that
@@ -7062,7 +7159,7 @@ export class WorkflowManager {
         || !submission
         || gate?.waitReason !== "missing_pr"
       ) continue;
-      this.scheduleAutomaticPr(run.id, submission.id);
+      this.recoverMissingPr(run.id, submission.id, this.completedPullRequestAction(submission)?.kind === "pull_request", true);
     }
     // Only the newest snapshot of a live run. A superseded round or a finished run's round
     // keeps its waiting status as history, and delivering its packet now would be stale.

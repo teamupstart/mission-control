@@ -77,6 +77,7 @@ const DEFAULTS = {
   models: {
     claude: { id: "persona-env-model", source: "env" },
     codex: { id: "persona-env-model", source: "env" },
+    gemini: { id: "persona-env-model", source: "env" },
   },
 } as const;
 const callbacks = {
@@ -173,6 +174,7 @@ test("an unsaved Persona uses the resolved app runner and its model defaults", (
     models: {
       claude: { id: "claude-from-env", source: "env" as const },
       codex: { id: "codex-from-env", source: "env" as const },
+      gemini: { id: "gemini-from-env", source: "env" as const },
     },
   };
   const html = renderToStaticMarkup(createElement(PersonaEditor, {
@@ -237,6 +239,7 @@ test("editing an unknown-runner Persona retains its server-resolved provider", (
     models: {
       claude: { id: "claude-resolved", source: "env" },
       codex: { id: "codex-resolved", source: "env" },
+      gemini: { id: "gemini-resolved", source: "env" },
     },
   });
   assert.deepEqual(projection, {

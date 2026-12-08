@@ -330,6 +330,7 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   private readonly readerDigests = new Map<string, string>();
   private readonly removals = new Map<string, Promise<boolean>>();
   private readonly scheduledCleanup = new Set<string>();
+  private readonly cleanupWork = new Set<Promise<void>>();
   private cleanupGate: Promise<void> = Promise.resolve();
   private finalizing: Promise<void> = Promise.resolve();
   private started = false;
@@ -663,7 +664,9 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
     const stat = () => lstatIfPresent(dest);
     const entry = await stat();
     if (!retirement) return entry;
-    const reserved = (dir: typeof entry) => dir && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
+    // Once the reserved directory is removed, the filesystem can reuse its inode number for a new entry.
+    const reserved = (dir: typeof entry) => !retirement.directory_removed && dir
+      && String(dir.dev) === retirement.device && String(dir.ino) === retirement.inode;
     // A journaled move can still need to restore an entry at the published name.
     // Otherwise only the reserved inode must leave before verification or installation.
     if (retirement.transit_guard === null && !reserved(entry)) return entry;
@@ -1123,12 +1126,21 @@ export class WorkflowRepositoryArtifactService implements RepositoryArtifactMate
   scheduleDigestCleanup(digest: string) {
     if (this.scheduledCleanup.has(digest)) return;
     this.scheduledCleanup.add(digest);
-    setImmediate(() => {
-      void this.cleanupScheduledDigest(digest).catch(error => {
+    const work: Promise<void> = new Promise(resolve => setImmediate(resolve))
+      .then(() => this.cleanupScheduledDigest(digest))
+      .catch(error => {
         this.scheduledCleanup.delete(digest);
         workflowLog("warn", { event: "repository_digest_cleanup", error: workflowErrorCode(error) });
-      });
-    });
+      })
+      .finally(() => this.cleanupWork.delete(work));
+    this.cleanupWork.add(work);
+  }
+
+  /** Resolve once no cleanup this service started in the background is still running. */
+  async settled() {
+    while (this.cleanupWork.size || this.removals.size || this.releasingLeases.size) {
+      await Promise.allSettled([...this.cleanupWork, ...this.removals.values(), ...Array.from(this.releasingLeases.values(), lease => lease.work)]);
+    }
   }
 
   private async cleanupScheduledDigest(digest: string) {

@@ -114,7 +114,6 @@ export interface WorktreePoolRow {
   mainCheckoutRoot: string;
   poolPath: string;
   ordinalHighWater: number;
-  setupHistoryKnown: boolean;
   lastReconciledAt: number | null;
   reconciliationError: string | null;
   createdAt: number;
@@ -161,6 +160,8 @@ export interface WorktreeSlotRow {
   depsInstalledRoots: string | null;
   depsRequireSelectiveReset: boolean;
   returnedInstallProof: string | null;
+  /** The sweep moved output out of this slot since its setup command last ran. */
+  setupStale: boolean;
   /** The commit the fingerprint was taken at. */
   depsFingerprintSha: string | null;
   depsClaimedAt: number | null;
@@ -181,7 +182,6 @@ function poolRow(row: Record<string, unknown>): WorktreePoolRow {
     mainCheckoutRoot: String(row.main_checkout_root),
     poolPath: String(row.pool_path),
     ordinalHighWater: Number(row.ordinal_high_water),
-    setupHistoryKnown: Number(row.setup_history_known) === 1,
     lastReconciledAt: row.last_reconciled_at === null ? null : Number(row.last_reconciled_at),
     reconciliationError: row.reconciliation_error === null ? null : String(row.reconciliation_error),
     createdAt: Number(row.created_at),
@@ -230,6 +230,7 @@ function slotRow(row: Record<string, unknown>): WorktreeSlotRow {
     depsInstalledRoots: depsRequireSelectiveReset ? storedRoots.slice(SELECTIVE_INSTALL.length) || null : storedRoots,
     depsRequireSelectiveReset,
     returnedInstallProof: nullableString(row.returned_install_proof),
+    setupStale: Number(row.setup_stale ?? 0) === 1,
     depsFingerprintSha: nullableString(row.deps_fingerprint_sha),
     depsClaimedAt: row.deps_claimed_at === null || row.deps_claimed_at === undefined
       ? null
@@ -261,11 +262,6 @@ export class WorktreeStore {
     return row ? poolRow(row) : null;
   }
 
-  confirmSetupHistory(commonDirectory: string): void {
-    this.db.prepare("UPDATE worktree_pools SET setup_history_known = 1 WHERE git_common_dir = ? AND setup_history_known = 0")
-      .run(commonDirectory);
-  }
-
   poolByCommonDirectory(commonDirectory: string): WorktreePoolRow | null {
     const row = this.db.prepare(`SELECT * FROM worktree_pools WHERE git_common_dir = ?`).get(
       commonDirectory,
@@ -283,8 +279,8 @@ export class WorktreeStore {
     this.db
       .prepare(
         `INSERT OR IGNORE INTO worktree_pools
-           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at, setup_history_known)
-         VALUES (?, ?, ?, ?, ?, ?, 1)`,
+           (id, git_common_dir, main_checkout_root, pool_path, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
       .run(
         input.id,
@@ -468,7 +464,7 @@ export class WorktreeStore {
              WHEN ? AND deps_fingerprint IS NOT NULL AND COALESCE(deps_installed_roots, '') NOT LIKE '${SELECTIVE_INSTALL}%'
              THEN '${SELECTIVE_INSTALL}' || COALESCE(deps_installed_roots, '') ELSE deps_installed_roots END,
            task_claim_lease_id = CASE WHEN active_owner_kind = 'task' THEN active_lease_id END, task_claim_dispatch = NULL,
-           released_task_dispatch = NULL, killed_task_attempt = NULL, version = version + 1, current_head_sha = ?, last_used_at = ?,
+           released_task_dispatch = NULL, killed_task_attempt = NULL, setup_stale = 0, version = version + 1, current_head_sha = ?, last_used_at = ?,
            last_released_lease_id = NULL, last_released_owner_kind = NULL,
            last_released_owner_key = NULL, quarantine_reason = NULL, quarantine_category = NULL,
            quarantined_at = NULL, last_error = NULL,
@@ -719,6 +715,11 @@ export class WorktreeStore {
       )
       .run(...args);
     return Number(changed.changes) === 1 ? this.slot(slotId) : null;
+  }
+
+  /** A flag, not a transition: the version stays, so the caller's compare-and-swap still holds. */
+  markSetupStale(slotId: string): void {
+    this.db.prepare("UPDATE worktree_slots SET setup_stale = 1 WHERE id = ?").run(slotId);
   }
 
   /** Under the slot lock, retire both warm proofs before a sweep can displace the install. */

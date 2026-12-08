@@ -17,12 +17,14 @@ const claudeSkills = join(home, "claude-skills");
 // which reads as a spurious generation bump with nothing on screen to explain it.
 const codexSkills = join(home, "codex-skills");
 const piSkills = join(home, "pi-skills");
+const geminiSkills = join(home, "gemini-skills");
 const catalogDir = join(home, "catalog");
 // Set before importing anything that resolves the state dir / catalog dir.
 process.env.HARNESS_HOME = join(home, "state");
 process.env.CLAUDE_SKILLS_DIR = claudeSkills;
 process.env.CODEX_SKILLS_DIR = codexSkills;
 process.env.PI_SKILLS_DIR = piSkills;
+process.env.GEMINI_SKILLS_DIR = geminiSkills;
 process.env.FLEET_SKILLS_DIR = catalogDir;
 
 const { openDb, setAppConfig } = await import("../src/server/db.ts");

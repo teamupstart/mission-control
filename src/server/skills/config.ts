@@ -5,7 +5,7 @@ import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
 import { skillEnabled } from "@shared/skills.ts";
 import { openDb, setAppConfig } from "../db.ts";
 import { readCatalog, type Catalog } from "./catalog.ts";
-import { reconcileSkillLinks, skillBlockers } from "./reconcile.ts";
+import { heldSkillsDirs, reconcileSkillLinks, skillBlockers, uninstallSkillLinks } from "./reconcile.ts";
 import type { ReconcileResult } from "./reconcile.ts";
 
 // The skills config, mirroring foreman/config.ts: a schema-validated blob over the
@@ -141,7 +141,13 @@ export function reconcileSkills(now = Date.now()): SkillsSyncResult {
   // Persist the default intent before linking. A partial filesystem failure is healed
   // on the next startup, without reinterpreting this as a fresh installation.
   if (stored.missing) setAppConfig(CONFIG_ENTRY, stored.config);
+  // A preview harness whose flag is off keeps none of our links: one written while the flag
+  // was on is taken back, so turning the preview off leaves its directory as we found it.
+  // Its removals are not this fleet's generation - no session that can read them is running.
+  const held = heldSkillsDirs();
+  const cleared = held.length > 0 ? uninstallSkillLinks(held).problems : [];
   const result = reconcileSkillLinks(stored.config, catalog);
+  if (cleared.length > 0) result.problems = [...result.problems, ...cleared];
   if (!result.changed) return { ...result, config: stored.config, refused: [] };
   return { ...result, config: persist(stored.config, true, now), refused: [] };
 }

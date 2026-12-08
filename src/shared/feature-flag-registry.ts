@@ -1,3 +1,4 @@
+import { ENTERPRISE_PACKAGES_FLAG } from "./enterprise-packages.ts";
 import type { FeatureFlagDefinition } from "./feature-flags.ts";
 import { VOICE_LOCAL_HOLDS_FLAG, VOICE_FIRST_PREVIEW_HOLD_FLAG, VOICE_FLAG, VOICE_PREFIX_RECOVERY_FLAG } from "./voice.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "./voice-announcements.ts";
@@ -26,10 +27,89 @@ export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
 
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
 
+export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 
+/**
+ * The one owner of the title-bar Inbox preview's id. An ordinary preview: Enable all, and so
+ * Alpha updates, turns it on unless the operator stored an off for it; with Enable all off it
+ * stays off until switched on. See `docs/attention-and-alerts.md#inbox-categories-preview`.
+ */
+export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
+
+/**
+ * The one owner of the inbox's Did not start preview: one inbox row per open launch failure,
+ * saying why it did not start and what Mission Control will do next. See
+ * `docs/attention-and-alerts.md#did-not-start-preview`.
+ */
+export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
+
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
+
+/**
+ * The one owner of the Gemini CLI and SDK preview's id. Persisted schemas and registries
+ * accept `"gemini"` unconditionally so stored choices survive flag toggles, while new
+ * dispatches, Setup checks, and dashboard pickers gate on this flag live.
+ */
+export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
+
+/**
+ * The one owner of the Achievements preview's id. The daemon's tracker, `GET /api/achievements`
+ * and the dashboard's achievements store gate on it. See `docs/achievements.md`.
+ */
+export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
+
 export const FEATURE_FLAGS = [
+  {
+    id: INBOX_TITLE_BAR_FLAG_ID,
+    label: "Inbox in the title bar",
+    description: "Choose which kinds of row reach the inbox, remind yourself about a stuck session later, and dismiss stuck rules and reports for good.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "badge", "title bar", "questions"],
+  },
+  {
+    id: INBOX_LAUNCH_FAILURES_FLAG_ID,
+    label: "Did not start in the inbox",
+    description: "List each dispatch that did not start in the attention inbox, with its reason, how many attempts failed, and what Mission Control will do next.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["inbox", "launch failure", "did not start", "dispatch", "retry"],
+  },
+  {
+    id: WORKFLOW_DECISION_RECORDING_FLAG,
+    label: "Workflow decision recording",
+    description: "Record a decision directly on a live workflow run from the desktop app.",
+    stage: "preview",
+    sessionSetting: "Each decision must be confirmed by the operator in the desktop app.",
+    keywords: ["workflow", "intent", "decision", "review"],
+  },
+  {
+    id: "storage-ledger",
+    label: "Storage usage ledger",
+    description: "Restore the last known storage usage and full-check schedule after restarting.",
+    stage: "preview",
+    sessionSetting: "Only the operator can change how storage measurements are persisted.",
+    keywords: ["storage", "ledger", "disk", "measurement"],
+  },
+  {
+    id: RELAYED_GOAL_FLAG,
+    label: "Relayed Goal amendments",
+    description: "Confirm a change to an implementation session's Goal from the attention inbox.",
+    stage: "preview",
+    sessionSetting: "Only the operator can authorize a change to the human Goal.",
+    keywords: ["goal", "relay", "amendment", "session control"],
+  },
+  {
+    id: ENTERPRISE_PACKAGES_FLAG,
+    label: "Enterprise package recommendations",
+    description: "Show your organization’s recommended packages and installation guides under each coding agent in Setup.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["setup", "packages", "harness", "enterprise"],
+  },
   {
     id: "managed-session-completion",
     label: "Managed session completion",
@@ -37,6 +117,15 @@ export const FEATURE_FLAGS = [
     stage: "preview", optIn: true,
     sessionSetting: "Only the operator can change the lifecycle of new sessions.",
     keywords: ["session", "complete", "resume", "checkout"],
+  },
+  {
+    id: FACTORY_DROID_PREVIEW_FLAG_ID,
+    label: "Factory Droid preview",
+    description: "Show local CLI and API key readiness in Settings > Setup. Does not enable dispatch.",
+    stage: "preview",
+    optIn: true,
+    sessionSetting: "Only the operator can enable Factory Droid readiness checks.",
+    keywords: ["factory", "droid", "setup", "api key"],
   },
   {
     id: WORKFLOW_HISTORY_RETENTION_FLAG,
@@ -52,7 +141,7 @@ export const FEATURE_FLAGS = [
     id: POOLED_SWEEP_FLAG_ID,
     label: "Sweep ignored worktree files",
     description: "Preserve dependency roots and move other ignored files into pool evidence on return and before checks.",
-    stage: "preview",
+    stage: "default-on",
     sessionSetting: "Moves files from pool slots unattended.",
     keywords: ["worktrees", "pool", "sweep", "dependencies", "cleanup"],
   },
@@ -156,12 +245,14 @@ export const FEATURE_FLAGS = [
     id: VOICE_PREFIX_RECOVERY_FLAG,
     label: "Voice prefix recovery",
     description:
-      "When a stray word comes before the call sign, look past it: \"Um, Steve, check the build.\" goes to Steve. " +
-      "When the word might be part of the sentence, such as a cough heard as \"The\", the card asks who it is for " +
-      "instead. Speech that only mentions a name stays unrouted, and routes that already work never change.",
+      "Look for the call sign in the first five words, not only the first: \"Yeah. Sidekick, check the build.\" goes to " +
+      "Sidekick and the stray \"Yeah.\" is dropped. A name that only sounds close asks who it is for. A push-to-talk hold " +
+      "with no name asks you to pick a recipient instead of dropping your words. Speech that names an agent in its first " +
+      "five words can be sent to it; the cancel countdown still applies. A call sign said as the first word routes as before.",
     stage: "preview",
     sessionSetting: "read-write",
-    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name"],
+    keywords: ["voice", "call sign", "filler", "noise", "um", "prefix", "dropped", "unrouted", "opening name",
+      "first five words", "phantom", "push-to-talk", "who is this for"],
   },
   {
     id: VOICE_SPOKEN_REPLIES_FLAG,
@@ -171,6 +262,22 @@ export const FEATURE_FLAGS = [
     stage: "preview",
     sessionSetting: "Controls whether sessions and residents can speak direct answers and announce inbox items on this workstation.",
     keywords: ["voice", "speech", "spoken", "announce", "inbox", "report", "question", "speaker", "mute", "resident voice"],
+  },
+  {
+    id: ACHIEVEMENTS_FLAG_ID,
+    label: "Achievements",
+    description: "Earn achievements and Mission Control levels for using the app, counted on this machine from what you have already done.",
+    stage: "preview",
+    sessionSetting: "read-write",
+    keywords: ["achievements", "levels", "goals", "progress"],
+  },
+  {
+    id: GEMINI_INTEGRATION_FLAG_ID,
+    label: "Gemini CLI and SDK",
+    description: "Enable Google Gemini CLI sessions across Setup, Harnesses, Dispatch, and backlog pickers.",
+    stage: "preview",
+    sessionSetting: "Only the operator can enable Gemini CLI integration.",
+    keywords: ["gemini", "google", "harness", "agent", "sdk", "cli"],
   },
 ] as const satisfies readonly (FeatureFlagDefinition & { sessionSetting: string })[];
 

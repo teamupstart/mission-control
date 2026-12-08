@@ -497,6 +497,22 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     }
   });
 
+  await t.test("a session can turn the heard log off, and only the operator can turn it back on", async () => {
+    const before = getVoiceConfig();
+    assert.equal(before.heardLog, true);
+    try {
+      const read = await call(claude, { ...get, key: "voice.heardLog" });
+      assert.ok(read.ok && read.operation === "get");
+      await call(claude, { ...set, key: "voice.heardLog", value: false });
+      assert.equal(getVoiceConfig().heardLog, false);
+      // Keeping ambient speech is the operator's choice: refused for a session, nothing written.
+      await call(claude, { ...set, key: "voice.heardLog", value: true }, "protected", "Manage this setting in Settings > Voice.");
+      assert.deepEqual(getVoiceConfig(), { ...before, heardLog: false });
+    } finally {
+      setVoiceConfig({ heardLog: true });
+    }
+  });
+
   await t.test("Conductor runtime writes preserve observation consent and reject invalid runtimes", async t => {
     const before = getPipelinesConfig();
     t.after(() => {
@@ -1041,6 +1057,47 @@ test("registered SDK and terminal callers use one real stdio tool and lose live 
     setWorktreesConfig({ enabled: false });
     assert.equal(resolveWorktreePolicy(repo).enabled, true);
     assert.deepEqual(await call(claude, { ...get, key }), { ok: true, operation: "get", key, value: true, type: "boolean" });
+  });
+
+  await t.test("recovery diff retention shares validation, persistence and restart with the dashboard", async () => {
+    const key = "worktrees.recoveryDiffRetentionDays";
+    const put = (body: unknown) => app.request("/api/worktrees/config", { method: "PUT", headers, body: JSON.stringify(body) });
+    const before = setWorktreesConfig({ recoveryDiffRetentionDays: 14 });
+    for (const value of [0, -1, 1.5, 366]) {
+      await call(claude, { ...set, key, value }, "invalid_value");
+      assert.equal((await put({ recoveryDiffRetentionDays: value })).status, 400);
+    }
+    await call(claude, { ...set, key, value: "7" }, "invalid_value");
+    assert.deepEqual(getWorktreesConfig(), before, "rejected values never mutate");
+    await setPreference(key, 21);
+    const dashboard = await put({ taskRetentionDays: before.taskRetentionDays });
+    assert.equal((await dashboard.json()).config.recoveryDiffRetentionDays, 21, "the dashboard reads the session write");
+    assert.equal((await put({ recoveryDiffRetentionDays: 30 })).status, 200);
+    await assertPreference(key, 30);
+    // The stored record, which a restarted daemon reads, holds the same value.
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.worktrees)?.recoveryDiffRetentionDays, 30);
+    assert.deepEqual(getWorktreesConfig(), { ...before, recoveryDiffRetentionDays: 30 });
+    // Both inclusive limits save through either entry point and read back through the other.
+    await setPreference(key, 1);
+    assert.equal((await (await put({ taskRetentionDays: before.taskRetentionDays })).json()).config.recoveryDiffRetentionDays, 1);
+    assert.equal(getAppConfig(APP_CONFIG_ENTRIES.worktrees)?.recoveryDiffRetentionDays, 1);
+    assert.equal((await put({ recoveryDiffRetentionDays: 365 })).status, 200);
+    await assertPreference(key, 365);
+    assert.equal(getWorktreesConfig().recoveryDiffRetentionDays, 365);
+    setWorktreesConfig({ recoveryDiffRetentionDays: 14 });
+  });
+
+  await t.test("a damaged stored recovery diff retention reads back as the 14-day default", async () => {
+    const key = "worktrees.recoveryDiffRetentionDays";
+    const stored = getAppConfig(APP_CONFIG_ENTRIES.worktrees)!;
+    try {
+      for (const damaged of [0, 366, -3, 2.5, "30", null]) {
+        // Written straight to the store, past both entry points' validation, as an old or hand-edited record would be.
+        setAppConfig(APP_CONFIG_ENTRIES.worktrees, { ...stored, recoveryDiffRetentionDays: damaged } as never);
+        assert.equal(getWorktreesConfig().recoveryDiffRetentionDays, 14, String(damaged));
+        await assertPreference(key, 14);
+      }
+    } finally { setAppConfig(APP_CONFIG_ENTRIES.worktrees, stored); }
   });
 
   await t.test("a registered worktree pool exposes its slot limit and preserves operator setup", async t => {

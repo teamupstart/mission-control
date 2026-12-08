@@ -12,27 +12,36 @@ import { useEffect, useRef } from "react";
  *
  * A request expires quickly. It answers one click; a detail view that mounts minutes later
  * for some unrelated reason must not steal focus on that click's behalf.
+ *
+ * A voice focus also needs to know whether the caret really landed: a disabled box takes no
+ * focus, and the view reports that through the request's `report`. Callers that pass none are
+ * unaffected.
  */
 
 const TTL_MS = 3_000;
 
-const pending = new Map<string, number>();
+/** What the view that took a request found: the box holds the caret, or it could not take it. */
+export type ComposerFocusOutcome = { result: "focused" } | { result: "box-unavailable"; reason: string };
+export type ComposerFocusReport = (outcome: ComposerFocusOutcome) => void;
+
+const pending = new Map<string, { expires: number; report?: ComposerFocusReport }>();
 const listeners = new Map<string, Set<() => void>>();
 
-export function requestComposerFocus(sessionId: string, now: number = Date.now()): void {
-  pending.set(sessionId, now + TTL_MS);
+export function requestComposerFocus(sessionId: string, now: number = Date.now(), report?: ComposerFocusReport): void {
+  pending.set(sessionId, { expires: now + TTL_MS, ...(report && { report }) });
   for (const listener of listeners.get(sessionId) ?? []) listener();
 }
 
 /**
  * Take the parked request for `sessionId`, if one is still live. Taking clears it, so one
- * request focuses one view once.
+ * request focuses one view once. Returns the request's `report`, or `true` when it has none.
  */
-export function takeComposerFocus(sessionId: string, now: number = Date.now()): boolean {
-  const expires = pending.get(sessionId);
-  if (expires === undefined) return false;
+export function takeComposerFocus(sessionId: string, now: number = Date.now()): ComposerFocusReport | boolean {
+  const request = pending.get(sessionId);
+  if (request === undefined) return false;
   pending.delete(sessionId);
-  return expires > now;
+  if (request.expires <= now) return false;
+  return request.report ?? true;
 }
 
 export function subscribeComposerFocus(sessionId: string, listener: () => void): () => void {
@@ -47,17 +56,21 @@ export function subscribeComposerFocus(sessionId: string, listener: () => void):
 
 /**
  * Focus this view's message box whenever a request for its session arrives, including one
- * parked before it mounted. `focus` reports whether it found a box to focus.
+ * parked before it mounted. `focus` reports whether it found a box to focus, and passes
+ * `report`, when the request has one, to whatever finally focuses the box.
  */
-export function useComposerFocusRequest(sessionId: string, focus: () => boolean): void {
+export function useComposerFocusRequest(sessionId: string, focus: (report?: ComposerFocusReport) => boolean): void {
   const focusRef = useRef(focus);
   focusRef.current = focus;
   useEffect(() => {
     const take = () => {
-      if (!takeComposerFocus(sessionId)) return;
+      const taken = takeComposerFocus(sessionId);
+      if (!taken) return;
+      const report = typeof taken === "function" ? taken : undefined;
       // A frame later, so the modal or inbox that asked has finished unmounting and nothing
-      // it owned is left to take focus back.
-      requestAnimationFrame(() => focusRef.current());
+      // it owned is left to take focus back. A hidden page runs no frames, so it takes a task.
+      const later = document.hidden ? (run: () => void) => setTimeout(run, 0) : requestAnimationFrame;
+      later(() => focusRef.current(report));
     };
     take();
     return subscribeComposerFocus(sessionId, take);

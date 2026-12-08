@@ -29,7 +29,7 @@ import type { InspectorPosture, ResolvedInspectorModel } from "./inspector.ts";
 import type { LlmJobId, ResolvedLlmJobModel } from "./llm-jobs.ts";
 import type { AutomationRoleCost } from "./llm-spend.ts";
 import type { LineSummary } from "./line.ts";
-import type { ClaudeTransport, CodexTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
+import type { ClaudeTransport, CodexTransport, GeminiTransport, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
 import type {
   PipelineCommission,
   PipelineCommissionId,
@@ -71,7 +71,7 @@ import type {
  * VALUES (a `z.enum`, a `<select>`), and a union alone cannot produce them - which
  * is how three hand-kept copies of two strings came to exist.
  */
-export const AGENT_TYPES = ["claude", "codex", "pi"] as const;
+export const AGENT_TYPES = ["claude", "codex", "pi", "gemini"] as const;
 
 export type AgentType = (typeof AGENT_TYPES)[number];
 
@@ -699,6 +699,43 @@ export interface ManagedEpisodeView {
   deliveryOutcome: string | null;
   observedPrState: PrState | "observed" | null;
   checkouts: string[];
+  /** Per owned checkout recovery-diff state. Present only on session history reads. */
+  recovery?: RecoveryCheckoutView[];
+}
+
+/**
+ * One owned checkout's recovery diff, as Session history shows it. `saved` items are
+ * restorable until `expiresAt`; `no-changes` records a verified empty delta with no item.
+ */
+export interface RecoveryCheckoutView {
+  repoRoot: string;
+  path: string;
+  state: "waiting-shutdown" | "pending" | "saving" | "saved" | "no-changes" | "expired";
+  reason: string | null;
+  itemId: string | null;
+  baseOid: string | null;
+  expiresAt: number | null;
+  /**
+   * For a saved link, the milliseconds left until `expiresAt` on the daemon's clock when this
+   * view was read, so a page can schedule its refresh without trusting its own wall clock.
+   */
+  expiresInMs: number | null;
+  restores: RecoveryRestoreView[];
+  /**
+   * The guarded return of this checkout to its provider. `held` carries `returnReason`, the
+   * precise reason it is kept in place; `returned` means the provider reset or removed it and
+   * the episode no longer reserves it.
+   */
+  returnState: "pending" | "held" | "returned";
+  returnReason: string | null;
+}
+
+export interface RecoveryRestoreView {
+  id: string;
+  destination: string;
+  state: "restoring" | "promoting" | "completed" | "failed" | "aborted" | "blocked";
+  error: string | null;
+  completedAt: number | null;
 }
 
 export interface Session {
@@ -3308,7 +3345,21 @@ export interface PlanDecisionAnswer {
   chat?: boolean;
 }
 
+export interface GoalAmendmentDetails {
+  targetSessionId: string;
+  senderId: string;
+  senderName: string;
+  taskId: string;
+  instruction: string;
+  currentGoal: string;
+  promptRevision: number;
+  proposedGoal: string;
+  deliveryId?: string;
+}
+
 export interface ReviewItem {
+  /** Present only for a review backed by a stored Goal amendment proposal. */
+  goalAmendment?: GoalAmendmentDetails;
   id: string;
   sessionId: string;
   kind: ReviewKind;
@@ -3347,6 +3398,8 @@ export interface ReviewItem {
    * carry on. Persisted (`reviews.snoozable`); absent means no.
    */
   snoozable?: boolean;
+  /** Explicit workflow decision provenance. Absent on questions from before it was recorded. */
+  workflowDecisionEligible?: boolean;
   /** The operator's "Remind me later", while snoozed and after it comes back. Absent if never. */
   snooze?: ReviewSnooze | null;
   /**
@@ -3415,6 +3468,31 @@ export interface MissionReport {
     needsYou: number;
     exited: number;
     backlog: number;
+    /**
+     * The Inbox's figures, computed by the daemon with the dashboard's own fold
+     * (`src/server/inbox-figures.ts`). Present only on `/api/report/counts` and the counts
+     * stream, and only while the `inbox-title-bar` preview is on; a daemon that understands it
+     * advertises `inbox-figures`. Only Electron main reads it: the dashboard folds for itself.
+     */
+    inbox?: {
+      /** Asks owed: the fold's `total`, which the tray title and the dock badge show. */
+      asks: number;
+      /** `asks - stillWorking`. */
+      blocking: number;
+      /** Questions whose agent keeps working past them. */
+      stillWorking: number;
+      /** Agent reports waiting to be read. Never part of `asks`. */
+      unreadReports: number;
+      /**
+       * True only when the daemon's own dismissals or snoozes read failed, so the figures are the
+       * held fold's. A dashboard that cannot read them does not make the daemon held.
+       */
+      held: boolean;
+      /** Sessions in the Board's Needs you column, over the whole fleet. */
+      needYou: number;
+      /** Sessions in the Board's Working column, over the whole fleet. */
+      working: number;
+    };
   };
   needsYou: ReportItem[];
   working: ReportItem[];
@@ -3853,6 +3931,13 @@ export interface InspectorStatus {
 export interface LlmProviderView {
   id: LlmRunnerId;
   label: string;
+  /**
+   * Whether the daemon would run NEW work on this provider right now - false while its preview
+   * flag is off. The dashboard decides from the live flags it already holds; this is for the
+   * Foreman worker, which reads no flags and must not spawn a provider the daemon has gated.
+   * Optional so a newer worker paired with an older daemon reads every provider as available.
+   */
+  available?: boolean;
 }
 
 /**
@@ -3873,6 +3958,12 @@ export interface LlmStatus {
   claudeTransport: ClaudeTransport;
   /** The same, for Codex. `exec` spawns the CLI; `sdk` drives it through the typed SDK. */
   codexTransport: CodexTransport;
+  /**
+   * The same, for Gemini. `headless` spawns the `gemini` CLI; `sdk` calls `@google/genai`.
+   * Reported whether or not the `gemini-integration` flag is on: it is a stored preference,
+   * and the runner it configures is simply not chosen while the flag is off.
+   */
+  geminiTransport: GeminiTransport;
   /** Every live job (`liveLlmJobIds`): a job behind a preview flag that is off is absent. */
   models: Partial<Record<LlmJobId, ResolvedLlmJobModel>>;
   /**
@@ -3885,7 +3976,11 @@ export interface LlmStatus {
    * the app-wide value.
    */
   jobRunners: Partial<Record<LlmJobId, ResolvedLlmRunner>>;
-  /** Every provider this build has, in declaration order. */
+  /**
+   * Every provider this build has, in declaration order, including one behind a preview flag
+   * that is off: the browser filters with `pickableLlmRunners`, so a flag flip redraws the
+   * pickers live without another fetch, and a saved choice keeps its label.
+   */
   runners: LlmProviderView[];
 }
 
@@ -4381,6 +4476,17 @@ export type ServerEvent =
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  /**
+   * A voice focus ("focus Steve"): the one dashboard window `windowId` opens the session's
+   * conversation and puts the caret at the end of its message box, then claims and completes
+   * `requestId` (`POST /api/voice/focus-requests/:id/claim` and `/complete`). `activate` is
+   * "Bring Mission Control forward" as it read when the request was made. `dictation` is a phrase
+   * heard while one of this window's fields held the caret: once its claim succeeds the window
+   * removes the phrase's live preview when it moves, or types it into the field when it cannot.
+   * Sent only while the `voice` flag is on. Never replayed: a reconnect snapshot carries none.
+   */
+  | { type: "voice_focus_session"; windowId: string; requestId: string; sessionId: string; resident: boolean; activate: boolean;
+      dictation?: { capture: string; target: string; text: string } }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }
@@ -4479,7 +4585,19 @@ export type ServerEvent =
    * single revision bump, because forty is not more informative than one to something whose
    * only response is to re-read its current page.
    */
-  | { type: "archive_changed" };
+  | { type: "archive_changed" }
+  /**
+   * The achievements view changed: something unlocked, a ladder moved, or the off switch folded
+   * quiet batches into one. Carries the whole view, so every open dashboard converges without a
+   * fetch, and the batch that unlocked in this change (`null` when nothing new unlocked). Emitted
+   * only while the `achievements` flag is on, and out of the reconnect snapshot: the dashboard's
+   * achievements store reads `GET /api/achievements` on every connect.
+   */
+  | {
+      type: "achievements";
+      view: import("./achievements.ts").AchievementsView;
+      batch: import("./achievements.ts").AchievementBatchView | null;
+    };
 
 // ---- session transcript (session detail) ----
 

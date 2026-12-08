@@ -72,6 +72,20 @@ export function modelLabel(id: string | null | undefined): string | null {
   // o3 / o4-mini and other OpenAI reasoning ids read fine as-is.
   if (/^o\d/i.test(core)) return core;
 
+  // gemini-2.5-pro -> "Gemini 2.5 Pro"; gemini-2.5-flash-lite -> "Gemini 2.5 Flash Lite";
+  // gemini-3.1-pro-preview -> "Gemini 3.1 Pro Preview".
+  const gemini = /^gemini-(\d+(?:\.\d+)?)(?:-(.+))?$/i.exec(core);
+  if (gemini) {
+    const [, ver, rest] = gemini;
+    if (!rest) return `Gemini ${ver}`;
+    const tail = rest
+      .split(/[-_]/)
+      .filter(Boolean)
+      .map((w) => (/\d/.test(w) ? w : cap(w.toLowerCase())))
+      .join(" ");
+    return `Gemini ${ver} ${tail}`;
+  }
+
   // Unknown: turn "some-new-model" into "Some New Model".
   return core
     .split(/[-_]/)
@@ -141,7 +155,8 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "claude-fable-5", label: "Fable 5", hint: "previous-generation Fable", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-5", label: "Opus 5", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-opus-4-8", label: "Opus 4.8", hint: "previous-generation Opus", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
-    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5-5", label: "Sonnet 5.5", hint: "near-Opus, cheaper", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
+    { id: "claude-sonnet-5", label: "Sonnet 5", hint: "previous-generation Sonnet", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
     { id: "claude-haiku-4-5", label: "Haiku 4.5", hint: "fastest, simple tasks", provider: null, contextWindow: null, reasoning: null, inputModes: [] },
   ],
   codex: [
@@ -164,6 +179,13 @@ export const MODEL_CATALOG: Record<AgentType, readonly ShippedHarnessModelChoice
     { id: "openai/gpt-6-astra", label: "GPT-6 Astra", hint: "most capable", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
     { id: "openai/gpt-6-sol", label: "GPT-6 Sol", hint: "strong everyday workhorse", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
     { id: "openai/gpt-6-luna", label: "GPT-6 Luna", hint: "fastest", provider: "openai", contextWindow: null, reasoning: null, inputModes: [] },
+  ],
+  gemini: [
+    { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro Preview", hint: "most capable preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", hint: "strong all-rounder", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-3-flash-preview", label: "Gemini 3 Flash Preview", hint: "fast next-generation preview", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", hint: "fast, balanced everyday work", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
+    { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite", hint: "fastest, lightweight tasks", provider: null, contextWindow: 1_048_576, reasoning: true, inputModes: ["text", "image"] },
   ],
 };
 
@@ -211,6 +233,9 @@ export function providerModelDefault(
   if (provider === "codex") {
     return tier === "cheap" ? "gpt-6-luna" : "gpt-6.2-sol";
   }
+  if (provider === "gemini") {
+    return tier === "deep" ? "gemini-2.5-pro" : tier === "balanced" ? "gemini-2.5-flash" : "gemini-2.5-flash-lite";
+  }
   return tier === "deep" ? "claude-opus-5-5" : tier === "balanced" ? "claude-sonnet-5" : "claude-haiku-4-5";
 }
 
@@ -245,7 +270,7 @@ export interface GuardedProviderModel {
  * recognise rather than discarding it, so an id in no catalog is a new or custom model and
  * passes through untouched. Rejecting those would be a worse failure than the one prevented.
  *
- * Only the two RUNNER catalogs are consulted, never `pi`'s: `pi` is a harness, not a
+ * Only the RUNNER catalogs (`LLM_RUNNER_IDS`) are consulted, never `pi`'s: `pi` is a harness, not a
  * provider the app's own calls can spawn through, and its provider-qualified ids belong to
  * nobody here.
  */
@@ -323,9 +348,11 @@ export function parseContextWindowSize(id: string | null | undefined): {
  */
 export function defaultWindowForModel(id: string | null | undefined): number {
   if (!id) return DEFAULT_CONTEXT_WINDOW;
-  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(
-    coreModelId(id).toLowerCase(),
-  );
+  const lower = coreModelId(id).toLowerCase();
+  if (/^gemini-(?:2\.5|3(?:\.\d+)?|4(?:\.\d+)?)\b/.test(lower)) {
+    return 1_048_576;
+  }
+  const m = /^claude-(fable|opus|sonnet)-(\d+)(?:-(\d+))?/i.exec(lower);
   if (!m) return DEFAULT_CONTEXT_WINDOW;
   const family = m[1]!.toLowerCase();
   const major = Number(m[2]);

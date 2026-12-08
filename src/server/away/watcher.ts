@@ -1,7 +1,7 @@
 import { envVar } from "../config.ts";
 import { unref } from "../util/timers.ts";
 import { detectAlerts, stuckAlert } from "@shared/alerts.ts";
-import type { AlertScope } from "@shared/alerts.ts";
+import type { Alert, AlertScope } from "@shared/alerts.ts";
 import { detectStalls, NO_UNPUSHED } from "@shared/stall.ts";
 import type { Stall } from "@shared/stall.ts";
 import type { UnpushedObserver } from "./unpushed-observer.ts";
@@ -39,6 +39,8 @@ const AWAY_INPUT_EVENTS = new Set<ServerEvent["type"]>([
   "resident_profile_upsert", "resident_profile_remove", "resident_run_upsert", "resident_run_remove",
   "report_upsert", "report_mutes",
   "feature_flags", "settings_restored",
+  // A batch routed to the digest while away: folded below as `achievement` alerts.
+  "achievements",
 ]);
 
 /** Just the slice of the registry this needs - narrowed so tests can supply a fake. */
@@ -99,6 +101,29 @@ export interface AwayDeps {
    * from then on. Until then they live and die with the digest, which is only in memory.
    */
   reportsDigestClaimed?: () => void;
+  /**
+   * Told after a pass whose stalls differ from the last pass's, in which sessions stall, under
+   * which rule, or with which facts (`stallsSignature`). The Inbox figures fold the stalls into
+   * Stuck rows, and no registry event carries a stall, so this is how a new or cleared stall
+   * reaches the tray.
+   */
+  stallsChanged?: () => void;
+  /**
+   * One `achievement` alert per unlock still waiting for the digest, rebuilt from the achievements
+   * store each pass. Folded into the open window only, so the away card's summary counts them;
+   * the return digest reads its achievement lines from the store itself. Because they are read
+   * from the store, a daemon restarted while away folds them into its new window too.
+   */
+  achievementAlerts?: () => Alert[];
+}
+
+/**
+ * What the Inbox figures read from the stalls: which sessions stall, under which rule, and the
+ * fingerprint their dismissal keys on. Not `forMs`, nor `reason`, whose sentence carries the
+ * minutes, so a stall that only ages never re-announces itself.
+ */
+function stallsSignature(stalls: readonly Stall[]): string {
+  return stalls.map((s) => `${s.sessionId}:${s.kind}:${s.fingerprint}:${s.since}`).join("|");
 }
 
 export interface AwayWatcher {
@@ -146,6 +171,8 @@ export function startAwayWatcher(
   /** The previous scope, to diff against. Null until the first tick seeds it. */
   let prev: AlertScope | null = null;
   let stalls: Stall[] = [];
+  /** `stallsSignature` of the last pass's stalls, so only a change is announced. */
+  let stallsSeen = "";
   let buffer: AwayBuffer | null = null;
   /** A closed window waiting to be read as a digest. See takePending. */
   let pending: AwayBuffer | null = null;
@@ -228,6 +255,15 @@ export function startAwayWatcher(
       } else {
         stalls = [];
       }
+      const signature = stallsSignature(stalls);
+      if (signature !== stallsSeen) {
+        stallsSeen = signature;
+        try {
+          deps.stallsChanged?.();
+        } catch (err) {
+          console.error("[away] announcing changed stalls failed:", err);
+        }
+      }
 
       const scope: AlertScope = {
         sessions: snap.sessions,
@@ -287,6 +323,17 @@ export function startAwayWatcher(
       const base = opened ? { ...(prev ?? scope), stalls: [] } : prev;
       if (base && buffer) {
         buffer = foldAlerts(buffer, detectAlerts(base, scope), t);
+      }
+      if (buffer && deps.achievementAlerts) {
+        // Only the unlocks not folded yet: each is one occurrence, never a repeat.
+        let unlocks: Alert[] = [];
+        try {
+          unlocks = deps.achievementAlerts();
+        } catch (err) {
+          console.error("[away] reading achievements for the away window failed:", err);
+        }
+        const held = new Set(buffer.events.map((e) => e.key));
+        buffer = foldAlerts(buffer, unlocks.filter((a) => !held.has(a.id)), t);
       }
 
       // Stalls are the one buffered thing that keeps getting WORSE after it is

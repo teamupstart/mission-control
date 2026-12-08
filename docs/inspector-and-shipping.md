@@ -26,6 +26,12 @@ Inspector finding to be resolved. Captured short commit IDs are resolved in the 
 before comparison with GitHub's full ID. A genuinely different PR head requires a fresh workflow
 submission; the gate shows both expected and observed commits instead of implying a review is
 still running. Existing waiting gates use the same normalization after restart.
+
+If the session has lost its PR association, the gate and **Check again** use the completed
+Pull Request action's recorded PR. The gate pins it when the Inspector ledger still shows
+it open in the same repository at the exact submitted commit. A stacked base is eligible.
+The gate then waits for a fresh Inspector observation and the required review.
+
 When a PR action publishes repairs made after review, the gate reports `reviewed_tree_changed`
 if the published tree matches the captured shipping result but differs from the reviewed tree.
 It shows the reviewed and published commits and trees. **Review pushed head** captures the
@@ -914,9 +920,13 @@ lifecycle as its detail, which never becomes a gate value:
 | *Stack broken: #A's task was cancelled* (or *failed*) | the parent task stopped while its pull request is open | **Reschedule #A's task** |
 | *Stack broken: #A's task was rescheduled* | the parent task is back in the backlog and has not started again | **Start #A's task** |
 | *Merged - checking on GitHub whether it reached main* | the child merged, and the branch it merged into or the default branch is not known yet (counted with **waiting**) | none; read again every sweep |
+| `Waiting for #A to carry this merge into <default>` | The child merged into #A's branch while #A is still open. | None. The Inspector watches #A. |
+| `Checking whether #A carried this merge into <default>` | #A merged into the default branch. The Inspector is checking whether its merged head contains the child's merge commit. | None. The Inspector retries an unavailable comparison. |
+| `Waiting for a follow-up pull request: #A merged without this child merge commit` | The ancestry check found that #A's merged head excluded the child's merge commit. | No button. Land the missing work through a follow-up pull request. |
+| `Landed through #A. Completion is waiting for <gap>` | The ancestry check confirmed the landing, and the verifier still holds the child task. | No button. Address the blocking gap named in the label. |
 | *Stack broken: merged into `<branch>`, not main* | the child merged into a branch that is neither the default branch nor its parent's (its base was changed by hand, say) | none: the parent-branch recovery does not describe it |
 | *Stack broken: #A merged into `<branch>`, not main* | the parent itself merged into a branch other than the default branch, so this child is not retargeted onto the default branch | none: #A's work has to reach the default branch first (its own recovery) |
-| *Stack broken: merged into #A's branch, not main* | the child merged into its parent's branch, not the default branch. Followed by the recovery prompt's status when one is needed: *- Recovery needed: Foreman is off*, *- Recovery needed: Foreman can't send it - <reason>*, *- Recovery needed: no session*, *- Recovery prompt delivery uncertain*, *- recovery prompt on its way*, or *- recovering* once it is delivered | **Send recovery prompt** when Foreman will not send it or its delivery is uncertain; nothing when #A was still open when the child merged |
+| *Stack broken: merged into #A's branch, not main* | the child merged into its parent's branch, not the default branch. Followed by the recovery prompt's status when one is needed: *- Recovery needed: Foreman is off*, *- Recovery needed: Foreman can't send it - <reason>*, *- Recovery needed: no session*, *- Recovery prompt delivery uncertain*, *- recovery prompt on its way*, or *- recovering* once it is delivered | **Send recovery prompt** when Foreman will not send it or its delivery is uncertain; see the waiting and checking rows above for a child merged while #A was still open |
 
 The child's board tile shows the same label and buttons. The manual sends use the same inject
 route and guards as Foreman, minus Foreman's own switches: the session must still be idle with
@@ -978,41 +988,43 @@ the child started changes nothing for it.
 
 #### A merge into the parent's branch
 
+The [stack lifecycle table](#the-stack-lifecycle) lists the Inspector labels and actions for
+each stage. A stacked child's merge can settle its task only once its work reaches the
+repository's default branch, directly or through a confirmed parent landing. Ordinary pull
+requests, secondary repositories, and the multi-repository completion quorum follow the
+existing rules in [When a task's pull request merges](#when-a-tasks-pull-request-merges).
+
 Mission Control's own merge never merges a child whose base is not the default branch
 (`stacked-base`, `stack-hold`). A person merging on GitHub bypasses that. If the parent has just
 merged and the child has not been retargeted yet, the child merges into a branch that is
 finished with, and none of its code reaches the default branch.
 
-The merge is not the task's outcome. The poller reads a stacked pull request's base and the
-repository's default branch whenever it sees one merged, and a merge whose base is not the default
-branch, or cannot be read yet, is treated like a merge GitHub reported with no merge time: not a
-merge. It does not mark the work episode merged, complete the task, upgrade a cancelled or
-failed one, or satisfy any dependency edge, so the task's dependents stay blocked. Once GitHub
-confirms the base, the session keeps the pull request as its own unfinished one: its chip reads it
-as open and its work episode records it unmerged, even when the poller never saw it open, which is
-what the Broken label, Foreman's recovery and the task's recovery branch read. While the base
-cannot be read, the session's chip is left as it was. Ordinary pull requests, secondary repositories and the
-multi-repo quorum are unchanged, and only a merge into the default branch settles anything, as
-in [When a task's pull request merges](#when-a-tasks-pull-request-merges).
+When the poller sees a stacked pull request merge, it checks the base against the repository's
+default branch. While GitHub cannot identify both branches, the Inspector shows
+*Merged - checking on GitHub whether it reached main* and retries. The session keeps its
+previous PR status. An unknown base leaves task completion and dependency satisfaction pending.
+Once GitHub confirms an off-default merge, the session carries the pull
+request as open and the work episode records it as unmerged. The child merge alone cannot
+complete the task, upgrade a cancelled or failed task, or release its dependents.
 
-The Inspector tick records the merge on the row, with its merge commit and when each pull request
-merged, and the stack reads *Stack broken: merged into #A's branch, not main*. A merge into some
-third branch reads *Stack broken: merged into `<branch>`, not main* instead and is offered no
-recovery. Until GitHub has reported both the branch a child merged into and the default branch,
-the stack reads *Merged - checking on GitHub whether it reached main*, never Released, and the
-closed child is read again every sweep until it can tell. The recovery prompt is offered only when
-the child merged after #A had already merged, judged by the two merge times GitHub reports: the
-child's must be strictly later, so two equal times offer nothing (with
-either time or the child's merge commit unknown, nothing is offered yet, and the merged child is
-read again every sweep until GitHub reports them). A child that merged while #A was still open, or
-at the same reported time, is offered no prompt, because #A's merge may have carried its changes
-to the default branch.
-Mission Control does not check that it did: the task stays open, and whether its work reached the
-default branch is for the operator to confirm before marking it done by hand. A child that merged
-after #A had already merged gets the
-**recovery** prompt above, delivered like a catch-up or restack: Foreman types it into the one
-idle owning session, the merge queue offers **Send recovery prompt** when Foreman cannot, and with
-no live session it waits for **Resume**. It is claimed once per pull request and merge commit. If
+The Inspector records the child's merge commit and both pull requests' merge times. If the
+child merged into a third branch, the dashboard shows *Stack broken: merged into
+`<branch>`, not main*. The parent-branch recovery prompt is specific to merges into the
+parent's branch.
+
+For a child that merged while #A was open, the dashboard names the parent it is waiting for.
+Once #A merges into the default branch, the Inspector checks whether the child's
+merge commit is an ancestor of #A's merged head. This check also resolves tied merge times.
+A confirmed ancestor releases the stack. The poller completes eligible tasks through the usual
+merge path. If the verifier still holds the child task, the dashboard shows its blocking gap.
+The Inspector retries an unavailable comparison. If the parent's merged head excluded the commit,
+the dashboard explains that a follow-up pull request is needed.
+
+If the child merged strictly after #A had already merged, the dashboard shows
+*Stack broken: merged into #A's branch, not main*. The Inspector retries missing merge times
+or a missing child merge commit before offering recovery. Foreman types the **recovery**
+prompt into the idle owning session. The merge queue offers **Send recovery prompt** when
+Foreman cannot send it and waits for **Resume** when there is no live session. It is claimed once per pull request and merge commit. If
 the session's card no longer shows the merged pull request (after a restart, say), Foreman's
 follow-up cannot see it, and the row says so and offers the manual send.
 
@@ -1075,6 +1087,94 @@ on its own, in any of the situations below - not the finished-episode conclusion
 departed-agent one, and not the polled-by-url upgrade. A repository whose branch never moved
 off the commit it was cut at is not one it changed and holds nothing up. The outcome then
 names every pull request that landed, and the outcome link stays the primary repository's.
+
+**A session that splits its change into several pull requests in one repository.** A task's
+session may open more than one pull request in the same repository, for example a stack of
+pull request B and C on branches based on its first pull request A. Mission Control records every
+pull request the session's own agent was observed creating with `gh pr create`, from its hook
+or its driver. The first one the branch poller adopts stays the task's `prUrl`. Every other one in
+the same repository is listed under `stackedPrs` in `get_task` and `list_tasks`, with its state and
+whether it still holds the task. A pull request the agent only printed, viewed or named in a
+message is never recorded, and neither is one in another repository or one another task tracks
+as its own (a stack built as separate tasks keeps each child with its own task). Pull requests
+are compared by host, repository and number, ignoring case, so a URL spelled differently cannot give
+another task's pull request a second owner, and a pull request on another host is never this one.
+`github.com` and `www.github.com` are the same host. Every other host is compared exactly as written,
+lowercased, with any explicit port kept. The scheme, a trailing slash or path, owner and repository
+case, and a query or fragment are ignored. No other URL normalization applies. A merge, close or reopen the poller reports applies
+to the pull request under every spelling recorded for it. When one poll reads two spellings of
+one pull request differently, a close counts only if no spelling was read open or merged.
+
+While any of those pull requests is still open, A's merge settles nothing: the task stays
+running, its session is not closed, and tasks that depend on it stay blocked. The by-URL poller
+keeps watching them after the session moves on or goes away. Each one resolves when it merges into
+the default branch or is closed without merging. A merge into its parent's branch is not a
+landing, by the same rule as other stacked pull requests. That applies to every pull request in
+the stack, including the task's `prUrl`. If the session left A's branch before the poller adopted
+A, B becomes the `prUrl` while it is still based on A's branch. B's merge then counts only once
+GitHub shows it reached the default branch. This already applies on the poll that first adopts
+B, when no pull request is yet the task's `prUrl`: two pull requests the session created in one
+repository are a stack from the start. Before the task has a `prUrl`, only pull requests in a
+repository the checkout has as a GitHub remote belong to that stack. The checkout's remote URLs
+are read through Git, so a quoted or commented value names the same remote. Once it has one, only pull
+requests in that pull request's repository do.
+
+If the task's `prUrl` is also another task's own pull request, which task owns the stack's base
+is ambiguous, and Mission Control does not guess. That pull request keeps each task's own merge
+handling: this task's stack rules are never applied to it for the other task. This task does not
+complete on any merge, its session is not closed and its dependents stay blocked until the operator
+decides. `get_task` lists the conflict under `stackOwnershipConflicts` with the other task, and if
+the session ends, the task's error names the pull request and the other task. **Mark done** is that
+decision: it resolves the stack hold for this task. Work that depends on the task is released
+only once its selected episode's delivery is verified (that episode's pull request, and every
+repository the task's merge quorum requires, merged), so a disputed pull request that has not
+merged, or a follow-up episode's own pull request that is still open, keeps it blocked. A closed one is read again on every
+poll, skipping the usual backoff, and its close counts only while that poll confirms it. If it
+is read open again, read merged into a branch other than the default branch, or the poll gets no
+answer for it, it holds the task again until a later poll reads it closed. This is applied before
+any merge seen in the same poll, so another pull request landing at that moment cannot complete
+the task.
+
+Moving between the branches of its own stack does not end the session's claim on the task.
+Normally a session that leaves its branch stops owning its task, and that rule still applies to
+a session that opened a single pull request and moves to unrelated work. The claim is kept while
+the task is held by stacked pull requests, by a primary whose ownership is disputed with another
+task, or by an open pull request still awaiting your ownership decision (so the decision you owe is
+not lost with the claim), or while the session's agent has two or more pull
+requests from this work episode still open in the same repository. One open pull request in each
+of two repositories is not a stack. With exactly one open, it is kept when the new
+branch is one a recorded pull request was opened from, or is built on the task's branch (its
+commit history contains that branch's tip), as a branch cut for B from A's branch is. Otherwise
+it is kept only while the agent's turn is still in progress, because the agent may be splitting
+B out on a branch cut from the default branch. If the turn ends without a second pull request,
+the switch alone was unrelated work and the normal rule ends the claim. If the agent opened one,
+it is recorded like any other stacked pull request, and `get_task` marks it `awaitingDecision`:
+it came from a branch not built on the task's own, so whether it belongs to the task is your
+call. It holds the task until it merges or closes, and **Mark done** resolves it. If the poller
+saw that pull request first and made it the task's `prUrl`, the decision stays visible: `get_task`
+lists every such pull request under `stackDecisionPrs`. A sibling stays listed while it is open,
+and the `prUrl` stays listed while it is still open itself, even after its siblings have closed or
+merged. Each leaves the list when it merges or closes, or when **Mark done** resolves it. If the
+session ends, the task's error names it. The open pull requests have to be in a GitHub
+repository that the checkout has as a remote, in the same repository as the task's primary pull
+request once there is one, and not tracked by another task. A pull request in another
+repository, or one that another task owns, does not count. The session can check out a new
+branch for B, come back to A's branch to rebase, or check out B again after a follow-up prompt,
+and it keeps the task throughout. A session
+whose pull request nobody watched its agent create keeps the normal rule. Once all of them have resolved, the
+task completes exactly as below, with A as its outcome. If the session ends first, the task reads
+`failed` with an error naming A and the pull requests still open, and it upgrades to **done** when
+they resolve. **Mark done** is the explicit decision to stop waiting: it records the open pull
+requests as resolved by the operator, in the same transaction as the task's done status, so the
+task is never done with that decision unrecorded. Once the stack's primary pull request has merged, that
+releases the task's dependents, even after a follow-up prompt moved the task to a new episode
+with no pull request of its own. If that follow-up episode opened a pull request of the task's own,
+in the checkout's repository and not tracked by another task, a dependent waiting on it stays
+blocked until that pull request merges. A pull request it opened only in an unrelated repository
+does not hold the dependent. For a task that changes several repositories, the usual merge
+quorum still applies: every changed repository's pull request from that episode must have
+merged first. If the primary never merged, nothing was delivered, and
+dependents waiting on a merge stay blocked.
 
 It matters because `failed` means "ended with no outcome recorded", and a failed task
 reports as a *stopped* blocker - so every task declared to wait on it deadlocks behind

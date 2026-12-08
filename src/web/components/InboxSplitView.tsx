@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ReportItem } from "@shared/reports.ts";
 import { relativeTime } from "../lib/format.ts";
 import {
@@ -44,9 +44,21 @@ export function InboxSplitView({
   headingFor,
   reportsHeadAction,
   emptyText,
+  focusOnOpen = false,
+  held = false,
 }: {
   entries: readonly InboxSplitEntry[];
+  /** The entry the open asked for, from `initialSplitKey` over the entries as they are now. */
   initialKey: string | null;
+  /** The fold cannot be read yet (`AttentionInbox`'s `held`); an open made while held is decided
+   * again from `initialKey` once it can be, unless the operator picked a row or tab by then. */
+  held?: boolean;
+  /**
+   * Take focus on open (the `inbox-title-bar` preview): the selected row when the list is laid
+   * out, the pane when the stacking rule has hidden the list behind it, and the list itself when
+   * nothing is selected.
+   */
+  focusOnOpen?: boolean;
   /** The report open on screen (App's `openReportId`). */
   openReportId: string | null;
   /** Open the report if it is closed, close it if it is open (the report card's `toggle`). */
@@ -67,6 +79,9 @@ export function InboxSplitView({
   const [movedOn, setMovedOn] = useState(false);
   // Below the stacking width: whether the pane, not the list, fills the inbox.
   const [detail, setDetail] = useState(initialKey !== null);
+  // Whether this open was made over a held fold, and whether the operator has picked a row or tab since.
+  const [openHeld, setOpenHeld] = useState(held);
+  const operatorChose = useRef(false);
   const counts = inboxSplitTabCounts(entries);
   const visible = entriesForTab(entries, tab);
   const keys = visible.map((entry) => entry.key);
@@ -82,7 +97,18 @@ export function InboxSplitView({
   const listedOpen = openReportId === null ? undefined : entries.map(entryReport).find((report) => report?.id === openReportId);
   if (listedOpen) lastOpen.current = listedOpen;
   const openRootId = lastOpen.current?.id === openReportId ? lastOpen.current.rootId : null;
-  const change = nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
+  // Opened while held: the open's own target, once listed, wins over the top row the held list
+  // fell back to. Focus follows the selection while it is in the list.
+  const reopened = openHeld && !held;
+  if (reopened) {
+    setOpenHeld(false);
+    if (!operatorChose.current && initialKey !== selected) {
+      setSelection((now) => ({ ...now, selected: initialKey }));
+      setMovedOn(false);
+      setDetail(initialKey !== null);
+    }
+  }
+  const change = reopened ? null : nextSplitSelection(selection, visible, entries, drawn.current, openReportId, openRootId);
   if (change) {
     setSelection(change.selection);
     if (change.selection.selected !== selected) {
@@ -117,6 +143,7 @@ export function InboxSplitView({
   }, [movedOn, selected]);
 
   const select = (key: string) => {
+    operatorChose.current = true;
     setSelected(key);
     setMovedOn(false);
     setDetail(true);
@@ -127,6 +154,7 @@ export function InboxSplitView({
   };
   const chooseTab = (next: InboxSplitTab) => {
     const listed = entriesForTab(entries, next);
+    operatorChose.current = true;
     setTab(next);
     setSelected(listed.some((entry) => entry.key === selected) ? selected : listed[0]?.key ?? null);
     setMovedOn(false);
@@ -152,6 +180,23 @@ export function InboxSplitView({
   };
   // Keyboard focus follows the selection inside the list.
   const list = useRef<HTMLDivElement>(null);
+  // Where focus lands on open, once. A layout effect, so it lands before `Overlay` looks for a
+  // first tab stop, which it gives focus only when nothing inside already holds it. Which target
+  // applies is read off the layout the CSS produced, never a second width check: the selected row
+  // has a layout box unless the stacking rule hid the list behind the pane.
+  useLayoutEffect(() => {
+    if (!focusOnOpen) return;
+    const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
+    if (row && row.getClientRects().length > 0) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: "nearest" });
+    } else if (row) {
+      pane.current?.focus({ preventScroll: true });
+    } else {
+      list.current?.focus({ preventScroll: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open: later focus follows the selection
+  }, []);
   useEffect(() => {
     const row = list.current?.querySelector<HTMLElement>("[role='option'][aria-selected='true']");
     if (row && list.current?.contains(document.activeElement)) row.focus({ preventScroll: true });
@@ -267,7 +312,7 @@ const TAB_TIPS: Record<InboxSplitTab, string> = {
   all: "List everything in the inbox",
   answer: "List what is waiting on an answer, including rows settled on another page",
   read: "List the reports to read",
-  snoozed: "List the questions you chose Remind me later on",
+  snoozed: "List what you chose Remind me later on",
 };
 
 /** J steps down the list and K up, unless the key is typed into a field or carries a modifier. */

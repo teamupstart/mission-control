@@ -1,7 +1,7 @@
 import { POOLED_SWEEP_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { WorktreePreservePathsSchema } from "@shared/protocol.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
-import { TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
+import { RECOVERY_DIFF_RETENTION_MAX_DAYS, RECOVERY_DIFF_RETENTION_MIN_DAYS, TASK_RETENTION_MIN_DAYS, TASK_RETENTION_MAX_DAYS } from "@shared/worktree-retention.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { WorktreesConfigPatch } from "@shared/protocol.ts";
 import type { TerminalBackendId } from "@shared/terminal.ts";
@@ -398,6 +398,7 @@ function PoolRow({
 }): React.JSX.Element {
   const [open, setOpen] = useState(repo.status !== "ready");
   const sweepEnabled = useFeatureFlag(POOLED_SWEEP_FLAG_ID);
+  const returnCleanupPending = repo.slots.some(slot => slot.returnCleanupPending);
   const savedPaths = repo.policy.preservePaths?.join("\n") ?? "";
   const [paths, setPaths] = useState(savedPaths);
   useEffect(() => setPaths(savedPaths), [savedPaths]);
@@ -471,13 +472,16 @@ function PoolRow({
               />
             </label>
           </div>
-          <Tooltip label="Remove this repository override so future acquisitions use global policy">
+          <Tooltip label="Remove this repository's overrides, including its preserved paths and setup argv">
             <button className="btn btn-ghost" type="button" disabled={!overridden} onClick={() => void updateConfig({ repositories: { [repo.commonDirectory]: null } })}>Use global defaults</button>
           </Tooltip>
-          {sweepEnabled && <fieldset className="wt-argv">
+          {(sweepEnabled || returnCleanupPending) && <fieldset className="wt-argv">
             <legend>Ignored file sweep</legend>
+            <p className="settings-hint">
+              When a slot is not leased, other ignored output moves to the pool&rsquo;s evidence folder and the setup argv runs again at the slot&rsquo;s next lease. List paths here only to keep tools warm across resets.
+            </p>
             <label>Preserved dependency paths (one glob per line)
-              <textarea value={paths} onChange={(event) => setPaths(event.target.value)} />
+              <textarea className="field-input" value={paths} onChange={(event) => setPaths(event.target.value)} />
             </label>
             {!validPaths && <p role="alert">Enter up to 64 repository-relative paths using one-level globs.</p>}
             <Tooltip label="Save the dependency paths to keep in this repository’s pooled worktrees">
@@ -486,11 +490,12 @@ function PoolRow({
             </Tooltip>
           </fieldset>}
           <fieldset className="wt-argv">
-            <legend>Setup argv for newly created slots</legend>
+            <legend>Setup argv for new and swept slots</legend>
             {setup.map((arg, index) => (
               <div className="wt-argv-row" key={index}>
                 <label htmlFor={`wt-setup-${repo.id}-${index}`}>Argument {index + 1}</label>
                 <input
+                  className="field-input"
                   id={`wt-setup-${repo.id}-${index}`}
                   value={arg}
                   onChange={(event) => setSetup((current) => current.map((value, at) => at === index ? event.target.value : value))}
@@ -504,7 +509,7 @@ function PoolRow({
               <Tooltip label="Add one setup command argument">
                 <button type="button" className="btn btn-ghost" disabled={setup.length >= 32} onClick={() => setSetup((current) => [...current, ""])}>Add argument</button>
               </Tooltip>
-              <Tooltip label="Save this exact setup argument vector for future slots">
+              <Tooltip label="Save this exact setup argument vector for new slots and slots whose setup output was swept">
                 <button type="button" className="btn btn-secondary" disabled={setup.some((arg) => !arg)} onClick={() => void updateConfig(repoPatch({ setupArgv: setup.length ? setup : null }))}>Save argv</button>
               </Tooltip>
             </div>
@@ -690,7 +695,37 @@ function RetentionSettings({ days, save }: { days: number; save: WorktreesState[
   );
 }
 
+/** How long a managed session's recovery diff stays restorable. Edits apply to future diffs. */
+function RecoveryDiffRetentionSettings({ days, save }: { days: number; save: WorktreesState["updateConfig"] }): React.JSX.Element {
+  const [draft, setDraft] = useState(String(days));
+  const [saving, setSaving] = useState(false);
+  const value = Number(draft);
+  const valid = Number.isInteger(value) && value >= RECOVERY_DIFF_RETENTION_MIN_DAYS && value <= RECOVERY_DIFF_RETENTION_MAX_DAYS;
+  return (
+    <section className="wt-group" data-anchor="worktrees/recovery-diffs" aria-label="Recovery diffs">
+      <h4>Recovery diffs</h4>
+      <p className="settings-hint" id="recovery-diff-retention-note">When you end a managed session, its checkout stays held until its unfinished local work can be read safely and saved as a recovery diff, which you can restore to a separate checkout from Session history. Changes apply to future diffs; existing recovery links keep their promised dates.</p>
+      <div className="kb-row">
+        <div className="kb-row-text">
+          <label className="kb-row-label" htmlFor="recovery-diff-retention-days">Recovery diff retention (days)</label>
+          <span className="kb-row-desc">Default: 14 days; allowed: {RECOVERY_DIFF_RETENTION_MIN_DAYS}–{RECOVERY_DIFF_RETENTION_MAX_DAYS} days. Expired diffs are deleted automatically.</span>
+        </div>
+        <div className="kb-row-controls">
+          <input id="recovery-diff-retention-days" className="wt-number" type="number" min={RECOVERY_DIFF_RETENTION_MIN_DAYS} max={RECOVERY_DIFF_RETENTION_MAX_DAYS} step={1} value={draft} aria-describedby="recovery-diff-retention-note" onChange={(event) => setDraft(event.target.value)} disabled={saving} />
+          <Tooltip label="Save how long future recovery diffs stay restorable">
+            <button className="btn btn-secondary" type="button" disabled={saving || !valid || value === days} onClick={() => {
+              setSaving(true);
+              void save({ recoveryDiffRetentionDays: value }).finally(() => setSaving(false));
+            }}>{saving ? "Saving…" : "Save recovery retention"}</button>
+          </Tooltip>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): React.JSX.Element {
+  const managedCompletion = useFeatureFlag("managed-session-completion");
   const { inventory, loading, error, preview, previewError, previewChanged, busy, operations } = state;
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
   const [lastRequest, setLastRequest] = useState<WorktreeActionRequest | null>(null);
@@ -874,6 +909,7 @@ export function WorktreeSettingsPanel({ state }: { state: WorktreesState }): Rea
       </section>
 
       {config && <RetentionSettings key={config.taskRetentionDays} days={config.taskRetentionDays} save={state.updateConfig} />}
+      {config && managedCompletion && <RecoveryDiffRetentionSettings key={config.recoveryDiffRetentionDays} days={config.recoveryDiffRetentionDays} save={state.updateConfig} />}
 
       <section className="wt-group" data-anchor="worktrees/legacy-drain">
         <div className="settings-section-head wt-group-head">

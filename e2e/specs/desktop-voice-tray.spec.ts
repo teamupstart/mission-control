@@ -5,7 +5,7 @@ import { _electron, type ElectronApplication, type JSHandle } from "playwright";
 import { artifactsDir } from "../fixtures/artifacts.ts";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { expect, test } from "../fixtures/test.ts";
-import { say, enableVoice } from "../fixtures/voice.ts";
+import { say, sayAccepted, enableVoice } from "../fixtures/voice.ts";
 import { captureCard, setupCards } from "../fixtures/voice-cards.ts";
 import { consoleScreenLocked } from "../fixtures/native-update-progress.ts";
 import { assertElectronGuiLaunchAllowed } from "../../test/helpers/electron-gui.ts";
@@ -194,22 +194,42 @@ test("the voice tray reports a daemon restart and restores the standard click wh
 
 // Select the actual MenuItem on the tray's next refresh so the production click
 // callback opens history through the shell and dashboard.
-async function selectRecentlyHeard(app: ElectronApplication) {
-  await app.evaluate(({ Tray }) => new Promise<void>((done, reject) => {
+type FixtureTrayGlobal = { fixtureTray?: Electron.Tray };
+
+// The tray menu is rebuilt only when its counts or its voice status change, so waiting for the
+// next rebuild can outlast the listener's hello. Keep the instance from the first rebuild that
+// follows, and open its menu directly from then on.
+async function captureTray(app: ElectronApplication) {
+  await app.evaluate(({ Tray }) => {
+    const fixture = globalThis as FixtureTrayGlobal;
+    if (fixture.fixtureTray) return;
     const setMenu = Tray.prototype.setContextMenu;
     Tray.prototype.setContextMenu = function(menu) {
-      setMenu.call(this, menu);
-      if (menu !== null) return;
+      fixture.fixtureTray = this;
       Tray.prototype.setContextMenu = setMenu;
-      const popUp = this.popUpContextMenu;
-      this.popUpContextMenu = nativeMenu => {
-        const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
-        if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
-        item.click();
-        done();
-      };
-      try { this.emit("right-click"); } finally { this.popUpContextMenu = popUp; }
+      setMenu.call(this, menu);
     };
+  });
+}
+
+async function trayCaptured(app: ElectronApplication) {
+  return app.evaluate(() => !!(globalThis as FixtureTrayGlobal).fixtureTray);
+}
+
+async function selectRecentlyHeard(app: ElectronApplication) {
+  await captureTray(app);
+  await expect.poll(() => trayCaptured(app), { message: "the tray menu has not been rebuilt since launch" }).toBe(true);
+  await app.evaluate(() => new Promise<void>((done, reject) => {
+    const tray = (globalThis as FixtureTrayGlobal).fixtureTray!;
+    const popUp = tray.popUpContextMenu;
+    tray.popUpContextMenu = nativeMenu => {
+      const item = nativeMenu?.items.find(row => row.label === "Recently Heard");
+      if (!item?.enabled) { reject(new Error("Recently Heard is unavailable")); return; }
+      item.click();
+      done();
+    };
+    try { tray.emit("right-click"); } finally { tray.popUpContextMenu = popUp; }
+    reject(new Error("The tray did not open its menu: no voice presentation"));
   }));
 }
 
@@ -286,7 +306,9 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => app.windows().some(win => win.url().endsWith("#/voice/popover"))).toBe(true);
     const popover = app.windows().find(win => win.url().endsWith("#/voice/popover"))!;
     const words = "check the release notes";
-    expect((await say(daemon, "Steve, " + words)).ok).toBe(true);
+    // Armed before the first hello: going from not listening to listening rebuilds the menu.
+    await captureTray(app);
+    await sayAccepted(daemon, "Steve, " + words);
     const card = popover.getByRole("status");
     await expect(card).toContainText(words);
     const nativePopover = await app.browserWindow(popover);
@@ -305,7 +327,7 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect(popover.getByRole("button", { name: "Cancel" })).toBeHidden();
     await expect(dashboard.locator(".voice-card")).toHaveCount(0);
     await expect(history.locator("header")).toContainText("Listening");
-    await expect(history.locator("footer")).toContainText("In memory only. Cleared on quit. Audio is never stored.");
+    await expect(history.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
     for (const property of ["width", "border-radius"]) {
       await expect(history).toHaveCSS(property, await design.evaluate((el, prop) => getComputedStyle(el).getPropertyValue(prop), property));
     }
@@ -336,11 +358,35 @@ test("Recently Heard from the tray shows history alone and returns to the live p
     await expect.poll(() => restored.isClosed()).toBe(true);
     const opened = app.waitForEvent("window");
     await selectRecentlyHeard(app);
-    const reopened = (await opened).getByRole("region", { name: "Recently heard" });
+    const reopenedWindow = await opened;
+    const reopened = reopenedWindow.getByRole("region", { name: "Recently heard" });
     await expect(reopened.getByRole("listitem")).toContainText(words);
     await expect(reopened.getByRole("listitem")).toContainText("Cancelled");
-    await reopened.getByRole("button", { name: "Clear" }).click();
+    const clear = reopened.getByRole("button", { name: "Clear" });
+    await clear.click();
     await expect(reopened).toContainText("Nothing heard yet.");
-    await expect(reopened.getByRole("button", { name: "Clear" })).toBeDisabled();
+    await expect(clear).toBeDisabled();
+
+    // After a daemon restart the live list is empty while the heard log still holds what was said.
+    // The history reads the daemon's answer as a restarted one gives it: no live entries, the saved
+    // rows counted. Clear stays available for the saved text, and deletes it. The dashboard renders
+    // the popover's content, so its reads leave from the dashboard window.
+    await dashboard.route(url => url.pathname === "/api/voice/heard" && !url.search, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      const read = await route.fetch();
+      await route.fulfill({ response: read, json: { ...await read.json() as object, entries: [] } });
+    });
+    await sayAccepted(daemon, "Kept in the heard log");
+    await expect(reopened.locator("footer")).toContainText("Text is saved on this Mac for 7 days. Audio is never stored.");
+    await expect(clear).toBeEnabled();
+    await expect(reopened).toContainText("Nothing heard yet.");
+    await capturePopover(await app.browserWindow(reopenedWindow), "tray-history-clear-with-saved-text");
+    const deletion = dashboard.waitForResponse(response => new URL(response.url()).pathname === "/api/voice/heard"
+      && response.request().method() === "DELETE");
+    await clear.click();
+    expect((await deletion).status()).toBe(204);
+    await expect(clear).toBeDisabled();
+    const heard = await (await reopenedWindow.request.get(daemon.baseURL + "/api/voice/heard")).json() as { log: { stored: number } };
+    expect(heard.log.stored).toBe(0);
   } finally { await app.close(); }
 });

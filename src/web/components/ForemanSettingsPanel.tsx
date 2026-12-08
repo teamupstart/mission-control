@@ -8,6 +8,9 @@ import { ModelField } from "./ModelField.tsx";
 import { TrustGrantSummary } from "./TrustPanel.tsx";
 import type { SettingsNavigate } from "../lib/settings-registry.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
+import { visibleAgentTypes } from "@shared/harness-capabilities.ts";
+import { GEMINI_INTEGRATION_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { useFeatureFlag } from "../useFeatureFlag.ts";
 import type { ForemanEpisode, ForemanEpisodeSummary, NoteDisposition } from "@shared/types.ts";
 import type { ModelChoiceSpec } from "@shared/model-choice.ts";
 import { FOREMAN_EPISODE_LEDGER, episodeOutcome } from "@shared/foreman.ts";
@@ -78,6 +81,12 @@ const BACKLOG_TASK_MODEL_SPECS: Record<(typeof AGENT_TYPES)[number], ModelChoice
     envVar: "",
     fallback: "the Harnesses default",
     blurb: "Used when Foreman launches an unpinned Pi task from the backlog.",
+  },
+  gemini: {
+    label: "Gemini CLI backlog tasks",
+    envVar: "",
+    fallback: "the Harnesses default",
+    blurb: "Used when Foreman launches an unpinned Gemini CLI task from the backlog.",
   },
 };
 
@@ -414,6 +423,7 @@ export function ForemanSettingsPanel({
   jumpRequestId?: number | null;
 }): React.JSX.Element {
   const { config, status, episodes, update, error } = state;
+  const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
   const allowlist = config?.repoAllowlist ?? [];
   // Same rule as the two skip flags below: an absence renders as the schema default the
   // daemon is already enforcing, so a web build newer than its daemon never draws a posture
@@ -668,7 +678,7 @@ export function ForemanSettingsPanel({
                 session's model unchanged. These launch models are unrelated to the Backlog
                 dependency planner.
               </p>
-              {AGENT_TYPES.map((agent) => (
+              {visibleAgentTypes(geminiEnabled).map((agent) => (
                 <ModelField
                   key={agent}
                   anchor={`foreman/backlog-model-${agent}`}
@@ -726,7 +736,7 @@ export function ForemanSettingsPanel({
                   </span>
                 </div>
                 <div className="kb-row-controls">
-                  <Tooltip label="Keeps mockups and review-only artifacts out of automatic completion actions. Reads the resolved objective and artifact-only changed paths. Mixed work that also requests implementation still follows the normal completion action.">
+                  <Tooltip label="Keeps mockups and review-only artifacts out of automatic completion actions. Ship, Bugfix, and Chat tasks with a Workflow are judged only by changed paths that are all mockups, plans, or research. Other completions also read the resolved objective. Mixed work that also requests implementation still follows the normal completion action.">
                     <label className="skill-switch">
                       <input
                         type="checkbox"

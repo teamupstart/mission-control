@@ -1,3 +1,5 @@
+import { resolveOwnedRuntime } from "@shared/owned-runtime.mjs";
+import { currentOwnedRuntime } from "./owned-runtime.ts";
 import { markOperatorRequest, operatorAnswerPolicy } from "./voice/direct-answer-policy.ts";
 import { injectionFingerprint } from "./injections.ts";
 import { VOICE_SPOKEN_REPLIES_FLAG } from "@shared/voice-announcements.ts";
@@ -30,8 +32,8 @@ import { RESUME_START_MS } from "./terminal/resume-lease.ts";
 import { terminalEnvironmentArgv } from "./terminal/environment-handoff.ts";
 import { launchPreparedResume, type ManagedResumeLaunch } from "./terminal/resume-launch.ts";
 import { readLaunchProcess, spawnHasLaunchIdentity, turnOneOutcomePath } from "./terminal/launch-process.ts";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { basename, join } from "node:path";
 import { missionToolsAvailability } from "./mission-tools.ts";
 import type {
   AdvisorChoice,
@@ -47,6 +49,7 @@ import type {
 } from "@shared/types.ts";
 import {
   capabilitiesFor,
+  harnessUnavailableWhy,
   skillCommand,
 } from "@shared/harness-capabilities.ts";
 import {
@@ -137,7 +140,7 @@ import { launchFellBack, launchUnconfirmed, shapeLaunch, withTaskContext, type L
 import { sessionTraceContext } from "./telemetry/index.ts";
 import { appendRepoTaskSkills, resolveRepoTaskSkills } from "./instructions/repo-task-skill.ts";
 import { featureEnabled } from "./feature-flags/index.ts";
-import { HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { GEMINI_INTEGRATION_FLAG_ID, HEADLESS_MODE_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { appleScriptPasteFits, pasteTravelsAsArgument, platformArgMax, type LaunchArgumentLaunch } from "./turn-one-budget.ts";
 import { provisionScoutSubmissionCredential } from "./scouts/submission-auth.ts";
 import {
@@ -149,6 +152,7 @@ import type { LaunchTurnMarker } from "./launch-presentation.ts";
 import { hasBin, resolveBinPath, run, type RunResult } from "./util/exec.ts";
 import { sleep } from "./util/timers.ts";
 import { prepareCodexLaunch, readCodexTerminalConfig } from "./harness/codex/launch.ts";
+import { prepareGeminiLaunch } from "./harness/gemini/launch.ts";
 import { preparePiLaunch } from "./harness/pi/launch.ts";
 import {
   checkPipelineCommissionReadiness,
@@ -164,7 +168,7 @@ import {
 import { PIPELINE_PROVIDERS } from "./pipelines/providers.ts";
 import {
   getTask as getDurableTask, reserveOperatorDispatch, confirmOperatorDispatch, pendingTerminalSubmissions, recordTaskRepoChanges,
-  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery,
+  recordTerminalSubmission, taskWorkEpisodeForTask, updatePipelineCommissionRecovery, managedRemovalPendingAt,
 } from "./db.ts";
 import { taskRepoRefs, repoChangeVerdict } from "@shared/task-repos.ts";
 import type {
@@ -172,11 +176,13 @@ import type {
   PipelineEngineerRunSnapshot,
 } from "./pipelines/types.ts";
 import type { NativeReturnRetention } from "./worktrees/native-lease-return.ts";
-import { WorktreeManager } from "./worktrees/manager.ts";
+import { pathAbsent, WorktreeManager } from "./worktrees/manager.ts";
 import { claimWarningsBlock, type WorktreeClaimWarning } from "./worktrees/claim.ts";
 import { taskOwner, taskOwnerKey } from "./worktrees/owners.ts";
 import { taskClaimWarning, taskProvisioningView } from "./task-claims.ts";
 import { LegacyTreehouseService } from "./worktrees/legacy-treehouse.ts";
+import { isTourDemoTask } from "./achievements/exclusions.ts";
+import { noteAchievementSignal } from "./achievements/signals.ts";
 
 /** How long to wait for the dispatched agent's pane to be discovered before failing. */
 const READY_TIMEOUT_MS = Number(envVar("DISPATCH_READY_MS") ?? 30000);
@@ -483,8 +489,8 @@ export class Dispatcher {
       if (owner) registry.refreshTaskProvisioning(owner.taskId);
     });
     this.legacy = deps.legacy ?? new LegacyTreehouseService();
-    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn) =>
-      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn));
+    this.teardown = teardown ?? ((task, legacy, priority, _manager, beforeReturn, extensions) =>
+      teardownWorktree(task, legacy ?? this.legacy, priority, this.worktrees, beforeReturn, extensions));
   }
 
   async dispatch(taskId: string, options: TaskDispatchOptions = {}): Promise<void> {
@@ -560,6 +566,15 @@ export class Dispatcher {
       discardTerminalReceipt(receipt);
     };
     noteDispatchStarted(taskId);
+    // Shelved for later: a task that waited in the backlog and is now launched on an agent, by
+    // anyone. Decided from the status this attempt started from (a task created and dispatched
+    // in one request never sits in the backlog, and a retry of a failed launch is not a dispatch
+    // from it), but announced only once a launch arm reports the task "launched": a launch that
+    // fails or is superseded hands nothing to an agent and earns nothing.
+    const fromBacklog = task.status === "backlog" && !isTourDemoTask(task);
+    const noteLaunchedFromBacklog = () => {
+      if (fromBacklog) noteAchievementSignal({ type: "achieved", key: "shelved-for-later" });
+    };
     // A task dispatched without a call sign takes one now, in the same write that claims it, so
     // nothing can launch between the choice and the row that holds it. Kept by every later
     // attempt: the row already has it.
@@ -631,7 +646,12 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
+      }
+      const unavailableHarness = harnessUnavailableWhy(task.agent, featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
+      if (unavailableHarness) {
+        throw new Error(unavailableHarness);
       }
       const workflowEvidence = this.deps.workflowEvidenceEnabled?.(task) ?? false;
       const missionMcp = withOperatorInputTools(
@@ -1000,6 +1020,11 @@ export class Dispatcher {
               { executable: agentBin, read: this.deps.readCodexTerminalConfig ?? readCodexTerminalConfig },
             )
           : { args: [] as string[], instrumented: true, missionMcp: false };
+        // oxlint-disable-next-line repository/agent-comparison -- This dispatch adapter assembles Gemini launch hooks.
+        const geminiLaunch = task.agent === "gemini"
+          ? prepareGeminiLaunch(stateHome, process.env, resolveOwnedRuntime(currentOwnedRuntime()))
+          : { args: [] as string[], env: {} as Record<string, string>, instrumented: true };
+        const launchEnv = { ...advisorEnv, ...geminiLaunch.env };
         const askChannel = await askChannelContribution(task.agent, missionMcp, wt.path, stateHome);
         // Refuse incomplete ask-channel setup before the session can start.
         if (askChannel.unavailable) throw new Error(askChannel.unavailable);
@@ -1027,7 +1052,7 @@ export class Dispatcher {
         // drift apart.
         const extraDirArgs =
           extraDirs.length > 0 && multiRepo?.kind === "flags" ? multiRepo.launchArgs(extraDirs) : [];
-        return { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs: [
+        return { stateHome, advisorEnv: launchEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs: [
           ...(model ? ["--model", model] : []),
           ...effortArgs,
           ...advisorArgs,
@@ -1035,6 +1060,7 @@ export class Dispatcher {
           ...askArgs,
           ...extraDirArgs,
           ...codexLaunch.args,
+          ...geminiLaunch.args,
           ...(terminalGuidance?.args ?? []),
         ] };
       })();
@@ -1133,9 +1159,10 @@ export class Dispatcher {
           outcome: "launched",
           sessionId: this.registry.getTask(taskId)?.sessionId ?? null,
         });
+        noteLaunchedFromBacklog();
         return;
       }
-      const { stateHome, advisorEnv, codexLaunch, askChannel, leadingArgs } = terminal!;
+      const { stateHome, advisorEnv, codexLaunch, geminiLaunch, askChannel, leadingArgs } = terminal!;
       // Pi is the one harness with no file channel: Claude and Codex load the worktree's
       // root doc themselves, and the committed `.agents/memory` reference line rides in
       // on it, but Pi's only channel is turn one. So the pointer is composed INTO the
@@ -1335,7 +1362,7 @@ export class Dispatcher {
       const ready = await this.awaitReady(
         wt.path,
         discovered,
-        codexLaunch.instrumented,
+        codexLaunch.instrumented && geminiLaunch.instrumented,
       );
       // Before anything reads or writes the task's terminal fields: a replacement that took the
       // task during the wait owns them.
@@ -1435,6 +1462,7 @@ export class Dispatcher {
         outcome: "launched",
         sessionId: deliverySession.id,
       });
+      noteLaunchedFromBacklog();
     } catch (err) {
       if (err instanceof UnconfirmedDispatchError) uncertainTerminal = err;
       cleanupDisposableAgentStateHome(pendingAgentStateHome ?? undefined);
@@ -3347,6 +3375,12 @@ export async function provisionWorktree(
   // mixing the two can hold a branch only for its Git fallback repos. The manifest reads the
   // provisioned branches rather than assuming a shared name.
   const branch = `harness/${slug}-${shortId}`;
+  // A managed return that may still be removing an earlier generation at this exact path owns
+  // it until that removal is settled; a new registration here could be mistaken for it. The
+  // intent records the canonical path this function returns, so compare that spelling too.
+  if (managedRemovalPendingAt(path) || managedRemovalPendingAt(join(realpathSync(WORKTREES_DIR), basename(path)))) {
+    throw new Error(`a managed checkout removal at ${path} is not settled yet; retry once Session history shows it returned or held`);
+  }
   const add = await run(
     "git",
     ["-C", repoRoot, "worktree", "add", path, "-b", branch, exactBase],
@@ -3366,10 +3400,11 @@ export async function provisionWorktree(
       const cause = err instanceof Error ? err.message : String(err);
       const cleanup = await teardownWorktree({
         repoRoot, worktreePath: real, branch, provider: "git", homeName: null,
-      }).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      }, undefined, undefined, manager).then(() => null, (e: unknown) => (e instanceof Error ? e.message : String(e)));
       throw new Error(cleanup ? `${cause} - and its worktree could not be removed: ${cleanup}` : cause);
     }
   }
+  manager?.reportCheckoutChange(real, "created");
   return { path: real, branch, provider: "git", leaseId: null, baseSha: exactBase };
 }
 
@@ -3745,10 +3780,14 @@ async function teardownOneWorktree(
     const repo = await run("git", ["-C", task.repoRoot, "rev-parse", "--is-inside-work-tree"], {
       timeoutMs: GIT_PREFLIGHT_TIMEOUT_MS,
     });
-    if (repo.code !== 0 || existsSync(task.worktreePath)) {
+    if (repo.code !== 0) {
       throw new Error(`git worktree remove failed: ${removed.stderr.trim() || `exit ${removed.code}`}`);
     }
   }
+  if (!(await pathAbsent(worktreePath))) {
+    throw new Error(`git worktree remove failed: ${removed.stderr.trim() || "checkout absence could not be verified"}`);
+  }
+  manager?.reportCheckoutChange(worktreePath, "removed");
   // Our git-fallback trees sit on a throwaway `harness/…` branch; drop it so a
   // retry of the same task can recreate it. Never touch a non-harness branch.
   if (!beforeReturn && task.branch && task.branch.startsWith("harness/")) {

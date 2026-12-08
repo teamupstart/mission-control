@@ -334,6 +334,22 @@ test("a schema-carrying one-shot is given the turns StructuredOutput actually co
   );
 });
 
+test("direct persona reviews have three turns to return a verdict with tools disabled", async () => {
+  const fake = fakeDeps([SPEND_FRAME], ({ options }) => {
+    assert.equal(options.maxTurns, 3);
+    assert.deepEqual(options.tools, []);
+  });
+  assert.equal((await runClaudeSdkOneShot("review", { role: "workflow:persona" }, fake.deps)).text, SPEND_FRAME.result);
+});
+
+test("a turn-limit result retains its typed cause and the SDK diagnostic", async () => {
+  const fake = fakeDeps([{ type: "result", subtype: "error_max_turns", is_error: true,
+    terminal_reason: "max_turns", errors: ["Reached maximum number of turns (3)"] }]);
+  await assert.rejects(runClaudeSdkOneShot("review", { role: "workflow:persona" }, fake.deps), {
+    kind: "turn_limit", message: /error_max_turns.*Reached maximum number of turns \(3\)/,
+  });
+});
+
 test("a schema-less one-shot keeps its single turn", async () => {
   const fake = structuredEnforcingDeps({ answer: "yes" });
   await runClaudeSdkOneShot("summarise this session", {}, fake.deps);

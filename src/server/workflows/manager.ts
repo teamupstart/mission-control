@@ -1,6 +1,7 @@
 import { repositoryProbeEvidence, type RepositoryProbeEvidence } from "./repository-probe-evidence.ts";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-import { publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
+import { openCheckoutWatch } from "./checkout-watch.ts";
+import { captureCheckoutRevision, confirmCaptureHandoff, publicationCheckoutRevision, PUBLICATION_REVISION_BUDGET_MS } from "./publication-revision.ts";
 import { canonicalWorktreePath } from "../worktrees/path.ts";
 import { readUnchangedRepository } from "./unchanged-repository.ts";
 import { hibernationHoldsConversation } from "@shared/hibernation.ts";
@@ -14,7 +15,7 @@ import { isActiveTask } from "@shared/task-status.ts";
 import { isImplementationTaskKind } from "@shared/task.ts";
 import { featureEnabled } from "../feature-flags/index.ts";
 import { PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
-import { checkBlockedReason, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
+import { checkBlockedReason, WORKFLOW_OPERATOR_ANSWERS_BYTES, WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE, WORKFLOW_RUN_TERMINAL_STATUSES, workflowCapturedLocalInspector, workflowRequiresRepositoryCapture } from "@shared/workflow.ts";
 import type { WorkflowRepositoryArtifactCandidate } from "./repository-artifact/service.ts";
 import type { WorkflowRawCaptureRead, RawWorkflowContext } from "./context.ts";
 import { canOfferEvidenceRecovery, recoveryFromFrozenEvidence } from "./evidence-recovery.ts";
@@ -22,6 +23,7 @@ import { previousEvidenceSubmission, submissionCoverageSelection } from "./cover
 import { checkoutDigest, continuationDigest, evidenceContract, packetDigest } from "./continuation-evidence.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { operatorAnswersDigest } from "./operator-answers.ts";
 import { repoAllowlisted } from "@shared/allowlist.ts";
 import { paneToken } from "@shared/pane.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
@@ -37,6 +39,7 @@ import type {
   CreateWorkflow,
   CreateWorkflowBinding,
   GrantWorkflowRepairRounds,
+  RecordWorkflowDecision,
   RecoverStaleInspectorGrant,
   ResolveWorkflowDelivery,
   ResubmitWorkflow,
@@ -60,6 +63,7 @@ import type {
   SessionActionWaitReason,
   WorkflowBinding,
   WorkflowNodeAttempt,
+  WorkflowOperatorAnswer,
   WorkflowPersonaDirective,
   WorkflowSessionActionNode,
   WorkflowCaptureExpectation,
@@ -127,6 +131,8 @@ import {
 } from "@shared/workflow.ts";
 import {
   WORKFLOW_INSPECTOR_ENTRY_PHASE,
+  WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+  WORKFLOW_RUN_PHASE_STATUSES,
   workflowResumption,
   workflowPreparationRecovery,
   preparationRecoveryDue,
@@ -145,6 +151,8 @@ import {
   SessionActionCompletedOutputSchema,
   WorkflowCaptureExpectationSchema,
   WorkflowContextSnapshotSchema,
+  WorkflowOperatorAnswersSchema,
+  WorkflowRunDecisionSchema,
 } from "@shared/protocol.ts";
 import type { InspectionUpdated, InspectorComment, InspectorPr } from "@shared/types.ts";
 import type { Registry } from "../registry.ts";
@@ -181,6 +189,16 @@ import type { CheckRunDeps, CheckScheduler } from "./checks.ts";
 import type { CheckAttemptRef } from "./check-runtime.ts";
 import {
   captureBoundaryChanged,
+  CaptureInputChanged,
+  type CaptureCheckoutGuard,
+  type WorkflowTranscriptPrefix,
+  captureSessionBoundaryChanged,
+  captureRepositoryBoundaryChanged,
+  changedRepositoryInput,
+  type RepositoryInputs,
+  verifyCaptureTranscript,
+  captureTranscriptFileChanged,
+  terminalCaptureObservation,
   captureStableWorkflowContext,
   discardWorkflowCandidate,
   compactWorkflowContext,
@@ -242,7 +260,13 @@ import {
   type WorkflowStoreWrite,
 } from "./store.ts";
 import { workflowJson } from "./store.ts";
-import { infrastructureRecoveryAvailable, inspectorRecoveryCanRecheck } from "./recovery.ts";
+import {
+  canGrantRepairBudget,
+  infrastructureRecoveryAvailable,
+  inspectorRecoveryCanRecheck,
+  supportsRepositoryCaptureRetry,
+  repositoryCaptureNeedsSpace,
+} from "./recovery.ts";
 import { TOUR_DEMO_RUN_ID, seedWorkflowsTourDemoRun } from "./tour-demo-run.ts";
 import { getWorkflowPolicy, getWorkflowRetentionForSweep } from "./config.ts";
 import {
@@ -259,19 +283,23 @@ import { findingFingerprintAudit } from "./finding-audit.ts";
 import { repeatOffenders } from "./repeat-offender.ts";
 import {
   getInspectorPr,
+  getQueueRow,
   loadInspectorComments,
   loadAdoptedInspectorPrsSince,
   loadInspectorInspection,
+  loadWorkflowOperatorAnswers,
+  workflowDecisionRecordingOrder,
   newestOpenInspectorPr,
   primaryRepoPrForTask,
   workEpisodeRepoPr,
   taskReposFor,
+  workCycleFor,
 } from "../db.ts";
 import { getInspectorConfig } from "../inspector/config.ts";
 import { type MergedCiWitness, parsePrUrl, readInspectorBranchActivity, recheckInspectorRecoveryTip } from "../inspector/github.ts";
 import { inspectorPosture } from "@shared/inspector.ts";
 import { resolveWorkflowRetention, WORKFLOW_RETENTION_INTERVAL_MS } from "./retention.ts";
-import { WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
+import { RepositoryCaptureSpaceError, WorkflowRepositoryArtifactService } from "./repository-artifact/service.ts";
 import { workflowErrorCode, workflowLog } from "./log.ts";
 import { WorkflowCommandArtifactService } from "./command-artifacts.ts";
 import { stackPrInstruction } from "../stacking/lineage.ts";
@@ -418,6 +446,7 @@ export interface WorkflowManagerOptions {
    */
   readEvidenceProbe?: typeof readWorkflowEvidenceProbe;
   publicationCheckoutRevision?: typeof publicationCheckoutRevision;
+  captureCheckoutRevision?: typeof captureCheckoutRevision;
   /**
    * The three reads a completion adapter's proof is built from, injectable for the reason
    * every seam above is: two of them shell out to git in the session's checkout and the third
@@ -585,6 +614,7 @@ interface PublicationReadback {
  * someone is watching.
  */
 const WORKFLOW_SESSION_ACTION_SESSION_GRACE_MS = 10 * 60_000;
+const SESSION_ACTION_DECISIONS_STALE = "session_action_operator_decisions_stale";
 
 /**
  * The recovery half of a recoverable `session_lost` block's stored detail.
@@ -1069,6 +1099,11 @@ export class WorkflowManager {
         ...(options.checkCleanupAttention
           ? { checkCleanupAttention: options.checkCleanupAttention }
           : {}),
+        operatorDecisionHold: (run, submission) => {
+          if (!run.intent) return null;
+          const binding = this.store.getBinding(run.bindingId);
+          return binding ? this.operatorAnswersFreshness(run, binding, submission)?.message ?? null : null;
+        },
         onSubmissionWaiting: (submissionId) => {
           this.scheduleWaitingDelivery(submissionId);
           configuredWaiting?.(submissionId);
@@ -1610,7 +1645,12 @@ export class WorkflowManager {
   }
 
   private decorateRun(detail: WorkflowRunDetail): WorkflowRunDetail {
-    const latest = detail.submissions.at(-1);
+    const latest = detail.submissions.at(-1) ?? null;
+    if (externallySourced(detail.run) && this.externalFeedbackDecisionsChanged(detail.run, detail.binding, latest)
+        && this.store.externalExpectationFor(detail.run.id)) {
+      const summary = this.store.runSummary(detail.run.id, true);
+      if (summary) detail = { ...detail, summary, run: { ...detail.run, recovery: summary.recovery } };
+    }
     detail = { ...detail, evidenceRecovery: latest ? this.evidenceRecoveryFor(detail.run, latest) : null };
     const state = this.gateState(detail.run);
     if (!state) return detail;
@@ -1752,12 +1792,15 @@ export class WorkflowManager {
     binding: WorkflowBinding,
     now: number,
   ): WorkflowRunIntentSnapshot | null {
-    return (this.options.readIntentSnapshot ?? readWorkflowIntentSnapshot)(
+    // The daemon is the only writer, and the snapshot reads synchronously in this turn.
+    const decisionOrderAtFreeze = workflowDecisionRecordingOrder();
+    const snapshot = (this.options.readIntentSnapshot ?? readWorkflowIntentSnapshot)(
       this.registry,
       binding,
       this.store.listDeliveredTranscriptAnchors(binding.sessionId ?? "", binding.noteKey),
       now,
     );
+    return snapshot && { ...snapshot, decisionOrderAtFreeze };
   }
 
   /**
@@ -2018,6 +2061,114 @@ export class WorkflowManager {
     const binding = this.store.activeBindingForNote(noteKeyFor(session));
     const version = binding ? this.store.getWorkflowVersionById(binding.workflowVersionId) : null;
     return binding && version && versionSupportsWorkflowEvidence(version) ? binding : null;
+  }
+
+  /** Foreman's diff is the session checkout. Sibling repositories have their own submissions. */
+  completionOperatorAnswers(sessionId: string): WorkflowRuntimeMutation<WorkflowOperatorAnswer[]> {
+    const session = this.registry.getSession(sessionId);
+    if (!session || session.state === "exited") {
+      return { ok: false, reason: "session_unavailable", message: "No such live workflow session" };
+    }
+    const binding = this.store.activeBindingForNote(noteKeyFor(session));
+    const run = binding?.sessionId === sessionId ? this.store.activeRunForBinding(binding.id) : null;
+    const answers = binding && run?.intent
+      ? this.operatorAnswers(sessionId, run.intent, run.id, binding)
+      : [];
+    return answers
+      ? { ok: true, value: answers }
+      : { ok: false, reason: "conflict", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+  }
+
+  private *recordedRunDecisions(runId: string, binding: WorkflowBinding) {
+    for (const { event, recordingOrder } of this.store.recordedOperatorDecisionEvents(runId)) {
+      const decision = WorkflowRunDecisionSchema.parse(event.payload);
+      const record = { ...decision, scope: decision.scope ?? {
+        runId, repositoryRoot: binding.repoRoot || binding.sessionRepoRoot || null,
+      } };
+      yield { record, recordingOrder };
+    }
+  }
+
+  private operatorAnswers(sessionId: string, intent: WorkflowRunIntentSnapshot,
+    runId: string, binding: WorkflowBinding, extra: WorkflowOperatorAnswer[] = []) {
+    const answers: { record: WorkflowOperatorAnswer; recordingOrder: number | null }[] = [];
+    let bytes = 2;
+    const sources = [
+      loadWorkflowOperatorAnswers(runId, sessionId, intent.frozenAt, intent.decisionOrderAtFreeze),
+      this.recordedRunDecisions(runId, binding),
+      extra.map(record => ({ record, recordingOrder: Number.MAX_SAFE_INTEGER })),
+    ];
+    for (const source of sources) {
+      for (const answer of source) {
+        bytes += Buffer.byteLength(JSON.stringify(answer.record)) + (answers.length ? 1 : 0);
+        if (bytes > WORKFLOW_OPERATOR_ANSWERS_BYTES) return null;
+        answers.push(answer);
+      }
+    }
+    // Legacy answers predate the shared sequence. Keep them first in timestamp order.
+    return answers.sort((a, b) => (a.recordingOrder ?? 0) - (b.recordingOrder ?? 0)
+      || a.record.answeredAt - b.record.answeredAt).map(answer => answer.record);
+  }
+
+  private operatorAnswersFreshness(run: WorkflowRun, binding: WorkflowBinding, captured: WorkflowSubmission | string):
+    { kind: "changed" | "unavailable"; message: string } | null {
+    if (!run.intent || !binding.sessionId) return null;
+    let capturedDigest: string;
+    if (typeof captured === "string") {
+      capturedDigest = captured;
+    } else {
+      const context = captured.context;
+      const records = context && typeof context === "object" && !Array.isArray(context) ? context.operatorAnswers : undefined;
+      const parsed = WorkflowOperatorAnswersSchema.safeParse(records === undefined ? [] : records);
+      if (!parsed.success) {
+        return { kind: "unavailable", message: "The captured decision history could not be read. Resubmit to capture it again." };
+      }
+      capturedDigest = operatorAnswersDigest(parsed.data);
+    }
+    try {
+      const current = this.operatorAnswers(binding.sessionId, run.intent, run.id, binding);
+      if (current === null) return { kind: "unavailable", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+      if (operatorAnswersDigest(current) === capturedDigest) return null;
+      return { kind: "changed", message: "Operator decisions changed after capture. Resubmit to review the current decisions." };
+    } catch {
+      return { kind: "unavailable", message: "The current decision history could not be read. Resubmit to capture it again." };
+    }
+  }
+
+  private externalFeedbackDecisionsChanged(run: WorkflowRun, binding: WorkflowBinding, latest: WorkflowSubmission | null): boolean {
+    return run.status === "waiting_for_session" && run.currentPhase === "persona_feedback"
+      && latest?.status === "waiting_for_session"
+      && this.operatorAnswersFreshness(run, binding, latest)?.kind === "changed";
+  }
+
+  /** Record a requirement decision on this run with no need for an open review. */
+  recordOperatorDecision(runId: string, input: RecordWorkflowDecision, now = Date.now()): WorkflowRuntimeMutation<WorkflowOperatorAnswer> {
+    const run = this.store.getRun(runId);
+    if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    for (const { record: decision } of this.recordedRunDecisions(runId, binding)) {
+      if (decision.decisionId !== input.requestId) continue;
+      return decision.answer === input.decision
+        ? { ok: true, value: decision, idempotent: true }
+        : { ok: false, reason: "conflict", message: "This request ID already recorded a different decision" };
+    }
+    const session = binding.sessionId ? this.registry.getSession(binding.sessionId) : null;
+    if (runIsTerminal(run) || !run.intent || binding.state !== "active"
+        || !session || session.state === "exited" || binding.noteKey !== noteKeyFor(session)) {
+      return { ok: false, reason: "conflict", message: "Decisions can be recorded on an active run with frozen intent and an attached session" };
+    }
+    const decision = { decisionId: input.requestId, answeredAt: now, answer: input.decision,
+      scope: { runId, repositoryRoot: binding.repoRoot || binding.sessionRepoRoot || null } };
+    if (!WorkflowRunDecisionSchema.safeParse(decision).success) {
+      return { ok: false, reason: "conflict", message: "The complete decision exceeds the run event size limit" };
+    }
+    if (!this.operatorAnswers(session.id, run.intent, runId, binding, [decision])) {
+      return { ok: false, reason: "conflict", message: WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE };
+    }
+    this.store.appendEvent(run.id, "operator_decision_recorded", decision, now);
+    this.publishRun(run.id);
+    return { ok: true, value: decision };
   }
 
   /** Resume obligations include secondary repository bindings and exited projections. */
@@ -2575,10 +2726,13 @@ export class WorkflowManager {
     submission: WorkflowSubmission,
     now: number,
   ): PreparedWorkflowRun | null {
+    const retrySpaceFailure = repositoryCaptureNeedsSpace(run) && binding.state === "active"
+      && supportsRepositoryCaptureRetry(binding.id, submission)
+      && this.store.latestSubmission(run.id)?.id === submission.id;
     const resumed = this.store.resumeCapture(
       run.id,
       submission.id,
-      MANUAL_CAPTURE_RESUMABLE_PHASES,
+      retrySpaceFailure ? [run.currentPhase] : MANUAL_CAPTURE_RESUMABLE_PHASES,
       now,
     );
     if (!resumed) return null;
@@ -2673,10 +2827,15 @@ export class WorkflowManager {
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
     const run = this.store.getRun(runId);
     if (!run) return { ok: false, reason: "not_found", message: "No such workflow run" };
+    const binding = this.store.getBinding(run.bindingId);
+    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
+    const external = externallySourced(run);
+    const decisionRefresh = run.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+      || (external && this.externalFeedbackDecisionsChanged(run, binding, this.store.latestSubmission(run.id)));
     const activeGate = this.gateState(run);
     const activeGateSubmission = activeGate ? this.store.latestSubmission(run.id) : null;
     if (
-      activeGate
+      activeGate && !decisionRefresh
       && (
         run.status === "waiting_for_new_head"
         || activeGateSubmission?.mode === "inspector_only"
@@ -2688,18 +2847,30 @@ export class WorkflowManager {
         message: "GitHub Inspector-only repair resumes on a new head or through the confirmed full restart action",
       };
     }
-    const binding = this.store.getBinding(run.bindingId);
-    if (!binding) return { ok: false, reason: "not_found", message: "The run binding is missing" };
-    if (externallySourced(run)) {
+    const key = manualWorkflowTriggerKey(binding.id, input.requestId);
+    let existing: WorkflowSubmission | null;
+    if (input.captureSubmissionId !== undefined) {
+      // This operation addresses a reservation. Even a stale click must never
+      // fall through to staging uploads or allocating a fresh repair round.
+      existing = this.store.latestSubmission(run.id);
+      if (!existing || existing.id !== input.captureSubmissionId || binding.state !== "active"
+        || !supportsRepositoryCaptureRetry(binding.id, existing) || existing.status === "cancelled"
+        || (existing.status === "failed" && !repositoryCaptureNeedsSpace(run))) {
+        return { ok: false, reason: "conflict", message: "This submission is no longer eligible for repository capture retry" };
+      }
+    } else {
+      if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
+      existing = this.store.submissionByTrigger(key);
+    }
+    if (external && (!this.store.externalExpectationFor(run.id) || (!decisionRefresh
+      && (existing?.runId !== run.id || existing.triggerSource !== "manual")))) {
       return { ok: false, reason: "unsupported_mode", message: EXTERNAL_MANUAL_ROUND_REFUSAL };
     }
-    const key = manualWorkflowTriggerKey(binding.id, input.requestId);
-    if (this.store.expiredSubmissionReceipt(key)) return EXPIRED_MANUAL_SUBMISSION;
-    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
-    const existing = this.store.submissionByTrigger(key);
     if (existing) {
-      const existingRun = this.store.getRun(existing.runId) ?? run;
-      const resumed = this.resumeReservedCapture(binding, existingRun, existing, now);
+      if (existing.runId !== run.id) {
+        return { ok: false, reason: "conflict", message: "This request belongs to another workflow run" };
+      }
+      const resumed = this.resumeReservedCapture(binding, run, existing, now);
       if (resumed) {
         return this.captureAndActivate(
           resumed.binding,
@@ -2711,20 +2882,20 @@ export class WorkflowManager {
       }
       if (
         existing.status === "failed"
-        && existingRun.currentPhase === "unchanged_evidence"
+        && run.currentPhase === "unchanged_evidence"
       ) {
         if (
           input.resubmitUnchanged
           && binding.state === "active"
-          && existingRun.status === "waiting_for_session"
+          && run.status === "waiting_for_session"
         ) {
-          const version = this.store.getWorkflowVersionById(existingRun.workflowVersionId);
+          const version = this.store.getWorkflowVersionById(run.workflowVersionId);
           if (!version || (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(existing.evidence), existing) && !this.store.hasActiveRepositoryClaim(existing.id))) {
             return { ok: false, reason: "conflict", message: "The original submitted checkout is unavailable. Submit a new capture." };
           }
           const revived = this.store.reviveFailedSubmission(
             existing.id,
-            existingRun.id,
+            run.id,
             "unchanged_evidence",
             now,
           );
@@ -2736,12 +2907,12 @@ export class WorkflowManager {
               current: this.store.getSubmission(existing.id),
             };
           }
-          this.store.appendEvent(existingRun.id, "resubmit_unchanged_confirmed", {
+          this.store.appendEvent(run.id, "resubmit_unchanged_confirmed", {
             submissionId: existing.id,
             triggerKey: existing.triggerKey,
           }, now);
           this.engine.activateSubmission(existing.id);
-          const activatedRun = this.store.getRun(existingRun.id) ?? existingRun;
+          const activatedRun = this.store.getRun(run.id) ?? run;
           this.publishRun(activatedRun.id);
           return {
             ok: true,
@@ -2756,12 +2927,12 @@ export class WorkflowManager {
           ok: false,
           reason: "unchanged_evidence",
           message: "The evidence snapshot is unchanged; confirm this same resubmission to continue",
-          current: this.presentRunResult({ run: existingRun, submission: existing }),
+          current: this.presentRunResult({ run, submission: existing }),
         };
       }
       return {
         ok: true,
-        value: { run: existingRun, submission: existing },
+        value: { run, submission: existing },
         idempotent: true,
       };
     }
@@ -2823,13 +2994,16 @@ export class WorkflowManager {
      */
     // The latest snapshot is packaging evidence, not a semantic review of this tree.
     // An explicit fresh-review request must not demand another code change first.
+    this.stageSubmitEvidence(binding.id, input.evidence ?? [], now);
     const needsFreshReview = workflowInspectorGateNeedsFreshReview(activeGate);
     const reviewUnchanged = needsFreshReview || workflowResubmitRerunsWithheldChecks(run);
-    if (!input.resubmitUnchanged && !reviewUnchanged) {
+    if (!input.resubmitUnchanged && !reviewUnchanged && !decisionRefresh) {
       const evidence = repositoryProbeEvidence(latest.context);
       const probe = await this.probeRepository(binding, evidence).catch(() => null);
       const unchanged = probe && this.repositoryUnchangedSince(probe, binding, evidence);
-      if (unchanged) {
+      // The checkout probe cannot see a recorded decision. The capture's work fingerprint
+      // includes it, so defer to capture when the applicable history has changed.
+      if (unchanged && !this.operatorAnswersFreshness(run, binding, latest)) {
         this.store.setRunState(
           run.id,
           run.status,
@@ -2863,6 +3037,7 @@ export class WorkflowManager {
       triggerSource: "manual",
       triggerKey: key,
       evidenceGroupKey: `manual:${binding.noteKey}:${input.requestId}`,
+      allowUnchanged: input.resubmitUnchanged || reviewUnchanged,
       context: {},
       evidence: {},
       now,
@@ -2876,7 +3051,6 @@ export class WorkflowManager {
       created.run,
       created.submission,
       latest.evidenceFingerprint,
-      input.resubmitUnchanged || reviewUnchanged,
     );
   }
 
@@ -3497,6 +3671,43 @@ export class WorkflowManager {
     return null;
   }
 
+  private completedPullRequestAction(submission: WorkflowSubmission) {
+    const action = submission.continuationNodeAttemptId
+      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
+    if (action?.state !== "completed" || action.sessionAction?.completion.kind !== "pull_request"
+      || action.submissionId !== submission.parentSubmissionId) return null;
+    const completed = SessionActionCompletedOutputSchema.safeParse(action.output);
+    return completed.success && completed.data.continuationSubmissionId === submission.id
+      ? completed.data.expectation : null;
+  }
+
+  private pendingPublicationKey(runId: string): string | null {
+    const submission = this.store.latestSubmission(runId);
+    const publication = submission ? this.completedPullRequestAction(submission) : null;
+    return publication?.kind === "pull_request" ? publication.pullRequestKey : null;
+  }
+
+  /** Resolve the submitted head in the same repository as the action's adoption. */
+  private async completedPublicationHead(
+    binding: WorkflowBinding,
+    submission: WorkflowSubmission,
+    expectation: Extract<SessionActionContinuationExpectation, { kind: "pull_request" }>,
+    adoptedRepoRoot: string,
+  ): Promise<string | null> {
+    const root = binding.sessionRepoRoot;
+    if (!root || !submission.prHeadSha) return null;
+    const identify = this.options.readRepositoryId ?? readWorkflowRepositoryId;
+    const resolve = this.options.resolveCommit ?? resolveCapturedCommit;
+    const [repository, adoptedRepository, head] = await Promise.all([
+      identify(root).catch(() => null),
+      identify(adoptedRepoRoot).catch(() => null),
+      resolve(root, submission.prHeadSha).catch(() => null),
+    ]);
+    return repository && repository === adoptedRepository
+      && (expectation.repositoryRoot === null || expectation.repositoryRoot === repository)
+      && head && FULL_OBJECT_ID.test(head) ? head : null;
+  }
+
   /**
    * Claim a successful Persona End for the immutable Inspector completion policy.
    * Session PR state is a lookup hint only; adoption is proved exclusively by inspector_prs.
@@ -3518,14 +3729,8 @@ export class WorkflowManager {
     const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), { enteringGate: true });
     // A sealed no-change continuation has no publication for Inspector to review. Its
     // completed action already verified this exact child's clean HEAD and content tree.
-    const sourceAction = submission.continuationNodeAttemptId
-      ? this.store.getAttempt(submission.continuationNodeAttemptId) : null;
-    const completedAction = SessionActionCompletedOutputSchema.safeParse(sourceAction?.output);
-    if (!candidate && sourceAction?.state === "completed"
-      && sourceAction.sessionAction?.completion.kind === "pull_request"
-      && sourceAction.submissionId === submission.parentSubmissionId
-      && completedAction.success && completedAction.data.continuationSubmissionId === submission.id
-      && completedAction.data.expectation?.kind === "no_change") return false;
+    const publication = this.completedPullRequestAction(submission);
+    if (!candidate && publication?.kind === "no_change") return false;
     const adopted = candidate ? getInspectorPr(candidate.key) : null;
     const cfg = getInspectorConfig();
     const waitReason: WorkflowInspectorGateState["waitReason"] = !candidate
@@ -3574,37 +3779,39 @@ export class WorkflowManager {
       if (waitReason === "awaiting_fresh_observation" && adopted?.state === "closed") {
         this.scheduleGateEvaluation(run.id, null);
       }
-      if (
-        waitReason === "missing_pr"
-        && version.completionPolicy.missingPrAction === "prepare_pr"
-        && binding.sessionId
-      ) {
-        // Automatic PR preparation is Live-only, and stays that way: preparing a pull request
-        // is done by TYPING the pull-request skill into the agent's pane, which is exactly the
-        // terminal write Preview exists to withhold. There is no Preview-shaped version of it -
-        // a "preview" of a handoff is a packet nobody sent.
-        //
-        // What changed is that the skip is now RECORDED. Silently doing nothing left a run
-        // sitting in `waiting_for_pr` with a published policy that says `prepare_pr` and no
-        // trace of why it had not, which reads as a stuck daemon rather than as the consent
-        // boundary working. The operator's remedy is a real one - switch the binding to Live,
-        // or click Prepare PR - so run detail has to be able to say it.
-        if (binding.deliveryMode === "live") {
-          this.scheduleAutomaticPr(run.id, submission.id, now);
-        } else {
-          this.store.appendEvent(run.id, "pr_handoff_automatic_deferred", {
-            submissionId: submission.id,
-            reason: "preview_delivery",
-            message:
-              "This binding delivers in Preview, which never types into the session, "
-              + "so the pull-request handoff was not sent. Switch it to Live or prepare the "
-              + "pull request yourself.",
-          }, now);
-          this.publishRun(run.id);
-        }
+      if (waitReason === "missing_pr") {
+        this.recoverMissingPr(run.id, submission.id, publication?.kind === "pull_request",
+          version.completionPolicy.missingPrAction === "prepare_pr", now);
       }
     }
     return true;
+  }
+
+  private recoverMissingPr(runId: string, submissionId: string, hasPublication: boolean, prepare: boolean, now = Date.now()): void {
+    const evaluation = hasPublication ? this.scheduleGateEvaluation(runId, null) : undefined;
+    if (!prepare) return;
+    const offer = () => this.offerAutomaticPrHandoff(runId, submissionId, now);
+    if (evaluation) this.trackBackgroundTask(evaluation.then(offer));
+    else offer();
+  }
+
+  private offerAutomaticPrHandoff(runId: string, submissionId: string, now = Date.now()): void {
+    const run = this.store.getRun(runId);
+    if (run?.status !== "waiting_for_pr" || this.gateState(run)?.waitReason !== "missing_pr"
+      || this.store.latestSubmissionIdentity(runId)?.id !== submissionId) return;
+    const binding = this.store.getBinding(run.bindingId);
+    if (binding?.state !== "active" || !binding.sessionId) return;
+    if (binding.deliveryMode === "live") {
+      this.scheduleAutomaticPr(runId, submissionId, now);
+      return;
+    }
+    this.store.appendEvent(runId, "pr_handoff_automatic_deferred", {
+      submissionId,
+      reason: "preview_delivery",
+      message: "This binding delivers in Preview, which never types into the session, "
+        + "so the pull-request handoff was not sent. Switch it to Live or prepare the pull request yourself.",
+    }, now);
+    this.publishRun(runId);
   }
 
   /**
@@ -3792,12 +3999,12 @@ export class WorkflowManager {
     }
     const latest = this.store.latestSubmission(run.id);
     if (!latest) return { ok: false, reason: "not_found", message: "The run has no submission" };
-    if (!workflowRunPhaseRecognized(run.currentPhase) || !workflowRunGaveUp({
+    if (!workflowRunPhaseRecognized(run.currentPhase) || !canGrantRepairBudget({
       status: run.status,
       phase: run.currentPhase,
       round: latest.round,
       maxRepairRounds: run.maxRepairRounds,
-    })) {
+    }, repositoryCaptureNeedsSpace(run))) {
       return {
         ok: false,
         reason: "run_not_waiting",
@@ -3849,49 +4056,21 @@ export class WorkflowManager {
     }
   }
 
-  /**
-   * Put a granted parked round back where its own observer can see it, or leave it alone.
-   *
-   * This is the half of the grant that used to be missing, and the argument for it is the
-   * one already written above the Inspector arm: nothing polls a blocked run. That was a
-   * complete answer while every parked round waited for a human's click. It stopped being
-   * one at built-in version 7, which handed the repair loop to `sweepResumptions` - and
-   * that sweep filters on `waiting_for_session` and nothing else. So on exactly the
-   * workflows whose whole posture is "the loop closes itself", the grant was the one place
-   * it could not: the number moved, the run stayed blocked, and the operator was left
-   * looking at a button that had done its job silently and a run that had not moved.
-   *
-   * Restoring the status does NOT restart the round, and that distinction is the reason
-   * this is safe to do unconditionally for a self-resuming run. The observer still asks
-   * whether the repository moved before it opens anything. A session that did the repair
-   * gets its next round within a tick; a session that did nothing leaves the run parked
-   * rather than spending a granted round re-reviewing identical bytes, which is precisely
-   * the waste that exhausted the budget in the first place.
-   *
-   * Two runs are deliberately left blocked. A run under `manual` resumption or `preview`
-   * delivery has no observer coming for it, so restoring the status would replace an honest
-   * "this stopped" with a "still working" that nothing is working on - the same trade the
-   * Inspector arm exists to avoid. And a run blocked by a build that never recorded its
-   * parked phase cannot say what to restore it to; guessing would drop it into a branch
-   * that never ran. Both keep exactly the behaviour they had: raise the budget, and the
-   * operator resumes by hand.
-   */
+  /** Return a parked session wait to its observer. Other grants leave Resubmit to the operator. */
   private parkedRestoreForGrant(run: WorkflowRun): {
     status: WorkflowRun["status"];
     phase: WorkflowRunPhase;
     gateState: WorkflowJson | null;
   } | null {
-    const recorded = workflowRoundLimitParkedPhase({
+    const parkedPhase = workflowRoundLimitParkedPhase({
       status: run.status,
       phase: run.currentPhase,
       gateState: run.gateState,
     });
-    // A phase this build does not declare is no restore target: putting a run back into a
-    // state nothing can act on would revive it into the same standstill. Those runs keep the
-    // documented behaviour for an unrecorded parked phase - the grant raises the budget and
-    // the operator resumes by hand.
-    const parkedPhase = recorded && workflowRunPhaseRecognized(recorded) ? recorded : null;
-    if (!parkedPhase) return null;
+    // Resubmit can exhaust the budget from a blocked capture as well as from a session wait.
+    // Only phases owned by the session observer can be restored to waiting_for_session.
+    if (!parkedPhase || !workflowRunPhaseRecognized(parkedPhase)
+      || !WORKFLOW_RUN_PHASE_STATUSES[parkedPhase].includes("waiting_for_session")) return null;
     const binding = this.store.getBinding(run.bindingId);
     const version = this.store.getWorkflowVersionById(run.workflowVersionId);
     if (!binding || !version) return null;
@@ -4527,6 +4706,35 @@ export class WorkflowManager {
     return this.store.afterWorkOwedSessions();
   }
 
+  /** Completion recovery for the other caller: Foreman's wrap-up on an unbound conversation. */
+  afterWorkUnboundWrapup(session: Session): { hold: boolean; notAfter: number } | null {
+    const key = noteKeyFor(session);
+    const queue = getQueueRow(key);
+    if (!queue || this.store.activeBindingForNote(key)) return null;
+    const generation = queue.promptedConsumedGeneration;
+    const cycle = generation === null ? null : workCycleFor(key);
+    const hold = queue.wrapupAnswer === null;
+    const decision = queue.promptedDecision;
+    const askedAt = queue.wrapupAskedAt;
+
+    if (askedAt !== null && (!decision || askedAt >= decision.decidedAt)) {
+      // A drain ask can follow a prompted handoff without consuming another generation.
+      // A fresh ask must follow the latest completion if the prompted generation changed.
+      if (generation !== null && cycle?.generation !== generation &&
+        (!cycle || cycle.generation < generation || cycle.completedAt === null || askedAt < cycle.completedAt)) {
+        return null;
+      }
+      return { hold, notAfter: askedAt };
+    }
+
+    // A direct handoff does not stamp an ask. Only its own delivery receipt releases
+    // the prompt; ordinary answer writes do not establish that receipt.
+    if (decision?.outcome !== "direct_handoff" || cycle?.generation !== generation) return null;
+    const deliveredAt = queue.directHandoffDeliveredAt;
+    return !hold && deliveredAt !== null && deliveredAt >= decision.decidedAt
+      ? { hold: false, notAfter: decision.decidedAt } : null;
+  }
+
   /** The live session a submission's run is bound to, or null. */
   private sessionForSubmission(submissionId: string): string | null {
     const submission = this.store.getSubmission(submissionId);
@@ -4611,6 +4819,15 @@ export class WorkflowManager {
     now = Date.now(),
   ): Promise<WorkflowCompletionClaimResult> {
     let session = this.currentCompletionSession(sessionId, claim);
+    const verifyOperatorAnswers = () => {
+      if (claim.completionKind !== "prompted") return;
+      // A prompted caller without a digest can only have verified an empty history.
+      const expected = claim.expectedOperatorAnswersDigest ?? operatorAnswersDigest();
+      const current = this.completionOperatorAnswers(sessionId);
+      if (!current.ok || operatorAnswersDigest(current.value) !== expected) {
+        throw new Error("Foreman workflow input decisions changed before completion claim");
+      }
+    };
     // Resolve a matching historical prompted guard before entering the claim
     // transaction. A rejected legacy replay must persist its compatibility consume;
     // doing this inside the transaction would roll that migration back with the claim.
@@ -4621,6 +4838,7 @@ export class WorkflowManager {
     const anchor = this.store.activeBindingForNote(noteKeyFor(session));
     if (claim.expectedContinuationPacket && !anchor) throw new Error("Continuation evidence binding changed");
     if (!anchor) {
+      verifyOperatorAnswers();
       // Foreman judged the work complete on a task with no workflow (D16). The after-work prompt
       // is held until Foreman's wrap-up is answered, so the wrap-up reaches the session first.
       this.options.afterWorkSkills?.prompt(session.id, { hold: true });
@@ -4635,6 +4853,7 @@ export class WorkflowManager {
           throw new Error("Continuation evidence changed before handoff");
         }
       }
+      verifyOperatorAnswers();
       return { claimed: false, reason: "manual_trigger" };
     }
     // One settled turn, one run per repository it changed. `repoRunTargets` returns
@@ -4713,7 +4932,9 @@ export class WorkflowManager {
       intent,
       now,
     }));
-    const reservations = this.store.claimForemanCompletions(inputs, validated?.remainingMs ?? remainingVerificationMs);
+    const reservations = this.store.claimForemanCompletions(
+      inputs, validated?.remainingMs ?? remainingVerificationMs, verifyOperatorAnswers,
+    );
     const answer = reservations[0]?.result;
     if (!answer) throw new Error("Claimed Foreman completion produced no run");
     if (!answer.claimed) return answer;
@@ -5268,23 +5489,29 @@ export class WorkflowManager {
           current: pinned,
         };
       }
-      if (existing.status !== "failed") {
+      const latest = this.store.latestSubmission(existingRun.id);
+      if (existingRun.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE
+          || this.externalFeedbackDecisionsChanged(existingRun, binding, latest)) {
+        return this.resubmit(existingRun.id, { requestId: `external-decisions:${latest?.id ?? existing.id}` }, now);
+      }
+      const receipt = latest?.triggerSource === "manual" ? latest : existing;
+      if (receipt.status !== "failed") {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
       const resumed = this.store.resumeCapture(
         existingRun.id,
-        existing.id,
+        receipt.id,
         CAPTURE_RESUMABLE_PHASES,
         now,
       );
       if (!resumed) {
         return {
           ok: true,
-          value: { run: existingRun, submission: existing },
+          value: { run: existingRun, submission: receipt },
           idempotent: true,
         };
       }
@@ -5493,7 +5720,8 @@ export class WorkflowManager {
       }
       if (!binding) continue;
       const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), { gate: state });
-      if (candidate?.key === event.prKey) this.scheduleGateEvaluation(run.id, event);
+      if (candidate?.key === event.prKey || (!candidate && state.waitReason === "missing_pr"
+        && this.pendingPublicationKey(run.id) === event.prKey)) this.scheduleGateEvaluation(run.id, event);
     }
   }
 
@@ -5515,7 +5743,7 @@ export class WorkflowManager {
     { refreshPreparedFeedback = false, recoveryRequestId }: {
       refreshPreparedFeedback?: boolean; recoveryRequestId?: string;
     } = {},
-  ): void {
+  ): Promise<void> | undefined {
     const run = this.store.getRunMetadata(runId);
     const state = run && this.gateState(run);
     const head = state?.grantObservation?.verifiedHeadSha;
@@ -5592,6 +5820,7 @@ export class WorkflowManager {
         this.publishRun(runId);
       });
     this.trackBackgroundTask(task);
+    return task;
   }
 
   private transitionInspectorGate(
@@ -5604,6 +5833,29 @@ export class WorkflowManager {
     eventPayload: WorkflowJson,
     now: number,
   ): WorkflowRun | null {
+    if (status === "completed") {
+      const current = this.store.getRun(run.id);
+      const binding = current ? this.store.getBinding(current.bindingId) : null;
+      const latest = this.store.latestSubmission(run.id);
+      const reviewed = latest?.mode === "inspector_only"
+        ? this.store.listSubmissions(run.id).findLast(submission => submission.mode !== "inspector_only")
+        : latest;
+      if (current && binding && latest && reviewed && !runIsTerminal(current)
+          && JSON.stringify(this.gateState(current)) === JSON.stringify(expectedState)) {
+        if (current.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return null;
+        const stale = this.operatorAnswersFreshness(current, binding, reviewed);
+        if (stale) {
+          const detail = { submissionId: latest.id, error: stale.message };
+          this.store.transact(() => {
+            this.store.appendEvent(run.id, "submission_operator_decisions_stale", { ...detail, submissionId: reviewed.id }, now);
+            this.store.setRunState(run.id, "waiting_for_session", WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE,
+              withInspectorGate(detail, expectedState), now);
+          });
+          this.publishRun(run.id);
+          return null;
+        }
+      }
+    }
     const updated = this.store.updateInspectorGate({
       runId: run.id,
       expectedState,
@@ -5739,6 +5991,7 @@ export class WorkflowManager {
     recoveryCheck?: PendingInspectorRecoveryCheck,
   ): Promise<void> {
     let run = this.store.getRun(runId);
+    if (run?.currentPhase === WORKFLOW_OPERATOR_DECISION_REFRESH_PHASE) return;
     let state = run ? this.gateState(run) : null;
     if (recoveryCheck && !state?.grantObservation?.verifiedHeadSha) return;
     const tiedObservation = observation && state?.lastObservedAt != null
@@ -5838,7 +6091,7 @@ export class WorkflowManager {
       observation = grantedHeadObservation(state, recoveryCheck?.observation ?? observation);
       if (!observation) return;
     }
-    const now = Date.now();
+    let now = Date.now();
     // A closed-PR block moves on one thing only: the pull request seen open again. Until then
     // nothing else may rewrite it, so this runs before every other branch below.
     if (run.status === "blocked" && run.currentPhase === "inspector_pr_closed") {
@@ -5846,9 +6099,34 @@ export class WorkflowManager {
       if (!reopened) return;
       ({ run, state } = reopened);
     }
-    const candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
+    let candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
       gate: state, signalledAdoption: observation?.ledger,
     });
+    let recoveredAdoption: InspectorPr | null = null;
+    if (!candidate && !state.prKey && state.waitReason === "missing_pr" && binding.state === "active") {
+      const submission = this.store.latestSubmission(run.id);
+      const publication = submission ? this.completedPullRequestAction(submission) : null;
+      const original = publication?.kind === "pull_request" ? getInspectorPr(publication.pullRequestKey) : null;
+      if (submission && publication?.kind === "pull_request" && original?.repoRoot && inspectorPrSeenOpen(original, null)) {
+        const head = await this.completedPublicationHead(binding, submission, publication, original.repoRoot);
+        const currentRun = this.store.getRunMetadata(runId);
+        const currentBinding = this.store.getBinding(run.bindingId);
+        if (currentRun?.status !== run.status || currentRun.currentPhase !== run.currentPhase
+          || currentBinding?.updatedAt !== binding.updatedAt || transferForNote(binding.noteKey)
+          || this.store.latestSubmissionIdentity(runId)?.id !== submission.id) return;
+        now = Date.now();
+        // The action can finish with a warning. Use the submitted head and the current ledger,
+        // which may have advanced while Git was resolving the repository and commit.
+        const current = head ? getInspectorPr(publication.pullRequestKey) : null;
+        if (current && current.repoRoot === original.repoRoot && current.url === publication.pullRequestUrl
+          && inspectorPrSeenOpen(current, null) && current.observedAt !== null
+          && current.mergedAt === null && current.observedHeadSha === head
+          && (publication.branch === null || current.headRefName === publication.branch)) recoveredAdoption = current;
+        candidate = this.gateCandidate(binding, this.observedGateCandidate(binding), {
+          gate: state, signalledAdoption: observation?.ledger,
+        }) ?? recoveredAdoption;
+      }
+    }
 
     if (state.prKey && candidate && candidate.key !== state.prKey) {
       this.transitionInspectorGate(
@@ -5878,7 +6156,7 @@ export class WorkflowManager {
         return;
       }
       const adopted = getInspectorPr(candidate.key);
-      if (!adopted || !this.matchesUnpinnedGate(binding, state, adopted)) {
+      if (!adopted || (adopted.key !== recoveredAdoption?.key && !this.matchesUnpinnedGate(binding, state, adopted))) {
         this.transitionInspectorGate(
           run,
           state,
@@ -5910,6 +6188,11 @@ export class WorkflowManager {
       if (!updated) return;
       run = updated;
       state = pinned;
+      // A queued event may predate the durable read used for this recovery pin.
+      if (recoveredAdoption?.key === state.prKey && observation?.prKey === state.prKey
+        && (observation.observedAt !== recoveredAdoption.observedAt
+          || observation.observedHeadSha !== recoveredAdoption.observedHeadSha
+          || observation.observedState !== recoveredAdoption.observedState)) observation = null;
     }
 
     // Adoption proves the handoff opened a PR, but the agent may still be finishing that
@@ -6628,7 +6911,10 @@ export class WorkflowManager {
       || !summary
       || !binding.sessionId
     ) return;
-    const attempts = this.store.listAttempts(submission.id);
+    const staleDecisions = this.store.submissionRequiresOperatorDecisionRefresh(run.id, submission.id);
+    const attempts = this.store.listAttempts(submission.id)
+      .filter(attempt => !staleDecisions || version.graph.nodes.some(node => node.id === attempt.nodeId && node.kind === "check"));
+    if (staleDecisions && attempts.length === 0) return;
     const rendered = renderWorkflowFeedback({
       workflowName: summary.workflowName,
       version,
@@ -6873,7 +7159,7 @@ export class WorkflowManager {
         || !submission
         || gate?.waitReason !== "missing_pr"
       ) continue;
-      this.scheduleAutomaticPr(run.id, submission.id);
+      this.recoverMissingPr(run.id, submission.id, this.completedPullRequestAction(submission)?.kind === "pull_request", true);
     }
     // Only the newest snapshot of a live run. A superseded round or a finished run's round
     // keeps its waiting status as history, and delivering its packet now would be stale.
@@ -7170,6 +7456,40 @@ export class WorkflowManager {
     return { attempt, snapshot: attempt.sessionAction, state, submission, run, binding, version, node };
   }
 
+  private sessionActionDecisionError(resolved: NonNullable<ReturnType<WorkflowManager["resolveSessionAction"]>>): string | null {
+    const { run, submission, binding, version, node } = resolved;
+    if (!run.intent) return null;
+    // Follow the receipts that activated this action through joins and Checks. A Session
+    // or a completed action starts a new capture, so earlier segments stop at that boundary.
+    const receipts = new Set(this.store.listReceipts(submission.id).map(receipt => receipt.edgeId));
+    const pending = [node.id];
+    const visited = new Set<string>();
+    while (pending.length) {
+      const target = pending.pop()!;
+      if (visited.has(target)) continue;
+      visited.add(target);
+      for (const edge of version.graph.edges) {
+        if (edge.target !== target || !receipts.has(edge.id)) continue;
+        const source = version.graph.nodes.find(candidate => candidate.id === edge.source);
+        if (source?.kind === "persona") return this.operatorAnswersFreshness(run, binding, submission)?.message ?? null;
+        if (source?.kind === "all_pass" || source?.kind === "check") pending.push(source.id);
+      }
+    }
+    return null;
+  }
+
+  private holdSessionActionForOperatorDecisions(runId: string, submissionId: string, error: string,
+    action: { attemptId: string; refusedDeliveryId?: string }, now = Date.now()): boolean {
+    const hold = this.store.holdSubmissionForOperatorDecisions(runId, submissionId, error, now, action);
+    if (hold === "parked") this.scheduleWaitingDelivery(submissionId);
+    if (!hold) return false;
+    this.publishRun(runId);
+    const run = this.store.getRun(runId);
+    const binding = run ? this.store.getBinding(run.bindingId) : null;
+    if (binding) this.scheduleQueuedDeliveries(binding.noteKey);
+    return true;
+  }
+
   /**
    * Render and persist the one packet this action attempt owns.
    *
@@ -7182,6 +7502,11 @@ export class WorkflowManager {
     if (!resolved) return;
     const { attempt, snapshot, submission, run, binding, version } = resolved;
     if (this.store.liveDeliveryForAttempt(attempt.id)) return;
+    const staleDecisions = this.sessionActionDecisionError(resolved);
+    if (staleDecisions !== null) {
+      this.holdSessionActionForOperatorDecisions(run.id, submission.id, staleDecisions, { attemptId }, now);
+      return;
+    }
 
     // The adapter is asked BEFORE anything is typed. A published version naming an adapter
     // this build cannot run must refuse without writing into somebody's pane, and publish
@@ -7829,7 +8154,7 @@ export class WorkflowManager {
   private async captureReservedActionContinuation(attemptId: string, now: number): Promise<void> {
     const resolved = this.resolveSessionAction(attemptId);
     if (!resolved) return;
-    const { attempt, snapshot, state, submission, binding, version, node } = resolved;
+    const { attempt, submission, binding } = resolved;
     const reservation = this.store.reserveSessionActionContinuation({
       attemptId: attempt.id,
       submissionId: randomUUID(),
@@ -7848,12 +8173,6 @@ export class WorkflowManager {
     this.publishRun(child.runId);
     const run = this.store.getRun(child.runId);
     if (!run) return;
-    const expectation = state.expectation ?? { kind: "none" as const };
-    const adapter = sessionActionAdapter(snapshot.completion.kind);
-    // Resolved once, from the binding's own record of the repository, rather than per seal.
-    // `binding.sessionRepoRoot` is the same root the Inspector gate matches adoptions against,
-    // so the two cannot disagree about which repository a run belongs to.
-    const captureRoot = binding.sessionRepoRoot ?? null;
     // A child that is already captured cannot be captured again - the capture guard requires
     // the run and the submission to both be `capturing`, and a completed capture left neither.
     // It gets here when a previous pass captured the evidence and the adapter did not seal it,
@@ -7881,17 +8200,6 @@ export class WorkflowManager {
       // fire for it.
       undefined,
       true,
-      undefined,
-      (capturedSubmission) => this.prepareSessionActionContinuation({
-        attempt,
-        snapshot,
-        version,
-        node,
-        expectation,
-        adapter,
-        child: capturedSubmission,
-        repositoryRoot: captureRoot,
-      }),
     );
     if (!captured.ok) {
       workflowLog("error", {
@@ -7913,28 +8221,26 @@ export class WorkflowManager {
    * capture guard requires the run and submission to be `capturing`, and neither is any more -
    * so recovery has to be able to seal an already-captured child directly.
    */
-  private async prepareSessionActionContinuation(input: {
-    attempt: WorkflowNodeAttempt;
-    snapshot: SessionActionSnapshot;
-    version: WorkflowVersion;
-    node: WorkflowSessionActionNode;
-    expectation: SessionActionContinuationExpectation;
-    adapter: ReturnType<typeof sessionActionAdapter>;
-    child: WorkflowSubmission;
-    /** Where to resolve the captured abbreviation, or null when it cannot be resolved. */
-    repositoryRoot: string | null;
-  }): Promise<false | (() => boolean)> {
-    const { attempt, snapshot, version, node, expectation, adapter, child } = input;
+  private async prepareSessionActionContinuation(
+    child: WorkflowSubmission,
+    resolved: ReturnType<WorkflowManager["resolveSessionAction"]>,
+  ): Promise<false | (() => boolean)> {
+    if (!resolved || resolved.submission.id !== child.parentSubmissionId
+      || (resolved.state.continuationSubmissionId && resolved.state.continuationSubmissionId !== child.id)) return false;
+    const { attempt, snapshot, version, node, binding, state } = resolved;
+    const expectation = state.expectation ?? { kind: "none" as const };
+    const adapter = sessionActionAdapter(snapshot.completion.kind);
+    const repositoryRoot = binding.sessionRepoRoot ?? null;
     const context = WorkflowContextSnapshotSchema.safeParse(child.context);
     if (!context.success) {
       this.blockSessionAction(attempt.id, "capture_failed",
         "The continuation evidence could not be read back after capture.", Date.now());
       return false;
     }
-    const capturedHeadOid = await this.capturedContinuationHead(child, input.repositoryRoot);
-    const capturedCommitTreeOid = capturedHeadOid && input.repositoryRoot
+    const capturedHeadOid = await this.capturedContinuationHead(child, repositoryRoot);
+    const capturedCommitTreeOid = capturedHeadOid && repositoryRoot
       ? await (this.options.resolveCommitTree ?? resolveCommitTree)(
-          input.repositoryRoot,
+          repositoryRoot,
           capturedHeadOid,
         ).catch(() => null)
       : null;
@@ -8207,6 +8513,37 @@ export class WorkflowManager {
       this.publishRun(delivery.runId);
       return;
     }
+    const actionAttemptId = delivery.kind === "session_action" ? delivery.nodeAttemptId : null;
+    const readDeliveryDecisionError = () => {
+      const action = actionAttemptId ? this.resolveSessionAction(actionAttemptId) : null;
+      if (action) return this.sessionActionDecisionError(action);
+      if (delivery.kind !== "persona_feedback"
+          || this.store.submissionRequiresOperatorDecisionRefresh(delivery.runId, delivery.submissionId)) return null;
+      const run = this.store.getRun(delivery.runId);
+      const binding = run ? this.store.getBinding(run.bindingId) : null;
+      const submission = this.store.latestSubmission(delivery.runId);
+      if (!run || !binding || submission?.id !== delivery.submissionId) return null;
+      const version = this.store.getWorkflowVersionById(run.workflowVersionId);
+      if (!version?.graph.nodes.some(node => node.kind === "persona"
+        && PersonaVerdictSchema.safeParse(this.store.latestAttemptForNode(submission.id, node.id)?.verdict)
+          .data?.verdict === "fail")) return null;
+      return this.operatorAnswersFreshness(run, binding, submission)?.message ?? null;
+    };
+    const retireStaleDelivery = (error: string, neverPasted: boolean) => {
+      if (actionAttemptId) return this.holdSessionActionForOperatorDecisions(delivery.runId, delivery.submissionId,
+        error, { attemptId: actionAttemptId, ...(neverPasted ? { refusedDeliveryId: delivery.id } : {}) });
+      if (!this.store.retireUnsentDecisionFeedback(delivery.id, error, neverPasted)) return false;
+      this.queuedDeliveries.delete(delivery.id);
+      this.scheduleWaitingDelivery(delivery.submissionId);
+      this.scheduleQueuedDeliveries(delivery.noteKey);
+      this.publishRun(delivery.runId);
+      return true;
+    };
+    let staleDecisions = readDeliveryDecisionError();
+    if (staleDecisions !== null) {
+      retireStaleDelivery(staleDecisions, false);
+      return;
+    }
     // AFTER the consent gate and before the first byte. A packet that is going to be refused
     // should be refused now rather than after waiting its turn, and a packet that is going to
     // be typed must not be typed while a sibling repository's review still owns the turn.
@@ -8242,6 +8579,8 @@ export class WorkflowManager {
         return null;
       }
       if (receipt) return null;
+      staleDecisions = readDeliveryDecisionError();
+      if (staleDecisions !== null) return SESSION_ACTION_DECISIONS_STALE;
       // Sample after the pane mode check or SDK send queue, immediately before writing.
       // A human copy already in the transcript must stay on the earlier side of the offset.
       try {
@@ -8295,6 +8634,11 @@ export class WorkflowManager {
     }
     if (!result.ok) {
       if (result.pasted === false) {
+        if (result.error === SESSION_ACTION_DECISIONS_STALE && staleDecisions !== null) {
+          const held = retireStaleDelivery(staleDecisions, true);
+          if (!held) this.store.finishDeliverySend(sending.id, "refused", SESSION_ACTION_DECISIONS_STALE);
+          return;
+        }
         // `pasted === false` is this codebase's one definition of positive evidence that
         // nothing reached the pane, so no echo is coming and the claim goes back. Every other
         // outcome here is ambiguous and keeps it: an echo that may still arrive must find
@@ -8450,15 +8794,6 @@ export class WorkflowManager {
     return { coverage: [], mappings: [] };
   }
 
-  /**
-   * `beforeActivate` is the seam a continuation commits through.
-   *
-   * It runs after the captured evidence is durable and runnable, and before the engine
-   * activates anything, which is the only window where the child segment's own receipts can
-   * be seeded atomically with closing the action attempt. Returning false leaves the capture
-   * persisted and the graph untouched - a diagnosable waiting state rather than a run that
-   * advanced on evidence its expectation had not matched.
-   */
   /** Snapshot the current capture tail before new captures begin waiting on the hold. */
   runtimeTransferCaptureBoundary(noteKey: string): Promise<void> | undefined {
     return this.captureLocks.get(noteKey);
@@ -8492,12 +8827,14 @@ export class WorkflowManager {
     previousFingerprint?: string,
     allowUnchanged = false,
     expectation?: WorkflowCaptureExpectation,
-    // Awaited, because the one guard that uses it has to ask git which commit the capture
-    // actually holds before it can say whether the capture is the one the adapter proved.
-    beforeActivate?: (captured: WorkflowSubmission) => Promise<false | (() => boolean)>,
   ): Promise<WorkflowRuntimeMutation<WorkflowSubmitResult>> {
-    // The root's durable boundary also covers Foreman capture and interrupted retries.
-    allowUnchanged ||= this.store.submissionRequiresFreshPublishedReview(submission.id);
+    if (externallySourced(run)) {
+      expectation ??= this.store.externalExpectationFor(run.id) ?? undefined;
+      if (!expectation) return { ok: false, reason: "conflict", message: "The external run has no pinned artifact." };
+    }
+    // The reserved child carries its parent action on every capture entry point, including explicit retries.
+    const actionAttempt = submission.continuationNodeAttemptId;
+    allowUnchanged ||= Boolean(actionAttempt) || this.store.submissionAllowsUnchangedReview(submission.id);
     let candidate: WorkflowRepositoryArtifactCandidate | undefined;
     let releaseClaim = false;
     let digest: string | undefined;
@@ -8522,6 +8859,7 @@ export class WorkflowManager {
         return { ok: false, reason: "conflict", message, current: this.presentRun(this.store.getRun(run.id)) };
       }
       binding = this.store.getBinding(binding.id) ?? binding;
+      const action = actionAttempt ? this.resolveSessionAction(actionAttempt) : null;
       return await this.withCaptureLock(binding.noteKey, async () => {
       binding = this.store.getBinding(binding.id) ?? binding;
       if (!this.captureIsActive(run.id, submission.id)) {
@@ -8582,7 +8920,23 @@ export class WorkflowManager {
         sealing = true;
         throw new Error("Persona repository access preview is off");
       }
-      const read = () => (this.options.readContextRaw ?? readWorkflowContextRaw)(
+      const sourceSession = binding.sessionId && this.registry.getSession(binding.sessionId);
+      const checkout = sourceSession ? workflowCheckoutPath(binding, sourceSession) : null;
+      let frozenRepository: RepositoryInputs | undefined;
+      const pinRepository = (inputs: RepositoryInputs) => {
+        const changed = frozenRepository && changedRepositoryInput(frozenRepository, inputs);
+        if (changed) throw new CaptureInputChanged(changed);
+        frozenRepository ??= inputs;
+      };
+      let frozenTranscript: WorkflowTranscriptPrefix | undefined = priorCapture.data?.evidence;
+      const read = async () => {
+        // A retry belongs to the original checkout even if the session or binding moved.
+        const currentBinding = this.store.getBinding(binding.id);
+        const currentSession = binding.sessionId && this.registry.getSession(binding.sessionId);
+        if (currentBinding && currentSession && workflowCheckoutPath(currentBinding, currentSession) !== checkout) {
+          throw new CaptureInputChanged("checkout path");
+        }
+        const captured = await (this.options.readContextRaw ?? readWorkflowContextRaw)(
           this.registry,
           binding,
           this.priorFeedback(run.id),
@@ -8593,30 +8947,110 @@ export class WorkflowManager {
           frozenIntent,
           version?.graph,
           this.store.listReservedWorkflowEvidence(submission.id).filter((item) => item.evidenceKind === "text"),
+          frozenTranscript,
+          cut => { frozenTranscript = cut; },
+          needsRepository ? undefined : pinRepository,
         );
-      const changed = (candidate: WorkflowRawCaptureRead) => (this.options.boundaryChanged ?? captureBoundaryChanged)(
-          this.registry,
-          binding,
-          candidate.boundary,
-        );
+        // A legacy checkpoint can attest to the turns it actually retained. Compare those
+        // before adding a byte proof to its existing offset.
+        const historical = priorCapture.data?.evidence;
+        if (historical && historical.transcriptSeal === undefined
+          && JSON.stringify(historical.transcript) !== JSON.stringify(captured.context.evidence.transcript)) {
+          throw new CaptureInputChanged("checkpoint transcript contents");
+        }
+        pinRepository(captured.boundary);
+        const { transcriptAnchor, transcriptSeal } = captured.context.evidence;
+        frozenTranscript = { ...frozenTranscript, transcriptAnchor, transcriptSeal };
+        return captured;
+      };
+      let verifiedTranscriptVersion: string | null = null;
+      const transcriptChanged = async ({ boundary }: WorkflowRawCaptureRead) => {
+        const proof = await verifyCaptureTranscript(this.registry, boundary);
+        if ("changed" in proof) return proof.changed;
+        verifiedTranscriptVersion = proof.version;
+        return false as const;
+      };
+      const checkBoundary = this.options.boundaryChanged ?? captureRepositoryBoundaryChanged;
+      const changed = async (candidate: WorkflowRawCaptureRead) => {
+        const currentBinding = this.store.getBinding(binding.id);
+        if (!currentBinding) return "session binding";
+        if (!needsRepository && candidate.boundary.transcriptSeal !== undefined) {
+          const change = await transcriptChanged(candidate);
+          if (change) return change;
+        }
+        return checkBoundary(this.registry, currentBinding, candidate.boundary);
+      };
+      const changes: string[] = [];
+      const rejected = (input: string) => {
+        changes.push(input);
+        workflowLog("warn", { event: "capture_candidate_rejected", run: run.id, submission: submission.id,
+          attempt: changes.length, message: input });
+      };
+      const signal = AbortSignal.timeout(600_000);
+      const finalChange = ({ boundary }: WorkflowRawCaptureRead) => {
+        const session = this.registry.getSession(boundary.sessionId);
+        return captureSessionBoundaryChanged(this.store.getBinding(binding.id), session, boundary)
+          || (session && boundary.transcriptSeal !== undefined ? captureTranscriptFileChanged(session, boundary, verifiedTranscriptVersion) : false);
+      };
+      const readRevision = this.options.captureCheckoutRevision ?? captureCheckoutRevision;
+      const checks = {
+        rejected, finalChange,
+        guardCheckout: async ({ boundary, raw }: WorkflowRawCaptureRead): Promise<CaptureCheckoutGuard | undefined> => {
+          if (!boundary.checkout) return undefined;
+          let watch = openCheckoutWatch();
+          try {
+            let first = await readRevision(boundary.checkout, raw.evidence, signal, null, undefined, undefined, watch?.id);
+            if (watch && first.partialWatch && !first.revision) {
+              watch.close();
+              watch = undefined;
+              first = await readRevision(boundary.checkout, raw.evidence, signal, null);
+            }
+            if (!first.revision) throw new CaptureInputChanged(first.changed ?? "unverifiable checkout revision");
+            const changed = () => watch?.changed() ?? false;
+            const needsComparison = () => watch?.needsComparison() ?? false;
+            const compare = async () => {
+              watch?.beginComparison();
+              const last = await readRevision(boundary.checkout, raw.evidence, signal, null);
+              if (!last.revision) return last.changed ?? "unverifiable checkout revision";
+              if (first.head !== last.head) return "repository HEAD";
+              if (first.inventory !== last.inventory) return "checkout file inventory";
+              return last.revision !== first.revision || changed() ? "checkout revision during transcript verification" : false;
+            };
+            return { revision: first.revision, changed, needsComparison, close: () => watch?.close(),
+              check: () => !watch || first.partialWatch || needsComparison() ? compare() : false };
+          } catch (error) { watch?.close(); throw error; }
+        },
+        transcriptChanged,
+        confirmCut: async (captured: WorkflowRawCaptureRead, guard?: CaptureCheckoutGuard) => {
+          const { boundary, raw } = captured;
+          const observe = (previous?: { version: string; observedSize: number }) => terminalCaptureObservation(
+            this.store.getBinding(binding.id), this.registry.getSession(boundary.sessionId), boundary, previous,
+          );
+          return confirmCaptureHandoff(boundary, raw.evidence, signal, guard, observe, readRevision);
+        },
+      };
+      const staleReason = () => changes.map((input, i) => `Attempt ${i + 1} changed input: ${input}.`).join(" ");
       const capture = async () => {
-        if (!needsRepository) return captureStableWorkflowContext(read, changed);
+        if (!needsRepository) return captureStableWorkflowContext(read, changed, undefined, checks);
         sealing = true;
         const service = this.repositoryArtifacts;
-        const session = binding.sessionId && this.registry.getSession(binding.sessionId);
-        const checkout = session && workflowCheckoutPath(binding, session);
         if (!checkout) throw new Error("The submission has no local repository checkout");
-        const signal = AbortSignal.timeout(600_000);
+        let originalCheckout: string | undefined;
         const prepared = await captureStableWorkflowContext(read, changed, {
-          sampleBoundary: () => service.sampleBoundary(checkout, signal),
+          sampleBoundary: async () => {
+            const current = await service.sampleBoundary(checkout, signal);
+            originalCheckout ??= current;
+            if (current !== originalCheckout) throw new CaptureInputChanged("sealed checkout boundary");
+            return current;
+          },
           prepare: (value) => {
-            if (value.repositoryCapture?.checkout !== checkout) throw new Error("The submitted checkout changed");
+            if (value.repositoryCapture?.checkout !== checkout) throw new CaptureInputChanged("checkout path");
             return service.prepare(value.repositoryCapture, signal);
           },
           stillCurrent: (item) => service.stillCurrent(item, signal),
           discard: (item) => service.discard(item),
-        });
-        if (!prepared) throw new Error("The repository changed during both capture attempts");
+        }, checks);
+        if (!prepared) throw new Error(staleReason());
         candidate = prepared.candidate;
         sealing = false;
         return prepared.captured;
@@ -8641,7 +9075,7 @@ export class WorkflowManager {
       if (!captured || publicationChanged) {
         const message = publicationChanged
           ? "The publication changed after evidence was frozen. Start a fresh submission to review the updated checkout."
-          : "Session identity, HEAD, or transcript changed during both capture attempts";
+          : staleReason();
         this.store.setSubmissionState(submission.id, "failed", Date.now());
         this.store.setRunState(run.id, "blocked", "stale_capture", {
           error: message,
@@ -9063,8 +9497,13 @@ export class WorkflowManager {
         };
       }
       const selectionSource = previousEvidenceSubmission(this.store, submission);
+      const operatorAnswers = frozenIntent && binding.sessionId
+        ? this.operatorAnswers(binding.sessionId, frozenIntent, run.id, binding)
+        : [];
+      if (!operatorAnswers) throw new Error(WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE);
       context = WorkflowContextSnapshotSchema.parse({
         ...context,
+        ...(operatorAnswers.length ? { operatorAnswers } : {}),
         coverageSelection: selectWorkflowCoverageClaims({
           canonicalCriteria: context.canonicalCriteria ?? [],
           criterionMappings: context.criterionMappings ?? [],
@@ -9189,8 +9628,17 @@ export class WorkflowManager {
           message: "Evidence has not changed; explicitly confirm an unchanged resubmission to continue",
         };
       }
+      const operatorAnswerIds = {
+        operatorAnswerReviewIds: operatorAnswers.flatMap(answer => "reviewId" in answer ? [answer.reviewId] : []),
+        operatorDecisionIds: operatorAnswers.flatMap(answer => "decisionId" in answer ? [answer.decisionId] : []),
+      };
       this.store.appendEvent(run.id, "submission_captured", {
         submissionId: submission.id,
+        ...(context.operatorAnswers?.length ? {
+          operatorAnswerCount: context.operatorAnswers.length,
+          operatorAnswersDigest: operatorAnswersDigest(context.operatorAnswers),
+          ...(Buffer.byteLength(JSON.stringify(operatorAnswerIds)) < WORKFLOW_LIMITS.eventPayloadBytes / 2 ? operatorAnswerIds : {}),
+        } : {}),
         evidenceFingerprint: fingerprint,
         previousFingerprint: previousFingerprint ?? null,
         compaction: context.compaction.status,
@@ -9199,7 +9647,7 @@ export class WorkflowManager {
           context.compaction.reusedFromSubmissionId ?? submission.id,
         readiness: readiness?.status ?? "not_evaluated",
       }, Date.now());
-      const sealAction = beforeActivate ? await beforeActivate(runnable) : undefined;
+      const sealAction = actionAttempt ? await this.prepareSessionActionContinuation(runnable, action) : undefined;
       const guardConflict = (): WorkflowRuntimeMutation<WorkflowSubmitResult> => {
         this.publishRun(run.id);
         return {
@@ -9291,9 +9739,11 @@ export class WorkflowManager {
         // Omitted rather than null when there is no item: the decoder reads absent and null
         // alike, so `capture_error` keeps declaring only the two keys it always did.
         const failingItem = imageFailure ? error.item : null;
+        const captureCode = sealing && error instanceof RepositoryCaptureSpaceError
+          ? error.code : "repository_capture_unavailable";
         const detail = {
           error: message,
-          ...(imageFailure ? { code: error.code } : sealing ? { code: "repository_capture_unavailable" } : {}),
+          ...(imageFailure ? { code: error.code } : sealing ? { code: captureCode } : {}),
           ...(failingItem
             ? { itemName: failingItem.displayName, itemClientId: failingItem.clientItemId }
             : {}),
@@ -9341,11 +9791,13 @@ export class WorkflowManager {
       (version?.graph.nodes ?? []).filter(isVerdictNode).map((node) => [node.id, node]),
     );
     const submissions = this.store.listSubmissions(runId);
-    return submissions.flatMap((submission) =>
-      this.store.listAttempts(submission.id).flatMap((attempt) => {
+    return submissions.flatMap((submission) => {
+      const staleDecisions = this.store.submissionRequiresOperatorDecisionRefresh(runId, submission.id);
+      return this.store.listAttempts(submission.id).flatMap((attempt) => {
         const parsed = PersonaVerdictSchema.safeParse(attempt.verdict);
         const node = nodes.get(attempt.nodeId);
         if (!parsed.success || parsed.data.verdict !== "fail" || !node) return [];
+        if (staleDecisions && node.kind === "persona") return [];
         const verdict: PersonaVerdict = parsed.data;
         return [{
           personaName: verdictAuthor(node),
@@ -9353,8 +9805,8 @@ export class WorkflowManager {
           summary: verdict.summary,
           requestedChanges: verdict.requestedChanges.map((item) => item.title),
         }];
-      }),
-    );
+      });
+    });
   }
 
   private captureIsActive(runId: string, submissionId: string): boolean {
@@ -9637,23 +10089,14 @@ export class WorkflowManager {
   ): Promise<boolean> {
     const resolved = this.resolveSessionAction(attemptId);
     if (!resolved) return false;
-    const { attempt, snapshot, state, binding, version, node } = resolved;
+    const { binding, version } = resolved;
     if (!WorkflowContextSnapshotSchema.safeParse(child.context).success) return false;
     if (workflowRequiresRepositoryCapture(version.graph, workflowCapturedLocalInspector(child.evidence), child) && !this.store.hasActiveRepositoryClaim(child.id)) return false;
-    const seal = await this.prepareSessionActionContinuation({
-      attempt,
-      snapshot,
-      version,
-      node,
-      expectation: state.expectation ?? { kind: "none" },
-      adapter: sessionActionAdapter(snapshot.completion.kind),
-      child,
-      repositoryRoot: binding.sessionRepoRoot ?? null,
-    });
+    const seal = await this.prepareSessionActionContinuation(child, resolved);
     if (!seal || !seal()) return false;
     this.scheduleQueuedDeliveries(binding.noteKey);
     this.store.appendEvent(child.runId, "session_action_continuation_resealed", {
-      attemptId: attempt.id,
+      attemptId,
       submissionId: child.id,
     });
     this.engine.activateSubmission(child.id);
@@ -10746,7 +11189,18 @@ export class WorkflowManager {
         && delivery.state === "delivered"
         && delivery.deliveredAt !== null
         && (current?.lastActivity ?? 0) > delivery.deliveredAt);
+    let reviewUpdatedDecisions = false;
     if (unchanged && !reviewAfterDeliveredFindings) {
+      const currentRun = this.store.getRun(runId);
+      if (currentRun?.intent) {
+        const { count, digest } = this.store.submissionOperatorAnswerSummary(runId, latest.id);
+        // Older capture events carry the full count. Only a non-empty history without a
+        // digest needs its retained snapshot, keeping quiet probes off the large context.
+        const captured = digest ?? (count ? this.store.getSubmission(latest.id) : operatorAnswersDigest());
+        reviewUpdatedDecisions = !!captured && this.operatorAnswersFreshness(currentRun, binding, captured)?.kind === "changed";
+      }
+    }
+    if (unchanged && !reviewAfterDeliveredFindings && !reviewUpdatedDecisions) {
       this.recordResumptionWithheld(run, latest, "repository_unchanged", now);
       this.maybeRemindParkedRound(run, binding, latest, now);
       if (run.currentPhase === "pr_handoff") {

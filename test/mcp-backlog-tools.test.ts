@@ -373,6 +373,48 @@ test("MCP configuration and exact local plan inputs coexist without changing eit
     const full = (await f.call<TaskPage>("list_tasks", { repository: repoA, status: "running", labels, includeIntent: true }))!;
     assert.deepEqual(full.tasks, [{ ...listed, intent: stored.intent }], "full lists retain every summary field and add intent");
   });
+
+  await t.test("get_task and list_tasks return a held stack's siblings, pending decisions and ownership conflicts", async () => {
+    const prUrl = "https://github.com/example/repo/pull/1369";
+    const sibling = "https://github.com/example/repo/pull/1370";
+    const { episode_id: episodeId, session_id: sessionId } = openDb()
+      .prepare("SELECT episode_id, session_id FROM task_work_episode_bindings WHERE task_id = ?")
+      .get(created.id) as { episode_id: string; session_id: string };
+    // The task's own session also opened 1370, from a branch not built on the task's own.
+    openDb().prepare(`INSERT INTO work_episode_sibling_prs (episode_id, pr_url, session_id, task_id, branch,
+      in_checkout_repo, needs_decision, pr_state, recorded_at, updated_at)
+      VALUES (?, ?, ?, ?, 'fix/split', 1, 1, 'open', 1, 1)`).run(episodeId, sibling, sessionId, created.id);
+    // Another task tracks the stack's base, 1369, as its own pull request.
+    const other = await f.create({ title: "Also tracks 1369" });
+    openDb().prepare(`INSERT INTO task_work_episode_bindings
+      (task_id, episode_id, session_id, agent_session_id, pr_url, bound_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, 1)`).run(other.id, randomUUID(), `sdk:other-${other.id}`, "other-native-id", prUrl);
+    // An ordinary task with one pull request and no stack.
+    const single = await f.create({ title: "One pull request" });
+    openDb().prepare(`INSERT INTO task_work_episode_bindings
+      (task_id, episode_id, session_id, agent_session_id, pr_url, bound_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 1, 1)`).run(single.id, randomUUID(), `sdk:single-${single.id}`, "single-native-id",
+      "https://github.com/example/repo/pull/1371");
+
+    const stackFields = {
+      stackedPrs: [{ prUrl: sibling, state: "open", holdsCompletion: true, awaitingDecision: true }],
+      stackOwnershipConflicts: [{ prUrl, otherTaskIds: [other.id] }],
+      stackDecisionPrs: [sibling],
+    };
+    const read = (await f.call<ReadTask & typeof stackFields>("get_task", { taskId: created.id }))!;
+    for (const [field, value] of Object.entries(stackFields)) {
+      assert.deepEqual(read[field as keyof typeof stackFields], value, `get_task returns ${field}`);
+    }
+    const page = (await f.call<TaskPage>("list_tasks", { repository: repoA }))!;
+    const listed = page.tasks.find((task) => task.id === created.id) as unknown as typeof stackFields;
+    for (const [field, value] of Object.entries(stackFields)) {
+      assert.deepEqual(listed[field as keyof typeof stackFields], value, `list_tasks returns ${field}`);
+    }
+    const plain = (await f.call<Record<string, unknown>>("get_task", { taskId: single.id }))!;
+    for (const field of Object.keys(stackFields)) {
+      assert.equal(Object.hasOwn(plain, field), false, `${field} is absent on an ordinary single-pull-request task`);
+    }
+  });
 });
 
 test("MCP advertises and persists every backlog configuration field without launching", async (t) => {

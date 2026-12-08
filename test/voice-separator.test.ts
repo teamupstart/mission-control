@@ -7,7 +7,8 @@ import type { VoiceQuestions } from "../src/server/voice/questions.ts";
 import { applyVoiceConfigPatch, VOICE_CONFIG_DEFAULTS, VoiceConfigPatchSchema, VoiceConfigSchema, type VoiceMode } from "../src/shared/voice.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
 import { VoiceUtteranceSchema, type VoiceCard, type VoiceUtterance } from "../src/shared/voice-routing.ts";
-import { separatorWordProblem, splitAtSeparator, VOICE_SEPARATOR_DEFAULT } from "../src/shared/voice-separator.ts";
+import { separatorWordProblem, splitAtSeparator, VOICE_SEPARATOR_DEFAULT, VOICE_SEPARATOR_RESERVED } from "../src/shared/voice-separator.ts";
+import { VOICE_RESEND_VERBS } from "../src/shared/voice-resend.ts";
 
 before(() => { ensureNativeStateLockAddon(); });
 
@@ -102,6 +103,22 @@ test("the setting accepts one word and refuses phrases, punctuation and voice co
   // A stored value an older or newer build cannot use reads as the default instead of failing the config.
   assert.equal(VoiceConfigSchema.parse({ separatorWord: "cancel" }).separatorWord, "bagel");
   assert.equal(VoiceConfigSchema.parse({}).separatorWord, "bagel");
+});
+
+test("every one-word resend verb is reserved, and a config saved with one before the upgrade reads as bagel", () => {
+  // Derived from the grammar: a verb added to VOICE_RESEND_VERBS is reserved without a second list to keep in step.
+  const verbs = VOICE_RESEND_VERBS.filter(verb => !verb.includes(" "));
+  assert.deepEqual(verbs, ["send", "resend", "re-send", "forward", "pass"]);
+  for (const verb of verbs) assert.ok(VOICE_SEPARATOR_RESERVED.includes(verb), verb);
+  for (const command of ["send", "Resend", "RESEND", "re-send", "Forward", "pass"]) {
+    assert.equal(separatorWordProblem(command), `“${command}” is already a voice command. Choose another word.`);
+  }
+  for (const word of verbs) {
+    assert.equal(VoiceConfigPatchSchema.safeParse({ separatorWord: word }).success, false);
+    assert.equal(VoiceConfigSchema.parse({ separatorWord: word }).separatorWord, "bagel");
+  }
+  // Only the exact words: a separator that merely contains one is still a word of its own.
+  assert.equal(separatorWordProblem("sender"), null);
 });
 
 // ---- the router ----

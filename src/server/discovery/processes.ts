@@ -179,10 +179,29 @@ export function isBackgroundAgent(command: string): boolean {
   return found ? !isSession(found.harness, command) : false;
 }
 
+/**
+ * Locate the token index where a harness's own CLI flags/subcommands begin: right after
+ * argv[0] for a direct binary (`gemini --acp`, `claude daemon run`), or right after the
+ * script path matching `h.detect.argvSignatures` when launched through an interpreter
+ * (`node /.../gemini-cli/dist/index.js --acp`). Only the two tokens immediately after that
+ * entry are inspected so prompt prose further down argv can never match.
+ */
+function roleArgsStart(h: Harness, tokens: readonly string[]): number {
+  const base = (tokens[0] ?? "").replace(/.*\//, "");
+  if (h.detect.commands.includes(base)) return 1;
+  const sigIndex = tokens.findIndex(
+    (tok, index) => index > 0 && h.detect.argvSignatures.some((sig) => tok.includes(sig)),
+  );
+  return sigIndex >= 0 ? sigIndex + 1 : 1;
+}
+
 /** The role check itself, against one harness's declared vocabulary. */
 function isSession(h: Harness, command: string): boolean {
   const { subcommands, flags } = h.detect.background;
-  const [, one, two] = command.split(/\s+/).filter(Boolean);
+  const tokens = command.split(/\s+/).filter(Boolean);
+  const start = roleArgsStart(h, tokens);
+  const one = tokens[start];
+  const two = tokens[start + 1];
   if (one === undefined) return true;
   if (flags.includes(one) || subcommands.includes(one)) return false;
   return !(two !== undefined && subcommands.includes(`${one} ${two}`));

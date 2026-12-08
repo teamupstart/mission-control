@@ -23,6 +23,7 @@ process.env.HARNESS_HOME = home;
 const { Registry } = await import("../src/server/registry.ts");
 const { RESIDENT_LAUNCH_TASK_CREATE, TaskManager } = await import("./helpers/task-manager-fixture.ts");
 const { ResidentManager } = await import("../src/server/residents/manager.ts");
+const { BUILTIN_PERSONAS } = await import("../src/server/workflows/builtin-personas.ts");
 const store = await import("../src/server/residents/store.ts");
 const { upsertSdkSession } = await import("../src/server/sdk/store.ts");
 const { openDb, upsertTask } = await import("../src/server/db.ts");
@@ -134,7 +135,8 @@ function harness(
   const residents = new ResidentManager({
     registry,
     createTask: (input, internal) => tasks.create(input, internal, RESIDENT_LAUNCH_TASK_CREATE),
-    persona: (id) => (id === PERSONA.id ? PERSONA : null),
+    // The built-in Personas resolve by id, as the daemon's catalog resolves them: Sidekick names one.
+    persona: (id) => (id === PERSONA.id ? PERSONA : BUILTIN_PERSONAS.find((persona) => persona.id === id) ?? null),
     resolveRepoRoot: async () => ({ ok: true as const, repoRoot: REPO }),
     launchResponseWaitMs: options.waitMs ?? 5_000,
     authorizeLaunch: async (input) => {
@@ -322,6 +324,48 @@ test("the inspector desktop click grants only inspection, including after restor
   const after = restart(run);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId, "read"), true);
   assert.equal(after.h.registry.sessionControlEnabled(after.sessionId), false);
+});
+
+test("Sidekick, like Agent Shepherd: a desktop Launch click grants full session control, and a launch without it starts ungranted", async () => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const h = harness();
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, Date.now());
+  for (const id of ["builtin:agent-shepherd", "builtin:sidekick"]) {
+    const profile = store.getResidentProfile(id)!;
+    assert.equal(profile.settings.authority.controlOtherSessions, true, id);
+    const requestId = randomUUID();
+    h.clicks.set(requestId, { requestId, profileId: id, revision: profile.revision });
+    const desktop = await launched(h, id, requestId);
+    assert.deepEqual(h.asked.at(-1), { requestId, profileId: id, revision: profile.revision }, `${id} asks the shell for the click`);
+    assert.equal(h.registry.sessionControlEnabled(desktop.sessionId), true, `${id}: the desktop click grants control`);
+    assert.equal(h.registry.sessionControlEnabled(desktop.sessionId, "read"), true, `${id}: control includes reading`);
+    assert.equal(residentRunControlOutcome(desktop.run), "granted", id);
+    // The dashboard in a browser has no shell to arm a click: the launch starts without the grant.
+    const dashboard = await launched(h, id, randomUUID());
+    assert.equal(h.registry.sessionControlEnabled(dashboard.sessionId), false, `${id}: no click, no grant`);
+    assert.equal(residentRunControlOutcome(dashboard.run), "not-granted", id);
+    assert.equal(control(dashboard.run.id).authorizedAt, null, id);
+  }
+});
+
+test("an upgrade writes Sidekick's next revision while an active Sidekick run keeps the revision it launched with", async () => {
+  const { BUILTIN_RESIDENTS } = await import("../src/server/residents/builtin-residents.ts");
+  const h = harness();
+  store.reconcileBuiltinResidentProfiles(BUILTIN_RESIDENTS, 1);
+  const { run } = await launched(h, "builtin:sidekick", randomUUID());
+  assert.equal(run.profileRevision, 1);
+
+  const shipped = BUILTIN_RESIDENTS.find((builtin) => builtin.id === "builtin:sidekick")!;
+  const upgraded = { ...shipped, settings: { ...shipped.settings, loop: { ...shipped.settings.loop, spendCapUsd: 41 } } };
+  store.reconcileBuiltinResidentProfiles([upgraded], 2);
+
+  const profile = store.getAvailableResidentProfile("builtin:sidekick")!;
+  assert.equal(profile.revision, 2, "the catalog offers the upgrade");
+  assert.equal(profile.settings.loop.spendCapUsd, 41);
+  const active = store.getResidentRun(run.id)!.run;
+  assert.equal(active.endedAt, null, "the run is still active");
+  assert.equal(active.profileRevision, 1, "and still pinned to the revision it launched with");
+  assert.equal(active.settings.loop.spendCapUsd, 40, "reading that revision's settings, not the upgrade's");
 });
 
 test("a Launch click whose grant the Registry refuses answers not granted and records nothing a restart could restore", async () => {

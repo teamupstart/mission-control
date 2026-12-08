@@ -174,7 +174,9 @@ test("every capability's null path is exercised, by a real harness or a named fi
   // there was no interrupt primitive to reach and the pane mechanism did not exist. Adding
   // `escape` to the terminal vocabulary gave pi the only mechanism it can ever have, the
   // slot lost its last null declarer, and this test went red until `interrupt` moved here.
-  const BY_FIXTURE: readonly SplitCap[] = ["skills", "clearContext", "interrupt", "workQueue", "missionTools"];
+  // Gemini declares `skills: null`, `workQueue: null`, and `missionTools: null` in Phase 1,
+  // making it a real null declarer for those three slots.
+  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt"];
   for (const cap of [
     "extensions",
     "permissionModes",
@@ -284,6 +286,32 @@ test("a Codex session gets the shared picker before its first mode observation",
   assert.match(html, />permissions</);
 });
 
+test("a launch-only permission-mode harness (terminal Gemini) never renders a broken live picker", async () => {
+  const noModeHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: null }),
+    }),
+  );
+  assert.equal(noModeHtml, "", "terminal Gemini with no observed mode and null liveControl renders no picker");
+
+  const observedHtml = renderToStaticMarkup(
+    createElement(ModePicker, {
+      session: mkSession({ agent: "gemini", permissionMode: "plan" }),
+    }),
+  );
+  assert.match(observedHtml, /mode-plan/, "observed mode still renders as a read-only badge");
+  assert.doesNotMatch(observedHtml, /mode-btn/, "must not render an interactive button when liveControl is null");
+
+  const session = mkSession({ id: "mode-gemini-cycle", agent: "gemini" });
+  SESSIONS.set(session.id, session);
+  const cycleRes = await app.request(`/api/sessions/${session.id}/mode/cycle`, {
+    method: "POST",
+    headers: { ...HEADERS, "content-type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(cycleRes.status, 400);
+});
+
 test("Codex permission rows match their identity without depending on description copy", () => {
   assert.equal(
     permissionRowMatches(
@@ -339,6 +367,8 @@ test("when a level takes effect is declared by the harness, not inferred from it
     // `AgentSession.setThinkingLevel` writes the agent's state and Pi clamps it to the
     // model, but the request already in flight was built with the old level.
     pi: "next-turn",
+    // Gemini CLI Phase 1 declares no portable reasoning-effort spec.
+    gemini: "no-effort-spec",
   });
 });
 

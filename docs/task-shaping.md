@@ -524,6 +524,18 @@ chose it, whether it was verified in the skill catalog, its state and why, and f
 skill whether and when Mission Control prompted it. A degraded
 launch also shows a marker on its board card and its rail row.
 
+The conversation shows a collapsed card on the turn that carried the section, in the chat and
+terminal renderings: "Task context added by Mission Control", the chip's counts, the section's
+size and "truncated" when it was cut, or an amber "Task context degraded" and the reason. Opened,
+it shows the routed skills' names, a "Cut to fit" note, the section exactly as delivered as
+literal text, and "Open details", which opens the viewer. On a dispatched launch it follows the
+operator's request. On a handover the section is cut out of the turn by exact match against the
+stored text; a turn the harness recorded differently, or one with find matches, is drawn whole
+with no card. A degraded launch that delivered nothing reads "Task context degraded · nothing was
+added to this turn". When the delivered text cannot be read, the card stays and says it could not
+be loaded. A launch delivered something if it counts entries or announced skills, so a skills-only
+launch is never shown as one that added nothing.
+
 ### The record
 
 The task keeps one record: the latest launch that reached a worker. It is written once turn
@@ -821,7 +833,13 @@ turn the daemon writes, led by the first skill's invocation, with the rest liste
 waits in the session's outbox until the session settles idle, is never steered into a running
 turn, and survives a restart. On a task with no workflow it is held until Foreman's wrap-up has
 been answered, sent automatically, chosen on the Ship it? card or skipped, so the wrap-up always
-reaches the session first; an unanswered card keeps it held. Recording the wrap-up answer marks the prompts it releases in the same transaction, so an answer persisted just before the daemon stopped still releases them at the next start, whatever it says. It is sent at most once per launch:
+reaches the session first; an unanswered card keeps it held. Recording the wrap-up answer marks
+the prompts it releases in the same transaction, so an answer persisted just before the daemon
+stopped still releases them at the next start, whatever it says. If the first prompt write failed
+before a restart, recovery can also recreate it once the session is restored, using durable
+wrap-up state for the current launch. For a prompted direct handoff, Foreman's delivery receipt
+must name the conversation and work-cycle generation that initiated it. If task shaping was
+disabled at startup, recovery runs when it is enabled. The prompt is sent at most once per launch:
 a repair round, a resubmit, a restart or the other caller never repeat it, and a later launch of
 the task gets its own. Each launch's prompt is recorded in `task_skill_prompts`, keyed by task
 and session, as `held`, `queued`, `waiting`, `delivered`, `skipped` or `not_delivered` with a

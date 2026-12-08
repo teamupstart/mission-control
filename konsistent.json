@@ -13,8 +13,6 @@
           "detect.ts",
           "hooks.ts",
           "model-catalog.ts",
-          "sdk.ts",
-          "sdk-deps.ts",
           "transcript.ts"
         ],
         "haveType": "directory"
@@ -25,9 +23,17 @@
       "paths": "src/server/harness/{harness}",
       "must": [
         {
+          "name": "harness-sdk-modules",
+          "description": "Require sdk.ts and sdk-deps.ts for adapters that ship an embedded SDK driver. Gemini declares sdk as null in Phase 1 until Phase 2 lands its ACP driver.",
+          "excludeFiles": ["src/server/harness/gemini"],
+          "must": {
+            "haveFiles": ["sdk.ts", "sdk-deps.ts"]
+          }
+        },
+        {
           "name": "harness-usage-module",
-          "description": "Require usage.ts for adapters that track usage. Claude declares usage as null in the harness registry.",
-          "excludeFiles": ["src/server/harness/claude"],
+          "description": "Require usage.ts for adapters that track usage. Claude and Phase 1 Gemini declare usage as null in the harness registry.",
+          "excludeFiles": ["src/server/harness/claude", "src/server/harness/gemini"],
           "must": {
             "haveFiles": ["usage.ts"]
           }

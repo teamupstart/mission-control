@@ -915,13 +915,23 @@ export interface WorkflowSubmissionEvidenceCoverage {
   coverage: WorkflowEvidenceCoverageClaim[];
 }
 
-export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
-export const WORKFLOW_PERSONA_MODEL_SPEC: ModelChoiceSpec = {
-  label: "Workflow Persona",
-  envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
-  fallback: providerModelDefault("claude", "balanced"),
-  blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+const WORKFLOW_PERSONA_DEFAULTS: Record<LlmRunnerId, string> = {
+  claude: "claude-sonnet-5-5",
+  codex: providerModelDefault("codex", "balanced"),
+  gemini: providerModelDefault("gemini", "balanced"),
 };
+
+export const WORKFLOW_PERSONA_MODEL_ENV = "WORKFLOW_PERSONA_MODEL";
+
+/** Workflow Personas have their own Claude default. Other jobs use their existing tiers. */
+export function workflowPersonaModelSpec(runner: LlmRunnerId): ModelChoiceSpec {
+  return {
+    label: "Workflow Persona",
+    envVar: `MISSION_${WORKFLOW_PERSONA_MODEL_ENV}`,
+    fallback: WORKFLOW_PERSONA_DEFAULTS[runner],
+    blurb: "Reviews workflow evidence with this Persona. An individual Persona override wins.",
+  };
+}
 
 /**
  * Where an imported Persona's guidance came from, so drift against it can be SEEN.
@@ -1068,7 +1078,12 @@ export function personaEffortLevels(
   model: string | null,
 ): readonly ThinkingLevel[] {
   if (runner !== null) return launchEffortLevels(runner, model);
-  const [first, ...rest] = LLM_RUNNER_IDS;
+  // A provider with no effort control at all (Gemini) cannot be asked for any level: it runs
+  // at its own default and the routing line says the level was unsupported. Counting it here
+  // would empty the intersection and take effort away from every inheriting Persona, so only
+  // providers that offer levels decide which ones survive whatever Inherit resolves to.
+  const [first, ...rest] = LLM_RUNNER_IDS.filter((id) => launchEffortLevels(id, null).length > 0);
+  if (!first) return [];
   return launchEffortLevels(first, model).filter((level) =>
     rest.every((id) => launchEffortLevels(id, model).includes(level)));
 }
@@ -4095,6 +4110,8 @@ export interface WorkflowCompletionClaim {
   evidenceFingerprint: string;
   expectedIntent: SessionIntentGuard | null;
   expectedContinuationPacket?: string;
+  /** Digest of operator answers shown to the prompted completion verifier. */
+  expectedOperatorAnswersDigest?: string;
   /** Comparison guard for verified plan ownership; never selects or creates a binding. */
   expectedPlanPublication?: PlanPublicationContext;
 }
@@ -4452,6 +4469,8 @@ export type WorkflowRunIntentSnapshot = WorkflowSteeringContext & {
    */
   fingerprint: string;
   frozenAt: number;
+  /** Last recorded decision ordinal at freeze. Older snapshots use the timestamp alone. */
+  decisionOrderAtFreeze?: number;
 };
 
 /**
@@ -4553,6 +4572,10 @@ export interface WorkflowRunRecovery {
     refusal: string | null;
     unchanged: "repository" | "snapshot" | null;
     requestId: string | null;
+    /** Explicit retry of this submission's reserved repository capture. */
+    captureSubmissionId?: WorkflowSubmissionId;
+    /** A fresh round with new evidence is also available beside this reserved capture. */
+    freshRoundAvailable?: boolean;
   } | null;
   grantRounds: number;
 }
@@ -4876,6 +4899,8 @@ export interface WorkflowDelivery {
   payloadPrunedAt?: number | null;
 }
 
+export const PERSONA_TURN_LIMIT = "persona_turn_limit";
+
 export interface WorkflowLlmCall {
   id: WorkflowLlmCallId;
   runId: WorkflowRunId;
@@ -4915,6 +4940,21 @@ export interface WorkflowHumanDecision {
     id: string;
   };
 }
+
+/** Complete decisions must fit in one review prompt section. */
+export const WORKFLOW_OPERATOR_ANSWERS_BYTES = 200_000;
+export const WORKFLOW_OPERATOR_ANSWERS_TOO_LARGE =
+  "The complete operator decision history exceeds the review prompt budget. Start a new run with the current requirements stated together.";
+
+/** An operator's recorded answer to a session question after the run froze its intent. */
+export type WorkflowOperatorAnswer = {
+  answeredAt: number;
+  answer: string;
+} & ({ reviewId: string; question: string } | {
+  decisionId: string;
+  /** Optional for submissions captured before direct decisions carried scope. */
+  scope?: { runId: string; repositoryRoot: string | null };
+});
 
 export interface PersonaFeedbackSummary {
   omittedBefore?: number;
@@ -4981,6 +5021,7 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     sourceNoteKey: string;
   };
   humanDecisions: WorkflowHumanDecision[];
+  operatorAnswers?: WorkflowOperatorAnswer[];
   /**
    * Digest of only intent-bearing inputs: raw/refined goal and genuine human decision text.
    * Optional so snapshots captured before stable criterion reuse remain readable.
@@ -5031,6 +5072,8 @@ export type WorkflowContextSnapshot = WorkflowSteeringContext & {
     workingTreeStatusTruncated: boolean;
     transcript: WorkflowTranscriptMessage[];
     transcriptAnchor: number | null;
+    /** Opaque file identity and prefix proof for resuming this submission's frozen window. */
+    transcriptSeal?: { file: string; prefix: string } | null;
     transcriptTruncated: boolean;
     /** Bytes from older retained turns dropped to keep newest transcript evidence in budget. */
     transcriptOmittedHeadBytes?: number;

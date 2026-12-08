@@ -337,6 +337,8 @@ parallel, and failed stages return one focused repair list to the agent before t
 again. Published definitions are frozen, so a later edit cannot rewrite what an earlier run meant.
 By default, judges that have passed are skipped on later repair rounds of that run. Turn off
 **Skip judges that already passed** in Settings > Workflows to require fresh reviews each round.
+A new submission with a later recorded operator answer rechecks judges whose passes used earlier
+answers.
 
 Personas each own one reviewing concern. Session actions can send authored instructions back to the
 working agent, gather fresh evidence, and continue the graph. Reports, screenshots, logs, and exact
@@ -520,6 +522,13 @@ setting in the app or use the environment variable as a process-level fallback:
 | --- | --- | --- | --- | --- |
 | Claude | `sdk`, `print` | `llm.claudeTransport` | `MISSION_CLAUDE_TRANSPORT` | `sdk` |
 | Codex | `exec`, `sdk` | `llm.codexTransport` | `MISSION_CODEX_TRANSPORT` | `exec` |
+| Gemini (preview) | `headless`, `sdk` | `llm.geminiTransport` | `MISSION_GEMINI_TRANSPORT` | `headless` |
+
+Gemini is offered as an offline provider (`MISSION_LLM_RUNNER=gemini`, or per job in
+**Settings > Models**) only while the `gemini-integration` preview flag is on. Turning the flag
+off keeps every saved Gemini choice and runs the next provider down instead. The `sdk` transport
+reads `GEMINI_API_KEY` or Vertex AI settings from Mission Control's environment; Mission Control
+never prompts for or stores Google credentials.
 
 See [Configuration](docs/configuration.md) for the complete precedence rules and transport
 tradeoffs.

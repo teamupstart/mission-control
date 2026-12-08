@@ -15,7 +15,8 @@ cleanup preview offers, and nothing is removed until that preview is executed.
 The **Problems** list comes first: a failed backup, low free space, and the storage limit, each
 with a button to the tab where it is fixed.
 
-Below it, two bars:
+Under **Disk use**, **Measure now** shows when the request is starting and when the scan
+is running. The button and status stay above the results as they update. Two bars follow.
 
 - **Volume**: the volume holding the state directory, split into Mission Control, everything
   else on the volume, and free space, with the free-space floor marked.
@@ -54,27 +55,227 @@ these files. Synthesized speech stays in memory.
 
 Measuring walks every file, which on a machine with large pools is millions of files and can
 take minutes. A state directory reached through a symlink is resolved first, so the walk measures
-what the link points at; symlinks inside it are never followed. When a walk finishes, the backup
-folder is summed again on the spot, so a copy captured while the walk was elsewhere is counted
-in the measurement it publishes. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
+what the link points at; symlinks inside it are never followed. The walk-only view re-sums the backup folder at completion to include late arrivals.
+The ledger saves the backup allocation counted by `du`. A file found in the backup
+folder at completion may have already been counted under a hard link in Archives.
+A backup that arrived after `du` visited the folder is included at the next full walk. The daemon runs one `du -k -x -d 3` walk in a child process two minutes after it
 starts and every six hours after that, and **Measure now** runs one on request. Nothing else starts
 a walk: not lost free space, which swap and every other program on the volume also cause, and not
 the age of the last measurement. A walk is millions of metadata reads, so it runs at the lowest
 priority the platform offers: under the macOS `background` QoS clamp (`taskpolicy -c background`),
 which throttles its disk I/O, or in the Linux idle I/O class (`ionice -c 3`). Where neither launcher
-is installed it runs as plain `du`. Between walks the measured total can trail the state directory
+is installed it runs as plain `du`. With the preview off, between walks the measured total can trail the state directory
 by up to six hours, and so can the storage limit warning, which is judged against it. The page shows
 when the last measurement finished and how long it took, and keeps showing it while the next one
 runs. A walk that cannot read some entries reports that its sizes may be low; one that fails
-keeps the last good measurement. The backups category always reflects the copies the backup
-service lists now, so saving a lower backup limit shows in the totals at once, and slots a
-cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
+keeps the last good measurement. Between measurements the daemon adjusts the backups category when the backup
+service adds or prunes copies, so saving a lower backup limit updates the totals at once. With the
+preview off, slots a cleanup removed drop out of the totals as soon as they are gone. Free space is a `statfs` call,
 checked every minute. A new reading replaces the shown one once it has moved 64 MiB, and at once,
 however small the move, when it falls on the other side of the free-space floor, so the floor is
 judged on every check. Between walks, the backups figure moves by exactly what the kept copies
 gained or lost on disk, counted in the same allocated blocks the walk counts, so a sparse copy moves
 it by the space it held rather than by its file size; anything else the walk measured in the backup
 folder, such as a capture's temporary file, stays counted.
+
+### Saved usage and walk history
+
+With the Storage usage ledger preview enabled, Settings shows the saved allocated
+size immediately after restart, its age, and the next full check. After an orderly handoff, the daemon waits
+until six hours after the most recent walk started, with at least two minutes of
+startup grace. Within a daemon run, a monotonic clock measures the interval from
+the start of each walk. At orderly shutdown, the daemon translates the remaining
+interval to the current wall clock so the next daemon inherits the same deadline.
+Walk history keeps the original start and finish timestamps.
+The ledger remembers its last adoption even after 200 newer attempts
+have replaced that walk in history. A newly created database gets its first check after
+two minutes. SQLite saves the scheduling baseline together with each ledger walk's
+start. The state-directory lock identifies each daemon launch. Only a baseline
+handed off by the immediately preceding owner can set the inherited deadline. Starting
+in walk-only mode requires no SQLite write. Disabling the preview switches
+measurement to walk-only immediately. The daemon flushes pending ledger updates
+and attempts to clear its scheduling baseline. If SQLite rejects either write,
+the daemon logs the error and Measure again still runs. At orderly shutdown, the daemon
+stops accepting walks. In walk-only mode it retries pending ledger changes, logs
+any failure, and proceeds with the scheduling handoff. The handoff saves the
+final baseline and its marker in one write. If the daemon exits
+before that handoff, a surviving baseline could predate an unrecorded walk.
+The next daemon waits six hours from startup and shows the last saved size with its original age.
+If SQLite rejects a walk-only history insert, the daemon also attempts to save
+the observed start in `.storage-walk-start` in the state directory. This timestamp
+can restore the last observed start independently of the scheduling baseline.
+Measure again can start a check sooner. The saved size takes its age
+from the latest saved ledger update. The last full check keeps its own time.
+Switching the preview on can initialize the ledger from a completed walk. The import saves
+the original walk times, so the six-hour schedule survives a restart. Only adoption
+or a saved unit change refreshes the age. If a check fails, Settings
+shows its error and keeps the time of the last walk that produced a measurement.
+
+Root files sharing a device and inode share one allocation. The live database
+name owns the blocks when it has an alias. When a root file has links beyond
+the root listing, the ledger walk visits root files before child directories
+in one `du` process, so a nested alias cannot charge those blocks again.
+A walk made with the preview off can count a shared file under either name.
+If the preview turns off during a root-files-first walk, history records the
+completed walk. Settings keeps the last walk-only figures and their measurement
+time until a regular walk finishes. If none exist yet, Settings shows the
+unmeasured state. Toggling the preview does not launch another walk.
+In both preview modes, each full walk resolves the configured state directory
+when it starts. If that directory is a symlink, retargeting it takes effect on the next
+walk. The history comparison and any later import use root files from the
+directory that walk measured.
+When a walk finishes, the daemon records which figures it can retain on preview activation.
+A later inventory can seed ledger units only if they reproduce those figures. An unverified total stays in walk history.
+The preview uses the previous verified measurement if one exists. If a nested
+alias prevents unit import or the later root inventory changes the total or a
+category size, Settings uses that walk as its baseline. Backup capture and pruning
+replace only the allocation for `backups/database`, and checkout measurements update the total,
+category, and pool by the change in that checkout’s allocation. These figures
+survive restart. For a Phase 1 snapshot, the saved Database backups figure supplies
+the database directory’s baseline for the first capture or prune after upgrade.
+Phase 1 saved a combined size for disposable and check worktrees. On upgrade,
+Settings keeps that size while the daemon lists both worktree roots and measures
+the remaining checkouts one at a time. Once every contribution is known, the
+new category size updates both Settings and the storage-limit warning. Other
+categories keep their running figures throughout.
+The next full check stays scheduled from the original walk start. If SQLite
+rejects the retained measurement, the preview stays active and still tries to
+import the units. If the units cannot be imported either, Settings shows the
+live measurement and a save error. The next ledger flush and shutdown retry
+the latest pending snapshot. SQLite stores the resolved directory with
+both adopted units and retained measurements. Each view checks its own
+directory for removed slots, including after restart or a symlink change. After the
+configured symlink changes target, a slot lookup in the new target has no measured
+size until a unit walk or full check measures it there. Each newly sized checkout records its own measurement directory.
+Older measurements without a recorded directory keep their figures until a
+new walk supplies the directory. A partial walk of a different target can save only units it measured there.
+A subsequent walk can count a new slot at the same path.
+
+A saved partial measurement keeps its warning across restart. Settings shows
+the next scheduled check even if the last walk's history could not be written.
+If SQLite rejects a start transaction in ledger mode, the schedule stays
+anchored to the last walk that actually began.
+
+A walk-only scan still publishes its figures if it could not inventory the root
+before running `du`. Its total remains in history and cannot seed the preview.
+A slot file can gain a hard link elsewhere even after its size was measured.
+When a slot disappears with a nonzero charge from a full walk, the ledger keeps that charge and its age
+until the next full walk accounts for any surviving links. A zero-byte slot can
+be forgotten immediately. With the preview off, Settings continues to subtract
+a missing slot from the walk-only display.
+
+Every full walk logs its start and finish to `daemon.log`. The log and history
+record elapsed milliseconds from a monotonic clock, so adjusting the system
+clock during a walk preserves its duration. Start and finish times use the system clock.
+Settings orders recorded walks by their SQLite sequence, so a clock correction
+between checks cannot cause a delayed response to put the old total back on screen.
+GET `/api/storage/reconciles` returns the newest 200 attempts, including failed
+and partial walks. The daemon records each start before launching the walk. Until
+completion, its finish time is null and its provisional outcome is failed. An
+interrupted attempt keeps that record and its place in the six-hour schedule.
+If SQLite rejects adoption after the walk finishes, the daemon records the walk's
+finish time, outcome and drift in a separate history update. The detail includes
+the adoption error, and the previous ledger keeps its size and age.
+Signed drift sums corrections to units. Absolute drift adds their magnitudes,
+so growth and shrinkage in separately measured units cannot cancel. In both
+preview modes, history counts changes to allocated root-file bytes. If the
+closing inventory differs from the root bytes counted by `du`, history compares
+the root group as a whole when comparable. A previously measured top-level
+directory that disappears contributes its own loss to absolute drift, even when
+the closing inventory finds a new file at the same path. If a file
+replaces a directory after the walk, drift uses the directory sizes the walk
+observed. The difference between the adopted and walked totals, including the
+replacement, appears in `keptDeltaBytes`. When the baseline is a
+retained measurement, history compares the walked total with the retained total.
+It records their signed difference and its magnitude, leaving the category and
+unit breakdowns empty. Kept units and the
+difference they explain are reported separately. A walk in walk-only mode compares
+against any saved units for its history record, leaving those units and their age
+intact. If a walk-only scan can charge a root file's blocks to a nested hard
+link, history compares the walked and saved totals and leaves the category and
+unit breakdowns empty. In this case absolute drift is the magnitude of the net
+change. The walk checks for shared root files before running `du` and again
+at completion, so unlinking a nested alias after it was counted contributes
+zero drift. If a root file gains a nested alias during a plain ledger walk,
+the daemon records aggregate drift and keeps the previous ledger sizes and age.
+A walk that visits root files first applies the same rule when a shared inode
+cannot be traced to a root operand that `du` reported for that walk. The daemon
+also checks the root bytes left after subtracting the walked directories against
+the closing inventory. This catches a nested alias that disappears before the
+inventory. If a root file operand became a directory, a descendant in the listing proves
+that `du` visited the directory. Without that evidence, history compares totals
+and Settings keeps its previous figures and age. A plain walk also compares each opening root file's identity and allocation
+with its closing value. This detects a shrinking file that offsets a hard link's
+change of attribution. If the same root files only grew and the plain walk's
+root allocation falls between the opening and closing sums, Settings saves the
+walked total and its measurement time even with an existing ledger. A plain
+walk can also refresh the total after a root file shrinks if the walked root
+remainder matches the closing allocation and unchanged-size files show no
+evidence of a temporary alias. Unit sizes keep their last verified values.
+When explicit operands omit a newly visible directory on the same filesystem,
+history records a failed check and Settings keeps its saved figures. The daemon
+compares inode identity and change times across the walk for top-level
+directories in either traversal and for explicit file operands. If an operand
+may have been swapped at its path, Settings keeps the prior figures and age.
+If this was the first walk, its reported bytes remain in history and Settings
+stays unmeasured. This also applies when the preview turns on during the walk.
+
+When the first usable walk has ambiguous attribution,
+the daemon commits its retained total and measurement time together with walk
+completion. A plain walk retains its measured directories. If explicit file
+operands make even the directory lines ambiguous, only the grand total is
+retained. Unattributed bytes appear under Everything else until a later walk
+can adopt individual units. A rejected retained write rolls back completion
+and the daemon records the failed attempt with its walked bytes and timing.
+A failed root-file inventory also uses this total-level comparison. With the
+preview on, Settings reports the inventory error and keeps the previous size and
+age. With the preview off, Settings publishes the walk-only measurement.
+If the baseline is unavailable, drift is null. If SQLite rejects a history
+write in walk-only mode, the daemon logs the error and Settings still receives
+the measurement. With the preview on, the daemon requires a saved start before
+launching the walk.
+
+### Live measurements with the storage ledger preview
+
+Before the first full measurement, Overview labels the running estimate and shows when it was updated. It also identifies estimates restored from a previous daemon run.
+
+Creating, resetting or releasing a checkout queues a measurement of that checkout. Removing an independently sized checkout drops its unit charge immediately. Settings publishes changes together within five seconds. Under ordinary load these operations appear within about a minute. Backup capture and retention re-count the database backup directory. Multiple names for one file inside that directory count once. The minute check reads allocated blocks for database and other top-level files and checks directory modification times. A full walk still runs on its own schedule or through **Measure again**.
+
+If the configured state directory is a symlink, checkout measurements and leased rotation follow its current target. A unit walk that finishes after the target changes is retried at the new target. If the target changes during a full check, Settings keeps the running figures and reports that the check failed.
+
+With the storage ledger preview enabled, macOS reports changed paths to a worker.
+It batches events every five seconds. The daemon sizes the affected checkout or
+folder after 30 quiet seconds or two minutes of continuous activity, subject to
+its pacing interval. Large changes and bursts reset the interval. A watcher
+restart also queues the leased checkouts and top-level folders once because the
+stream cannot replay writes made while it was down. Without a live watcher the
+daemon resumes its timed rotation and gives folders with an outstanding
+uncertainty warning an urgent measurement. If that measurement fails, rotation
+retries it. The daemon logs the reason for an unexpected worker exit or a
+failed start. Short-lived workers keep the increasing restart delay, up to five
+minutes. After a worker stays ready for a minute, the next retry takes five seconds.
+
+Near a storage threshold, urgent measurements go first. After three minutes an
+outstanding measurement can contribute known net growth to the warning. A
+burst or an unsized folder gets a prompt measurement even far below the limit.
+Its three-minute warning deadline starts when estimated usage reaches the band
+below the next threshold or crosses that threshold. The band is the larger of
+1 GiB and 2% of the configured limit. Dropping below the band cancels a pending
+deadline. If the deadline expires, Settings warns that the limit may have been
+crossed until the folder can be sized.
+
+Full checks start six hours apart. A complete check with absolute drift below
+both 1 GiB and 1% of the walked total doubles the interval to 12 and then 24
+hours if tracking stayed live since the previous check. A restart, loss of
+tracking, or a check outside those bounds restores the six-hour interval.
+
+Without a live watcher, a minute tick rotates through leased or provisioning slots, live session checkouts and live check worktrees. Each starts at two minutes. Small changes (under both 16 MiB and 1%) double its interval up to 15 minutes. Larger changes return it to two minutes. Within 1 GiB or 2% of the next storage threshold, whichever is larger, the cap is four minutes. A write from far below the warning point can take about 16 minutes plus queue time to appear. Lifecycle work goes first. Other walks rest for nine times the last walk duration, at least one second. A partial measurement can raise the running size. If removal follows an incomplete walk, the ledger retires a nonzero charge only if a complete unit walk confirmed that size at the same state directory. An unreadable checkout keeps its previous size. If a pool slot measurement fails or is partial, the daemon retries it at the backed-off interval even after release. When a native slot is released, the daemon records the measurement it owes before queueing it. A restart resumes outstanding measurements, including releases interrupted before their first result. The next complete measurement updates the idle-cache plan and clears the saved retry.
+
+When the watcher is unavailable or off, changes in a leased checkout near a threshold normally appear in four to five minutes. In this mode, a change to a top-level directory's modification time queues a walk on its interval. Deeper writes that leave that timestamp unchanged wait for the next full check.
+
+Hard links between independently measured checkouts can be counted by both until the next full check.
+
+The storage-limit warning starts when the running total reaches the warning point. When usage drops below the warning point, the warning shows the lower reading. It clears after five continuous minutes below the threshold, so a brief dip and rebound share a notification. The idle-cache budget uses the latest size of each idle slot and shows the age of the oldest measured idle slot.
 
 ## Backups
 

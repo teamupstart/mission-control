@@ -1,4 +1,7 @@
 import type { SessionGrantScope } from "@shared/residents.ts";
+import { resolvedSessionIntent } from "@shared/goal.ts";
+import { RELAYED_GOAL_FLAG } from "@shared/feature-flag-registry.ts";
+import { featureEnabled } from "./feature-flags/index.ts";
 import { isActiveTask } from "@shared/task-status.ts";
 import { hasBlocker } from "@shared/session.ts";
 import type { Session, SessionAwaiting, SessionBlocker } from "@shared/types.ts";
@@ -112,6 +115,7 @@ export function controlRequest(target: string, command: SingleRequestControlActi
   const base = `/api/sessions/${encodeURIComponent(target)}`;
   const post = (suffix: string, body?: unknown) => ({ path: `${base}/${suffix}`, method: "POST", body });
   switch (command.action) {
+    case "propose_goal_amendment": return post("inject", { text: command.text, buffer: false, proposeGoalAmendment: command.edit });
     case "message": return post("inject", { text: command.text, buffer: false });
     case "interrupt": return post("interrupt");
     case "select_option": return post("select-option", { requestId: command.requestId, number: command.number, label: command.label });
@@ -283,7 +287,7 @@ export function registerSessionControlRoutes(
       transcript = await result.json();
       if (!sessionController(registry, c.req.header(SCOUT_SUBMISSION_CREDENTIAL_HEADER), "read")) return c.json({ error: "Session control was revoked" }, 403);
     }
-    return c.json({ session, reviews, queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
+    return c.json({ session, reviews, ...(featureEnabled(RELAYED_GOAL_FLAG) ? { goal: resolvedSessionIntent(registry.getGoal(session.id)) } : {}), queue: registry.getQueue(session.id), ...(transcript === undefined ? {} : { transcript }) });
   });
 
   app.post("/mcp/session-control/act", async (c) => {

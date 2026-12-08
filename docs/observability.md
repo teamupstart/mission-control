@@ -381,6 +381,14 @@ report path and, for a captured stall, the innermost function name. Both events 
 `src/server/telemetry/diagnostics.ts`. The stall event deduplicates on the boot and the stall's
 start, and a stall during a capture gap is not recovered.
 
+With telemetry enabled, each finished storage reconcile captures
+`mission.storage.reconciled` (version 1, daemon lifecycle). Its facts are
+`duration_ms`, absolute drift in basis points (`drift_bp`, capped at 10000 and
+null without a comparison), `units`, `units_kept`, `unit_walks`, `unit_walk_ms`,
+`watcher`, `trigger`, `outcome`, and the selected back-off step in hours
+(`interval_h`). The scheduler records that step as `nextIntervalHours` in
+reconcile history alongside the scheduled delay in `nextIntervalMs`.
+
 ### Workflow sources
 
 [Workflow telemetry](observability-workflows.md) documents Phase 4 ownership, counting,
@@ -694,6 +702,12 @@ retained for 30 days against the payload window's 7.
 A batch parked for a superseded endpoint keeps its payload so Phase 2 can offer the keep,
 discard or transfer choice, and is released on the same seven-day window once that choice has
 gone stale.
+
+The periodic sweep finds journal and terminal delivery rows by indexed age. It drops at most
+500 journal payloads for age and another 500 for capacity per transaction. If a capacity batch reaches its limit while the store is still under
+pressure, the daemon yields for 25 ms before starting another capacity batch. Each batch
+rechecks the byte budget and prunes consumed payloads in sequence order, so a clock rollback
+cannot make it scan the unread backlog beyond that checkpoint. The age sweep keeps its ten-minute cadence.
 
 The stricter of age and capacity wins. Shedding under capacity pressure re-checks the budget
 between every drop and stops as soon as it is back under the mark, so a brief overshoot costs

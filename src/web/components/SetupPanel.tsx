@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { ENTERPRISE_PACKAGES_FLAG, type RecommendedPackageView } from "@shared/enterprise-packages.ts";
 import { ENVIRONMENT_CHECK_IDS } from "@shared/environment-checks.ts";
 import {
   ENVIRONMENT_ROW_METADATA,
@@ -7,6 +8,8 @@ import {
   SETUP_REPOSITORY_ANCHORS,
   SETUP_SERVICE_INFO,
   homeRelative,
+  isActiveSetupDependencyId,
+  setupDependencyFlagOn,
   setupFamilyFlagOn,
   setupRowAnchor,
   type SetupCommandPurpose,
@@ -27,7 +30,7 @@ import type { VoiceState } from "@shared/voice.ts";
 import { formatChord } from "@shared/keyboard-chords.ts";
 import { confirmedVoiceHotkey } from "./VoiceIndicators.tsx";
 import { voiceModelSetupStatus } from "@shared/voice-models.ts";
-import { FeatureFlagsContext } from "../useFeatureFlag.ts";
+import { FeatureFlagsContext, useFeatureFlag } from "../useFeatureFlag.ts";
 import {
   MULTIPLEXER_IDS,
   resolveEmulatorBackend,
@@ -863,6 +866,31 @@ export function ExternalSessionsSetting({ terminals }: { terminals: TerminalsCon
   );
 }
 
+function PackageRecommendations({ packages, home }: { packages: RecommendedPackageView[]; home: string }): React.JSX.Element {
+  return (
+    <section aria-label="Recommended packages">
+      <h4>Recommended packages</h4>
+      {packages.map(({ label, source, description, guide, status }) => (
+        <article className="setup-row" aria-label={label} key={source}>
+          <div className="setup-row-main">
+            <div className="setup-row-title">
+              <strong>{label}</strong>
+              {status && <span className={`setup-status setup-status-${status.state}`}>{STATUS_LABEL[status.state]}</span>}
+            </div>
+            <code>{source}</code>
+            <p className="setup-impact">{description}</p>
+            {status && "why" in status && <p className="setup-why">{status.why}</p>}
+            {status && "evidence" in status && status.evidence && <Evidence evidence={status.evidence} home={home} />}
+            <Tooltip label={`Open the installation guide for ${label} in a new tab`}>
+              <a className="setup-link" href={guide} target="_blank" rel="noreferrer">Installation guide for {label}</a>
+            </Tooltip>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
+
 function SetupRow({
   row,
   home,
@@ -875,6 +903,7 @@ function SetupRow({
   aside?: React.JSX.Element | null;
   onRepaired(): void;
 }): React.JSX.Element {
+  const packagesEnabled = useFeatureFlag(ENTERPRISE_PACKAGES_FLAG);
   const status = row.status;
   const satisfied = status.state === "satisfied";
   const voice = useContext(SetupVoiceContext);
@@ -920,6 +949,7 @@ function SetupRow({
           <Remedy row={row} onRepaired={onRepaired} />
         </>
       )}
+      {packagesEnabled && row.recommendations && <PackageRecommendations packages={row.recommendations} home={home} />}
       {hotkey && <p className="setup-source">{voice?.pushToTalkSession ? "Hold" : "Tap"} <kbd>{formatChord(hotkey)}</kbd> {voice?.pushToTalkSession ? "to talk" : "to mute voice"} from any app.</p>}
       {row.guide && (
         <div className="setup-guide">
@@ -1199,7 +1229,11 @@ export function SetupPanel({
   // window, rather than at the next Re-check. The daemon's probe gives the same reading.
   const liveModel = voice && voice.mode !== "off" && voice.model.backend !== null ? voice.model : null;
   const rows = useMemo(() => {
-    const shown = readRows.filter((row) => setupFamilyFlagOn(row.family, flagOn));
+    const shown = readRows.filter((row) =>
+      row.rowId.source === "dependency" && isActiveSetupDependencyId(row.rowId.id)
+        ? setupDependencyFlagOn(row.rowId.id, flagOn)
+        : setupFamilyFlagOn(row.family, flagOn),
+    );
     const flagged = shown.length === readRows.length ? readRows : shown;
     if (!liveModel) return flagged;
     return flagged.map((row) => (row.remedy.kind === "voice-model-download" ? { ...row, status: voiceModelSetupStatus(liveModel) } : row));
@@ -1328,6 +1362,9 @@ export function SetupPanel({
             <h3 id={`setup-family-${active}-title`}>{info.label}</h3>
             <p>{info.description}</p>
           </header>
+          {active === "agents" && flagOn(ENTERPRISE_PACKAGES_FLAG) && state.view?.packageCatalogError && (
+            <p className="settings-error" role="alert">{state.view.packageCatalogError}</p>
+          )}
           {active === "runtime" && (
             <div className="setup-row" aria-label="Serving runtime">
               <div className="setup-row-main">

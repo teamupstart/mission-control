@@ -173,7 +173,22 @@ async function dependencyTree(path: string, sha: string, git: typeof isolatedGit
     const name = await trackedName(entry);
     return !!name && (files.has(name) || await isSourceDirectory(name));
   }
-  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry };
+  let childrenByDirectory: Map<string, string[]> | undefined;
+  async function resetChildren(entry: string): Promise<readonly string[]> {
+    const name = await trackedName(entry);
+    if (!name || !directories.has(name)) return [];
+    if (!childrenByDirectory) {
+      childrenByDirectory = new Map();
+      for (const child of [...files, ...trackedLinks.keys(), ...gitlinks, ...directories]) {
+        const parent = dirname(child);
+        const children = childrenByDirectory.get(parent) ?? [];
+        children.push(basename(child));
+        childrenByDirectory.set(parent, children);
+      }
+    }
+    return childrenByDirectory.get(name) ?? [];
+  }
+  return { roots, trackedLinks, directories, files, venvConfigs, committedTarget, suppliesSource, resetEntry, resetChildren };
 }
 
 const evidenceName = ".ignored-evidence";
@@ -215,6 +230,7 @@ interface SweepRequest {
   beforeReset: boolean;
   formerlyIgnored?: readonly string[];
   beforeMove: (displacesInstall: boolean) => Promise<string | null>;
+  policyBlocker?: () => string | null;
   installedProof: string | null;
   log: (manifest: string) => void;
 }
@@ -975,6 +991,8 @@ export async function sweepIgnored(request: SweepRequest, {
         }
         recheck.containsAbsoluteLinks = false;
         await inspectMoveTree(entry, recheck);
+        const policyBlocker = request.policyBlocker?.();
+        if (policyBlocker) return { ok: false, category: "capacity", reason: policyBlocker } as const;
         try {
           await rename(source, dest);
         } catch (error) {

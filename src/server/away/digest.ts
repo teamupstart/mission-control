@@ -1,7 +1,16 @@
 import { envVar } from "../config.ts";
 import { runJob } from "../llm/jobs.ts";
-import { digestLines, eventLines, hasAnything, rollupLine } from "@shared/away-buffer.ts";
+import { digestLines, eventLines, hasAnything, rollupLine, withoutAchievements } from "@shared/away-buffer.ts";
 import type { AwayBuffer, AwayDigest } from "@shared/away-buffer.ts";
+import type { AwayAchievementLine } from "@shared/achievement-celebrations.ts";
+
+/** The achievement lines a digest carries beside its event lines, and the batches they came from. */
+export interface DigestAchievements {
+  lines: AwayAchievementLine[];
+  /** The rollup's achievement part: "2 achievements · 1 level". */
+  rollup: string;
+  batchIds: string[];
+}
 
 // The return digest: what you read when you come back.
 //
@@ -91,28 +100,38 @@ async function narrate(buf: AwayBuffer, awayMs: number): Promise<string | null> 
 /**
  * Build the digest for a buffer. `narrative: false` skips the model call, for
  * callers that want the cheap tier only (and for tests).
+ *
+ * `achievements` are the structured achievement lines, read from the achievements store by the
+ * caller. The buffer's own `achievement` events are dropped first (`withoutAchievements`): they
+ * exist for the open window's summary, and the store is the record. A digest holding only
+ * achievement lines is not empty.
  */
 export async function buildDigest(
-  buf: AwayBuffer,
+  rawBuf: AwayBuffer,
   now: number,
-  opts: { narrative?: boolean } = {},
+  opts: { narrative?: boolean; achievements?: DigestAchievements | null } = {},
 ): Promise<AwayDigest> {
+  const buf = withoutAchievements(rawBuf);
+  const achievements = opts.achievements && opts.achievements.lines.length > 0 ? opts.achievements : null;
   // A buffer still open has banked no away time yet, so it is measured to now; a
   // closed one already knows exactly how long it covered (see closeBuffer), which is
   // the honest figure once two windows have been merged into it.
   const awayMs = buf.awayMs > 0 ? buf.awayMs : Math.max(0, now - buf.since);
+  const rollup = [rollupLine(buf), achievements?.rollup ?? ""].filter(Boolean).join(" · ");
   const base: AwayDigest = {
     since: buf.since,
     until: now,
     awayMs,
-    rollup: rollupLine(buf),
+    rollup,
     lines: digestLines(buf),
     narrative: null,
-    empty: !hasAnything(buf),
+    empty: !hasAnything(buf) && achievements === null,
+    ...(achievements ? { achievements: achievements.lines, achievementBatchIds: achievements.batchIds } : {}),
   };
   // A quiet away window gets no digest at all rather than an empty one - returning
   // to "0 finished" is a notification that says nothing.
   if (base.empty) return base;
-  if (opts.narrative === false) return base;
+  // The model narrates the away window's events only; achievements never reach it.
+  if (opts.narrative === false || !hasAnything(buf)) return base;
   return { ...base, narrative: await narrate(buf, awayMs) };
 }

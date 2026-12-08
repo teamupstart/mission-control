@@ -147,6 +147,7 @@ test("the initial app_config key and value-class partition is pinned", () => {
       "storage.alerts",
       // Settings > Storage's size limit, free-space floor and idle-cache budget.
       "storage.limits",
+      "storage.poolSlotRetries",
       "taskSources",
       // Telemetry consent and the installation pseudonym. Both are `operational` with NO backup
       // domain: restoring either from another installation, or from before a withdrawal, could
@@ -185,12 +186,19 @@ test("the initial app_config key and value-class partition is pinned", () => {
     APP_CONFIG_ENTRIES.backups,
     APP_CONFIG_ENTRIES.storageLimits,
     APP_CONFIG_ENTRIES.reports,
-    APP_CONFIG_ENTRIES.ui,
   ]) {
     assert.equal(entry.classification.kind, "fields");
     if (entry.classification.kind === "fields") {
       assert.ok(Object.values(entry.classification.fields).every((value) => value === "setting"));
     }
+  }
+  // Every UI field is a setting except the two achievements keys, which stay `operational` until
+  // Settings > Achievements gives them an owner (achievements Phase 4).
+  assert.equal(APP_CONFIG_ENTRIES.ui.classification.kind, "fields");
+  if (APP_CONFIG_ENTRIES.ui.classification.kind === "fields") {
+    const { achievementsEnabled, achievementsChime, ...uiSettings } = APP_CONFIG_ENTRIES.ui.classification.fields;
+    assert.deepEqual({ achievementsEnabled, achievementsChime }, { achievementsEnabled: "operational", achievementsChime: "operational" });
+    assert.ok(Object.values(uiSettings).every((value) => value === "setting"));
   }
   assert.deepEqual(APP_CONFIG_ENTRIES.skills.classification.fields, {
     alwaysDraftPr: "setting",
@@ -215,6 +223,8 @@ test("the initial app_config key and value-class partition is pinned", () => {
   assert.equal(APP_CONFIG_ENTRIES.foremanLease.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.backupsStatus.backupDomain, null);
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.classification.valueClass, "operational");
+  assert.equal(APP_CONFIG_ENTRIES.storagePoolSlotRetries.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.classification.valueClass, "operational");
   assert.equal(APP_CONFIG_ENTRIES.sessionSettingsAccess.backupDomain, null);
   assert.equal(APP_CONFIG_ENTRIES.backlogPlan.classification.valueClass, "derived");
@@ -253,6 +263,9 @@ test("the initial app_config key and value-class partition is pinned", () => {
     speech: "setting",
     spokenReplies: "setting",
     planFormsByVoice: "setting",
+    focusBringsForward: "setting",
+    focusSpoken: "setting",
+    heardLog: "setting",
     inputDevice: "setting",
     decisionProvider: "setting",
     backend: "setting",
@@ -294,7 +307,9 @@ test("mixed config snapshots include settings and exclude derived or operational
 
 test("generated Settings controls inherit backup coverage in their generators", () => {
   for (const action of ACTIONS) {
-    const control = SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
+    // Every action's control, a preview's included: its backup coverage is a fact about the
+    // control, and an opt-in flag that `enableAll` leaves off must not hide it from this check.
+    const control = ALL_SETTINGS_CONTROLS.find((candidate) => candidate.id === `keyboard-${action.id}`);
     assert.deepEqual(control?.backup, { kind: "domain", domains: ["ui"] });
   }
   for (const agent of AGENT_TYPES) {

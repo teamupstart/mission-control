@@ -8,7 +8,9 @@ The flag core stores one set of operator choices for this machine. The registry 
 [Voice addressing](voice.md) (`voice`),
 [Voice first-preview hold](voice.md#first-preview-hold-preview) (`voice-first-preview-hold`),
 [Voice prefix recovery](voice.md#prefix-recovery-preview) (`voice-prefix-recovery`) and
-[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) as previews.
+[Spoken inbox announcements](voice.md#spoken-inbox-announcements-preview) (`voice-spoken-replies`) and
+[Achievements](achievements.md) (`achievements`) and
+[Did not start in the inbox](attention-and-alerts.md#did-not-start-preview) (`inbox-launch-failures`) as previews.
 [Workflow history retention](workflows.md#retention-history-exports-and-workflow-health) is on by default.
 Settings > Feature flags controls these choices. The ai-conductor integration switch is unchanged.
 Flags that have finished their lifecycle are listed in `RETIRED_FEATURE_FLAG_IDS`; their features
@@ -22,6 +24,38 @@ controls and skips the stage when a saved workflow reaches it. It is an
 `local-inspector`, now retired, so the upgrade that introduced it switched it off for every
 operator, including those on alpha and those who had switched it on, and each turns it on again
 by hand. See [Local Inspector Command](workflows.md#local-inspector-command-preview).
+
+**Enterprise package recommendations** (`enterprise-packages`) lists packages under each coding
+agent in Setup. Organizations can deploy their own [JSON catalog](enterprise-packages.md).
+
+## Factory Droid readiness preview
+
+On **Settings > Feature flags**, turn on **Factory Droid preview** (`factory-droid-preview`),
+then open **Settings > Setup > Factory Droid**. The flag is off by default; neither Enable all
+nor Alpha updates turns it on. Turning it off hides the family without a restart. Dispatch,
+models, and background jobs are unchanged, even when the flag is on.
+
+- **CLI:** [Install Droid](https://docs.factory.com/droid-cli/quickstart) on the host running
+  the Mission Control daemon. Setup checks `~/.local/bin/droid` and then searches the daemon's
+  PATH. Set [`MISSION_DROID_BIN`](configuration.md#configuration) in the daemon environment
+  to select a different executable. Setup shows the resolved path and its source.
+- **API key:** On the daemon host, use your secret manager or a private editor to put only the
+  Factory key in a regular file named `FACTORY_API_KEY` at the root of the daemon's state
+  directory (`MISSION_HOME` if configured, normally `~/.mission-control`). The daemon's user
+  must own it, with mode `0600`; symbolic links are not accepted. Do not add it to Agent
+  environment, shell profiles, settings JSON or command arguments. For remote installs, use
+  the remote daemon's account and state directory, not those of the machine with the browser.
+
+Press **Re-check** after changing the prerequisites. Setup resolves the executable without
+running it and checks only for a readable key, not whether Factory accepts it. No SDK load,
+Droid process, or Factory network request happens from Setup. Remove the key file to clear the
+reading, and revoke the key at Factory if it was exposed.
+
+The offline smoke test bundles Mission Control's [Factory connection probe](harnesses-and-terminals.md#factory-droid-sdk-probe).
+It opens, closes, and resumes a session against a local executable fixture without sending a prompt.
+Run `node scripts/smoke-factory-sdk.mjs "/path/to/Agent Mission Control.app"` to repeat the smoke
+with a staged macOS app and its Electron runtime. A real CLI, Factory account, and shell-tool and
+MCP child credential inheritance require separate validation before dispatch.
 
 ## Operator controls
 
@@ -235,7 +269,11 @@ authority require an operator. Each new feature flag declares its session policy
 
 | Id | Stage | Gates | Guide |
 | --- | --- | --- | --- |
-| `pooled-ignored-sweep` | preview | Operator-controlled ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep-preview) |
+| `achievements` | preview | The achievements tracker and its backfill, `GET /api/achievements`, the dashboard's tour signal (`POST /api/achievements/tour`), the `achievements` event, the ✦ title-bar glyph and its Display > Title bar row, the `#/achievements` page, Settings > Achievements and the palette's Achievements row. Off, nothing is tracked or written, the routes answer 404, none of those surfaces renders (`#/achievements` lands on the fleet), and stored unlocks are kept | [Achievements](achievements.md) |
+| `inbox-title-bar` | preview | The Settings > Inbox category and its `inbox.categories` setting, the one-time copy of **Agent reports are listed in the inbox** into its Reports category, `/api/attention/snoozes` (list, Remind me later and Show now), a Stuck row's **Remind me later** and its rule-scoped **Dismiss**, a report's **Dismiss**, report mutes that silence notifications only, the title bar's Inbox mark that replaces **to answer**, **snoozed** and **to read**, **need you** and **working** counted as the Board's columns count them, the Needs you header's ask dots, and the <kbd>i</kbd> key. Off, the inbox, its counts and the alert popover's switch are as they were, and stored snoozes, categories and rule dismissals are kept | [Inbox categories (preview)](attention-and-alerts.md#inbox-categories-preview), [Inbox in the title bar (preview)](attention-and-alerts.md#inbox-in-the-title-bar-preview) |
+| `inbox-launch-failures` | preview | The attention inbox's **Did not start** section, one row per open launch-failure group with its reason, attempts, next step and the launch failure's own actions, and the top bar's **did not start** opening the inbox on the newest row. Off, the inbox and **did not start** are as they were. Dismissal is the launch failure's own either way | [Did not start (preview)](attention-and-alerts.md#did-not-start-preview) |
+| `pooled-ignored-sweep` | default-on | Ignored file sweep on native lease return and check reuse | [Worktree sweep](worktrees-and-checks.md#ignored-file-sweep) |
+| `workflow-decision-recording` | preview | Direct decision recording in the desktop run's Intent tab and its write endpoint | [Workflow decisions](workflows.md#operator-decision-cutoff) |
 | `bug-fix-inspector` | preview | Built-in Bug Fix Inspector profile discovery and new launches | [Residents](residents.md#built-in-residents) |
 | `inspector-review-recovery` | opt-in preview | One operator grant per exhausted GitHub pull request | [Inspector review allowance](inspector-and-shipping.md#recover-an-exhausted-review-allowance-preview) |
 | `headless-mode` | preview | Dispatch from a Claude Code terminal session | [Feature flags](#feature-flags) (above) |
@@ -245,6 +283,7 @@ authority require an operator. Each new feature flag declares its session policy
 | `voice` | preview | Every voice route (`/api/voice/*` and `/voice/*`, listed in [Voice addressing](voice.md#routes)), the `voice_state`, `voice_roster`, and `voice_card` events, the `voice` and `voiceCards` reconnect snapshot fields, the speech model manager, the Settings > Voice category with its roster, the **Call sign** field under Dispatch > Advanced, the **Reference name** field on a resident profile, and the Setup panel's Voice family. A call sign or reference name already saved is kept while the flag is off, and the task and profile routes accept one either way, but it names an agent (in the inbox, cards, alerts, the Away digest and report authors) only while the flag is on | [Voice addressing](voice.md) |
 | `voice-local-holds` | default-on | The macOS desktop sends dedicated Push-to-talk edges to its native listener over stdin. The daemon checks the completed hold against its current capture grant. | [Voice addressing](voice.md#direct-push-to-talk) |
 | `voice-first-preview-hold` | preview | The `firstPreviewVoicedMs` field of the Always-on listener directive, which makes the macOS listener hold a phrase's first live words, in the transcript overlay and a focused editor's dictation preview, until it holds 300 ms of voiced audio. Final decoding, routing, delivery, Push-to-talk and the overlay's expiry are unchanged. Turning it off or on is a live directive edit that keeps the open microphone | [Voice addressing](voice.md#first-preview-hold-preview) |
+| `gemini-integration` | preview | Exposes Google Gemini CLI across Setup (`gemini-cli`), Settings > Harnesses, Dispatch, Backlog, Schedules, Task Sources, and Ensembles, and allows launching new terminal Gemini CLI sessions. Off, Gemini is hidden from new-selection controls and refused at dispatch while stored choices remain retained and readable | [Configuration](configuration.md) |
 
 `test/feature-flags.test.ts` checks every shipped definition against the id rules.
 `e2e/specs/feature-flags.spec.ts` covers the shipped rows, and
@@ -263,6 +302,7 @@ the tabs, and the list and pane stacking below 800 px.
 `e2e/specs/inbox-stuck.spec.ts` checks the Stuck section: a stalled session's row, its count in
 **to answer**, Continue reaching the agent, Mark done opening the Complete dialog, the row leaving when the session works,
 Dismiss holding across a reload, and a queue-only row without Mark done.
+`e2e/specs/inbox-rules.spec.ts` checks the `inbox-title-bar` preview: a category turned off leaving the list and its counts, a Stuck row snoozed onto Snoozed, coming back on its own and through **Show now**, a Stuck rule dismissed for good, and a report dismissed with its replacements. `e2e/specs/inbox-title-bar.spec.ts` checks the Inbox mark, its figures and held state, the bubbles against the Board's columns, the <kbd>i</kbd> key and its stand-downs, focus on open and close, and every route into an ask.
 `e2e/specs/task-shaping-settings.spec.ts` covers its Settings category, which follows the flag
 in every open window.
 `e2e/specs/reports-noise-controls.spec.ts` checks the report noise controls: guidance saved in
@@ -288,7 +328,8 @@ removing read access. [Workflow instructions](workflows.md#give-a-persona-read-a
 
 **Managed session completion** (`managed-session-completion`) preserves eligible work
 episodes across unexpected exits. The Board's Session history offers Resume or Complete.
-History includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The history API includes every recoverable episode and pending shutdown, plus the 50 most recent verified shutdowns.
+The Board shows an episode while it can be resumed or completed, shutdown or launch confirmation is pending, a checkout still needs to be returned, or an unexpired recovery diff still needs to be restored. The column disappears when the last item resolves. A history read error stays visible while the Board retries.
 The original conversation and directory grants, including directories attached when a standalone session gains a task, must still be verifiable before Resume.
 History Resume uses the latest observed model and permission settings for the same conversation. If the source, task binding or directory grants change during preparation, retry Resume from history. A queued terminal rechecks the saved directory identities before starting the agent.
 Live and history confirmations show the last PR state observed for that episode. A task completion inferred from an idle session remains provisional and can reopen when work resumes. Ending with verified delivery records Completed. If the runtime session, task binding or delivery disposition changes before confirmation reaches the daemon,
@@ -296,8 +337,18 @@ review the updated confirmation and submit it again. End without shipping leaves
 outcome is uncertain remains pending. Disabling the preview preserves enrolled episodes.
 Continue in terminal carries the same episode, its delivery status and its Complete action to the verified terminal successor. If an enrolled
 session later gains a task, its attached checkouts still pass through the provider admission check.
-Production checkout providers currently lack guarded recovery admission, so tasks with
-owned checkouts retain their existing completion and retention behavior.
+Production checkout providers lack guarded recovery admission because none can prove write
+exclusion on ordinary storage, so tasks with owned checkouts retain their existing completion and
+retention behavior.
+When an enrolled episode that owns a checkout ends, history shows each checkout's recovery
+diff: waiting for shutdown, pending with a reason, saving, saved with its exact expiry, no
+changes, or expired. **Restore** recreates the saved commits, staged changes and working files
+in a separate checkout. Each checkout also shows its return: returned to its provider, or held
+with the precise reason and a **Retry return** action. See
+[recovery diffs](worktrees-and-checks.md#recovery-diffs-for-ended-managed-sessions) and
+[guarded return](worktrees-and-checks.md#guarded-return-of-ended-managed-checkouts). Already
+enrolled episodes keep their return obligations, and those obligations keep being processed, after
+the preview is disabled.
 
 When discovery reports a recorded runtime PID as a zombie, the process has exited.
 History can verify its departure while its parent still has to reap it. A verified host reboot also
@@ -351,3 +402,10 @@ which the daemon can compare with the PID the retired lock holder recorded for i
 Retry **Resume** or **Retry shutdown** in history. The daemon
 rechecks the live birth and every other possible child. When no independent evidence
 identifies a survivor, the episode continues waiting for verified departure.
+
+`storage-ledger` is a preview controlled by the operator and readable by sessions.
+Off, Storage measures on the existing schedule and writes a history row for each
+walk. On restart with the preview enabled, Storage restores the saved sizes and
+uses the previous daemon's final scheduling handoff. Without a handoff, an
+existing installation waits six hours from startup. See [Storage](storage.md).
+Coverage lives in the storage ledger and usage unit tests and the Storage browser spec.

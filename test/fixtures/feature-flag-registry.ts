@@ -1,15 +1,22 @@
+export const RELAYED_GOAL_FLAG = "relayed-goal-amendments" as const;
 export const WORKFLOW_HISTORY_RETENTION_FLAG = "workflow-history-retention" as const;
+export const WORKFLOW_DECISION_RECORDING_FLAG = "workflow-decision-recording" as const;
 export const POOLED_SWEEP_FLAG_ID = "pooled-ignored-sweep" as const;
 export const LOCAL_INSPECTOR_FLAG_ID = "local-inspector-opt-in" as const;
 export const INSPECTOR_REVIEW_RECOVERY_FLAG_ID = "inspector-review-recovery" as const;
 export const BUG_FIX_INSPECTOR_FLAG_ID = "bug-fix-inspector" as const;
 export const PERSONA_REPOSITORY_ACCESS_FLAG_ID = "persona-repository-access" as const;
+export const INBOX_TITLE_BAR_FLAG_ID = "inbox-title-bar" as const;
+export const INBOX_LAUNCH_FAILURES_FLAG_ID = "inbox-launch-failures" as const;
 import type { FeatureFlagDefinition } from "../../src/shared/feature-flags.ts";
 
 // The shipped registry also exports these ids; a build that substitutes the registry keeps the export.
 export const HEADLESS_MODE_FLAG_ID = "headless-mode" as const;
 export const SHAPER_SIGN_IN_FLAG_ID = "shaper-sign-in" as const;
+export const FACTORY_DROID_PREVIEW_FLAG_ID = "factory-droid-preview" as const;
 export const RESIDENT_CARD_NAMES_FLAG_ID = "resident-card-names" as const;
+export const ACHIEVEMENTS_FLAG_ID = "achievements" as const;
+export const GEMINI_INTEGRATION_FLAG_ID = "gemini-integration" as const;
 
 // Replaces only the registry module in reader tests.
 export const FEATURE_FLAGS = [

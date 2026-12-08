@@ -7,6 +7,8 @@ import { api, dispatch } from "../fixtures/session-control.ts";
 import { writeGhPullRequests } from "../fixtures/fake-agents.ts";
 import { processBirth, processGone, psStartUpperBound } from "../../src/server/util/process-birth.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
+import { expectEpisodeStatus } from "../fixtures/session-history.ts";
+import { scopedProcessInventory } from "../fixtures/process-scope.ts";
 import type { ManagedEpisodeView, Session, Task } from "../../src/shared/types.ts";
 
 test.use({ daemonEnv: { MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1" } });
@@ -256,6 +258,7 @@ test.describe("managed terminal", () => {
       await expectContentClearsBorder(dialog);
       await expect(dialog).toContainText(task.title);
       await expect(dialog).toContainText("No observed pull request");
+      await expect(dialog).not.toContainText("leaves the files");
       if (process.env.MC_E2E_EVIDENCE) {
         const root = artifactsDir("managed-episodes");
         mkdirSync(root, {recursive: true});
@@ -310,6 +313,8 @@ test.describe("managed terminal", () => {
       await expect.poll(async () => (await api(daemon, "/api/sessions") as Session[]).find(s => s.id === id)?.managedEpisode?.observedPrState).toBe("open");
       pane.cleanup();
       await expect.poll(async () => (await api(daemon, "/api/managed-episodes")).some((row: { state: string }) => row.state === "recoverable")).toBe(true);
+      // Close the old dashboard so returning to the fleet hash loads the restarted daemon's history.
+      await page.goto("about:blank");
       await daemon.shutdown();
       // Seed retained history while the fixture daemon is stopped. Keep an older
       // ending session without departure proof so its Retry action remains available.
@@ -327,11 +332,11 @@ test.describe("managed terminal", () => {
       await api(daemon, "/api/ui/config", { layout: "board" }, "PUT");
       await page.goto(daemon.baseURL + "/#/fleet");
       const history = page.getByRole("region", { name: "Managed session history" });
-      await expect(history.getByRole("article")).toHaveCount(52);
+      await expect(history.getByRole("article")).toHaveCount(2);
       const pending = history.getByRole("article").filter({hasText: "Earlier pending shutdown"});
-      await expect(history.getByText("Retained closure 0", {exact: true})).toHaveCount(0);
-      await expect(history.getByText("Retained closure 1", {exact: true})).toBeVisible();
-      await expect(history.getByText("Retained closure 50", {exact: true})).toBeVisible();
+      const retained: ManagedEpisodeView[] = await api(daemon, "/api/managed-episodes");
+      expect(retained.filter(row => row.name.startsWith("Retained closure"))).toHaveLength(50);
+      await expect(history.getByText(/Retained closure/)).toHaveCount(0);
       const retried = page.waitForResponse(r => r.url().endsWith(`/api/managed-episodes/${waitingId}/end`) && r.request().method() === "POST");
       await pending.getByRole("button", {name: "Retry shutdown"}).click();
       expect((await retried).ok()).toBe(true);
@@ -340,7 +345,8 @@ test.describe("managed terminal", () => {
       await expect(history.getByRole("button", { name: "Resume", exact: true })).toBeEnabled();
       await history.getByRole("button", { name: "Complete", exact: true }).click();
       const confirmation = history.getByRole("article").filter({hasText: task.title});
-      await expect(confirmation).toContainText("Pull request open. 0 dependent tasks still waiting.");
+      await expect(confirmation).toContainText("Pull request open.");
+      await expect(confirmation).toContainText("0 dependent tasks still waiting.");
       await expect(confirmation.getByRole("button", {name: "End without shipping"})).toBeEnabled();
       if (process.env.MC_E2E_EVIDENCE) {
         mkdirSync(artifactsDir("managed-episodes"), { recursive: true });
@@ -349,7 +355,7 @@ test.describe("managed terminal", () => {
         await history.screenshot({ path: join(dir, "history.png") });
       }
       await history.getByRole("button", { name: "End without shipping", exact: true }).click();
-      await expect(history.getByRole("article").filter({hasText: task.title})).toContainText("Ended without shipping · Closed");
+      await expect(confirmation).toHaveCount(0);
       expect((await api(daemon, "/api/tasks") as Task[]).find(t => t.id === task.id)?.outcome).toBe("Ended without shipping");
     } finally { pane.cleanup(); }
   });
@@ -621,7 +627,7 @@ test.describe("in-process Pi recovery", () => {
     await page.goto(daemon.baseURL + "/#/fleet");
     await page.reload();
     const history = page.getByRole("region", {name: "Managed session history"}).getByRole("article").filter({hasText: task.title});
-    await expect(history.getByText(/Unexpected exit.*Recoverable/)).toBeVisible();
+    await expectEpisodeStatus(history, "Unexpected exit", "Recoverable");
     expect(withDaemonDb(daemon, db => db.prepare("SELECT runtime_closed_at FROM sdk_sessions WHERE id=?").get(source.id)?.runtime_closed_at)).toBeTruthy();
     if (process.env.MC_E2E_EVIDENCE) {
       mkdirSync(artifactsDir("managed-episodes"), {recursive: true});
@@ -637,7 +643,7 @@ test.describe("in-process Pi recovery", () => {
     await expect(history.getByText(/Waiting for resume launch confirmation/)).toBeVisible();
     await history.getByRole("button", {name: "Complete", exact: true}).click();
     await history.getByRole("button", {name: "End without shipping", exact: true}).click();
-    await expect(history.getByText(/Ended without shipping.*Closed/)).toBeVisible();
+    await expectEpisodeStatus(history, "Ended without shipping", "Closed");
     expect(withDaemonDb(daemon, db => db.prepare("SELECT shutdown_session_id FROM managed_episodes WHERE id=?")
       .get(source.managedEpisode!.id)?.shutdown_session_id)).toBe(source.id);
   });
@@ -690,6 +696,13 @@ test.describe("child-process SDK recovery", () => {
   // Each crash leaves real orphan processes in the host-wide recovery inventory.
   // Finish reaping this fixture’s children before another one starts observing.
   test.describe.configure({mode: "default"});
+  // Without a tracked lifetime, recovery must rule out every process born during the crashed
+  // daemon's tenure. These tests assert which process is named and that the refusal clears, so
+  // the daemon's inventory is scoped to this worker's own process tree plus the processes a test
+  // deliberately orphans. Another worker's leftovers can then never be named or hold a refusal.
+  const inventory = scopedProcessInventory();
+  test.use({daemonEnv: {MC_E2E_TERMINAL_BOUNDARY: "1", MC_E2E_MIXED_EPISODE: "1", MISSION_PS_BIN: inventory.ps}});
+  test.beforeEach(() => inventory.reset());
   for (const [agent, action, legacy] of [["claude", "Resume", false], ["codex", "Complete", false],
     ["claude", "Resume", true]] as const) {
     test(`${action} from history after daemon crash waits for the surviving ${legacy ? "pre-tracking " : ""}${agent} child to exit${legacy ? " while an independent service keeps running" : action === "Complete" ? " and Retry shutdown stays pending" : ""}`, async ({dashboard: page, daemon}) => {
@@ -714,6 +727,11 @@ test.describe("child-process SDK recovery", () => {
       let serviceBirth: string | undefined;
       let serviceRequestedAt = 0;
       let serviceReadyAt = 0;
+      // An unrelated process orphaned inside the same tenure and alive for the whole test: on an
+      // unscoped inventory it is as ambiguous as the fixture child and would hold every refusal.
+      let foreignPid = 0;
+      let foreignRequestedAt = 0;
+      let foreignReadyAt = 0;
       try {
         if (launcher) {
           // Even the latest birth compatible with the launcher's whole-second ps
@@ -739,6 +757,10 @@ test.describe("child-process SDK recovery", () => {
           serviceReadyAt = Date.now();
           expect(servicePid).toBeGreaterThan(1);
           serviceBirth = processBirth(servicePid);
+          foreignRequestedAt = Date.now();
+          foreignPid = Number(execFileSync("/bin/sh", ["-c", "/bin/sleep 600 >/dev/null 2>&1 & echo $!"], {encoding: "utf8"}).trim());
+          foreignReadyAt = Date.now();
+          expect(foreignPid).toBeGreaterThan(1);
           await api(daemon, "/api/harnesses/config", {sessionRuntime: {[agent]: "sdk"}}, "PUT");
           task = await api(daemon, "/api/tasks", {repoRoot: daemon.repo, title: name, intent: "Inspect the fixture",
             kind: "chat", agent, workflowId: null});
@@ -754,6 +776,8 @@ test.describe("child-process SDK recovery", () => {
           ON s.id=c.session_id AND s.driver_instance=c.driver_instance WHERE s.id=? AND c.closed=0`).get(id));
         expect(child).toBeTruthy();
         const pid = Number(child!.pid);
+        // The crash reparents this child out of the worker's tree; it stays in the inventory.
+        inventory.allow(pid);
         // Keep the known fixture child alive through stdin EOF until both history actions have been observed.
         process.kill(pid, "SIGSTOP");
         const history = page.getByRole("region", {name: "Managed session history"}).getByRole("article").filter({hasText: name});
@@ -774,11 +798,13 @@ test.describe("child-process SDK recovery", () => {
             // same wall clock as the fence, independently of ps timestamp precision.
             expect(serviceRequestedAt).toBeGreaterThanOrEqual(Number(fence.retired_child_earliest));
             expect(serviceReadyAt).toBeLessThanOrEqual(Number(fence.retired_child_latest));
+            expect(foreignRequestedAt).toBeGreaterThanOrEqual(Number(fence.retired_child_earliest));
+            expect(foreignReadyAt).toBeLessThanOrEqual(Number(fence.retired_child_latest));
           }
           await api(daemon, "/api/ui/config", {layout: "board"}, "PUT");
           await page.goto(daemon.baseURL + "/#/fleet");
           await page.reload();
-          await expect(history.getByText(/Unexpected exit.*Recoverable/)).toBeVisible();
+          await expectEpisodeStatus(history, "Unexpected exit", "Recoverable");
           const resume = await page.request.post(daemon.baseURL + `/api/managed-episodes/${episodeId}/resume`,
             {data: {backend: "ghostty", payload: "agent"}});
           expect(resume.status()).toBe(409);
@@ -816,6 +842,8 @@ test.describe("child-process SDK recovery", () => {
         }
         if (action === "Resume") {
           await expect.poll(() => processGone(pid)).toBe(true);
+          // The foreign orphan is still running; only the scoped inventory keeps it out of the decision.
+          if (foreignPid) expect(processGone(foreignPid)).toBe(false);
           await history.getByRole("button", {name: "Resume", exact: true}).click();
           const submitted = page.waitForResponse(r => r.url().endsWith("/resume") && r.request().method() === "POST");
           await history.getByRole("button", {name: /Ghostty/}).click();
@@ -829,16 +857,18 @@ test.describe("child-process SDK recovery", () => {
           await history.getByRole("button", {name: "Complete", exact: true}).click();
           await history.getByRole("button", {name: "End without shipping", exact: true}).click();
         }
-        await expect(history.getByText(/Ended without shipping.*Closed/)).toBeVisible({timeout: 30000});
+        if (legacy) await expectEpisodeStatus(history, "Ended without shipping", "Closed", {timeout: 30000});
+        else await expect(history).toHaveCount(0, {timeout: 30000});
         expect(withDaemonDb(daemon, db => db.prepare("SELECT shutdown_session_id FROM managed_episodes WHERE id=?")
           .get(episodeId)?.shutdown_session_id)).toBe(id);
         if (process.env.MC_E2E_EVIDENCE) {
           mkdirSync(artifactsDir("managed-episodes"), {recursive: true});
-          await history.screenshot({path: join(artifactsDir("managed-episodes"), (legacy ? "legacy-" : "") + agent + "-child-after-crash.png")});
+          await page.screenshot({path: join(artifactsDir("managed-episodes"), (legacy ? "legacy-" : "") + agent + "-child-after-crash.png")});
         }
         if (launcher) expect(processBirth(servicePid)).toBe(serviceBirth);
       } finally {
         if (launcher?.connected) launcher.disconnect();
+        if (foreignPid && !processGone(foreignPid)) process.kill(foreignPid, "SIGTERM");
       }
     });
   }
@@ -857,6 +887,8 @@ test.describe("child-process SDK recovery", () => {
       const session = (await source())!;
       const episodeId = session.managedEpisode!.id;
       await daemon.crash();
+      // Orphaned on purpose: it leaves the worker's tree and must stay in the inventory.
+      inventory.allow(old.pid);
       await old.orphan();
       withDaemonDb(daemon, db => {
         expect(db.prepare("DELETE FROM sdk_child_lifetimes WHERE session_id=?").run(session.id).changes).toBe(1);
@@ -899,7 +931,7 @@ test.describe("child-process SDK recovery", () => {
       await history.getByRole("button", {name: "Retry shutdown"}).click();
       expect((await retried).ok()).toBe(true);
       expect(shutdown()).toEqual({state: "ended", shutdown_at: expect.any(Number), shutdown_session_id: session.id});
-      await expect(history).toContainText("Ended without shipping · Closed", {timeout: 30000});
+      await expectEpisodeStatus(history, "Ended without shipping", "Closed", {timeout: 30000});
       expect(await (await page.request.get(replacement.url)).text()).toBe(String(replacement.pid));
       if (process.env.MC_E2E_EVIDENCE) await history.screenshot({path: join(evidenceDir, "closed.png")});
     } finally {

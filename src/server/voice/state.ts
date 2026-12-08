@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
 import { stateDir } from "../../shared/harness-runtime.mjs";
-import { askAloudPossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
+import { askAloudPossible, focusLinePossible, resolveSpeechVoice, type VoiceSpeechCatalog } from "@shared/voice-speech.ts";
 import { VoiceSpeechManager, type VoiceSynthesizer } from "./speech.ts";
 import { TranscriptPreview } from "./transcript.ts";
 import { CaptureGrants } from "./capture-grants.ts";
@@ -206,6 +206,8 @@ export class VoiceStateStore {
           return instance && voice?.engine === "neural" && this.speakerUnavailable(voice.id, state) === null ? { instance, voice } : null;
         }
         if (!instance || !state.speech.voice || (purpose === "ask" && !askAloudPossible(this.deps.config(), state))) return null;
+        // Checked again once the audio is prepared: a mute or a call that starts meanwhile silences it.
+        if (purpose === "confirmation" && !focusLinePossible(this.deps.config(), state, this.callActive())) return null;
         return { instance, voice: state.speech.voice };
       },
       changed: () => this.publish(),
@@ -233,6 +235,11 @@ export class VoiceStateStore {
     if (state.speech.model.status !== "ready") return "Mission Control voices are not downloaded.";
     if (!state.speech.catalog.neural.some(voice => voice.id === voiceId)) return "This voice is unavailable.";
     return null;
+  }
+
+  /** Whether the shell reports a call in progress now, as every spoken line checks it. */
+  callDetected(): boolean {
+    return this.callActive();
   }
 
   private callActive(): boolean {
@@ -356,7 +363,7 @@ export class VoiceStateStore {
         resolve(reported);
       };
       // Without a healthy listener we cannot establish that the operator stayed silent.
-      const timeout = setTimeout(() => finish(false), 30_000);
+      const timeout = setTimeout(() => finish(false), 5_000);
       timeout.unref();
       this.onsetChecks.set(id, { owner, grant, deadlineUs, offered: false, finish });
       this.publish();
@@ -812,7 +819,8 @@ export class VoiceStateStore {
     const config = this.deps.config();
     const captureSeconds = longCapture ? (holdLimitMs !== undefined ? config.captureSeconds : 60) : undefined;
     return { mode, roster, backend, holdLimitMs, captureSeconds, reportsSpeechOnset: hello?.reportsSpeechOnset === true,
-      separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG) };
+      separatorWord: config.separatorWord, prefixRecovery: this.deps.enabled(VOICE_PREFIX_RECOVERY_FLAG),
+      focusBringsForward: config.focusBringsForward };
   }
 
   /**
@@ -980,8 +988,13 @@ export class VoiceStateStore {
         this.report?.report.callActive && this.deps.now() - this.report.at < VOICE_SHELL_REPORT_LAPSE_MS)) {
       this.manager?.stopAll("ask");
     }
-    // A detected call silences announcements even with call auto-mute off.
-    if (enabled && this.callActive()) this.manager?.stopAll("announcement");
+    // A detected call silences announcements even with call auto-mute off, and a focus
+    // confirmation whatever its stage: one already handed to the listener stops through the
+    // listener's stop handshake. Holding the talk key silences a confirmation too.
+    if (enabled && this.callActive()) {
+      this.manager?.stopAll("announcement");
+      this.manager?.stopAll("confirmation");
+    } else if (enabled && this.state().mode === "push-to-talk") this.manager?.stopAll("confirmation");
     this.manager?.revalidate();
     const state = this.state();
     if (this.lastDirective) {

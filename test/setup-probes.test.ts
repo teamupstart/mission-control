@@ -13,8 +13,8 @@ import {
   ACTIVE_SETUP_DEPENDENCY_IDS,
   SETUP_DEPENDENCY_INFO,
   SETUP_FAMILY_IDS,
-  setupReadingFlags,
   type ActiveSetupDependencyId,
+  setupReadingFlags,
 } from "../src/shared/setup-catalog.ts";
 import { SETUP_PROBES, setupChecksView, setupProbeResult } from "../src/server/setup/index.ts";
 import { VOICE_MODEL_STATE_NONE, type VoiceModelState } from "../src/shared/voice.ts";
@@ -55,7 +55,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     herdrServer: async () => ({ state: "ready", socket: "/run/herdr.sock", version: "0.9.0" }),
     cmuxControl: async () => ({ state: "ready", accessMode: "allowAll" }),
     ghBin: () => "/tools/gh",
-    resolveBinPath: async (bin) => bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin.startsWith("/tools/") ? bin : null,
+    resolveBinPath: async (bin) => bin === "droid" ? "/tools/droid" : bin === "coderabbit" ? "/tools/coderabbit" : bin === "node" ? "/tools/node" : bin === "acli" ? "/tools/acli" : bin.startsWith("/tools/") ? bin : null,
     runCommand: async (bin, argv) => stubRun({ stdout: bin === "/tools/coderabbit" ? argv[0] === "--version" ? "0.9.1" : JSON.stringify({type:"status", authenticated:true}) : bin === "/tools/node" ? "24.0.0" : bin === "/tools/acli" ? ACLI_SIGNED_IN : "Logged in to github.com account operator", stderr: "", code: 0 }),
     installedPlugins: async () => ({
       ok: true,
@@ -77,6 +77,7 @@ function deps(overrides: Partial<SetupDeps> = {}): SetupDeps {
     conductorIntegration: () => true,
     // And every flag-gated family (Voice), with every flag on.
     flagEnabled: () => true,
+    factoryKeyPresent: async () => true,
     voiceModel: () => ({
       status: "ready",
       backend: "fluidaudio",
@@ -758,11 +759,42 @@ test("several other configured sites are all named, with the first one's switch 
   assert.equal("evidence" in status ? status.evidence : null, "Signed in to example.atlassian.net");
 });
 
+test("Factory Droid Setup probes only run under explicit preview", async () => {
+  let enabled = false;
+  let searches = 0;
+  let keyReads = 0;
+  const fixture = deps({
+    flagEnabled: (id) => enabled && id === "factory-droid-preview",
+    factoryKeyPresent: async () => { keyReads++; return false; },
+    executableDiagnostic: async (id) => {
+      if (id !== "droid") return null;
+      searches++;
+      return { path: "/tools/droid", source: "operator override" };
+    },
+  });
+  const rows = async () => (await setupChecksView(fixture)).rows.filter((row) => row.label.startsWith("Factory Droid"));
+  assert.deepEqual(await rows(), []);
+  assert.equal(searches, 0);
+  assert.equal(keyReads, 0);
+  enabled = true;
+  assert.deepEqual((await rows()).map((row) => [row.label, row.status]), [
+    ["Factory Droid CLI", { state: "satisfied", evidence: "/tools/droid", source: "operator override" }],
+    ["Factory Droid API key", { state: "missing" }],
+  ]);
+  assert.equal(searches, 1);
+  enabled = false;
+  assert.deepEqual(await rows(), []);
+  assert.equal(searches, 1);
+  assert.equal(keyReads, 1);
+});
+
 test("the Voice family is probed and listed only while the voice flag is on", async () => {
-  const off = await setupChecksView(deps({ flagEnabled: (id) => id !== "voice" }));
+  const off = await setupChecksView(deps({ flagEnabled: (id) => id === "factory-droid-preview" }));
   assert.equal(off.rows.some((row) => row.family === "voice"), false);
-  // With the Voice family off the reading carries no flags stamp, so the response is unchanged.
-  assert.equal("flagsKey" in off, false);
+  assert.equal(off.flagsKey, setupReadingFlags((id) => id === "factory-droid-preview"));
+  const allOff = await setupChecksView(deps({ flagEnabled: () => false }));
+  // With all gated families off the response carries no flags stamp.
+  assert.equal("flagsKey" in allOff, false);
   const on = await setupChecksView(deps({
     flagEnabled: (id) => id === "voice",
     voiceModel: () => ({ ...VOICE_MODEL_STATE_NONE, backend: "fluidaudio", revision: "r1", totalBytes: 10 }),
@@ -770,7 +802,6 @@ test("the Voice family is probed and listed only while the voice flag is on", as
   }));
   // With it on, the reading names the flags it was taken under, as the dashboard computes them.
   assert.equal(on.flagsKey, setupReadingFlags((id) => id === "voice"));
-  assert.equal(on.flagsKey, "1");
   const rows = on.rows.filter((candidate) => candidate.family === "voice");
   assert.deepEqual(rows.map((row) => row.rowId), [
     { source: "dependency", id: "voice-model" },
@@ -848,5 +879,5 @@ test("a reading uses the flags as they were when it started, even if one switche
     },
   }));
   assert.equal(on.rows.some((row) => row.family === "voice"), true);
-  assert.equal(on.flagsKey, "1");
+  assert.equal(on.flagsKey, setupReadingFlags((id) => id === "voice"));
 });

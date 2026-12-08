@@ -77,6 +77,10 @@ export const EXECUTABLE_SPECS: Record<ExecutableId, ExecutableSpec> = {
   }),
   codex: spec("codex", "Codex", "codex", "CODEX_BIN"),
   pi: spec("pi", "Pi", "pi", "PI_BIN"),
+  gemini: spec("gemini", "Gemini CLI", "gemini", "GEMINI_BIN"),
+  droid: spec("droid", "Factory Droid", "droid", "DROID_BIN", {
+    candidates: ({ home }) => [join(home, ".local/bin/droid")],
+  }),
   gh: spec("gh", "GitHub CLI", "gh", "GH_BIN"),
   git: spec("git", "Git", "git", "GIT_BIN"),
   node: spec("node", "Node.js", "node", "NODE_BIN"),

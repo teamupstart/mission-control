@@ -1,6 +1,6 @@
 import { LocalInspectorReviewSchema } from "@shared/inspector-review.ts";
 import { workflowCommandName } from "@shared/workflow.ts";
-import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { LOCAL_INSPECTOR_FLAG_ID, PERSONA_REPOSITORY_ACCESS_FLAG_ID, WORKFLOW_DECISION_RECORDING_FLAG } from "@shared/feature-flag-registry.ts";
 import { useFeatureFlag } from "../useFeatureFlag.ts";
 import { repositoryCitationLabel } from "@shared/repository-access.ts";
 import { RepositoryQueryHistory, type RepositoryCitation } from "./RepositoryQueryHistory.tsx";
@@ -40,10 +40,14 @@ import {
   sessionActionCompletionLabel,
   sessionActionSkillLabel,
   workflowEvidenceReadinessPolicyEnforces,
+  WORKFLOW_LIMITS,
+  workflowRunIsOpen,
 } from "@shared/workflow.ts";
+import { WORKFLOW_DECISION_DESKTOP_REQUIRED } from "@shared/session-control-authorization.ts";
 import { blockedPhaseClause } from "@shared/workflow-lifecycle.ts";
 import { nodeLabel } from "@shared/workflow-stages.ts";
 import { workflowRequest } from "./workflowApi.ts";
+import { authorizeWorkflowDecision, canAuthorizeWorkflowDecision } from "../lib/session-control-authorization.ts";
 import { RunPipeline } from "./RunPipeline.tsx";
 import { PersonaDirectiveEditor } from "./PersonaDirectiveEditor.tsx";
 import type { PipelineStatus } from "./pipeline-bits.tsx";
@@ -173,6 +177,7 @@ import {
   withRestageFailure,
 } from "./evidence-pane-controller.ts";
 import {
+  captureAlternativeMove,
   copyFeedbackAction,
   deliveryResolutionActions,
   inspectorGateActions,
@@ -2991,6 +2996,63 @@ function GoalProvenanceBadge(
   );
 }
 
+function RecordWorkflowDecision({ runId }: { runId: string }): React.JSX.Element {
+  const [decision, setDecision] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [recorded, setRecorded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const record = async (trusted: boolean): Promise<void> => {
+    const answer = decision.trim();
+    if (!answer || saving) return;
+    const request = { requestId: crypto.randomUUID(), decision: answer };
+    setRecorded(false);
+    if (!trusted || !authorizeWorkflowDecision({ runId, ...request })) {
+      setError(WORKFLOW_DECISION_DESKTOP_REQUIRED);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await workflowRequest(`/api/workflow-runs/${encodeURIComponent(runId)}/record-decision`, {
+        method: "POST", body: JSON.stringify(request),
+      });
+      setDecision("");
+      setRecorded(true);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The decision could not be recorded.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="field">
+      <label className="field">
+        <span className="field-label">Decision for this run</span>
+        <textarea
+          className="field-input"
+          rows={3}
+          maxLength={WORKFLOW_LIMITS.eventPayloadBytes}
+          value={decision}
+          disabled={saving}
+          onChange={(event) => { setDecision(event.currentTarget.value); setRecorded(false); }}
+        />
+      </label>
+      <div className="wf-run-actions">
+        <Tooltip label="Record this decision for the next workflow review">
+          <button type="button" className="btn" disabled={saving || !decision.trim()}
+            onClick={(event) => void record(event.nativeEvent.isTrusted)}>
+            {saving ? "Recording…" : "Record decision"}
+          </button>
+        </Tooltip>
+      </div>
+      {error && <p role="alert" className="wf-run-error">{error}</p>}
+      {recorded && <p role="status">Decision recorded. It will be included in the next review.</p>}
+    </div>
+  );
+}
+
 /**
  * What this round was trying to do, and who decided it.
  *
@@ -3119,13 +3181,23 @@ function IntentPane({
         meta={humanDecisionsSummary(intent)}
         tooltip="Show every decision a human recorded for this work, one row each"
       >
-        {context.humanDecisions.length === 0 ? (
+        {intent.decisionCount === 0 ? (
           <p className="wf-run-empty">None captured.</p>
         ) : context.humanDecisions.map((decision) => (
           <CapturedDecision
             key={`${decision.source.kind}:${decision.source.id}`}
             decision={decision}
           />
+        ))}
+        {context.operatorAnswers?.map((answer) => (
+          <div className="wf-run-decision" key={"reviewId" in answer ? `review:${answer.reviewId}` : `run:${answer.decisionId}`}>
+            <p className="wf-run-meta">
+              {"reviewId" in answer ? "Input review answer" : "Recorded on this run"}
+              {" · "}<time dateTime={new Date(answer.answeredAt).toISOString()}>{when(answer.answeredAt)}</time>
+            </p>
+            {"reviewId" in answer && <p>{answer.question}</p>}
+            <pre>{answer.answer}</pre>
+          </div>
         ))}
       </RunDisclosure>
       {intent.acceptanceCriterionCount > 0 && (
@@ -3595,6 +3667,7 @@ export function WorkflowRunView({
   isActionPending?: (id: RunActionId) => boolean;
 }): React.JSX.Element {
   const version = detail.version;
+  const decisionRecordingPreview = useFeatureFlag(WORKFLOW_DECISION_RECORDING_FLAG);
   // Declared before the scrubber rather than beside the timeline, because a continuation
   // entry names the action it came from and a published action node carries its own snapshot
   // name - so the resolver is the one thing standing between "evidence 2" and "evidence 2,
@@ -3737,6 +3810,7 @@ export function WorkflowRunView({
    * exists - so the header cannot show a primary and an excuse for not having one at once.
    */
   const nextMove = runNextMove(detail);
+  const alternativeMove = captureAlternativeMove(detail);
   const noMoveReason = runNoMoveReason(detail);
   // No `!`: `inspectorGateActions` pushes `open-pr` only when there is a pull request to open,
   // so this is `undefined` on every run with no adopted one - which is most of them.
@@ -3784,7 +3858,7 @@ export function WorkflowRunView({
    * posture sentence IS `runParkedSentence`'s, so the banner is where that sentence now lives.
    */
   const posture = runPosture(detail);
-  const nextMoveOverride = posture?.tone === "auto" && nextMove !== null;
+  const movePending = Boolean((nextMove && isActionPending(nextMove.id)) || (alternativeMove && isActionPending(alternativeMove.id)));
   const refusedSentence = runRefusedSentence(detail);
   const refusedClaimSentence = runRefusedCompletionSentence(detail);
   /*
@@ -3931,41 +4005,22 @@ export function WorkflowRunView({
         </div>
 
         <div className="wf-run-actions">
-          {/* ONE next move, derived rather than assembled.
-              This row used to offer every control the run might accept - five conditional
-              blocks, all `btn` and `btn-ghost` peers, with the one that resolved the run last
-              and furthest right. `runNextMove` answers the question the reader actually has, and
-              because it returns at most one descriptor there is no arrangement of state in which
-              two primaries can appear. */}
-          {nextMove && (
-            <Tooltip label={nextMoveOverride
-              ? runActionTooltip(
-                  { tooltip: overriddenNextMoveTooltip(nextMove) },
-                  isActionPending(nextMove.id),
-                )
-              : runActionTooltip(nextMove, isActionPending(nextMove.id))}>
-              {/* Ghost weight under an `auto` posture, primary otherwise. The move itself is
-                  identical either way - the posture only decides whether the page is
-                  recommending the click or merely permitting it. */}
-              <button
-                className={nextMoveOverride ? "btn btn-ghost wf-run-override" : "btn btn-primary"}
-                disabled={isActionPending(nextMove.id)}
-                onClick={() => {
-                  if (!nextMove.confirm) {
-                    onNextMove(nextMove);
-                    return;
-                  }
-                  onConfirm({
-                    ...nextMove.confirm,
-                    onConfirm: (evidence) => onNextMove(nextMove, evidence),
-                  });
-                }}
-              >
-                {nextMove.label}
-                {nextMoveOverride && <span className="wf-run-override-tag">override</span>}
-              </button>
-            </Tooltip>
-          )}
+          {[nextMove, alternativeMove].map(move => {
+            if (!move) return null;
+            const override = move === nextMove && posture?.tone === "auto";
+            const style = move === alternativeMove ? "btn btn-ghost" : override ? "btn btn-ghost wf-run-override" : "btn btn-primary";
+            return (
+              <Tooltip key={move.id} label={runActionTooltip(override ? { tooltip: overriddenNextMoveTooltip(move) } : move, isActionPending(move.id))}>
+                <button className={style} disabled={movePending} onClick={() => {
+                  if (move.confirm) onConfirm({ ...move.confirm, onConfirm: evidence => onNextMove(move, evidence) });
+                  else onNextMove(move);
+                }}>
+                  {move.label}
+                  {override && <span className="wf-run-override-tag">override</span>}
+                </button>
+              </Tooltip>
+            );
+          })}
           <Tooltip label={feedbackAction.tooltip}>
             <button
               className="btn btn-ghost"
@@ -4472,12 +4527,17 @@ export function WorkflowRunView({
             count: record.intent.state === "captured" ? record.intent.decisionCount : null,
             blocking: record.intent.blocking,
             render: () => (
-              <IntentPane
-                detail={detail}
-                intent={record.intent}
-                context={context}
-                evidenceFingerprint={viewed?.evidenceFingerprint}
-              />
+              <>
+                {isLatest && detail.run.intent && workflowRunIsOpen(detail.run.status)
+                  && detail.binding.state === "active" && detail.binding.sessionId && decisionRecordingPreview && canAuthorizeWorkflowDecision()
+                  && <RecordWorkflowDecision key={detail.run.id} runId={detail.run.id} />}
+                <IntentPane
+                  detail={detail}
+                  intent={record.intent}
+                  context={context}
+                  evidenceFingerprint={viewed?.evidenceFingerprint}
+                />
+              </>
             ),
           },
           {
@@ -5090,9 +5150,8 @@ export function WorkflowRuns({
   };
 
   const resubmit = async (
-    unchanged: boolean,
+    move: RunNextMove,
     evidence: WorkflowUploadEvidenceLocator[] = [],
-    actionId = "resubmit",
   ): Promise<void> => {
     if (!detail) return;
     /*
@@ -5110,13 +5169,12 @@ export function WorkflowRuns({
      * `null` means no revivable submission, which is a correct answer rather than a failure: a
      * fresh id is what the daemon accepts there.
     */
-    if (!unchanged) {
-      actionController.run(actionId, async (requestId) => {
-        await workflowRequest(`/api/workflow-runs/${detail.run.id}/resubmit`, {
-          method: "POST",
-          body: JSON.stringify({ requestId, resubmitUnchanged: false, evidence }),
+    if (move.kind === "resubmit") {
+      actionController.run(move.id, async (requestId) => {
+        await workflowRequest(move.path, {
+          method: "POST", body: JSON.stringify({ requestId, ...move.body, evidence }),
         });
-        evidenceDraft.clear();
+        if (move.confirm?.captureEvidence) evidenceDraft.clear();
       });
       return;
     }
@@ -5126,7 +5184,7 @@ export function WorkflowRuns({
     try {
       await workflowRequest(`/api/workflow-runs/${detail.run.id}/resubmit`, {
         method: "POST",
-        body: JSON.stringify({ requestId, resubmitUnchanged: unchanged }),
+        body: JSON.stringify({ requestId, resubmitUnchanged: true }),
       });
       void load();
     } catch (caught) {
@@ -5460,7 +5518,7 @@ export function WorkflowRuns({
              */
             onNextMove={(move, evidence = []) => {
               if (move.kind === "resubmit" || move.kind === "resubmit-unchanged") {
-                void resubmit(move.kind === "resubmit-unchanged", evidence, move.id);
+                void resubmit(move, evidence);
                 return;
               }
               /*

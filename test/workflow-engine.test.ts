@@ -247,7 +247,7 @@ test("concurrent provider-neutral Personas share one snapshot and Join aggregate
 
   let active = 0;
   let maxActive = 0;
-  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [] };
+  const prompts: Record<LlmRunnerId, string[]> = { claude: [], codex: [], gemini: [] };
   const runner = (id: LlmRunnerId): LlmRunner => ({
     id,
     label: id,
@@ -1018,6 +1018,96 @@ test("provider retry delays double through the sixty second cap", async () => {
     }
   } finally {
     store.cancelRun("run-provider-ladder", "test_cleanup", clock);
+    await engine.stop();
+  }
+});
+
+test("a turn-limited persona can return a verdict on its bounded correction", async () => {
+  const store = seedSubmission("turn-limit-correction", providerRetryGraph);
+  let calls = 0;
+  const runner = providerRetryRunner(async prompt => {
+    if (++calls === 1) throw new ProviderFailure("error_max_turns", null, "turn_limit");
+    assert.match(prompt, /prior call reached its turn limit/);
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit-correction");
+    await waitFor(() => store.getRun("run-turn-limit-correction")?.status === "completed");
+    assert.deepEqual(personaCallCodes("run-turn-limit-correction"), ["persona_turn_limit", null]);
+  } finally {
+    await engine.stop();
+  }
+});
+
+for (const outcome of ["pass", "turn_limit", "already_exhausted"] as const)
+test(`restart preserves the turn-limit budget, frozen evidence and diagnostic: ${outcome}`, async () => {
+  const id = `turn-limit-restart-${outcome}`;
+  const runId = `run-${id}`;
+  const submissionId = `submission-${id}`;
+  const artifact = { id: "txt_frozen_review", ordinal: 0, displayName: "review.txt", caption: "Review evidence",
+    repositoryScope: "repo-01" as const, mimeType: "text/plain" as const, bytes: 2, content: "ok",
+    sha256: createHash("sha256").update("ok").digest("hex"), availability: "retained" as const, createdAt: 1, prunedAt: null };
+  const frozen = { ...context, evidence: { ...context.evidence, artifacts: [artifact] } };
+  const store = seedSubmission(id, providerRetryGraph, frozen);
+  seedPinnedTextArtifact(store, submissionId, artifact);
+  const inactive = new WorkflowEngine(store);
+  inactive.activateSubmission(submissionId);
+  const attempt = store.latestAttemptForNode(submissionId, "p")!;
+  store.claimAttempt(attempt.id, "claude", "fake", 4);
+  const replacement = { ...frozen.evidence, artifacts: [{ ...artifact, id: "txt_replacement_review" }] };
+  store.updateSubmissionCapture(submissionId, { context: workflowJson({ ...frozen, evidence: replacement }), evidence: workflowJson(replacement) }, 5);
+  const diagnostic = "Claude Agent SDK error_max_turns: Reached maximum number of turns (3)";
+  const spent = outcome === "already_exhausted" ? 2 : 1;
+  for (let number = 1; number <= spent; number++) {
+    const callId = `${id}-${number}`;
+    store.insertLlmCall({ id: callId, runId, submissionId, nodeAttemptId: attempt.id,
+      purpose: "persona_review", runner: "claude", model: "fake", attempt: number, state: "running",
+      startedAt: number + 5, finishedAt: null, durationMs: null, inputBytes: 100, outputBytes: 0, costUsd: null, errorCode: null });
+    store.finishLlmCall(callId, "failed", 0, "persona_turn_limit", number + 6, `${diagnostic} on call ${number}`);
+  }
+  const prompts: string[] = [];
+  const engine = providerRetryEngine(store, providerRetryRunner(async prompt => {
+    prompts.push(prompt);
+    if (outcome === "turn_limit") throw new ProviderFailure(`${diagnostic} on call 2`, null, "turn_limit");
+    return JSON.stringify({ verdict: "pass", confidence: 1, summary: "Reviewed",
+      approvalDetails: { reason: "Intent is met", evidence: [] } });
+  }), Date.now);
+  engine.start();
+  try {
+    await waitFor(() => store.getRun(runId)?.status === (outcome === "pass" ? "completed" : "waiting_for_session"));
+    assert.equal(prompts.length, 2 - spent);
+    for (const prompt of prompts) {
+      assert.match(prompt, /prior call reached its turn limit/);
+      assert.match(prompt, /txt_frozen_review/);
+      assert.doesNotMatch(prompt, /txt_replacement_review/);
+    }
+    assert.deepEqual(personaCallCodes(runId), ["persona_turn_limit", outcome === "pass" ? null : "persona_turn_limit"]);
+    if (outcome !== "pass") assert.ok(store.latestAttemptForNode(submissionId, "p")?.error?.includes(`${diagnostic} on call 2`));
+  } finally {
+    await engine.stop();
+  }
+});
+
+test("a turn-limited persona leaves its verdict absent and the round follows its failure edge", async () => {
+  const store = seedSubmission("turn-limit", providerRetryGraph);
+  const runner = providerRetryRunner(async () => {
+    throw new ProviderFailure("Claude Agent SDK error_max_turns: Reached maximum number of turns (3)", null, "turn_limit");
+  });
+  const engine = providerRetryEngine(store, runner, Date.now);
+  engine.start();
+  try {
+    engine.activateSubmission("submission-turn-limit");
+    await waitFor(() => store.getRun("run-turn-limit")?.status === "waiting_for_session");
+    const attempt = store.latestAttemptForNode("submission-turn-limit", "p")!;
+    assert.equal(attempt.verdict, null);
+    assert.match(attempt.error ?? "", /different persona model.*error_max_turns/);
+    assert.deepEqual(personaCallCodes("run-turn-limit"), ["persona_turn_limit", "persona_turn_limit"]);
+    assert.ok(store.listReceipts("submission-turn-limit").some(receipt => receipt.edgeId === "p-fail"));
+    assert.ok(!store.listEvents("run-turn-limit").some(event => event.kind === "persona_infrastructure_exhausted"));
+  } finally {
     await engine.stop();
   }
 });
@@ -2903,61 +2993,82 @@ for (const [skipPassedJudges, recheckAfterRepair] of [[true, false], [false, fal
   });
 }
 
-test("explicit rechecks supersede older passes when judge reuse is reenabled", async () => {
-  const id = "judge-pass-recheck";
-  const store = seedSubmission(id, disableGraph());
-  const calls = { claude: 0, codex: 0 };
-  let skipPassedJudges = true;
-  const options = {
-    concurrency: 3,
-    workflowPolicy: () => checkPolicy({ skipPassedJudges }),
-    resolveExecution: passingExecution,
-    runnerFor: (runner: LlmRunnerId): LlmRunner => ({
-      ...passingRunner(runner),
-      async run() {
-        const count = ++calls[runner as keyof typeof calls];
-        const pass = runner === "claude" ? count !== 2 : count === 4;
-        return JSON.stringify(pass
-          ? { verdict: "pass", summary: "Approved", approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
-          : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+for (const cause of ["policy change", "late operator answer"]) {
+  test(`a ${cause} rechecks prior passes and the new verdict supersedes them`, async () => {
+    const id = `judge-pass-recheck-${cause.replaceAll(" ", "-")}`;
+    const lateAnswer = cause === "late operator answer";
+    const lastRound = lateAnswer ? 5 : 4;
+    const decisions = [
+      {
+        reviewId: "hand-back", answeredAt: 22, question: "How should old remnants be handled?",
+        answer: "Manual recovery is sufficient for old remnants. Keep automatic recovery for new leases.",
       },
-    }),
-  };
-  let latestPassId = "";
-  for (const round of [1, 2, 3, 4]) {
-    skipPassedJudges = round !== 2;
-    const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
-    if (round > 1) {
-      store.createRepairSubmission({
-        id: submissionId, runId: `run-${id}`, round,
-        triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
-        context: {}, evidence: {}, now: 20 + round,
-      });
-      store.updateSubmissionCapture(submissionId, {
-        context: workflowJson(context), evidence: workflowJson(context.evidence),
-        fingerprint: `changed-evidence-${round}`, status: "running",
-      }, 30 + round);
-    }
-    // Reopening the engine must retain the superseding verdict as well as earned passes.
-    const engine = new WorkflowEngine(store, () => {}, options);
-    try {
-      engine.start();
-      engine.activateSubmission(submissionId);
-      await waitFor(() => store.getRun(`run-${id}`)?.status ===
-        (round === 4 ? "completed" : "waiting_for_session"));
-      const attempt = store.latestAttemptForNode(submissionId, "p1")!;
-      assert.equal(attempt.runner, round === 4 ? null : "claude", `round ${round}`);
-      if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
-      if (round === 3) latestPassId = attempt.id;
-      if (round === 4) {
-        assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+      {
+        reviewId: "hand-back-followup", answeredAt: 24, question: "What must automatic recovery prove?",
+        answer: "Require an identity match before reclaiming the lease.",
+      },
+    ];
+    const store = seedSubmission(id, disableGraph());
+    const calls = { claude: 0, codex: 0 };
+    let skipPassedJudges = true;
+    const options = {
+      concurrency: 3,
+      workflowPolicy: () => checkPolicy({ skipPassedJudges }),
+      resolveExecution: passingExecution,
+      runnerFor: (runner: LlmRunnerId): LlmRunner => ({
+        ...passingRunner(runner),
+        async run() {
+          const count = ++calls[runner as keyof typeof calls];
+          const pass = runner === "claude" ? count !== 2 : count === lastRound;
+          return JSON.stringify(pass
+            ? { verdict: "pass", summary: `Approved on call ${count}`, approvalDetails: { reason: "Met", evidence: [] }, confidence: 1 }
+            : { verdict: "fail", summary: "Regression", requestedChanges: [{ basis: "substantive", title: "Fix", rationale: "Not met", evidence: [{ kind: "goal", quote: "ONE IMMUTABLE SNAPSHOT" }] }], confidence: 1 });
+        },
+      }),
+    };
+    let latestPassId = "";
+    for (let round = 1; round <= lastRound; round++) {
+      skipPassedJudges = cause !== "policy change" || round !== 2;
+      const submissionId = round === 1 ? `submission-${id}` : `submission-${id}-${round}`;
+      if (round > 1) {
+        store.createRepairSubmission({
+          id: submissionId, runId: `run-${id}`, round,
+          triggerSource: "manual", triggerKey: `manual:${id}:${round}`,
+          context: {}, evidence: {}, now: 20 + round,
+        });
+        const operatorAnswers = lateAnswer ? decisions.slice(0, round >= 4 ? 2 : 1) : undefined;
+        store.updateSubmissionCapture(submissionId, {
+          context: workflowJson({ ...context, ...(operatorAnswers ? { operatorAnswers } : {}) }), evidence: workflowJson(context.evidence),
+          fingerprint: `changed-evidence-${round}`, status: "running",
+        }, 30 + round);
       }
-    } finally {
-      await engine.stop();
+      // Reopening the engine must retain the superseding verdict as well as earned passes.
+      const engine = new WorkflowEngine(store, () => {}, options);
+      try {
+        engine.start();
+        engine.activateSubmission(submissionId);
+        await waitFor(() => store.getRun(`run-${id}`)?.status ===
+          (round === lastRound ? "completed" : "waiting_for_session"));
+        const attempt = store.latestAttemptForNode(submissionId, "p1")!;
+        assert.equal(attempt.runner, round === lastRound ? null : "claude", `round ${round}`);
+        if (round === 2) assert.equal(store.priorPassedJudge(`run-${id}`, "p1", 3), null);
+        if (round >= 3 && round < lastRound) {
+          latestPassId = attempt.id;
+          assert.partialDeepStrictEqual(attempt.verdict, { verdict: "pass", summary: `Approved on call ${round}` });
+          const pass = store.listReceipts(submissionId).find(receipt => receipt.edgeId === "p1-pass");
+          assert.equal(pass?.sourceAttemptId, attempt.id);
+          assert.partialDeepStrictEqual(pass?.payload, { verdict: { summary: `Approved on call ${round}` } });
+        }
+        if (round === lastRound) {
+          assert.deepEqual(attempt.output, { outcome: "pass", reusedPassAttemptId: latestPassId });
+        }
+      } finally {
+        await engine.stop();
+      }
     }
-  }
-  assert.deepEqual(calls, { claude: 3, codex: 4 });
-});
+    assert.deepEqual(calls, { claude: lastRound - 1, codex: lastRound });
+  });
+}
 
 for (const change of ["added", "edited", "removed", "recreated"] as const) {
   test(`directive changes invalidate a prior judge pass: ${change}`, async () => {
@@ -5678,7 +5789,7 @@ test("repository review verifies executor capability, the live grant at material
   // that owns no event-loop handles and never settles its promises.
   const keepAlive = setTimeout(() => {}, 15_000);
   t.after(() => clearTimeout(keepAlive));
-  const scenarios = ["unsupported", "cancel acknowledged", "conflict", "gap", "failed query", "revoked before materialization", "equal replay", "revoked during cleanup", "unresponsive", "unreturned", "returned before start", "returned after terminal", "stale"] as const;
+  const scenarios = ["unsupported", "cancel acknowledged", "conflict", "gap", "failed query", "Persona call cancellation", "revoked before materialization", "equal replay", "revoked during cleanup", "unresponsive", "unreturned", "returned before start", "returned after terminal", "stale"] as const;
   // The permission decision must hold even when the supervisor's watchdog has never fired.
   t.mock.timers.enable({ apis: ["setInterval"] });
   for (const [index, scenario] of scenarios.entries()) {
@@ -5757,10 +5868,20 @@ test("repository review verifies executor capability, the live grant at material
             bytes: 0, items: 0, durationMs: 1, truncated: false, handles: [],
           },
         };
+        let sequence = 3;
+        if (scenario === "Persona call cancellation") {
+          const audit = { workloadId: request.workloadId, attemptId, operation: "glob" as const,
+            snapshotDigest: request.artifact.digest, inputHash: "1".repeat(64), durationMs: 1, truncated: false, handles: [] };
+          yield { ...envelope, type: "repository_query", eventId: randomUUID(), sequence: ++sequence,
+            audit: { ...audit, operationId: randomUUID(), status: "ok", code: null, bytes: 14, items: 1 } };
+          yield { ...envelope, type: "repository_query", eventId: randomUUID(), sequence: ++sequence,
+            audit: { ...audit, operationId: randomUUID(), status: "cancelled", code: "cancelled",
+              cancellationScope: "call", bytes: 0, items: 0 } };
+        }
         if (scenario === "stale") store.cancelRun(runId, "operator cancelled", Date.now());
         // "unreturned" claims a completed verdict without ever reporting the provider's return.
-        if (scenario !== "unreturned") yield { ...envelope, type: "persona_returned", eventId: randomUUID(), sequence: 4 };
-        yield { ...envelope, type: "terminal", eventId: randomUUID(), sequence: scenario === "unreturned" ? 4 : 5, capability: REPOSITORY_EVIDENCE_CAPABILITY,
+        if (scenario !== "unreturned") yield { ...envelope, type: "persona_returned", eventId: randomUUID(), sequence: ++sequence };
+        yield { ...envelope, type: "terminal", eventId: randomUUID(), sequence: ++sequence, capability: REPOSITORY_EVIDENCE_CAPABILITY,
           result: { status: "completed", usage: {}, result: { kind: "persona_verdict", verdict: {
             verdict: "pass", approvalDetails: { reason: "Verified", evidence: [] }, summary: "Verified", confidence: 1,
           } } } };
@@ -5803,8 +5924,10 @@ test("repository review verifies executor capability, the live grant at material
       unreturned: /no verified repository execution/i,
       "returned before start": /returned before it started/i,
       "returned after terminal": /sequence mismatch/i,
+      "Persona call cancellation": /Repository query failed: cancelled/,
     }[scenario]);
-    if (scenario === "unreturned" || scenario === "returned before start" || scenario === "returned after terminal") {
+    if (scenario === "unreturned" || scenario === "returned before start" || scenario === "returned after terminal" ||
+        scenario === "Persona call cancellation") {
       assert.equal(openDb().prepare("SELECT state FROM workflow_repository_workloads WHERE id=?").get(callId)?.state, "failed");
       assert.equal(openDb().prepare("SELECT 1 FROM workflow_repository_events WHERE workload_id=? AND kind IN ('terminal','persona_returned')").get(callId), undefined);
     }
@@ -5823,9 +5946,13 @@ test("repository review verifies executor capability, the live grant at material
       ? [] : [{ workloadId: callId, generation: 1 }], scenario);
     const rows = openDb().prepare("SELECT sequence FROM workflow_repository_events WHERE workload_id=? ORDER BY sequence").all(callId);
     assert.deepEqual(rows.map(row => row.sequence), {
-      unsupported: [], "cancel acknowledged": [1], conflict: [1], gap: [1], "failed query": [1, 2, 3, 4], "revoked before materialization": [1],
+      unsupported: [], "cancel acknowledged": [1], conflict: [1], gap: [1], "failed query": [1, 2, 3, 4],
+      "Persona call cancellation": [1, 2, 3, 4, 5], "revoked before materialization": [1],
       unresponsive: [1], stale: [1, 2, 3], "equal replay": [1, 2, 3, 4, 5], "revoked during cleanup": [1, 2, 3, 4, 5], unreturned: [1, 2, 3], "returned before start": [1, 2], "returned after terminal": [1, 2, 3],
     }[scenario]);
+    if (scenario === "Persona call cancellation") {
+      t.diagnostic("Persona review rejected a call-scoped cancellation after a usable query and recorded no verdict.");
+    }
   }
 });
 
@@ -5961,6 +6088,13 @@ for (const { id, description, query, severity } of [
               } };
             };
             if (request.submissionId.endsWith("-unrelated")) {
+              // The cancelled worktree read cannot resolve the off-diff finding.
+              yield { ...event(), type: "repository_query", audit: {
+                operationId: randomUUID(), workloadId: request.workloadId, attemptId: request.attemptId,
+                snapshotDigest: request.artifact.digest, operation: "read", readLayer: "worktree", inputHash: "b".repeat(64),
+                status: "cancelled", code: "cancelled", cancellationScope: "call",
+                bytes: 0, items: 0, durationMs: 1, truncated: false, handles: [],
+              } };
               yield read("notes.txt", "worktree");
               yield read("unrelated-removed.txt", "worktree", true);
               yield read(finding.path, "index");

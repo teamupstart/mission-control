@@ -34,6 +34,7 @@ function specs(piDiscover: ModelCatalogSpecs["pi"]["discover"]): ModelCatalogSpe
     claude: { shipped: MODEL_CATALOG.claude, discover: null },
     codex: { shipped: MODEL_CATALOG.codex, discover: null },
     pi: { shipped: MODEL_CATALOG.pi, discover: piDiscover },
+    gemini: { shipped: MODEL_CATALOG.gemini, discover: null },
   };
 }
 
@@ -44,7 +45,12 @@ test("the shared response is exhaustive and rejects every bounded field outside 
     refreshedAt: "2026-08-18T15:00:00.000Z",
     problem: null,
   } as const;
-  const valid = { claude: { ...catalog, source: "shipped", refreshedAt: null }, codex: { ...catalog, source: "shipped", refreshedAt: null }, pi: catalog };
+  const valid = {
+    claude: { ...catalog, source: "shipped", refreshedAt: null },
+    codex: { ...catalog, source: "shipped", refreshedAt: null },
+    pi: catalog,
+    gemini: { ...catalog, source: "shipped", refreshedAt: null },
+  };
   assert.equal(HarnessModelCatalogsSchema.safeParse(valid).success, true);
   assert.equal(HarnessModelCatalogsSchema.safeParse({ ...valid, pi: undefined }).success, false);
   assert.equal(HarnessModelCatalogsSchema.safeParse({ ...valid, extra: catalog }).success, false);
@@ -90,6 +96,7 @@ test("every harness explicitly owns shipped models and a discovery decision", ()
   assert.equal(typeof HARNESSES.claude.models.discover, "function");
   assert.equal(typeof HARNESSES.codex.models.discover, "function");
   assert.equal(typeof HARNESSES.pi.models.discover, "function");
+  assert.equal(typeof HARNESSES.gemini.models.discover, "function");
 });
 
 test("the browser's discovery flag and the server's probe are one fact in two files", () => {

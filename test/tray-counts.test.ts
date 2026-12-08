@@ -1,44 +1,11 @@
 import assert from "node:assert/strict";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
-import test, { type TestContext } from "node:test";
-import { startTrayCounts, type TrayCounts } from "../src/main/tray-counts.ts";
+import test from "node:test";
+import { countsFrame, trayFixture } from "./helpers/tray-counts-fixture.ts";
 import { DAEMON_PROTOCOL_CAPABILITIES, EVENT_STREAM_HEARTBEAT_MS } from "../src/shared/daemon-protocol.ts";
 
 const initial = { needsYou: 0, working: 1, idle: 0, backlog: 2 };
 const next = { ...initial, needsYou: 1, working: 0 };
-const countsFrame = (counts: TrayCounts) => `event: report_counts\ndata: ${JSON.stringify(counts)}\n\n`;
-
-function trayFixture(
-  t: TestContext,
-  readFallback: (options: RequestInit) => Promise<Response>,
-  readHealth?: () => Promise<Response>,
-) {
-  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
-  const origin = "http://127.0.0.1:7317";
-  const requests: string[] = [];
-  const readers: ReadableStreamDefaultController<Uint8Array>[] = [];
-  const streamSignals: AbortSignal[] = [];
-  const received: (TrayCounts | null)[] = [];
-  t.mock.method(globalThis, "fetch", async (input: string, options: RequestInit) => {
-    const path = new URL(input).pathname;
-    requests.push(path);
-    if (path === "/api/report/counts") return readFallback(options);
-    if (path === "/api/health" && readHealth) return readHealth();
-    assert.equal(path, "/events");
-    assert.equal(new URL(input).searchParams.get("report_counts"), "1");
-    assert.ok(options.signal);
-    streamSignals.push(options.signal);
-    return new Response(new ReadableStream<Uint8Array>({
-      start(controller) { readers.push(controller); },
-    }), { headers: { "content-type": "text/event-stream" } });
-  });
-
-  const frame = (data: string, stream = 0) =>
-    readers[stream]!.enqueue(new TextEncoder().encode(data));
-  const stop = startTrayCounts(origin, counts => received.push(counts));
-  t.after(stop);
-  return { frame, readers, requests, received, streamSignals, stop };
-}
 
 for (const [name, missingCounts] of [
   ["404 fallback", () => new Response(null, { status: 404 })],
@@ -260,3 +227,23 @@ for (const [name, message] of [
     assert.deepEqual(received, [initial]);
   });
 }
+
+test("tray counts keep the daemon's Inbox figures, and parse a frame without them as before", async t => {
+  let fallback = async () => Response.json({ ...next, inbox: { asks: 4, blocking: 3, stillWorking: 1, unreadReports: 2, held: false, needYou: 1, working: 0 } });
+  const { frame, readers, received } = trayFixture(t, () => fallback());
+  const inbox = { asks: 6, blocking: 5, stillWorking: 1, unreadReports: 0, held: false, needYou: 3, working: 5 };
+  frame(countsFrame({ ...initial, sessions: 3, exited: 0, inbox }));
+  await setImmediate();
+  frame(countsFrame({ ...next, sessions: 3, exited: 0 }));
+  await setImmediate();
+  // A malformed Inbox object is dropped, never the counts around it.
+  frame(countsFrame({ ...next, inbox: { asks: -1 } }));
+  await setImmediate();
+  assert.deepEqual(received, [{ ...initial, inbox }, next, next]);
+  assert.equal("inbox" in received[1]!, false, "an older daemon's frame carries no inbox key");
+
+  readers[0]!.error(new Error("connection lost"));
+  await setImmediate();
+  assert.deepEqual(received.at(-1), { ...next, inbox: { asks: 4, blocking: 3, stillWorking: 1, unreadReports: 2, held: false, needYou: 1, working: 0 } });
+  fallback = async () => Response.json(next);
+});

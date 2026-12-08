@@ -1,5 +1,7 @@
 import { useChordCapture } from "../lib/useChordCapture.ts";
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
+import { resolveFeatureFlag } from "@shared/feature-flags.ts";
+import { FeatureFlagsContext } from "../useFeatureFlag.ts";
 import {
   ACTIONS,
   type ActionId,
@@ -38,6 +40,8 @@ function labelOf(id: ActionId): string {
  */
 export function KeyboardPanel(): React.JSX.Element {
   const { bindings, isCustom, hasCustom, previewReset } = useKeybindings();
+  // A gated action (`ActionDef.featureFlag`) is listed only while its flag is on.
+  const featureFlags = useContext(FeatureFlagsContext);
   const [hints, setHints] = useKeybindingHints();
   const hintsDescId = useId();
   const [recording, setRecording] = useState<ActionId | null>(null);
@@ -108,7 +112,7 @@ export function KeyboardPanel(): React.JSX.Element {
       {GROUPS.map((group) => (
         <div className="settings-group" key={group.key}>
           <p className="settings-group-label">{group.label}</p>
-          {ACTIONS.filter((a) => a.group === group.key).map((a) => {
+          {ACTIONS.filter((a) => a.group === group.key && (!a.featureFlag || resolveFeatureFlag(a.featureFlag, featureFlags))).map((a) => {
             const chord = bindings[a.id];
             const formattedChord = formatChord(chord);
             const custom = isCustom(a.id);

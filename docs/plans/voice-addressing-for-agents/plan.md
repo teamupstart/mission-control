@@ -46,7 +46,7 @@ from the operator's reviews.
 | V6 | Mute by a configurable system-wide hotkey and by a click on the tray icon. |
 | V7 | While another app uses the microphone, voice auto-mutes by default. During auto-mute, holding the hotkey is push-to-talk and a tap still toggles mute. |
 | V8 | The existing tray icon shows four states: listening, muted, auto-muted for a call, push-to-talk active. |
-| V9 | Audio stays in the listener process. Routed utterances are kept as the delivered message. Everything else is discarded and not written to disk. A short in-memory Recently heard list shows recent utterances and why each did or did not route. |
+| V9 | Audio stays in the listener process. Routed utterances are kept as the delivered message. Everything else is discarded and not written to disk. A short in-memory Recently heard list shows recent utterances and why each did or did not route. Note (2026-12-07): since database schema 116 (`voice_heard_log`, `src/server/db.ts`; commit `8c50dfc46`, 2026-12-05) the heard log keeps the text of every Recently heard entry on disk for seven days, for routing analysis ([docs/voice.md](../../voice.md#the-heard-log)); resending a lost message reads Recently heard in memory only, never that log ([docs/plans/voice-resend-last-message/plan.md](../voice-resend-last-message/plan.md)). |
 | V10 | The recognizer is primed with the live roster of names. |
 | V11 | An utterance that starts with a known name and a pause sends the rest of the utterance to that agent verbatim. |
 | V12 | Phonetic near-misses ("Steven", "Steve's") resolve to the name at once. |

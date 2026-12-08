@@ -221,12 +221,58 @@ export function validateEpisodeResume(e: ManagedEpisode): void {
   if (!ownedGenerationsMatch(e)) throw new Error("The task binding or reserved checkout generation changed");
 }
 
+/** Recovery capture rechecks that this exact owned generation is still the episode's, at this path. */
+export function ownedCheckoutCurrent(episodeId: string, repoRoot: string, path: string, generation: string): boolean {
+  const e = managedEpisode(episodeId);
+  if (!e?.taskId || !ownedGenerationsMatch(e)) return false;
+  const task = getTask(e.taskId)!;
+  const ref = taskRepoRefs(task).find(r => r.repoRoot === repoRoot && r.worktreePath === path);
+  return !!ref && checkoutGenerations(task)[ref.position] === generation;
+}
+
+/**
+ * Whether an end obligation's checkout may proceed past shutdown: the episode ended, its launch
+ * receipt is resolved, and the shutdown verified for this checkout belongs to the same session
+ * incarnation that requested the end. Recovery capture and guarded return both ask this one owner;
+ * each keeps its own hold handling.
+ */
+export function endObligationShutdownVerified(checkout: {
+  episode_id: string; shutdown_at: number | null; shutdown_session_id: string | null; end_session_id: string | null;
+}): boolean {
+  const episode = openDb().prepare("SELECT state, receipt, end_session_id FROM managed_episodes WHERE id=?").get(checkout.episode_id);
+  return !!episode && episode.state === "ended" && !episode.receipt && !!checkout.shutdown_at &&
+    checkout.shutdown_session_id === checkout.end_session_id && checkout.end_session_id === episode.end_session_id;
+}
+
+/**
+ * Guarded return's ownership check for one reserved checkout: the task is still this episode's,
+ * this exact generation is still reserved and unreturned, and the task binds that generation at
+ * this repository and path. Each checkout is judged on its own, so a sibling whose reference was
+ * kept for a replacement at its old path cannot hold this one.
+ */
+export function reservedCheckoutCurrent(episodeId: string, repoRoot: string, path: string, generation: string): boolean {
+  const e = managedEpisode(episodeId);
+  if (!e?.taskId) return false;
+  const task = getTask(e.taskId);
+  if (!task || episodeForTask(task)?.id !== e.id) return false;
+  const reserved = openDb().prepare(`SELECT 1 FROM managed_episode_checkouts WHERE episode_id=? AND repo_root=? AND generation=?
+    AND return_state IS NULL`).get(episodeId, repoRoot, generation);
+  return !!reserved && taskCheckoutGeneration(task, repoRoot, path) === generation;
+}
+
+/** The generation a task currently binds at this repository and path, or null when it binds none. */
+export function taskCheckoutGeneration(task: Task, repoRoot: string, path: string): string | null {
+  const ref = taskRepoRefs(task).find(r => r.repoRoot === repoRoot && r.worktreePath === path);
+  return ref ? checkoutGenerations(task)[ref.position] ?? null : null;
+}
+
 function ownedGenerationsMatch(e: ManagedEpisode): boolean {
   if (!e.taskId) return e.checkouts.length === 0;
   const task = getTask(e.taskId);
   if (!task || episodeForTask(task)?.id !== e.id) return false;
   const identities = checkoutGenerations(task);
-  const held = openDb().prepare("SELECT generation FROM managed_episode_checkouts WHERE episode_id=?").all(e.id);
+  // A settled return released its generation; only the checkouts still reserved must match.
+  const held = openDb().prepare("SELECT generation FROM managed_episode_checkouts WHERE episode_id=? AND return_state IS NULL").all(e.id);
   return held.length === taskRepoRefs(task).filter(ref => ref.worktreePath).length &&
     held.every(row => identities.includes(String(row.generation)));
 }
@@ -250,6 +296,10 @@ export function managedRestoreState(sessionId: string): string | undefined {
 }
 
 export const RECENT_CLOSED_EPISODE_LIMIT = 50;
+/** An accepted episode in `ended`, looked up by id, not limited to the recent history window. */
+export function episodeEnded(id: string): boolean {
+  return !!openDb().prepare("SELECT 1 FROM managed_episodes WHERE id=? AND refusal IS NULL AND state='ended'").get(id);
+}
 export function episodeHistory(): ManagedEpisodeView[] {
   const db = openDb();
   const pending = db.prepare(select + " WHERE refusal IS NULL AND state IN ('ending','recoverable') ORDER BY rowid DESC").all();

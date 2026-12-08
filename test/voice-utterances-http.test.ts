@@ -13,6 +13,9 @@ import { playRecording } from "../src/voice-listener/playback.ts";
 import { FakeVoiceListener } from "./helpers/fake-voice-listener.ts";
 import { voiceHostTimeUs } from "../src/server/voice/host-clock.ts";
 
+// After the helper has pointed the state home at its fixture.
+const { openDb } = await import("../src/server/db.ts");
+
 const resolved = (id: string) => registry.voiceRouter!.resolution(id) ?? Promise.resolve();
 let reportUs = 0;
 function orderedShellReport(snapshot: object, auth: string) {
@@ -1430,22 +1433,54 @@ test("a spoken pick for a departed candidate records why the unsure card stays o
   assert.deepEqual([cards.at(-1)?.state, cards.at(-1)?.parts[0]?.target?.name], ["pending", "Steve"]);
 });
 
-test("ignored, pending and cancelled captures leave no transcript in the daemon state directory", async () => {
-  const marker = randomUUID();
+/** Speak an ignored, a cancelled and a pending capture that all carry `marker`, and read them back. */
+async function sayMarked(marker: string, cancelId: string) {
   await say("Morning " + marker);
-  await say("Steve remember " + marker, "cancel-this");
+  await say("Steve remember " + marker, cancelId);
   await say("Will pending " + marker);
-  await act("cancel-this", "cancel");
+  await act(cancelId, "cancel");
   const response = await app.request("/api/voice/heard", { headers: { host: "localhost" } });
   assert.equal(response.headers.get("cache-control"), "no-store");
   const { entries } = await response.json() as { entries: HeardEntry[] };
-  assert.deepEqual(entries.map((entry) => entry.outcome), ["pending", "cancelled", "ignored"]);
-  assert.ok(entries.every((entry) => entry.text.includes(marker)));
+  assert.deepEqual(entries.slice(0, 3).map((entry) => entry.outcome), ["pending", "cancelled", "ignored"]);
+  assert.ok(entries.slice(0, 3).every((entry) => entry.text.includes(marker)));
+}
+
+/** The state directory's files whose bytes hold `marker`. */
+function filesHolding(marker: string) {
   const files = readdirSync(home, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
   assert.ok(files.some((file) => file.name === "harness.db"));
-  for (const file of files) {
-    assert.equal(readFileSync(join(file.parentPath, file.name)).includes(marker), false, file.name);
-  }
+  return files.filter((file) => readFileSync(join(file.parentPath, file.name)).includes(marker)).map((file) => file.name);
+}
+
+const putVoiceConfig = (patch: object) => app.request("/api/voice/config", { method: "PUT",
+  headers: { host: "localhost", "content-type": "application/json" }, body: JSON.stringify(patch) });
+
+test("with the heard log off, ignored, pending and cancelled captures leave no transcript in the daemon state directory", async (t) => {
+  assert.equal((await putVoiceConfig({ heardLog: false })).status, 200);
+  t.after(async () => { await putVoiceConfig({ heardLog: true }); });
+  const marker = randomUUID();
+  await sayMarked(marker, "cancel-off");
+  assert.deepEqual(filesHolding(marker), []);
+});
+
+test("with the heard log on, the transcript is kept only in its table, and Clear log leaves none on disk", async () => {
+  const marker = randomUUID();
+  await sayMarked(marker, "cancel-on");
+  const holding = filesHolding(marker);
+  assert.ok(holding.length > 0);
+  assert.ok(holding.every((name) => /^harness\.db(-wal)?$/.test(name)), holding.join(", "));
+  // No table but the heard log holds the text.
+  const d = openDb();
+  const tables = (d.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((row) => row.name);
+  const holders = tables.filter((table) => (d.prepare(`SELECT * FROM "${table}"`).all() as unknown[])
+    .some((row) => JSON.stringify(row, (_key, value) => value instanceof Uint8Array ? Buffer.from(value).toString("latin1") : value).includes(marker)));
+  assert.deepEqual(holders, ["voice_heard_log"]);
+  assert.equal((d.prepare("SELECT COUNT(*) AS n FROM voice_heard_log WHERE text LIKE ?").get(`%${marker}%`) as { n: number }).n, 3);
+  assert.equal((await app.request("/api/voice/heard/log", { method: "DELETE", headers: { host: "localhost" } })).status, 204);
+  assert.deepEqual(filesHolding(marker), []);
+  // Recently heard still shows them, from memory.
+  assert.ok((await readHeard()).slice(0, 3).every((entry) => entry.text.includes(marker)));
 });
 
 test("Recently heard measures the pause between aligned words and leaves unclear timings empty", async (t) => {
@@ -1837,20 +1872,20 @@ async function setupDirectCountdown(t: TestContext, captureSeconds?: 300) {
   const poll = await app.request("/voice/listener/directive", { headers: { "x-harness-token": token, "x-voice-listener-id": listenerId } });
   const { localHold } = await poll.json();
   assert.ok(localHold?.grant);
-  const submit = async (press: number, text: string, release?: number) => {
+  const submit = async (press: number, text: string, release?: number, id?: string) => {
     const res = await app.request(utterancePath(`${localHold.grant}:${press}`), { method: "POST",
       headers: { "content-type": "application/json", "x-harness-token": token, "x-voice-listener-id": listenerId,
         "x-voice-capture-start-host-us": String(press), "x-voice-speech-start-host-us": String(press),
         "x-voice-capture-end-host-ms": String(Math.floor(voiceStateStore.hostNowUs() / 1000)),
         ...(release !== undefined && { "x-voice-local-release-us": String(release) }) },
-      body: JSON.stringify(capture(text)) });
+      body: JSON.stringify(capture(text, id)) });
     return res.json();
   };
   return { submit, localHold };
 }
 
 for (const replaceGrant of [false, true]) {
-  test(`withdrawing the direct grant during an armed countdown cancels delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
+  test(`withdrawing the direct grant during an armed countdown fails delivery${replaceGrant ? " even after rearming" : ""}`, async t => {
     const { submit, localHold } = await setupDirectCountdown(t);
     const press = voiceStateStore.hostNowUs();
     t.mock.timers.tick(100);
@@ -1873,7 +1908,7 @@ for (const replaceGrant of [false, true]) {
     t.mock.timers.tick(2_500);
     const afterDeadline = await readDirective();
     assert.equal(afterDeadline.headers.get("x-voice-onset-check"), null);
-    assert.equal(cards.at(-1)?.state, "cancelled");
+    assert.equal(cards.at(-1)?.state, "failed");
     assert.deepEqual(queued("Will"), []);
   });
 }
@@ -1932,7 +1967,105 @@ test("direct countdown reconciles a stalled spoken Cancel before sending, even w
   assert.deepEqual(await submit(last, "Will check the logs", voiceStateStore.hostNowUs()), { accepted: true });
   t.mock.timers.tick(2_500);
   assert.deepEqual(await acknowledge(await check(), false), { accepted: true });
-  assert.equal(cards.at(-1)?.state, "cancelled");
+  assert.equal(cards.at(-1)?.state, "failed");
+});
+
+test("missing desktop onset confirmation fails visibly and a late acknowledgement cannot send", async t => {
+  const { submit } = await setupDirectCountdown(t, 300);
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(press, "Will check the build", voiceStateStore.hostNowUs()), { accepted: true });
+  t.mock.timers.tick(2_500);
+  const directive = await app.request("/voice/listener/directive", {
+    headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+  });
+  const id = directive.headers.get("x-voice-onset-check");
+  assert.ok(id);
+  t.mock.timers.tick(4_999);
+  await Promise.resolve(); // Let a prematurely resolved check update its card.
+  assert.equal(cards.at(-1)?.state, "pending");
+  assert.deepEqual(queued("Will"), []);
+  t.mock.timers.tick(1);
+  await Promise.resolve();
+  assert.equal(cards.at(-1)?.state, "failed");
+  assert.match(cards.at(-1)?.detail ?? "", /Recently heard/);
+  assert.deepEqual(queued("Will"), []);
+  assert.deepEqual(await (await post("/voice/listener/onset-check", { id, reported: true }, token)).json(), { accepted: false });
+});
+
+test("missing desktop onset confirmation fails the message part and preserves the immediate Stop receipt", async t => {
+  const { submit } = await setupDirectCountdown(t);
+  t.mock.method(model, "decide", () => ({ rung: "job", answers: [{ choice: "split", confidence: 1 }], detail: "scripted" }));
+  const id = randomUUID();
+  const before = interrupts.length;
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  assert.deepEqual(await submit(press, "Steve, stop, and Will, inspect the build", voiceStateStore.hostNowUs(), id), { accepted: true });
+  await resolved(id);
+  const pending = cards.at(-1)!;
+  assert.equal(pending.id, id);
+  assert.equal(pending.state, "pending");
+  assert.deepEqual(pending.parts.map(part => part.outcome), ["sent", undefined]);
+  assert.deepEqual(interrupts.slice(before), ["sdk:Steve"]);
+
+  t.mock.timers.tick(2_500);
+  const directive = await app.request("/voice/listener/directive", {
+    headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+  });
+  assert.ok(directive.headers.get("x-voice-onset-check"));
+  t.mock.timers.tick(5_000);
+  await Promise.resolve();
+  const receipt = cards.at(-1)!;
+  assert.equal(receipt.id, id);
+  assert.equal(receipt.state, "failed");
+  assert.deepEqual(receipt.parts[0], pending.parts[0]);
+  assert.equal(receipt.parts[1]?.outcome, "failed");
+  assert.match(receipt.parts[1]?.detail ?? "", /Recently heard/);
+  assert.deepEqual(queued("Will"), []);
+  assert.deepEqual(interrupts.slice(before), ["sdk:Steve"]);
+});
+
+test("missing desktop onset confirmation fails the message while its mixed-card Stop is still in progress", async t => {
+  const { submit } = await setupDirectCountdown(t);
+  t.mock.method(model, "decide", () => ({ rung: "job", answers: [{ choice: "split", confidence: 1 }], detail: "scripted" }));
+  const stop = deferred();
+  const driver = t.mock.method(sdk, "interrupt", async () => { await stop.promise; return "idle"; });
+  const id = randomUUID();
+  const press = voiceStateStore.hostNowUs();
+  t.mock.timers.tick(100);
+  try {
+    assert.deepEqual(await submit(press, "Steve, stop, and Will, inspect the build", voiceStateStore.hostNowUs(), id), { accepted: true });
+    await resolved(id);
+    assert.equal(driver.mock.callCount(), 1);
+
+    t.mock.timers.tick(2_500);
+    const directive = await app.request("/voice/listener/directive", {
+      headers: { "x-harness-token": token, "x-voice-listener-id": listenerId },
+    });
+    assert.ok(directive.headers.get("x-voice-onset-check"));
+    t.mock.timers.tick(5_000);
+    await Promise.resolve();
+    const interim = cards.at(-1)!;
+    assert.equal(interim.id, id);
+    assert.equal(interim.state, "failed");
+    assert.equal(interim.parts[0]?.immediateStop, true);
+    assert.deepEqual(interim.parts.map(part => part.outcome), [undefined, "failed"]);
+    assert.match(interim.parts[1]?.detail ?? "", /Recently heard/);
+    assert.deepEqual(registry.snapshot().voiceCards, [interim]);
+    assert.deepEqual(queued("Will"), []);
+  } finally {
+    stop.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+
+  const final = cards.at(-1)!;
+  assert.equal(final.id, id);
+  assert.equal(final.state, "failed");
+  assert.deepEqual(final.parts.map(part => part.outcome), ["sent", "failed"]);
+  assert.match(final.parts[1]?.detail ?? "", /Recently heard/);
+  assert.deepEqual(registry.snapshot().voiceCards, []);
+  assert.deepEqual(queued("Will"), []);
+  assert.equal(driver.mock.callCount(), 1);
 });
 
 for (const ageUs of [330_000_000, 330_000_001]) {

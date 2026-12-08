@@ -215,12 +215,12 @@ export function SpokenReplies({ state, voice }: { state: Pick<VoiceConfigState, 
         <div className="kb-row-text">
           <span className="kb-row-label">Say who you focused</span>
           <span className="kb-row-desc">
-            After a voice focus, say one short line such as “You're talking to Steve.” in Mission
-            Control's voice.
+            After “focus”, “switch to” or “swap to” and a name opens a conversation, say one short
+            line such as “You're talking to Steve.” in Mission Control's voice.
           </span>
         </div>
         <div className="kb-row-controls">
-          <Tooltip label="Say one short line after “focus” and a name opens a conversation">
+          <Tooltip label="Say one short line after “focus”, “switch to” or “swap to” and a name opens a conversation">
             <label className="skill-switch">
               <input type="checkbox" checked={config?.focusSpoken ?? true} disabled={!config}
                 onChange={e => void update({ focusSpoken: e.target.checked })} aria-label="Say who you focused" />

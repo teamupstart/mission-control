@@ -757,8 +757,8 @@ export function VoiceSettingsPanel({
         <div className="kb-row-text">
           <span className="kb-row-label">Bring Mission Control forward</span>
           <span className="kb-row-desc">
-            When you say “focus” and a name while another app is in front, bring Mission Control
-            forward with the cursor in that message box. Off: the conversation is prepared and a
+            When you say “focus”, “switch to” or “swap to” and a name while another app is in
+            front, bring Mission Control forward with the cursor in that message box. Off: the conversation is prepared and a
             notice says to switch.
           </span>
         </div>

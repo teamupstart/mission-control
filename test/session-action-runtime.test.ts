@@ -211,7 +211,9 @@ interface HarnessOptions {
   /** Make the pane positively reject the write, the way a guard or a busy pane does. */
   refuseInject?: boolean;
   /** Decide one write's outcome after the guards pass; null lets it land as usual. */
-  interceptInject?: (payload: string) => Promise<{ ok: false; error: string; pasted: boolean; submitVerified: false } | null>;
+  interceptInject?: (payload: string) => Promise<{ ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean } | null>;
+  /** Awaited after the claim and before the first-write guard, as a pane mode probe is. */
+  holdBeforeWrite?: () => Promise<void>;
   clientMessageIds?: boolean;
   terminal?: InjectDeps;
   submitVerified?: boolean;
@@ -336,6 +338,7 @@ async function harness(sessionId: string, options: HarnessOptions = {}) {
         options.beforeInjectWrite(payload);
       }
       const target: { clientMessageId?: string } | undefined = options.clientMessageIds ? {} : undefined;
+      if (options.holdBeforeWrite) await options.holdBeforeWrite();
       const blocked = beforeWrite?.(undefined, target);
       if (blocked) return { ok: false, error: blocked, pasted: false, submitVerified: false };
       // `pasted: false` is a POSITIVE refusal: the write was attempted and the pane rejected
@@ -2108,7 +2111,7 @@ test("a refused packet blocks the action, and no restart quietly prepares anothe
 
 /** Hold the first write open, as a driver being torn down holds a send it never accepts; `release`
  * answers it with `answer`, and every later write lands normally. */
-function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false }) {
+function shutdownMidSend(answer: { ok: false; error: string; pasted: boolean; submitVerified: false; paneBlocked?: boolean }) {
   let release: () => void = () => {};
   let held = false;
   return {
@@ -2170,9 +2173,58 @@ test("no packet starts a write once the workflow runtime is stopping", async () 
       requestId: "retry-while-stopping", expectedSessionId: binding.sessionId!, expectedNoteKey: binding.noteKey,
     });
     await stopping;
-    assert.equal(retried.ok, true);
+    // Refused before anything is recorded, so the same request is still answerable after a restart.
+    assert.equal(retried.ok, false);
+    assert.equal(!retried.ok && retried.reason, "session_unavailable");
+    assert.ok(!h.store.listEvents(runId).some((event) => event.kind === "delivery_retry_completed"));
     assert.equal(h.store.getDelivery(delivery.id)?.state, "refused", "the write was never claimed");
     assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a stop that begins before the first write holds that write for the restart", async () => {
+  let release: () => void = () => {};
+  let held = false;
+  const h = await harness("shutdown-before-write", {
+    holdBeforeWrite: async () => {
+      if (held) return;
+      held = true;
+      await new Promise<void>((resolve) => { release = resolve; });
+    },
+  });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => held, "the packet never reached its first write");
+    const restarted = h.restartDaemon();
+    release();
+    await restarted;
+    await waitFor(() => h.store.listDeliveries(runId).some((item) => item.state === "delivered"), "never redelivered");
+    const interrupted = h.store.listEvents(runId).find((event) => event.kind === "delivery_interrupted");
+    assert.equal((interrupted?.payload as { reason?: string } | undefined)?.reason, "workflow_runtime_stopping");
+    assert.equal(h.injected.length, 1, "nothing was written while stopping, and the restart wrote it once");
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a pane that refuses the write while the daemon stops keeps the refusal", async () => {
+  const send = shutdownMidSend({ ok: false, error: "pane_blocked", pasted: false, paneBlocked: true, submitVerified: false });
+  const h = await harness("shutdown-pane-refusal", { interceptInject: send.interceptInject });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => send.held, "the packet never reached the write");
+    const restarted = h.restartDaemon();
+    send.release();
+    await restarted;
+    await h.manager.sweepSessionActions(SETTLED());
+    const delivery = h.store.listDeliveries(runId).find((item) => item.kind === "session_action")!;
+    assert.equal(delivery.state, "refused", "a pane refusal is not the shutdown's doing");
+    assert.ok(!h.store.listEvents(runId).some((event) => event.kind === "delivery_interrupted"));
+    assert.deepEqual(h.injected, []);
+    // Still one click from being sent, on the operator's word.
+    assert.equal(h.store.runSummary(runId)?.recovery?.redeliversSessionAction, true);
   } finally {
     await h.stop();
   }
@@ -2306,6 +2358,22 @@ test("a refused packet whose skill invocation went stale is never offered for re
     assert.match(!fromDeliveries.ok ? fromDeliveries.message : "", /cannot be sent again from here/);
     assert.equal(h.store.getDelivery(delivery.id)?.state, "refused");
     assert.deepEqual(h.injected, []);
+  } finally {
+    await h.stop();
+  }
+});
+
+test("a Preview binding is never offered Send the action again", async () => {
+  const h = await harness("refused-preview", { deliveryMode: "preview" });
+  try {
+    const runId = await runToAction(h);
+    await waitFor(() => h.store.listDeliveries(runId).length === 1, "no packet was prepared");
+    const delivery = h.store.listDeliveries(runId)[0]!;
+    // What a reattach does to a prepared packet: it waits, refused, for its target to be confirmed.
+    assert.ok(h.store.requireDeliveryRetryConfirmation(delivery.id));
+    await h.manager.sweepSessionActions(SETTLED());
+    assert.equal(h.store.getRun(runId)?.currentPhase, "session_action_blocked");
+    await assertNotRedeliverable(h, runId, delivery.id, "preview");
   } finally {
     await h.stop();
   }

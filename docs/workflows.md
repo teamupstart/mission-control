@@ -781,7 +781,8 @@ write away. The action blocks as `delivery_refused`, and a restart never sends i
 own, because nobody re-authorized the write. The run's next move is **Send the action again**,
 offered through `retry`. The Deliveries tab's **Retry** does the same. Both re-arm the same packet,
 return the action to waiting and send the packet once, spending no repair round. They are offered
-while the binding still names the session and conversation the packet was addressed to. A write
+on a Live binding, while it still names the session and conversation the packet was addressed
+to. A write
 that may have landed is **Delivery uncertain** instead, and is never offered this way. A refusal
 caused by the daemon itself stopping is not a refusal at all; see
 [Live repair delivery](#live-repair-delivery-and-foreman-completion).
@@ -3039,9 +3040,12 @@ mark it delivered or type the required confirmation to discard it and create a n
 round.
 
 A write that the daemon's own shutdown cuts off is neither. From the moment the daemon starts
-to stop, no packet begins a write. A send already in flight that the stopping driver then
-turns away goes back to **Prepared**, with a `delivery_interrupted` event, instead of being
-recorded as refused. The next daemon's startup recovery offers that prepared packet once,
+to stop, no packet begins a write, including one whose claim came just before the stop. A send
+already in flight that the stopping driver then turns away goes back to **Prepared**, with a
+`delivery_interrupted` event, instead of being recorded as refused. A refusal the pane or a
+delivery guard makes during shutdown is still a refusal. A Deliveries retry asked for while the
+daemon is stopping is refused before anything is recorded, so the same request works after the
+restart. The next daemon's startup recovery offers that prepared packet once,
 through the same consent gates, so a run interrupted mid-delivery resumes without operator
 action. A write that may have landed before the process exited still becomes **Delivery
 uncertain** and waits for you.

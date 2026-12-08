@@ -10416,7 +10416,8 @@ export class WorkflowStore {
       ? run.gateState : null;
     const submission = this.latestSubmissionIdentity(run.id);
     const binding = this.getBinding(run.bindingId);
-    if (!submission || binding?.state !== "active" || !binding.sessionId) return null;
+    // Only Live sends a re-armed packet; Preview offers no send to answer with.
+    if (!submission || binding?.state !== "active" || !binding.sessionId || binding.deliveryMode !== "live") return null;
     for (const attempt of this.listAttempts(submission.id)) {
       if (!attempt.sessionAction || this.latestAttemptForNode(submission.id, attempt.nodeId)?.id !== attempt.id) continue;
       const parsed = SessionActionAttemptStateSchema.safeParse(attempt.output);

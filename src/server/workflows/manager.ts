@@ -615,6 +615,8 @@ interface PublicationReadback {
  */
 const WORKFLOW_SESSION_ACTION_SESSION_GRACE_MS = 10 * 60_000;
 const SESSION_ACTION_DECISIONS_STALE = "session_action_operator_decisions_stale";
+/** The write guard's answer once the runtime is stopping: an interruption, never a refusal. */
+const WORKFLOW_RUNTIME_STOPPING = "workflow_runtime_stopping";
 
 /**
  * The recovery half of a recoverable `session_lost` block's stored detail.
@@ -4532,6 +4534,14 @@ export class WorkflowManager {
         reason: "invalid_delivery_state",
         message: "Only a positively refused delivery can be retried",
         current: delivery,
+      };
+    }
+    // Refused before anything is recorded, so the same request can be retried after the restart.
+    if (this.stopping) {
+      return {
+        ok: false,
+        reason: "session_unavailable",
+        message: "Mission Control is restarting; retry this delivery once it is back",
       };
     }
     const targeted = this.store.confirmDeliveryRetryTarget(
@@ -8602,11 +8612,15 @@ export class WorkflowManager {
     let clientMessageId: string | undefined;
     let terminalSubmit: ReturnType<typeof terminalSubmissionBoundary> = null;
     let competingSend = false;
+    let guardRefused = false;
     let stopObservingSends: (() => void) | undefined;
     const reserveAtWrite: PromptWriteGuard = (phase, receiptTarget) => {
       const block = this.deliveryBlock(sending, expectedPane)
         ?? (sending.kind === "inspector_feedback" && !this.inspectorFeedbackIsCurrent(sending)
           ? "inspector_feedback_superseded" : null);
+      if (block) guardRefused = true;
+      // A stop that began after the claim still stops the first write; a pasted packet keeps its Enter.
+      if (!block && this.stopping && phase !== "submit" && !receipt) return WORKFLOW_RUNTIME_STOPPING;
       if (block || phase === "preflight") return block;
       if (phase === "submit") {
         terminalSubmit = receipt ? terminalSubmissionBoundary(sessionMessages(this.registry.getSession(session.id)!)) : null;
@@ -8679,9 +8693,8 @@ export class WorkflowManager {
         // authorship on file, and the cost of being wrong that way is one suppressed retype.
         // Only a reservation this send made: a refused one recorded nothing, and releasing would
         // give back an earlier reservation of the same text.
-        // A daemon stopping mid-send tears the driver down under it. That is an interruption,
-        // not a refusal: nothing landed, so the packet goes back to `prepared` for the restart.
-        const interrupted = this.stopping;
+        // Shutdown tearing the driver down is an interruption; a pane or guard refusal stays one.
+        const interrupted = this.stopping && !result.paneBlocked && !guardRefused && attributionRefused === null;
         const requeue = interrupted || result.error === "inspector_feedback_superseded"
           || result.error === PAUSED_SESSION_REASON;
         const reason = result.paneBlocked ? "pane_blocked" : (result.error ?? "delivery_refused");

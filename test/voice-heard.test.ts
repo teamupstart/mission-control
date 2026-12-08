@@ -6,7 +6,7 @@ import { before, test } from "node:test";
 import { ensureNativeStateLockAddon } from "./helpers/native-state-lock.ts";
 import { RecentlyHeard, VoiceRouter } from "../src/server/voice/router.ts";
 import type { SpokenName } from "../src/shared/voice-names.ts";
-import type { VoiceCard, VoiceUtterance } from "../src/shared/voice-routing.ts";
+import type { HeardEntry, VoiceCard, VoiceUtterance } from "../src/shared/voice-routing.ts";
 
 before(() => { ensureNativeStateLockAddon(); });
 
@@ -229,4 +229,28 @@ test("reconnect receipts retain the latest outcome per card within the history b
   history.recordCard(card);
   assert.deepEqual(history.receiptsAfter(start), [card]);
   assert.deepEqual(history.receiptsAfter(new RecentlyHeard().receiptCursor), []);
+});
+
+test("Recently heard links a resend command to its source and the source to its resend, in the table and the tray", () => {
+  const now = 100_000;
+  const source: HeardEntry = { id: "source", time: now - 44_000, text: "check the build", outcome: "not-running", rule: "exact", matchedName: "Rex",
+    pauseMs: null, detail: "", message: { parts: [{ words: "check the build", recipient: "Rex", outcome: "not-running" }] },
+    resentBy: { id: "command", recipient: "Luna", state: "delivered", at: now - 4000 } };
+  const command: HeardEntry = { id: "command", time: now - 4000, text: "send that to Luna", outcome: "sent", rule: "resend", matchedName: "Luna",
+    pauseMs: null, detail: "", resendOf: { id: "source", heardAt: now - 44_000, words: "check the build" } };
+  const table = (entry: HeardEntry) => renderToStaticMarkup(createElement("table", null, createElement("tbody", null, createElement(HeardRow, { entry, roster: [], now }))));
+  const tray = (entry: HeardEntry) => renderToStaticMarkup(createElement("ul", null, createElement(HeardRow, { entry, roster: [], now, compact: true })));
+  for (const render of [table, tray]) {
+    assert.match(render(command), /Resends “check the build”, heard 44s ago/);
+    assert.match(render(source), /Resent to Luna 4s ago/);
+    assert.doesNotMatch(render(command), /<button/, "rows offer no actions");
+  }
+  assert.match(table(command), /resend command/);
+  assert.doesNotMatch(table(command), /<mark/, "the command's words are not an address");
+  assert.match(table({ ...source, resentBy: { ...source.resentBy!, state: "pending" } }), /Resending to Luna/);
+  assert.match(table({ ...source, resentBy: { ...source.resentBy!, recipient: null, state: "choosing" } }), /Resending: choosing a recipient/);
+  const labels: Record<string, string> = { "resend-nothing": "nothing to resend", "resend-expired": "too old to resend", "resend-delivered": "already delivered",
+    "resend-in-flight": "still on its way", "resend-duplicate": "already resent", "resend-stop": "a stop is not resent",
+    "resend-two-parts": "two unsent parts", "resend-no-recipient": "no such recipient" };
+  for (const [rule, label] of Object.entries(labels)) assert.match(table({ ...command, rule, resendOf: undefined, outcome: "cancelled" }), new RegExp(label), rule);
 });

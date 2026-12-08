@@ -34,6 +34,8 @@ function outcome(decision: VoiceRouteDecision): PrefixOutcome {
     case "suggest": return `ask:${decision.candidates.map(c => c.name).join("/")}`;
     case "control": return "control";
     case "ignored": return "drop";
+    // No prefix-recovery case is a resend command; the resend corpus scores those (test/voice-resend.test.ts).
+    case "resend": throw new Error("A prefix case matched the resend grammar.");
   }
 }
 

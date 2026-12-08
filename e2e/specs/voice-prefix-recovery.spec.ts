@@ -1,7 +1,5 @@
-import { execFile } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import type { Page } from "@playwright/test";
 import type { DaemonHandle } from "../fixtures/daemon.ts";
 import { artifactsDir } from "../fixtures/artifacts.ts";
@@ -10,6 +8,7 @@ import { say } from "../fixtures/voice.ts";
 import { captureCard, runningAgent, setupCards } from "../fixtures/voice-cards.ts";
 import { openVoiceTab } from "../fixtures/voice-settings.ts";
 import { prefixPlaylist, type PrefixWindow } from "../fixtures/voice-prefix-fixtures.ts";
+import { nativeListener } from "../fixtures/voice-native-listener.ts";
 import {
   PREFIX_AUDIO_ROSTER, PREFIX_HOLDOUT_CASES, PREFIX_SCOUT_CASES, REPORTED_NOISE_WORDS, REPORTED_SIDEKICK_MESSAGES, REPORTED_SIDEKICK_NAME_ONLY,
   UNSAFE_SCORES, approvedRouteChange, excusedUnsafe, isWindowRoute, prefixOpening, reportedText, scorePrefixOutcome,
@@ -17,7 +16,6 @@ import {
 } from "../../test/fixtures/voice-prefix-corpus.ts";
 
 const FLAG = "voice-prefix-recovery";
-const execute = promisify(execFile);
 
 async function setFlag(daemon: DaemonHandle, enabled: boolean) {
   const response = await fetch(daemon.baseURL + "/api/feature-flags", {
@@ -199,19 +197,6 @@ function outcomeOf(entry: Heard): PrefixOutcome {
   // A later name asks split or mention with the first target fixed: the address itself is settled.
   if (["exact", "phonetic", "recovered-prefix", "second-name", "picked"].includes(entry.rule) && entry.matchedName) return `route:${entry.matchedName}`;
   return "drop";
-}
-
-/** The production Swift listener loop, fed the playlist at microphone callback pace into this daemon. */
-async function nativeListener(daemon: DaemonHandle, models: string, wav: string): Promise<number> {
-  const { stdout } = await execute("swift", ["test", "-c", "release", "--package-path", "native/voice-listener",
-    "--filter", "ContinuousSpeechTests.testContinuousDesktopCapture"], {
-    env: { ...process.env, MISSION_LONG_VOICE_NATURAL: "1", MISSION_LONG_VOICE_HELD: "0", MISSION_LONG_VOICE_WAV: wav,
-      MISSION_VOICE_MODEL_DIR: models, MISSION_VOICE_LISTENER_INSTANCE: "desktop-cpu", MISSION_VOICE_DAEMON_URL: daemon.baseURL,
-      MISSION_VOICE_TOKEN_FILE: join(daemon.home, "token") }, timeout: 1_200_000, maxBuffer: 16 * 1024 * 1024,
-  });
-  const fedAt = Number(stdout.match(/feed started at Unix ms (\d+)/u)?.[1]);
-  expect(fedAt, stdout).toBeGreaterThan(0);
-  return fedAt;
 }
 
 interface Row {

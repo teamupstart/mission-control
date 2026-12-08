@@ -103,8 +103,10 @@ status of some project” sends “check the build” to Steve and “give me a 
 some project” to Carol. Each message gets its own Recently heard entry, routing, confirmation
 card and Cancel, and neither contains the separator. Set the word in **Settings > Voice > Listening**
 beside End-of-speech delay. It persists with the other Voice settings. Use one word of letters,
-numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply” and “submit” are refused because they
-are already voice commands. Clear the field to restore “bagel”, or press Escape to abandon an edit.
+numbers, apostrophes or hyphens. “Cancel”, “stop”, “reply”, “submit” and the one-word verbs of
+the [resend command](#resending-a-lost-message) (“send”, “resend”, “re-send”, “forward” and
+“pass”) are refused because they are already voice commands. A separator saved as one of the
+resend verbs before they were reserved reads back as “bagel”. Clear the field to restore “bagel”, or press Escape to abandon an edit.
 Only the standalone word separates, in any letter case and with attached sentence marks such as
 “Bagel.”, so “bagels” and “bagel’s” stay ordinary words. A quoted “"bagel"” is also ordinary text.
 Separators at either end or next to each other leave no empty message. A capture of only the
@@ -801,6 +803,11 @@ share the resume. Each message still has its own outbox row and receipt. Recentl
 Replaying a capture while its outbox row exists reuses that row for the same conversation and spoken words.
 Confirmation changes the outcome to `sent`. Recalling an unsent message changes it to `cancelled`.
 An outstanding card still receives that outcome after its entry leaves Recently heard.
+Once the outbox row has committed, the message counts as queued. If a later step of the handoff
+fails, such as refreshing the session or filing a waiting question, the card and Recently heard
+still show `queued` rather than `failed`. The row still delivers, and its receipt settles the
+card, so such a message is never [resent](#resending-a-lost-message) while its row is still
+on its way. A failure before the row commits is still `failed`, and its words can be resent.
 If writing the delivery receipt fails, the card keeps its queue status while the daemon retries
 the database write. A successful retry publishes the receipt without sending the message again.
 A confirmed transport refusal requeues its outbox claim and withdraws its transcript reservation
@@ -853,6 +860,117 @@ A confirmed terminal delivery has a 24-hour window to match its transcript turn.
 one final binding pass and deletes the payload if it still has no match. If the transcript stays
 unavailable, cleanup keeps the unbound payload for the daemon's orphan retention period (seven
 days by default). A bound disclosure stays available in the conversation.
+
+## Resending a lost message
+
+When a voice message reached nobody, say **“send that to Luna”** and Mission Control sends the
+words of that earlier message to Luna through the ordinary [spoken delivery](#spoken-delivery)
+path. It is part of the `voice` preview and has no flag of its own. It works with every listener
+backend and through `POST /voice/utterances` text. There is no click path: Recently heard rows
+offer no actions.
+
+**The command.** The daemon reads a whole utterance made of, in order: up to two openers or
+fillers (“okay”, “so”, “um”); a verb (send, resend, re-send, re send, the recognizer's “we send”,
+forward, pass); an object (that, it, this, that message, that last message, the last message, my
+last message, my message, the last one, my last one, what I just said, what I said); an optional
+particle (over, on, along, across); “to” and one recipient of one or two words; and an optional
+tail of up to three words from please, instead, now, again, too, as well, for me, thanks and thank
+you. Fillers may stand between any two parts, and commas and sentence marks between words are
+ignored, so “send, uh, that to Luna” and “Resend that, um, to Luna.” both match. No model reads
+the command (`recognizeResend` in `src/shared/voice-resend.ts`).
+
+It is read right after a bare “cancel” and before every name rule. Anything else routes exactly as
+before:
+
+- An utterance whose first word (or first two) is exactly a roster name is a message to that
+  agent: “Steve, send that last message to Luna” goes to Steve. A first word that only sounds like
+  a name does not stop it, so with Cindy on the roster “Send that to Luna” is a resend rather than
+  a message to Cindy by sound.
+- A quoted command is text, as a quoted “cancel” is.
+- Any word after the recipient outside the tail list leaves the utterance as it is: “send that to
+  Luna and tell her to hurry” is not a resend, so no words are dropped silently.
+- While a text field has focus the words are dictation.
+
+The recipient is matched the way an opening name is, exactly or by sound. Several agents for the
+name, or a name one letter from exactly one agent (“Bill” with Will), open a **Who is this for?**
+card headed “Resending your last message”. A recipient no agent answers to is listed in Recently
+heard as `resend-no-recipient` with no card in Always-on, so ambient “send it to me” opens nothing;
+in a push-to-talk hold it shows “Not sent. No agent answers to “Orion”.”
+
+**Which message.** The source is the latest message in Recently heard heard at or before the
+command, in memory only. The heard log on disk is never read. A message is an entry the router
+treated as one: an addressed message or stop, an unaddressed utterance, a near miss, an unsure or
+recipient card, or the push-to-talk “Not sent” notice for a hold nobody could be offered.
+Commands, picks, answers, plan-form fills, inbox actions, notices and resend commands are passed
+over. That entry is then judged in this order, and the first rule that applies decides:
+
+| Rule | When | Notice |
+| --- | --- | --- |
+| `resend-nothing` | Recently heard holds no message | “Nothing to resend. No unsent voice message since Mission Control started.” (or “since Voice was turned on”, “since Recently heard was cleared at 14:03”, or “in Recently heard” once its messages have aged out of the 50-entry list) |
+| `resend-stop` | It is an addressed stop | “Not resent. Your last message was a stop. Say “Luna, stop” to stop Luna.” |
+| `resend-in-flight` | A part is pending, resolving, queued or held, or a split card waits | “Still on its way. Your last message is counting down to Steve. Say “cancel” first, then send it again.” |
+| `resend-duplicate` | It already has a resend choosing, counting down or delivered | “Already resent. That message was resent to Luna 20 seconds ago.” |
+| `resend-delivered` | Every part was sent | “Already delivered. Your last message went to Steve. Nothing was sent to Luna.” |
+| `resend-two-parts` | Two parts were not delivered | “Not resent. Your last message had two unsent parts. Say each again.” |
+| `resend-expired` | It was heard more than two minutes before the command | “Nothing to resend. Your last unsent message is from 3 minutes ago. Say it again.” The words stay on the card |
+
+Age is judged last, so a delivered, in-flight, stopped or already resent message is never reported
+as too old. Restarting, turning Voice off and Clear in Recently heard each end what can be resent.
+
+The words sent are the original message words with the spoken address removed:
+
+| Undelivered message | Words resent |
+| --- | --- |
+| Not routed (`no-name`) | The whole utterance |
+| Near miss on the first word | The utterance after that word |
+| Push-to-talk “Not sent” (no recipient running, or the cards full) | The whole utterance |
+| An open **Who is this for?** card | The message it holds. The card closes as cancelled, “Resent to Luna” |
+| Cancelled, failed, not running or unavailable | The card's message words |
+| A split with one part sent | The undelivered part's words |
+
+**The card.** A resend card reads “Resend to Luna”, the words, and one line on where they came
+from: “Heard 40 s ago · first for Steve, who isn't running” or “Heard 25 s ago · not routed”. It
+is an ordinary pending card: Cancel, Send now and a spoken “cancel” stop or send it, and it takes
+one of the 50 card slots. It always counts down, with the Cancel window or for four seconds when
+the window is Off, because the daemon chose the words and you have not seen them yet. Mission
+Control speaks nothing new. Its settled receipt carries a **resent** tag. Delivery is the ordinary
+spoken path, as a spoken message's is: an idle agent starts a turn, a busy one queues it, a waiting
+question converts or holds it, a hibernated task resumes, a stopped agent shows the not-running
+card, and Foreman's hold applies. The agent receives exactly the words, plus the open-questions and
+unseen-report notes any spoken message gets. Nothing tells it the words were resent. Its
+conversation shows them with the ordinary **Spoken** mark. After a restart a held resend restored
+from the outbox is drawn as an ordinary held card.
+
+A source has at most one resend that is choosing a recipient, counting down, queued, held or sent.
+A retried capture of the command reuses its outbox row (`voice:<command capture id>`), and a second
+command is refused as `resend-duplicate`. Whenever a resend is cancelled, fails or finds its agent
+not running, at any point, including a queued or held resend recalled later, the source is free for
+another try, so relaunching a resident and saying the command again works while the message is
+under two minutes old. The resend card keeps its own copy of the words, so a source that leaves the
+50-entry list while its resend counts down still sends the same words, and can no longer be resent.
+Clear in Recently heard leaves an open resend card to deliver; turning Voice off cancels it.
+
+**Recently heard.** The command's row reads **resend command** under Decided by and, under its
+words, “Resends “check the build”, heard 40s ago”. The source's row adds “Resent to Luna 4s ago”
+under its outcome (“Resending to Luna” while the card counts down). The tray popover shows the same
+lines. Refusals are listed under their rule: nothing to resend, too old to resend, already delivered,
+still on its way, already resent, a stop is not resent, two unsent parts, no such recipient.
+
+**Privacy.** Nothing new about speech reaches disk and there is no schema change. The command is a
+Recently heard entry like any other, so the [heard log](#the-heard-log) keeps it under its existing
+rules and columns. The links between a command and its source live in memory only. The resent words
+are written once, in the spoken outbox row and the delivered turn, exactly as a routed message's
+words are. No decision model or routing job is asked.
+
+**Recognizer spellings.** The second test in `e2e/specs/voice-resend.spec.ts` speaks the corpus's
+resend and none phrases (`test/fixtures/voice-resend-corpus.ts`) in two macOS voices through the
+production listener and writes how each was transcribed and routed. It needs the installed models
+(`MISSION_LONG_VOICE_MODELS`) and skips without them. As of December 7, 2026, when the resend
+command shipped (pull request #2048), it had not been run: the Mac the change was written and
+verified on had no speech models installed, so the test skipped there and in CI. The measured
+spellings and hit rate are still to be recorded here, with the date, models and voices of the
+run. Phrases the grammar misses route as before, and the heard log shows them, so the grammar can
+be widened from real data.
 
 ## Turning voice on
 

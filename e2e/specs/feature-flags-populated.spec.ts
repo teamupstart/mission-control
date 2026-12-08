@@ -133,6 +133,10 @@ test("populated flags apply live, preserve choices, filter Advanced and roll bac
       expect(skinWrite.ok()).toBe(true);
       await page.reload();
       await expect(page.locator("html")).toHaveCSS("color-scheme", theme);
+      // Until the reloaded page has its snapshot it draws the default flags, with this pill off.
+      // The snapshot then redraws it with the stored choice, every flag on, and a pill acted on
+      // before that redraw can be detached under it ("Element is not attached to the DOM").
+      await expect(navigation).toHaveAttribute("aria-pressed", "true");
       await filter.fill("");
       await expect(navigation).toBeVisible();
       await navigation.scrollIntoViewIfNeeded();

@@ -27,6 +27,7 @@ import { VOICE_RESOLVING_AFTER_MS, voiceAnswersUnsure, type VoiceChoice, type Vo
 import type { VoiceDecider } from "./decide.ts";
 import type { HeardLogSink } from "./heard-log.ts";
 import type { HeardCaptureMode } from "@shared/voice-heard-log.ts";
+import { focusUnknownNameNotice, parseVoiceVerbCommand, voiceFocusedDetail, voiceVerbCommandCouldStart, VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusParse, type VoiceFocusResult } from "@shared/voice-commands.ts";
 import { resendNoRecipientText, resendRefusalText, resendSource, VOICE_RESEND_WINDOW_OFF_MS, type HeardMessagePart, type HeardMessageOutcome,
   type ResendSource, type VoiceCardResend, type VoiceHistoryStart } from "@shared/voice-resend.ts";
 
@@ -230,7 +231,30 @@ interface OpenCard {
   commands?: VoiceSplitPoint["commands"];
   splitStops?: { delivery: CardDelivery; done: Promise<void> };
   timer?: ReturnType<typeof setTimeout>;
+  /** A "Focus which?" card: a pick focuses the agent and sends nothing. */
+  focusPick?: true;
 }
+
+/** A phrase a voice focus holds back from the field that heard it, until the window settles it. */
+interface FocusDictation { capture: string; target: string; text: string }
+
+/**
+ * One focus request on its way to a dashboard window. Until the window's claim succeeds the router
+ * owns `dictation`: a request that settles unclaimed types it into its field itself.
+ */
+interface FocusRequest {
+  id: string;
+  windowId: string;
+  entry: HeardEntry;
+  target: SpokenName;
+  bySound: boolean;
+  picked: boolean;
+  dictation?: FocusDictation;
+  claimed: boolean;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+type FocusSettlement = VoiceFocusResult | "unconfirmed" | "replaced";
 
 type SpokenSettlement = "sent" | "cancelled" | Extract<DeliveryResult, { outcome: "failed" }>;
 
@@ -345,6 +369,8 @@ export function resolveVoiceDecision(
 export class VoiceRouter {
   readonly forms = new VoicePlanForms();
   private readonly inboxRequests = new Map<string, { claimed: boolean; timer: NodeJS.Timeout; finish(result: InboxActionResult): void }>();
+  /** Live focus requests by id: at most one per dashboard window, so bounded by the connected windows. */
+  private readonly focusRequests = new Map<string, FocusRequest>();
   readonly openCards = new VoiceOpenCards(() => {
     for (const item of this.open.values()) {
       if (!item.answer) continue;
@@ -425,6 +451,8 @@ export class VoiceRouter {
       separatorWord?: string | null;
       /** The `voice-prefix-recovery` preview: recover a call sign after a stray leading word or two. */
       prefixRecovery?: boolean;
+      /** "Bring Mission Control forward": a voice focus may take focus from another app. */
+      focusBringsForward?: boolean;
     },
     private readonly window: () => VoiceConfig["cancelWindow"],
     private readonly deliverer: VoiceDeliverer,
@@ -432,10 +460,19 @@ export class VoiceRouter {
     private readonly decider: VoiceDecider = NO_DECIDER,
     private readonly hostNowUs: () => number = voiceHostTimeUs,
     private readonly questions?: VoiceQuestions,
-    private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void },
+    private readonly speech?: { resolving?(): void; unsure(card: VoiceCard): void; stop(cardId: string): void;
+      /** A voice focus moved the view: say who, when that is on. */
+      focused?(target: SpokenName, background: boolean): void },
     private readonly onCancelWindowChange?: (open: boolean) => void,
     private readonly beginOnsetWindow?: (deadlineUs: number) => () => Promise<boolean> | undefined,
-  ) {}
+  ) {
+    // A window that has gone cannot claim. Its request settles now, not at its timer.
+    this.openCards.closed.add(windowId => {
+      for (const request of this.focusRequests.values()) {
+        if (request.windowId === windowId && !request.claimed) this.settleFocus(request, "unconfirmed");
+      }
+    });
+  }
 
   captureLimit(key: string): void {
     const id = randomUUID();
@@ -565,7 +602,9 @@ export class VoiceRouter {
     if (!capture.field) this.releaseSpeechReservation(key);
     capture.field = field;
     capture.boundSequence = sequence;
-    if (preview !== undefined) this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
+    // A preview that could still become a focus command is not typed: the command may move the
+    // caret away, and its words would then be left in this field. Later words show at the final.
+    if (preview !== undefined && !voiceVerbCommandCouldStart(preview)) this.questions?.dictate?.(field.windowId, field.target, preview, key, true);
     return true;
   }
 
@@ -742,16 +781,25 @@ export class VoiceRouter {
     const capture = timing.captureKey ? this.dictationCaptures.get(timing.captureKey) : undefined;
     const field = (timing.dictation === undefined ? this.focusedField() : timing.dictation)
       ?? capture?.field;
+    const leadMs = speechStartHostUs !== undefined && startHostUs !== undefined ? (speechStartHostUs - startHostUs) / 1000 : 0;
+    const time = { openedAt: capturedAt + leadMs, openedAtHostUs: onsetUs };
     if (field) {
       this.rememberUtterance(id);
-      this.questions?.dictate?.(field.windowId, field.target, utterance.text, timing.captureKey ?? id, false);
-      return true;
+      // The dictation exception: a focus command heard in any field still focuses. Its phrase is
+      // held back from the field only when a focus request goes to that field's window; every
+      // other outcome (an unknown name, an agent not running, "Focus which?") types it as today.
+      const focus = parseVoiceVerbCommand(utterance.text, roster);
+      const phrase = timing.captureKey ?? id;
+      const held = focus && this.focusRequestTarget(focus) && this.openCards.live(field.windowId)
+        ? { capture: phrase, target: field.target, text: utterance.text } : undefined;
+      if (!held) this.questions?.dictate?.(field.windowId, field.target, utterance.text, phrase, false);
+      if (!focus) return true;
+      return this.routeFocus(utterance, focus, time, { localHold: timing.localHold,
+        mode: heardCaptureMode(mode, heldBeforeRelease) ?? undefined, owner: field.windowId, dictation: held });
     }
     // A very late final with no surviving record might belong to an expired
     // editor claim. It cannot safely become a command.
     if (timing.captureKey && !capture && speechStartHostUs !== undefined && speechStartHostUs <= this.expiredDictationThroughUs) return false;
-    const leadMs = speechStartHostUs !== undefined && startHostUs !== undefined ? (speechStartHostUs - startHostUs) / 1000 : 0;
-    const time = { openedAt: capturedAt + leadMs, openedAtHostUs: onsetUs };
     // Only automatic capture ends at the separator. A hold ends on key release, so the word is text.
     const automatic = mode === "listening" && !heldBeforeRelease;
     // An automatic capture this old may have been separated before, perhaps under a since-edited
@@ -909,6 +957,10 @@ export class VoiceRouter {
     const state = this.state();
     const roster = options.roster ?? state.roster;
     const { id, capturedAt } = utterance;
+    // Verb-first commands come before every other rule: a focus never reaches the address window,
+    // the model step, the inbox commands or the push-to-talk recipient picker.
+    const verb = parseVoiceVerbCommand(utterance.text, roster);
+    if (verb) return this.routeFocus(utterance, verb, time, { localHold: options.localHold, mode: options.mode, onCapacity: options.onCapacity, heldSends: options.heldSends });
     const unsureCards = this.picksLostThrough && offsetUs(time, this.picksLostThrough) <= 0 ? [] : Array.from(this.open.values())
       .filter(item => (item.card.state === "unsure" || item.card.state === "resolving") &&
         offsetUs(item.time, time) <= 0 && (!item.choicesOfferedAt || offsetUs(item.choicesOfferedAt, time) <= 0))
@@ -1125,6 +1177,181 @@ export class VoiceRouter {
     entry.detail = detail;
     this.publish({ id: entry.id, state: "cancelled", reason: entry.rule, detail, parts: [{ target: null, text: entry.text }],
       candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /**
+   * The roster entry a focus command sends a request for: an exact or sound-alike match to a
+   * running session. Every other parse ends in a notice, a "Focus which?" card or a Recently heard
+   * row, and sends nothing to a window. `accept` and `routeFocus` both read this, so the dictation
+   * exception and the request cannot disagree.
+   */
+  private focusRequestTarget(parse: VoiceFocusParse): SpokenName | undefined {
+    const { match } = parse;
+    if (match.kind !== "exact" && match.kind !== "phonetic") return;
+    return match.target.state === "running" && match.target.sessionId ? match.target : undefined;
+  }
+
+  /**
+   * "focus Steve": open the named agent's conversation in one dashboard and put the caret in its
+   * message box. Sends nothing and never asks a model. A name in doubt opens "Focus which?"; an
+   * agent that is not running, or a name nobody answers to, shows a notice (`focus-notice`).
+   * `owner` and `dictation` come from a field that heard the command (the dictation exception).
+   */
+  private routeFocus(utterance: VoiceUtterance, parse: VoiceFocusParse, time: ActionTime,
+    options: { localHold?: boolean; mode?: HeardCaptureMode; owner?: string; dictation?: FocusDictation; onCapacity?: () => void; heldSends?: Set<string> }): boolean {
+    const { id, capturedAt, text } = utterance;
+    const { match } = parse;
+    // A full set of cards refuses the capture before anything is recorded, so a retry can open it.
+    if (match.kind === "ask" && this.recipientPickerFull() && options.onCapacity) {
+      options.onCapacity();
+      return false;
+    }
+    this.rememberUtterance(id);
+    const entry: HeardEntry = { id, time: capturedAt, text, outcome: "ignored", rule: "focus", matchedName: null, pauseMs: null, detail: "",
+      ...(parse.prefix && { prefix: parse.prefix }) };
+    this.heard.record(entry, options.mode);
+    if (match.kind === "unknown") {
+      const detail = `Not focused. No agent answers to “${parse.nameText}”.`;
+      entry.detail = detail;
+      if (focusUnknownNameNotice(parse, options.localHold === true)) this.focusNotice(entry, null, detail);
+      return true;
+    }
+    if (match.kind === "ask") {
+      entry.rule = "focus-unsure";
+      entry.suggested = match.candidates.map(target => target.name);
+      entry.detail = "Asked: " + match.candidates.map(spokenNameLabel).join(" or ");
+      this.openCard({ entry, time, heldSends: options.heldSends, message: "", pickTargets: match.candidates, focusPick: true,
+        choicesOfferedAt: laterTime(time, this.now()),
+        card: { id, state: "unsure", deadline: null, openQuestions: 0, reason: "focus-unsure", ...(parse.prefix && { prefix: parse.prefix }),
+          candidates: match.candidates.map(agentRow), parts: [{ target: null, text }] } });
+      return true;
+    }
+    recordMatchedName(entry, match.target);
+    this.requestFocus(entry, match.target, { bySound: match.kind === "phonetic", picked: false, owner: options.owner, dictation: options.dictation });
+    return true;
+  }
+
+  /** A focus notice: a settled card with the sentence as its detail, like the push-to-talk "Not sent" notices. */
+  private focusNotice(entry: HeardEntry, target: SpokenName | null, detail: string): void {
+    this.publish({ id: entry.id, state: "cancelled", reason: "focus-notice", detail, parts: [{ target, text: entry.text }],
+      candidates: [], openQuestions: 0, deadline: null });
+  }
+
+  /** Why `target` cannot be focused now, or null when it is a running session a window can open. */
+  private focusRefusal(target: SpokenName): { outcome: HeardEntry["outcome"]; detail: string } | null {
+    const name = spokenNameLabel(target);
+    if (target.state === "running" && target.sessionId) return null;
+    if (target.state === "hibernated") return { outcome: "not-running", detail: `${name} is hibernated. Resume it in the Backlog, then say it again.` };
+    if (target.kind === "resident") return { outcome: "not-running", detail: `${name} isn’t running. Relaunch, then say it again.` };
+    return { outcome: "not-running", detail: `${name} isn’t running. Nothing to focus.` };
+  }
+
+  /**
+   * Send one dashboard window a focus request for a running `target`. A newer request replaces an
+   * older one in the same window. The request settles when the window completes it, or on its own
+   * timer: 5 seconds for the claim, then 5 for the result. The utterance request never waits on it.
+   */
+  private requestFocus(entry: HeardEntry, captured: SpokenName,
+    options: { bySound: boolean; picked: boolean; owner?: string; dictation?: FocusDictation }): void {
+    // A pick can come after the roster moved on: read the agent as it stands now.
+    const target = this.state().roster.find(row => row.key === captured.key) ?? captured;
+    recordMatchedName(entry, target);
+    const refusal = this.focusRefusal(target);
+    const windowId = refusal ? undefined : this.openCards.focusWindow(options.owner);
+    if (!windowId || refusal) {
+      entry.outcome = refusal?.outcome ?? "failed";
+      entry.detail = refusal?.detail ?? "Open the Mission Control dashboard, then say it again.";
+      this.heard.save(entry);
+      this.focusNotice(entry, target, entry.detail);
+      if (options.dictation && options.owner) this.dictateBack(options.owner, options.dictation);
+      return;
+    }
+    // A later focus replaces an older one in this window, and any "Focus which?" still asking.
+    for (const older of this.focusRequests.values()) if (older.windowId === windowId) this.settleFocus(older, "replaced");
+    for (const item of this.open.values()) if (item.focusPick && item.card.id !== entry.id) this.cancel(item.card.id, "Replaced by a later focus.");
+    const dictation = options.dictation && windowId === options.owner ? options.dictation : undefined;
+    // The phrase belongs to its field's window. A focus sent anywhere else leaves it to be typed now.
+    if (options.dictation && !dictation && options.owner) this.dictateBack(options.owner, options.dictation);
+    const id = randomUUID();
+    const request: FocusRequest = { id, windowId, entry, target, bySound: options.bySound, picked: options.picked,
+      ...(dictation && { dictation }), claimed: false,
+      timer: setTimeout(() => this.settleFocus(request, "unconfirmed"), VOICE_FOCUS_REQUEST_TIMEOUT_MS) };
+    request.timer.unref?.();
+    this.focusRequests.set(id, request);
+    entry.outcome = "control";
+    entry.detail = "Focusing " + spokenNameLabel(target);
+    this.heard.save(entry);
+    this.questions?.focusSession?.({ type: "voice_focus_session", windowId, requestId: id, sessionId: target.sessionId!,
+      resident: target.kind === "resident", activate: this.state().focusBringsForward === true, ...(dictation && { dictation }) });
+  }
+
+  private dictateBack(windowId: string, dictation: FocusDictation): void {
+    this.questions?.dictate?.(windowId, dictation.target, dictation.text, dictation.capture, false);
+  }
+
+  /**
+   * The window took the request: from now on it owns any phrase the request carries. A repeated
+   * claim succeeds again, so a window whose acknowledgement was lost in transit can retry; only one
+   * window ever receives a request, so a repeat is always that window.
+   */
+  claimFocus(id: string): boolean {
+    const request = this.focusRequests.get(id);
+    if (!request) return false;
+    if (request.claimed) return true;
+    request.claimed = true;
+    clearTimeout(request.timer);
+    request.timer = setTimeout(() => this.settleFocus(request, "unconfirmed"), VOICE_FOCUS_REQUEST_TIMEOUT_MS);
+    request.timer.unref?.();
+    return true;
+  }
+
+  completeFocus(id: string, result: VoiceFocusResult, reason?: string): boolean {
+    const request = this.focusRequests.get(id);
+    if (!request?.claimed) return false;
+    this.settleFocus(request, result, reason);
+    return true;
+  }
+
+  /**
+   * Record how a focus request ended, show its notice, and say who was focused when that is on.
+   * A request that settles before its claim gives its phrase back to its field, and a later claim
+   * is refused: the request is gone.
+   */
+  private settleFocus(request: FocusRequest, result: FocusSettlement, reason?: string): void {
+    if (this.focusRequests.get(request.id) !== request) return;
+    this.focusRequests.delete(request.id);
+    clearTimeout(request.timer);
+    if (!request.claimed && request.dictation) this.dictateBack(request.windowId, request.dictation);
+    const { entry, target } = request;
+    const name = spokenNameLabel(target);
+    const notice = (detail: string) => {
+      entry.outcome = "failed";
+      entry.detail = detail;
+      this.heard.save(entry);
+      this.focusNotice(entry, target, detail);
+    };
+    switch (result) {
+      case "focused":
+      case "background": {
+        const background = result === "background";
+        entry.outcome = "control";
+        entry.detail = request.picked ? "picked" : voiceFocusedDetail(name, { background, bySound: request.bySound });
+        this.heard.save(entry);
+        if (background) this.focusNotice(entry, target, `${name} is ready in Mission Control. Switch to it to type.`);
+        this.speech?.focused?.(target, background);
+        return;
+      }
+      case "replaced":
+        entry.outcome = "cancelled";
+        entry.detail = "Replaced by a later focus";
+        this.heard.save(entry);
+        return;
+      case "dialog-open": return notice("Close the open dialog, then say it again.");
+      case "stayed": return notice("Mission Control stayed on this page. Say it again after you leave it.");
+      case "box-unavailable": return notice(`${name}’s conversation is open. Its message box is unavailable: ${reason ?? "it cannot take a message now."}`);
+      case "unavailable": return notice(`Mission Control could not find ${name}’s conversation. Say it again.`);
+      case "unconfirmed": return notice(`Mission Control could not confirm ${name}’s message box opened.`);
+    }
   }
 
   /**
@@ -1848,6 +2075,16 @@ export class VoiceRouter {
       }
       return true;
     }
+    if (item.focusPick) {
+      const target = item.pickTargets?.find(c => c.key === candidateId);
+      if (!target) return false;
+      this.speech?.stop(id);
+      this.take(item, time);
+      // The card has done its job: a focus that succeeds shows none, and a failure publishes its notice in its place.
+      this.questions?.removeCompanion(id);
+      this.requestFocus(item.entry, target, { bySound: false, picked: true });
+      return true;
+    }
     const roster = this.state().roster;
     const split = item.splitPicks?.get(candidateId);
     const target = item.splitPicks ? split?.target ?? item.card.parts[0]?.target
@@ -2102,6 +2339,9 @@ export class VoiceRouter {
   clearActionsAndHistory(reason: VoiceHistoryStart["reason"] = "voice-off"): void {
     this.forms.clear();
     for (const request of this.inboxRequests.values()) request.finish(request.claimed ? "unconfirmed" : "unavailable");
+    // Turning Voice off drops every focus request and its phrase, as it drops any capture in flight.
+    for (const request of this.focusRequests.values()) clearTimeout(request.timer);
+    this.focusRequests.clear();
     for (const item of this.open.values()) {
       clearTimeout(item.timer);
       item.modelStep?.abort();

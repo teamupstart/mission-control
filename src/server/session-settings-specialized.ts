@@ -199,6 +199,8 @@ function voiceSettings(changed: (key: string) => void): SettingDescriptor[] {
       field("voice", "spokenReplies.intent", "voice-spoken-replies", { label: "Direct answer intent",
         choices: choices(DIRECT_ANSWER_INTENTS), available: () => featureEnabled(VOICE_SPOKEN_REPLIES_FLAG) }),
       field("voice", "planFormsByVoice", "voice-plan-forms"),
+      field("voice", "focusBringsForward", "voice-focus-bring-forward", { label: "Bring Mission Control forward" }),
+      field("voice", "focusSpoken", "voice-focus-spoken", { label: "Say who you focused" }),
       field("voice", "heardLog", "voice-heard-log", { label: "Keep a log of what voice heard" }),
       field("voice", "backend", "setup-checks", {
         label: "Voice recognition backend", choices: choices(VOICE_BACKEND_CHOICES),

@@ -1,4 +1,4 @@
-import { keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenName } from "./voice-names.ts";
+import { editDistance, keysSoundAlike, normalizeSpokenName, phoneticKey, type SpokenName } from "./voice-names.ts";
 
 // How routing reads heard words: their compared form, the words a recognizer writes for noise and
 // hesitation, and the opening-name matcher. Both the opening-name rule (`voice-routing.ts`) and the
@@ -77,4 +77,15 @@ export function matchHeardName(heard: readonly (string | undefined)[], roster: r
     if (found) break;
   }
   return found;
+}
+
+/**
+ * The roster entries one edit away from a heard name (`heardForm`), when nothing matched it exactly
+ * or by sound: a near miss such as "Luka" for Luna. A near miss is only ever offered, never sent.
+ */
+export function nearHeardNames(heard: string, roster: readonly SpokenName[]): SpokenName[] {
+  return roster.filter((target) => {
+    const name = heardForm(target.name);
+    return Math.abs(name.length - heard.length) <= 1 && editDistance(heard, name) === 1;
+  });
 }

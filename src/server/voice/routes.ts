@@ -2,7 +2,10 @@ import { OpenCardsSchema, VOICE_CALIBRATING_HEADER, VOICE_CONFIRM_FOCUS_HEADER, 
 import type { VoiceQuestions } from "./questions.ts";
 import { desktopVoiceVerifier } from "./desktop-verifier.ts";
 import { verifySupervisorReport, VOICE_SUPERVISOR_PROOF_HEADER } from "./supervisor-auth.ts";
-import { askAloudPossible, askSentence, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { askAloudPossible, askSentence, focusLinePossible, SpeechInstanceSchema, VOICE_INSTANCE_HEADER } from "@shared/voice-speech.ts";
+import { spokenNameLabel } from "@shared/voice-names.ts";
+import { VOICE_FOCUS_RESULTS } from "@shared/voice-commands.ts";
+import { focusBackgroundLine, focusConfirmationLine } from "@shared/voice-focus-lines.ts";
 import { z } from "zod";
 import { VoiceUtteranceSchema, type VoiceCard } from "@shared/voice-routing.ts";
 import { VoiceRouter, type VoiceDeliverer } from "./router.ts";
@@ -516,6 +519,8 @@ export function registerVoiceUtteranceRoutes(
   questions?: VoiceQuestions,
 ): VoiceRouter {
   const gate = requireFeature(VOICE_FLAG);
+  // The confirmation line spoken last, so the next voice focus says a different one.
+  let lastFocusLine: number | null = null;
   const router = new VoiceRouter(() => voiceStateStore.routingState(), () => getVoiceConfig().cancelWindow, deliverer, publish, decider,
     () => voiceStateStore.hostNowUs(), questions, {
       resolving() { voiceStateStore.warmForAsk(); },
@@ -525,6 +530,17 @@ export function registerVoiceUtteranceRoutes(
         if (sentence) voiceStateStore.speech.open("ask", sentence, card.id);
       },
       stop(cardId) { if (featureEnabled(VOICE_FLAG)) voiceStateStore.speech.stopCard(cardId); },
+      focused(target, background) {
+        if (!featureEnabled(VOICE_FLAG) || !focusLinePossible(getVoiceConfig(), voiceStateStore.state(), voiceStateStore.callDetected())) return;
+        const name = spokenNameLabel(target);
+        if (background) {
+          voiceStateStore.speech.open("confirmation", focusBackgroundLine(name), null);
+          return;
+        }
+        const { line, index } = focusConfirmationLine(name, lastFocusLine);
+        lastFocusLine = index;
+        voiceStateStore.speech.open("confirmation", line, null);
+      },
     }, open => voiceStateStore.setCancelWindowOpen(open), deadlineUs => voiceStateStore.beginOnsetWindow(deadlineUs));
   // The text of what voice heard, kept on this machine while Settings > Voice keeps the log on.
   const heardLog = new VoiceHeardLog({
@@ -547,6 +563,16 @@ export function registerVoiceUtteranceRoutes(
     const parsed = await parseBody(c, z.object({ invoked: z.boolean() }).strict());
     if (!parsed.ok) return parsed.res;
     const ok = router.completeInbox(c.req.param("id"), parsed.data.invoked);
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/claim", gate, c => {
+    const ok = router.claimFocus(c.req.param("id"));
+    return c.json({ ok }, ok ? 200 : 409);
+  });
+  app.post("/api/voice/focus-requests/:id/complete", gate, limitBody, async c => {
+    const parsed = await parseBody(c, z.object({ result: z.enum(VOICE_FOCUS_RESULTS), reason: z.string().max(512).optional() }).strict());
+    if (!parsed.ok) return parsed.res;
+    const ok = router.completeFocus(c.req.param("id"), parsed.data.result, parsed.data.reason);
     return c.json({ ok }, ok ? 200 : 409);
   });
   app.put("/api/voice/open-cards", gate, limitBody, async c => {

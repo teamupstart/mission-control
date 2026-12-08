@@ -129,10 +129,13 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // which answer 404 with `achievements` off.
   // Gemini Phase 1 adds `gemini` defaults to GET /api/foreman/config, GET /api/harnesses/advisor,
   // and GET /api/harnesses/config, and lists `gemini-cli` in POST /api/setup/install's schema error.
+  // Gemini Phase 4 adds `geminiTransport` to GET /api/llm/config and GET /api/llm/status, an
+  // `available` flag and the Gemini row to the status's `runners`, and lists `gemini` in
+  // POST /api/foreman/planner/health's runner enum error (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 530);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "c4afd3226e3a1b8ae37c22c535f1e0cc0a3c45c7e18b96fa741989041921ddab");
+    "6ee84d02846e2a2d2e67b6f4cd29e2d83845d07c6bfee6490e2391e14cea6400");
 });
 
 function sourceFiles(dir: string): string[] {

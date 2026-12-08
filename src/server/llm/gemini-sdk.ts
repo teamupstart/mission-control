@@ -33,6 +33,7 @@ export interface GeminiGenAiResponse {
   readonly responseId?: string | undefined;
   readonly modelVersion?: string | undefined;
   readonly promptFeedback?: { readonly blockReason?: string | undefined } | undefined;
+  readonly candidates?: ReadonlyArray<{ readonly finishReason?: string | undefined }> | undefined;
 }
 
 /** The request this transport sends. Declared here so a test can assert it field by field. */
@@ -154,6 +155,33 @@ function geminiSdkError(error: unknown, aborted: boolean): Error {
   return new Error(`gemini sdk request failed: ${error instanceof Error ? error.message.slice(0, 200) : "unknown error"}`);
 }
 
+/**
+ * Settle `work` or reject the moment `signal` aborts, whichever comes first.
+ *
+ * The SDK honours `abortSignal` only once its HTTP request exists. On Vertex it first resolves
+ * Application Default Credentials (a metadata-server or token exchange), which can stall past
+ * the deadline with nothing listening to the signal. The race keeps the budget and the
+ * caller's cancel authoritative over the whole call, and a late rejection from the abandoned
+ * call is still observed by the handler below, so it never surfaces as an unhandled one.
+ */
+function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => reject(signal.reason ?? new Error("aborted"));
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    work.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Every SDK call in flight, by abort handle, so shutdown can cancel them all. */
 const liveRuns = new Set<AbortController>();
 
@@ -204,8 +232,14 @@ export async function runGeminiSdkOneShot(
     controller.abort();
   }, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
-    const client = await (deps.createClient ?? createGenAiClient)(auth);
-    controller.signal.throwIfAborted();
+    let client: GeminiGenAiClient;
+    try {
+      client = await untilAborted(Promise.resolve((deps.createClient ?? createGenAiClient)(auth)), controller.signal);
+    } catch (error) {
+      if (timedOut) throw new Error("gemini sdk run timed out");
+      if (controller.signal.aborted) throw new Error("gemini sdk run aborted");
+      throw error;
+    }
     const request: GeminiGenAiRequest = {
       model,
       contents: [{
@@ -225,7 +259,7 @@ export async function runGeminiSdkOneShot(
     };
     let response: GeminiGenAiResponse;
     try {
-      response = await client.models.generateContent(request);
+      response = await untilAborted(client.models.generateContent(request), controller.signal);
     } catch (error) {
       if (timedOut) throw new Error("gemini sdk run timed out");
       throw geminiSdkError(error, controller.signal.aborted);
@@ -240,6 +274,11 @@ export async function runGeminiSdkOneShot(
     const blocked = response.promptFeedback?.blockReason;
     // Not a ProviderFailure: those drive capacity retries, and the same prompt is blocked again.
     if (blocked) throw new Error(`Gemini blocked the prompt (${blocked.slice(0, 60)})`);
+    // A reply cut off at the output limit is billed but is not an answer: under a schema it is
+    // truncated JSON, and as prose it is half a sentence. Refuse it like an empty one.
+    if (response.candidates?.[0]?.finishReason === "MAX_TOKENS") {
+      throw new Error("gemini sdk reply was truncated at the output token limit");
+    }
     const text = response.text ?? "";
     if (!text.trim()) throw new Error("gemini sdk returned no text");
     return { text, runId, models };

@@ -335,8 +335,8 @@ export function modelSlotRow({
   // The row's own provider, unless the daemon reported it could not honour it (a preview
   // provider whose flag is off): then the model list is the one the row really runs on.
   const ownRunner = knownRunner(runnerValue);
-  const runnerForCatalog: LlmRunnerId =
-    (ownRunner && ownRunner !== runnerResolved?.unknown ? ownRunner : runnerResolved?.id) ?? "claude";
+  const ownRunnerHonoured = ownRunner !== null && ownRunner !== runnerResolved?.unknown;
+  const runnerForCatalog: LlmRunnerId = (ownRunnerHonoured ? ownRunner : runnerResolved?.id) ?? "claude";
   const name = nameScope ? `${nameScope} ${spec.label}` : spec.label;
   const dropped = modelResolved?.unsupported ?? null;
   const unreadableProvider = runnerResolved?.unknown ?? null;
@@ -400,8 +400,14 @@ export function modelSlotRow({
             // exists is inventing a choice. And a row that already carries its own provider
             // value keeps it verbatim, including one this build cannot read: a model pick is
             // not the place to quietly resolve away an override the operator typed.
+            //
+            // One override is replaced, and only by this explicit pick: a known provider the
+            // daemon cannot honour right now (a preview provider whose flag is off). The list
+            // offered is the fallback provider's, so a model-only patch would store a Gemini
+            // row with a Claude model, which breaks the row the day the flag returns. The pick
+            // is a choice of the provider it came from, so the pair is saved together.
             onCommit(
-              next.trim() && !runnerValue.trim()
+              next.trim() && (!runnerValue.trim() || (ownRunner !== null && !ownRunnerHonoured))
                 ? { model: next, runner: runnerForCatalog }
                 : { model: next },
             )

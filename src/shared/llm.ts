@@ -530,8 +530,12 @@ export interface LlmSandboxSpec {
  * sweeper has no way to learn about it short of someone noticing a full disk.
  */
 export interface LlmLitterSpec {
-  /** Absolute directory the runs pile up in. A function: it can depend on TMPDIR. */
-  dir(): string;
+  /**
+   * Absolute directory (or directories) the runs pile up in. A function: it can depend on
+   * TMPDIR. A list is for a provider that can file the same runs in more than one place over
+   * time (Gemini CLI moved from hashed project directories to named ones).
+   */
+  dir(): string | readonly string[];
   /**
    * Filename suffix (or suffixes) the sweep may delete. Never `"*"`: the directory is not
    * necessarily exclusively ours, and a sweep that deletes whatever it finds is a bug waiting

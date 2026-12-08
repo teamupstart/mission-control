@@ -60,7 +60,7 @@ cat > "$RUN_STDIN"
 : > "$RUN_ARGS"
 for a in "$@"; do printf '%s\\n' "$a" >> "$RUN_ARGS"; done
 pwd > "$RUN_CWD"
-printf '%s\\n%s\\n%s\\n%s\\n%s\\n' "$TMUX_PANE" "$WEZTERM_PANE" "$ITERM_SESSION_ID" "$MISSION_HEADLESS" "\${GEMINI_SYSTEM_MD:-}" > "$RUN_ENV"
+printf '%s\\n%s\\n%s\\n%s\\n%s\\n%s\\n' "$TMUX_PANE" "$WEZTERM_PANE" "$ITERM_SESSION_ID" "$MISSION_HEADLESS" "\${GEMINI_SYSTEM_MD:-}" "\${GEMINI_CLI_SYSTEM_DEFAULTS_PATH:-}" > "$RUN_ENV"
 cp "$GEMINI_CLI_SYSTEM_SETTINGS_PATH" "$RUN_SETTINGS"
 if [ -n "$GEMINI_SYSTEM_MD" ]; then cp "$GEMINI_SYSTEM_MD" "$RUN_SYSTEM_MD"; fi
 if [ -n "$RUN_GEMINI_ERROR" ]; then
@@ -189,9 +189,13 @@ test("the registry files Gemini under its own id with every capability stated", 
   assert.equal(runner.sandbox, null);
   assert.ok(runner.litter, "headless runs leave chat files and must declare them");
   assert.deepEqual(runner.litter.ext, [".jsonl", ".json"]);
-  assert.ok(runner.litter.dir().startsWith(join(home, "gemini-home", ".gemini", "tmp")),
-    "the litter lives under the Gemini home this test pointed at, never the host's");
-  assert.ok(runner.litter.dir().endsWith("/chats"));
+  const dirs = [runner.litter.dir()].flat();
+  assert.ok(dirs.length > 0);
+  for (const dir of dirs) {
+    assert.ok(dir.startsWith(join(home, "gemini-home", ".gemini", "tmp")),
+      "the litter lives under the Gemini home this test pointed at, never the host's");
+    assert.ok(dir.endsWith("/chats"));
+  }
   assert.equal(typeof runner.killLiveRuns, "function");
 });
 
@@ -220,10 +224,55 @@ test("a headless run starts fresh, with no tools, in its own empty directory", a
   assert.equal(settings.tools.sandbox, false, "an administrator's other tool settings survive");
   assert.deepEqual(settings.security, { auth: { enforcedType: "oauth-personal" } },
     "an administrator's system policy must survive the override");
+  assert.equal(settings.hooksConfig.enabled, false, "no user or project hook may run on the prompt");
+  assert.equal(lines(RUN_ENV)[5], join(home, "system-defaults.json"),
+    "the administrator's defaults are still read from beside the real system settings");
 });
 
-test("the headless settings override replaces the tool posture and nothing else", () => {
-  assert.deepEqual(geminiHeadlessSettings({}), { tools: { ...GEMINI_HEADLESS_TOOL_POSTURE } });
+test("an operator's own system defaults path is kept", async () => {
+  clearRecording();
+  await withEnv({ GEMINI_CLI_SYSTEM_DEFAULTS_PATH: "/opt/policy/defaults.json" }, () =>
+    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
+  assert.equal(lines(RUN_ENV)[5], "/opt/policy/defaults.json");
+});
+
+test("system settings are read as Gemini CLI reads them, and a bad file refuses the run", async () => {
+  const commented = join(home, "commented-system-settings.json");
+  writeFileSync(commented, `{
+  // enforced by IT
+  "security": { "auth": { "enforcedType": "vertex-ai" } }, /* keep */
+  "hooksConfig": { "notifications": false }
+}`);
+  clearRecording();
+  await withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: commented }, () =>
+    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
+  const settings = JSON.parse(readFileSync(RUN_SETTINGS, "utf8"));
+  assert.deepEqual(settings.security, { auth: { enforcedType: "vertex-ai" } }, "a commented policy survives");
+  assert.deepEqual(settings.hooksConfig, { notifications: false, enabled: false });
+
+  const malformed = join(home, "malformed-system-settings.json");
+  writeFileSync(malformed, `{ "security": { "auth": `);
+  const unreadable = join(home, "settings-is-a-directory");
+  mkdirSync(unreadable, { recursive: true });
+  for (const path of [malformed, unreadable]) {
+    clearRecording();
+    await assert.rejects(
+      withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: path }, () => runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 })),
+      /Gemini CLI system settings/,
+    );
+    assert.equal(existsSync(RUN_ARGS), false, "the CLI never ran without the administrator's policy");
+  }
+
+  clearRecording();
+  await withEnv({ GEMINI_CLI_SYSTEM_SETTINGS_PATH: join(home, "no-such-settings.json") }, () =>
+    runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 30_000 }));
+  assert.ok(existsSync(RUN_ARGS), "a machine with no system settings runs normally");
+});
+
+test("the headless settings override replaces the tool and hook posture and nothing else", () => {
+  assert.deepEqual(geminiHeadlessSettings({}), { tools: { ...GEMINI_HEADLESS_TOOL_POSTURE }, hooksConfig: { enabled: false } });
+  assert.deepEqual(geminiHeadlessSettings({ hooksConfig: { enabled: true, disabled: ["x"] } }).hooksConfig,
+    { enabled: false, disabled: ["x"] }, "an administrator cannot re-enable hooks for these runs");
   const merged = geminiHeadlessSettings({ general: { vimMode: true }, tools: { core: ["read_file"], discoveryCommand: "x" } });
   assert.deepEqual(merged.general, { vimMode: true });
   assert.deepEqual((merged.tools as Record<string, unknown>).core, []);
@@ -534,6 +583,60 @@ test("an SDK call is cancelled by its budget, by its caller and by shutdown", as
   await assert.rejects(pending, /gemini sdk run aborted/);
 });
 
+test("an SDK call stalled before its request exists still honours its budget and its caller", async () => {
+  // Vertex resolves Application Default Credentials before any HTTP request, with nothing
+  // listening to `abortSignal`. A call that ignores the signal must still settle on time.
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown): void => void unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    let rejectLate: ((error: Error) => void) | null = null;
+    const stalled = fakeGenAi(() => new Promise((_, reject) => {
+      rejectLate = reject;
+    }));
+    await assert.rejects(
+      withSdk(stalled.deps, () => runner.run("x", { model: "gemini-2.5-flash", timeoutMs: 50 })),
+      /gemini sdk run timed out/,
+    );
+    rejectLate!(new Error("credential lookup failed after the deadline"));
+
+    const deafClient = fakeGenAi();
+    const slowClient = { ...deafClient.deps, createClient: () => new Promise<never>(() => {}) };
+    const controller = new AbortController();
+    const run = withSdk(slowClient, () => runner.run("x", { model: "gemini-2.5-flash", signal: controller.signal }));
+    setTimeout(() => controller.abort(), 20);
+    await assert.rejects(run, /gemini sdk run aborted/);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, [], "the abandoned call's late rejection is observed");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
+
+test("an SDK reply cut off at the output limit is refused after its spend is reported", async () => {
+  const usage = { promptTokenCount: 500, candidatesTokenCount: 8192, thoughtsTokenCount: 0, cachedContentTokenCount: 0 };
+  const truncated = fakeGenAi(() => ({
+    responseId: "resp-cut", usageMetadata: usage, text: "{\"verdict\": \"pa", candidates: [{ finishReason: "MAX_TOKENS" }],
+  }));
+  const { reports, restore } = captureSpend();
+  try {
+    await assert.rejects(
+      withSdk(truncated.deps, () => runner.run("x", { model: "gemini-2.5-flash", role: "foreman:review" })),
+      /truncated at the output token limit/,
+    );
+  } finally {
+    restore();
+  }
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]!.runId, "resp-cut");
+
+  const finished = fakeGenAi(() => ({ text: "{\"ok\":true}", candidates: [{ finishReason: "STOP" }] }));
+  assert.equal(
+    await withSdk(finished.deps, () => runner.run("x", { model: "gemini-2.5-flash" })),
+    "{\"ok\":true}",
+  );
+});
+
 test("the SDK transport refuses a grant and a resume like the headless one", async () => {
   const fake = fakeGenAi();
   await withSdk(fake.deps, async () => {
@@ -548,8 +651,15 @@ test("the headless litter directory is the one the runs actually write under", a
   // derive the same directory from the same cwd the runs spawn in.
   mkdirSync(geminiHeadlessCwd(), { recursive: true });
   const { geminiProjectHash } = await import("../src/server/harness/gemini/transcript.ts");
-  assert.equal(
-    geminiRunner.litter!.dir(),
-    join(home, "gemini-home", ".gemini", "tmp", geminiProjectHash(realpathSync(geminiHeadlessCwd())), "chats"),
-  );
+  const tmp = join(home, "gemini-home", ".gemini", "tmp");
+  const hashed = join(tmp, geminiProjectHash(realpathSync(geminiHeadlessCwd())), "chats");
+  assert.deepEqual(geminiRunner.litter!.dir(), [hashed]);
+
+  // A CLI upgrade files new chats under a named directory and leaves the hashed one's behind.
+  // Both are ours, so both are swept.
+  const named = join(tmp, "mission-control-gemini-headless");
+  mkdirSync(join(named, "chats"), { recursive: true });
+  writeFileSync(join(named, ".project_root"), geminiHeadlessCwd());
+  mkdirSync(hashed, { recursive: true });
+  assert.deepEqual([...(geminiRunner.litter!.dir() as string[])].sort(), [hashed, join(named, "chats")].sort());
 });

@@ -2,7 +2,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { headlessTranscriptDir, pruneHeadlessTranscripts } from "../src/server/goal/prune.ts";
+import { headlessTranscriptDir, pruneHeadlessTranscripts, startHeadlessPruner } from "../src/server/goal/prune.ts";
 import { HEADLESS_CWD } from "../src/server/claude-cli.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -105,4 +105,15 @@ test("an empty suffix matches nothing rather than everything", () => {
   assert.equal(pruneHeadlessTranscripts(dir, DAY, now, ""), 0);
   assert.equal(pruneHeadlessTranscripts(dir, DAY, now, [""]), 0);
   assert.equal(existsSync(kept), true);
+});
+
+test("a runner whose litter spans several directories has each of them swept", () => {
+  const hashed = join(root, "litter-hashed");
+  const named = join(root, "litter-named");
+  const a = transcript(hashed, "session-a.json", 3 * DAY);
+  const b = transcript(named, "session-b.jsonl", 3 * DAY);
+  const stop = startHeadlessPruner(() => [{ dir: () => [hashed, named], ext: [".json", ".jsonl"] }]);
+  stop();
+  assert.equal(existsSync(a), false, "the first directory was swept");
+  assert.equal(existsSync(b), false, "and so was the second");
 });

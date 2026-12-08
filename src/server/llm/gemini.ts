@@ -2,7 +2,8 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { parse as parseJsonc, type ParseError } from "jsonc-parser";
 import { locateExecutable } from "../executables/locator.ts";
 import { candidateGeminiProjectDirs, geminiProjectHash, geminiTmpDir } from "../harness/gemini/transcript.ts";
 import { killLiveGeminiSdkRuns, runGeminiSdkOneShot, type GeminiGenAiDeps } from "./gemini-sdk.ts";
@@ -104,14 +105,28 @@ function defaultSystemSettingsPath(): string {
   return "/etc/gemini-cli/settings.json";
 }
 
+/**
+ * The administrator's system settings, read the way Gemini CLI reads them (comments allowed).
+ *
+ * Fails CLOSED: only a file that does not exist reads as no policy. An unreadable or malformed
+ * file throws, because our override replaces the real file outright, and silently writing `{}`
+ * in its place would run the CLI without whatever the administrator enforced there.
+ */
 function readSettingsObject(path: string): Record<string, unknown> {
+  let text: string;
   try {
-    if (!existsSync(path)) return {};
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
-  } catch {
-    return {};
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`cannot read the Gemini CLI system settings (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
   }
+  if (!text.trim()) return {};
+  const errors: ParseError[] = [];
+  const parsed = parseJsonc(text, errors, { allowTrailingComma: false }) as unknown;
+  if (errors.length > 0 || !parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("the Gemini CLI system settings are not a valid JSON object; refusing to run without them");
+  }
+  return parsed as Record<string, unknown>;
 }
 
 /**
@@ -125,19 +140,53 @@ export function geminiHeadlessSettings(existing: Record<string, unknown>): Recor
   const tools = existing.tools && typeof existing.tools === "object" && !Array.isArray(existing.tools)
     ? existing.tools as Record<string, unknown>
     : {};
-  return { ...existing, tools: { ...tools, ...GEMINI_HEADLESS_TOOL_POSTURE } };
+  const hooksConfig = existing.hooksConfig && typeof existing.hooksConfig === "object" && !Array.isArray(existing.hooksConfig)
+    ? existing.hooksConfig as Record<string, unknown>
+    : {};
+  return {
+    ...existing,
+    tools: { ...tools, ...GEMINI_HEADLESS_TOOL_POSTURE },
+    // `hooksConfig.enabled` is Gemini CLI's canonical switch for the whole hooks system. A user
+    // or project hook is a shell command that runs on lifecycle events and receives the prompt,
+    // which here is untrusted transcript text; system settings merge last, so this wins.
+    hooksConfig: { ...hooksConfig, enabled: false },
+  };
 }
 
 function headlessEnv(systemPrompt: string | undefined): NodeJS.ProcessEnv {
+  // Read before the disposable home exists, so a refusal leaves nothing behind.
+  const systemSettingsPath = process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH?.trim() || defaultSystemSettingsPath();
+  const existing = readSettingsObject(systemSettingsPath);
   const env: NodeJS.ProcessEnv = agentSubprocessEnv(process.env);
+  try {
+    populateHeadlessEnv(env, systemSettingsPath, existing, systemPrompt);
+  } catch (error) {
+    // The caller only cleans up an env it received; one that failed half-written is ours.
+    cleanupAgentSubprocessEnv(env);
+    throw error;
+  }
+  return env;
+}
+
+function populateHeadlessEnv(
+  env: NodeJS.ProcessEnv,
+  systemSettingsPath: string,
+  existing: Record<string, unknown>,
+  systemPrompt: string | undefined,
+): void {
   env.MISSION_HEADLESS = "1";
   dropPaneIdentityEnv(env);
   // Written inside the run's disposable state home, which `cleanupAgentSubprocessEnv` removes.
   const stateHome = env.MISSION_HOME!;
-  const existing = readSettingsObject(process.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH?.trim() || defaultSystemSettingsPath());
   const settingsPath = join(stateHome, "gemini-system-settings.json");
   writeFileSync(settingsPath, JSON.stringify(geminiHeadlessSettings(existing)), { encoding: "utf8", mode: 0o600 });
   env.GEMINI_CLI_SYSTEM_SETTINGS_PATH = settingsPath;
+  // Gemini CLI looks for `system-defaults.json` BESIDE the system settings file unless told
+  // otherwise. Moving the settings into the state home would silently drop the administrator's
+  // defaults, so the original location is pinned unless the operator already chose one.
+  if (!env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH?.trim()) {
+    env.GEMINI_CLI_SYSTEM_DEFAULTS_PATH = join(dirname(systemSettingsPath), "system-defaults.json");
+  }
   // A caller's system prompt REPLACES the CLI's own (`LlmRunOptions.systemPrompt`), and
   // `GEMINI_SYSTEM_MD` is Gemini CLI's switch for exactly that: the file becomes the system
   // prompt. Without one, any inherited value is dropped so the operator's own override for
@@ -148,7 +197,6 @@ function headlessEnv(systemPrompt: string | undefined): NodeJS.ProcessEnv {
     writeFileSync(systemPath, systemPrompt, { encoding: "utf8", mode: 0o600 });
     env.GEMINI_SYSTEM_MD = systemPath;
   }
-  return env;
 }
 
 const live = new Set<ReturnType<typeof spawn>>();
@@ -426,9 +474,11 @@ const SDK_STRUCTURED_OUTPUT: LlmStructuredOutputSpec = { guaranteesInputShape: t
  * Gemini CLI records every session, `-p` included, under `~/.gemini/tmp/<project>/chats`, and
  * offers no switch to skip it. The project directory is the hash of the run's (resolved) cwd,
  * or a newer CLI's named directory carrying a `.project_root` marker for it; either way it is
- * the dedicated `geminiHeadlessCwd()`, which nothing but these runs uses.
+ * the dedicated `geminiHeadlessCwd()`, which nothing but these runs uses. Every matching
+ * directory is returned: a CLI upgrade leaves the old layout's chats behind beside the new
+ * one's, and sweeping only the first would strand whichever came second.
  */
-function headlessChatDir(): string {
+function headlessChatDirs(): string[] {
   const cwd = geminiHeadlessCwd();
   let real = cwd;
   try {
@@ -437,8 +487,10 @@ function headlessChatDir(): string {
     // Never created yet: no run has happened, and a wrong-but-absent dir prunes nothing.
   }
   const tmp = geminiTmpDir();
-  const existing = candidateGeminiProjectDirs(real, tmp).find((dir) => existsSync(join(dir, "chats")));
-  return join(existing ?? join(tmp, geminiProjectHash(real)), "chats");
+  const existing = candidateGeminiProjectDirs(real, tmp)
+    .map((dir) => join(dir, "chats"))
+    .filter((dir) => existsSync(dir));
+  return existing.length > 0 ? existing : [join(tmp, geminiProjectHash(real), "chats")];
 }
 
 /**
@@ -477,6 +529,6 @@ export const geminiRunner: LlmRunner = {
   },
   sandbox: null,
   // Both spellings: older CLIs write one JSON document per session, newer ones JSON Lines.
-  litter: { dir: headlessChatDir, ext: [".jsonl", ".json"] },
+  litter: { dir: headlessChatDirs, ext: [".jsonl", ".json"] },
   killLiveRuns: killLiveGeminiRuns,
 };

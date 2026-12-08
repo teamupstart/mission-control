@@ -48,6 +48,7 @@ async function openModels(page: Page, baseURL: string): Promise<void> {
 async function llmConfig(daemon: DaemonHandle): Promise<{
   runner: string;
   runners: Record<string, string>;
+  models: Record<string, string>;
   geminiTransport: string;
 }> {
   return (await (await fetch(`${daemon.baseURL}/api/llm/config`)).json()) as never;
@@ -204,4 +205,21 @@ test("Gemini is an offline provider in Settings > Models only while its preview 
   expect(stored.runners["task-title"]).toBe("gemini");
   expect(stored.geminiTransport).toBe("headless");
   await shoot(page, "02-gemini-off", "models/jobs");
+
+  // 6. Picking a model on that row offers the provider it really runs on, and saves the pick
+  // WITH that provider: a model-only write would leave a Gemini row holding a Claude model.
+  const titleModel = page.getByRole("combobox", { name: "Task title model" });
+  await expect(titleModel.getByRole("option", { name: /gemini/i })).toHaveCount(0);
+  const written = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/llm/config" && response.request().method() === "PUT",
+  );
+  await titleModel.selectOption("claude-opus-5");
+  await written;
+  await expect.poll(async () => {
+    const config = await llmConfig(daemon);
+    return [config.runners["task-title"], config.models["task-title"]];
+  }).toEqual(["claude", "claude-opus-5"]);
+  await expect(page.getByRole("combobox", { name: "Task title provider" })).toHaveValue("claude");
+  // The app-wide preference, which nobody edited, is still Gemini.
+  expect((await llmConfig(daemon)).runner).toBe("gemini");
 });

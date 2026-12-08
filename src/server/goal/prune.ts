@@ -125,8 +125,11 @@ export function startHeadlessPruner(
     if (stopped) return;
     for (const spec of litter()) {
       try {
-        const n = pruneHeadlessTranscripts(spec.dir(), PRUNE_AGE_MS, Date.now(), spec.ext);
-        if (n > 0) console.log(`[prune] removed ${n} headless transcript(s) from ${spec.dir()}`);
+        const dirs = spec.dir();
+        for (const dir of typeof dirs === "string" ? [dirs] : dirs) {
+          const n = pruneHeadlessTranscripts(dir, PRUNE_AGE_MS, Date.now(), spec.ext);
+          if (n > 0) console.log(`[prune] removed ${n} headless transcript(s) from ${dir}`);
+        }
       } catch (err) {
         console.error("[prune] sweep failed:", err);
       }

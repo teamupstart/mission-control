@@ -5,6 +5,7 @@ import type { CreatePersona, UpdatePersona } from "@shared/protocol.ts";
 import { LLM_RUNNER_IDS, isLlmRunnerId, llmRunnerHonoured, resolveLlmRunner } from "@shared/llm.ts";
 import type { LlmRunnerAvailability, LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
+import { guardProviderModel } from "@shared/model.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
 import {
   WORKFLOW_PERSONA_MODEL_ENV,
@@ -75,7 +76,13 @@ function resolvePersonaModel(
   model: string | null | undefined,
   envModel: string | null | undefined,
 ): ResolvedModel {
-  return resolveModelChoice(workflowPersonaModelSpec(runner), model, envModel);
+  const spec = workflowPersonaModelSpec(runner);
+  const resolved = resolveModelChoice(spec, model, envModel);
+  // A saved pair outlives the provider it was saved for: a Gemini Persona whose provider
+  // fell back to Claude still carries `gemini-2.5-pro`. Never hand another provider's model
+  // to this one. The stored Persona is untouched, so the pair returns when the gate reopens.
+  if (guardProviderModel(runner, resolved.id, "balanced").unsupported === null) return resolved;
+  return { id: spec.fallback, source: "default" };
 }
 
 /**

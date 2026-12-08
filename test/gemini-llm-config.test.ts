@@ -175,6 +175,33 @@ test("a Persona or Ensemble judge pinned to Gemini falls back while the flag is 
   assert.equal(judge.runnerId, "claude");
 });
 
+test("a Gemini model pinned beside a fallen-back provider is never handed to that provider", () => {
+  const appRunner = { id: "codex" as const, source: "config" as const, unknown: null };
+  const persona = { runner: "gemini", model: "gemini-2.5-pro" } as const;
+  const off = resolvePersonaExecution(persona, appRunner, null);
+  assert.equal(off.runner.id, "claude");
+  assert.equal(off.model.id, "claude-sonnet-5-5", "the fallback provider runs its own Persona default");
+  assert.equal(off.model.source, "default");
+  assert.deepEqual(persona, { runner: "gemini", model: "gemini-2.5-pro" }, "the saved pair is untouched");
+
+  // An inheriting Persona whose app-wide provider fell back carries the same risk.
+  const fellBack = { id: "codex" as const, source: "config" as const, unknown: "gemini" };
+  const inheriting = resolvePersonaExecution({ runner: null, model: "gemini-2.5-pro" }, fellBack, null);
+  assert.equal(providerOwningModel(inheriting.model.id), "codex");
+
+  const judge = resolveEvaluatorExecution({ kind: "builtin" } as never, { runner: "gemini", model: "gemini-2.5-pro" }, {
+    appRunner, personaEnvModel: null, jobRunner: appRunner, jobModel: () => "gpt-6-luna", available: liveLlmRunnerAvailable,
+  });
+  assert.deepEqual([judge.runnerId, judge.modelId], ["claude", providerModelDefault("claude", "balanced")]);
+
+  setGemini(true);
+  assert.equal(resolvePersonaExecution(persona, appRunner, null).model.id, "gemini-2.5-pro");
+  const on = resolveEvaluatorExecution({ kind: "builtin" } as never, { runner: "gemini", model: "gemini-2.5-pro" }, {
+    appRunner, personaEnvModel: null, jobRunner: appRunner, jobModel: () => "gpt-6-luna", available: liveLlmRunnerAvailable,
+  });
+  assert.deepEqual([on.runnerId, on.modelId], ["gemini", "gemini-2.5-pro"]);
+});
+
 test("a published workflow node pinned to Gemini falls back to its Persona while the flag is off", () => {
   // The override lives in an immutable published graph, so it is kept; it is just not honoured
   // until the flag is back. The node runs as its Persona would and names the dropped id.

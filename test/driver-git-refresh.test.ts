@@ -4,6 +4,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deferred } from "./helpers/deferred.ts";
 import { tempDir } from "./temp-root.mjs";
 
 // Isolate the daemon's SQLite DB before anything reads config/db.
@@ -240,4 +241,36 @@ test("driver Git snapshots update a session only when the checkout cwd matches",
 
   reg.applyDriverGit(new Map([[session.id, { cwd: "/wt/pooled", branch: BRANCH }]]));
   assert.equal(reg.snapshot().sessions[0]?.gitBranch, BRANCH);
+});
+
+test("a timed-out checkout keeps its branch and cannot stall or duplicate reads in later sweeps", async (t) => {
+  const reg = new Registry();
+  sdkSession(reg, { gitBranch: "known" });
+  reg.registerSdkSession({ id: "sdk:healthy", agent: "claude", cwd: "/wt/healthy", name: "healthy", gitBranch: null });
+  const warnings = t.mock.method(console, "warn", () => {});
+  const stalled = deferred();
+  let slowReads = 0;
+  let healthyReads = 0;
+  const read = async (cwd: string) => {
+    if (cwd === "/wt/healthy") return { branch: `healthy-${++healthyReads}` };
+    if (++slowReads === 1) {
+      await stalled.promise;
+      return { branch: "stale" };
+    }
+    return { branch: "recovered" };
+  };
+  for (let tick = 1; tick <= 2; tick++) {
+    await refreshDriverGit(reg, read, 20);
+    assert.equal(slowReads, 1);
+    assert.equal(reg.getSession("sdk:one")?.gitBranch, "known");
+    assert.equal(reg.getSession("sdk:healthy")?.gitBranch, `healthy-${tick}`);
+  }
+  assert.equal(warnings.mock.callCount(), 1);
+  assert.match(String(warnings.mock.calls[0]?.arguments[0]), /timed out.*\/wt\/pooled/);
+  stalled.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reg.getSession("sdk:one")?.gitBranch, "known");
+  await refreshDriverGit(reg, read, 20);
+  assert.equal(reg.getSession("sdk:one")?.gitBranch, "recovered");
+  assert.equal(slowReads, 2);
 });

@@ -10,20 +10,48 @@ const configuredDiscoverDeps = {
   gather: () => gatherDiscoveryInput(configuredTerminalDeps.emulators),
 };
 
-/** Read each checkout once per tick, with at most one filesystem or Git probe in flight. */
+// A deadline can release the sweep before the OS releases its read. Keep the path
+// occupied until that original operation settles, including across later sweeps.
+const pendingReads = new Set<string>();
+type BranchSnapshot = Awaited<ReturnType<typeof readCheckoutBranch>>;
+
+async function readDriverCheckout(
+  cwd: string,
+  read: typeof readCheckoutBranch,
+  timeoutMs: number,
+): Promise<BranchSnapshot | null> {
+  if (pendingReads.has(cwd)) return null;
+  pendingReads.add(cwd);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const operation = Promise.resolve().then(() => read(cwd)).finally(() => pendingReads.delete(cwd));
+    const deadline = new Promise<null>(resolve => {
+      timer = setTimeout(() => {
+        console.warn(`[poller] Git branch read timed out after ${timeoutMs}ms for ${cwd}`);
+        resolve(null);
+      }, timeoutMs);
+    });
+    return await Promise.race([operation, deadline]);
+  } catch (error) {
+    console.warn(`[poller] Git branch read failed for ${cwd}`, error);
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Try each distinct checkout once per tick. A missing snapshot preserves its branch. */
 export async function refreshDriverGit(
   registry: Registry,
   read = readCheckoutBranch,
+  timeoutMs = 10_000,
 ): Promise<void> {
   const snapshots = new Map<string, { cwd: string; branch: string | null }>();
-  const checkouts = new Map<string, { branch: string | null }>();
+  const checkouts = new Map<string, BranchSnapshot | null>();
   for (const { id, cwd } of registry.driverGitTargets()) {
-    let snapshot = checkouts.get(cwd);
-    if (!snapshot) {
-      snapshot = await read(cwd);
-      checkouts.set(cwd, snapshot);
-    }
-    snapshots.set(id, { cwd, ...snapshot });
+    if (!checkouts.has(cwd)) checkouts.set(cwd, await readDriverCheckout(cwd, read, timeoutMs));
+    const snapshot = checkouts.get(cwd);
+    if (snapshot) snapshots.set(id, { cwd, ...snapshot });
   }
   registry.applyDriverGit(snapshots);
 }

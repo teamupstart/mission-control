@@ -359,6 +359,7 @@ export async function readCheckoutBranch(cwd: string): Promise<{ branch: string 
   const result = await run("git", ["-C", cwd, "symbolic-ref", "--quiet", "--no-recurse", "HEAD"], {
     env: isolatedGitEnvironment(), timeoutMs: 4_000, maxBuffer: 64 * 1024,
   });
+  if (result.timedOut) throw new Error("Git symbolic-ref timed out");
   return { branch: result.code === 0 ? branchFromHead(`ref: ${result.stdout.trim()}`) : null };
 }
 

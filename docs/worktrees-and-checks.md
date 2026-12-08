@@ -128,8 +128,7 @@ quarantine without changing the recorded commit. The quarantine diagnostic inclu
 observed and, when available, confirmation SHAs.
 
 **Quarantine** takes a slot out of rotation, and records why, as which kind of fact, and when.
-The kind is a persisted, append-only category that decides whether the slot can come back on its
-own; the reason text is only for people and is never read to decide anything:
+The kind is a persisted, append-only category that controls ordinary automatic recovery:
 
 - **observation**: an observer did not answer - the process listing, a Git read, the
   registration list, or a domain-ownership lookup. Nothing is known to be wrong with the slot,
@@ -146,8 +145,14 @@ own; the reason text is only for people and is never read to decide anything:
   reset, a creation, the setup command, a dependency-claim record, a lease commit, a return, a
   removal, or an intent startup found interrupted.
 
-State and transition quarantines stay until an operator acts on them, however healthy the slot
-later looks. `quarantined_at` is written only by the transition into quarantine and cleared by
+State and transition quarantines normally stay until an operator acts on them. With the
+[ignored file sweep](#ignored-file-sweep) enforcing, Reconcile recognizes the stored diagnostic
+from the retired ignored-Go scan and applies the same recovery checks as an observation quarantine.
+The slot must have safe registration, matching repository identity, a clean tree at its recorded
+detached commit merged into the observed remote default, no owner reference, and no occupant.
+Recovery returns the existing slot to rotation without allocating outside the pool limit or
+touching its files. The next lease applies the current sweep policy. Slots that fail a check
+still count toward the limit and keep their quarantine. `quarantined_at` is written only by the transition into quarantine and cleared by
 every transition out; observations never rewrite it, and a slot already quarantined is never
 quarantined again with a new reason, category or time.
 
@@ -162,7 +167,7 @@ release history; a process that did enter it is still quarantined.
 
 Quarantines recorded before categories existed were classified once, when the database was
 upgraded: a quarantine whose recorded reason was one only an unanswered observer produced became
-an observation, and every other one has no category and is never recovered automatically. Neither
+an observation, and every other one has no category. Neither
 kind has a recorded time. A legacy observation that still holds a lease - most often "slot
 occupancy became unknown before reset", whose reservation an older build never undid - is shown
 as **Needs operator action**: Destroy it, since recovery never releases a lease.
@@ -714,9 +719,10 @@ without a verified departure earns a full window on its first eligible observati
 
 One task has one deadline across its primary and attached repositories. Changes to HEAD, the
 index, tracked files, or non-ignored untracked files grant a fresh window from observation.
-Ignored file churn leaves the clock alone. Ignored files still block deletion because their
-contents may include local work. The observer runs every six hours, so the deadline is the
-earliest possible release.
+Ignored file churn leaves the clock alone. When a disposable Git checkout reaches its deadline,
+the enabled [ignored file sweep](#ignored-file-sweep) preserves its ignored entries in evidence
+before removal. A checkout with ignored files stays in place when the sweep is off. The observer
+runs every six hours, so the deadline is the earliest possible release.
 
 At release, the daemon rechecks task and provider ownership, Git registration and activity,
 and process occupancy. After occupancy and publication verification, it fingerprints
@@ -726,12 +732,16 @@ publication against refreshed origin tracking refs, without applying the reposit
 fetch mappings to local branches. An unfinished Git operation also blocks return.
 Disposable Git worktrees must match the task's recorded branch. Initialized submodules and
 retained submodule metadata block automatic removal. Missing metadata, unknown occupancy,
-unpublished commits, local files, or an unsettled required archive hold the checkout. Ordinary failures are retried
+unpublished commits, tracked changes, non-ignored untracked files, or an unsettled required
+archive hold a disposable checkout. Ordinary failures are retried
 with backoff capped at a day. A partial return clears only the repos the provider returned,
 and a surviving checkout with a changed resource generation gets a fresh window. Automatic
 Git removal also preserves the local branch. Native leases return under the slot lock.
 Explicit Cancel, Clean up and Delete keep their own rules. Workflow checks release their
 own attempt leases after proving the process group empty.
+
+The daemon writes a `[worktrees]` JSON retention event for each removal or hold, with the task ID
+and a short blocker for a hold. The event carries no checkout path or claim details.
 
 The window is the [configured retention](configuration.md#task-worktree-retention),
 **Settings > Worktrees > Task worktree retention** (`worktrees.taskRetentionDays`), seven days
@@ -1242,8 +1252,8 @@ whole retention window starves the pool: with ten slots, ten tasks that ended da
 every new dispatch to fall back to a cold disposable worktree, and those are then held for the
 same window. Retention therefore returns a finished task's slots sooner. It applies
 only to a terminal task (done, failed or cancelled) whose every checkout is a native pool lease.
-A task that also holds a disposable or Treehouse checkout keeps the ordinary rules for all of
-them.
+A task that also holds a disposable or Treehouse checkout waits for the ordinary retention window
+for all of them. Each checkout then uses its provider's retention rules.
 
 **What a slot's return keeps.** The allocator's return resets to the remote default and cleans
 without `-x`, so ignored dependency roots and preserved paths survive it, other ignored output
@@ -1553,6 +1563,16 @@ cleanup broke" from "the build passed and then cleanup broke".
 ## Ignored file sweep
 
 **Sweep ignored worktree files** is on by default. An existing explicit off choice stays off. Turn the sweep off under **Settings > Feature flags > Advanced** to use the legacy Go scan and its package pins. On native lease return and before a reused check slot resets, the sweep uses Git to list ignored entries with `ls-files --others --ignored --exclude-standard --directory -z`.
+
+At the retention deadline for a disposable Git checkout, the sweep moves all entries Git lists
+as ignored into `~/.mission-control/worktree-ignored-evidence/<checkout-name>/<timestamp>-<uuid>/`
+with their original relative paths. Even dependency directories can contain local changes, so
+the sweep preserves them too. Moves use rename and keep symlink text. For an absolute link back
+into the checkout, look for the original relative path in that evidence batch. A failed or
+interrupted sweep keeps entries already moved in evidence and leaves the remaining checkout for
+retry. The daemon rechecks publication, occupancy, Git activity and cleanliness before unforced
+removal. Newly observed ignored files hold that attempt. Report-only mode moves nothing.
+Disposable evidence stays on disk until the operator removes it.
 
 The sweep never waits for a person. Any slot that is not leased to a running task is eligible: on lease return, and before and after a reused slot resets for a task, check or manual lease, the sweep moves ignored output that no dependency marker or preservation path keeps into the pool's evidence directory, and the slot is reset. Nothing it moves is deleted at that point; see the evidence layout below. A slot the sweep moved files out of is marked, and its next lease runs the repository's **Setup argv** again before any dependency claim, so tools that setup built in an ignored path, such as `.terraform/` from `terraform init`, are rebuilt automatically. The sweep cannot tell setup output from other ignored output, so any moved file marks the slot. With no **Setup argv** configured, the next lease simply clears the mark. A rerun that fails, for example on a registry outage, leaves the slot available and still marked: that lease moves on to other capacity, and the slot's next lease runs setup again. If the failed run left files that Git tracks or does not ignore, the slot is held with them in place instead, and the lease still moves on. If Git cannot inspect the slot after the failure, it is held as an observation quarantine. Reconciliation recovers it once Git answers and every recovery check passes; a slot the failed run also left unignored files in stays held for **Recover**. Only setup on a newly created slot quarantines it when it fails. Because setup can run again on a slot that still holds some of its earlier output, write it to be safe to repeat, as `terraform init` and `mkdir -p` are.
 

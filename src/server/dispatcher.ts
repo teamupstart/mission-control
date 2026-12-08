@@ -3515,7 +3515,7 @@ export async function teardownWorktree(
   /** The daemon's singleton allocator. Required only when a recorded provider is `mission`. */
   manager?: WorktreeManager,
   /** Automatic lifecycle policy, checked before home cleanup and each destructive provider boundary. */
-  beforeReturn?: (path: string) => Promise<string | null>,
+  beforeReturn?: (path: string, beforeIgnoredSweep?: boolean) => Promise<string | null>,
   /**
    * Automatic retention supplies its orphaned-checkout proofs and any native return targets
    * against which it archived local work.
@@ -3555,7 +3555,7 @@ export async function teardownWorktree(
     // collection before closing their shared home, then check again at each provider.
     for (const tree of trees) {
       if (!tree.worktreePath) continue;
-      const blocked = await beforeReturn?.(tree.worktreePath);
+      const blocked = await beforeReturn?.(tree.worktreePath, extensions.preserveIgnored?.has(tree.worktreePath));
       if (blocked) throw new Error(blocked);
     }
     const killed = await killHome(task.homeName, undefined, task.homeBackend ?? null, task.terminalResourceId ?? null);
@@ -3606,6 +3606,8 @@ export async function teardownWorktree(
 
 /** See `teardownWorktree`'s `extensions`. */
 export interface TeardownExtensions {
+  /** Move the preflight's ignored entries to evidence before the strict removal guard. */
+  preserveIgnored?: ReadonlyMap<string, () => Promise<void>>;
   /** Pin the reset plan used to exclude warm dependencies from a retention archive. */
   retainedUnder?: ReadonlyMap<string, NativeReturnRetention>;
   /**
@@ -3720,16 +3722,22 @@ async function teardownOneWorktree(
   },
   legacy: LegacyTreehouseService,
   manager?: WorktreeManager,
-  beforeReturn?: (path: string) => Promise<string | null>,
+  beforeReturn?: (path: string, beforeIgnoredSweep?: boolean) => Promise<string | null>,
   extensions: TeardownExtensions = {},
 ): Promise<void> {
   if (!task.worktreePath) return;
   // Read once so every provider check and diagnostic names the same requested path.
   const worktreePath = task.worktreePath;
-  const blocked = await beforeReturn?.(worktreePath);
+  const preserveIgnored = beforeReturn && task.provider === "git" ? extensions.preserveIgnored?.get(worktreePath) : undefined;
+  const blocked = await beforeReturn?.(worktreePath, Boolean(preserveIgnored));
   if (blocked) throw new Error(blocked);
   if (beforeReturn && extensions.unregistered && task.provider === "git" &&
       (await extensions.unregistered(worktreePath)) !== "registered") return;
+  if (preserveIgnored && beforeReturn) {
+    await preserveIgnored();
+    const remaining = await beforeReturn(worktreePath);
+    if (remaining) throw new Error(remaining);
+  }
 
   if (task.provider === "mission") {
     if (!manager) throw new Error("native worktree manager is unavailable");

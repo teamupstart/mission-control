@@ -200,7 +200,8 @@ import {
   type ReadReturnActivity,
   type ReturnBlockerOptions,
 } from "./git/worktree-return-safety.ts";
-import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { collectNativeLocalWork, type NativeReturnRetention, holdsOnlyNativeLeases, ignoredSweepMode, nativeLeaseAutoReturnEnabled } from "./worktrees/native-lease-return.ts";
+import { preserveDisposableIgnored } from "./worktrees/ignored-sweep.ts";
 import { inspectWorktreeOccupancy } from "./worktrees/occupancy.ts";
 import { gitInfo } from "./util/git.ts";
 import {
@@ -7719,11 +7720,16 @@ export class TaskManager {
     task: Task,
     path: string,
     fetch: boolean,
-    readActivity?: ReadReturnActivity,
-    /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
-    final = false,
-    /** Uncommitted and untracked files of a native slot are held by a verified archive. */
-    preservedLocalWork = false,
+    {
+      readActivity, final = false, preservedLocalWork = false, captureIgnored,
+    }: {
+      readActivity?: ReadReturnActivity;
+      /** The provider boundary, after the archive step. See `orphanedCheckoutSafety`. */
+      final?: boolean;
+      /** Uncommitted and untracked files of a native slot are held by a verified archive. */
+      preservedLocalWork?: boolean;
+      captureIgnored?: ReturnBlockerOptions["captureIgnored"];
+    } = {},
   ): Promise<string | null> {
     const ref = taskRepoRefs(task).find((entry) => entry.worktreePath === path);
     if (!ref) return "task checkout ownership changed";
@@ -7751,6 +7757,7 @@ export class TaskManager {
     return (this.startupDeps.returnBlocker ?? worktreeReturnBlocker)(path, {
       fetch, strictIndex: true, readActivity, expectedBranch: ref.provider === "git" ? ref.branch : undefined,
       ...this.nativeReturnOptions(task, ref, preservedLocalWork),
+      captureIgnored: ref.provider === "git" ? captureIgnored : undefined,
     });
   }
 
@@ -7971,13 +7978,20 @@ export class TaskManager {
         // neither does any other provider.
         const backstop = Boolean(request.claimIsCurrent) && !request.early &&
           nativeLeaseAutoReturnEnabled() && holdsOnlyNativeLeases(before);
+        const ignoredByPath = new Map<string, readonly string[]>();
         const preflight = await activityUnchanged(before);
         if (preflight) return preflight;
         if (request.claimIsCurrent) {
           blocked = await this.backgroundWorktreeOccupancyBlocker(before) ?? checkOwner();
           if (blocked) return { kind: "validation-unknown", detail: blocked };
           for (const path of paths) {
-            blocked = await this.backgroundWorktreeSafety(before, path, true, undefined, false, backstop) ?? checkOwner();
+            const captureIgnored = !request.early && ignoredSweepMode() === "enforce"
+              ? (entries: readonly string[]) => {
+                if (entries.length) ignoredByPath.set(path, entries);
+                return null;
+              }
+              : undefined;
+            blocked = await this.backgroundWorktreeSafety(before, path, true, { preservedLocalWork: backstop, captureIgnored }) ?? checkOwner();
             if (blocked) return { kind: "validation-unknown", detail: blocked };
           }
         }
@@ -8024,10 +8038,14 @@ export class TaskManager {
 
         // The aggregate probe covers the whole task before any provider runs. Per-checkout
         // probes let the provider recheck activity even after a sibling has already returned.
-        const beforeReturn = request.claimIsCurrent ? async (path: string): Promise<string | null> => {
+        const beforeReturn = request.claimIsCurrent ? async (path: string, beforeIgnoredSweep = false): Promise<string | null> => {
           const refusal = checkOwner();
           if (refusal) return (blocked = refusal);
-          const safety = await this.backgroundWorktreeSafety(current, path, true, undefined, true, backstop);
+          const expected = beforeIgnoredSweep ? ignoredByPath.get(path) : undefined;
+          const captureIgnored = expected && ignoredSweepMode() === "enforce" ? (entries: readonly string[]) =>
+            entries.length === expected.length && entries.every((entry, i) => entry === expected[i])
+              ? null : "checkout ignored work changed during cleanup" : undefined;
+          const safety = await this.backgroundWorktreeSafety(current, path, true, { final: true, preservedLocalWork: backstop, captureIgnored });
           if (safety) return (blocked = safety);
           const occupied = await this.backgroundWorktreeOccupancyBlocker(current, path);
           if (occupied) return (blocked = occupied);
@@ -8042,7 +8060,7 @@ export class TaskManager {
           };
           const nativeRef = taskRepoRefs(current).find((ref) => ref.worktreePath === path);
           const finalSafety = await (gitRef
-            ? this.backgroundWorktreeSafety(current, path, false, readActivity, true)
+            ? this.backgroundWorktreeSafety(current, path, false, { final: true, readActivity, captureIgnored })
             : worktreeReturnBlocker(path, {
               strictIndex: true, readActivity, ...(nativeRef ? this.nativeReturnOptions(current, nativeRef, backstop) : {}),
             }));
@@ -8051,6 +8069,14 @@ export class TaskManager {
           if (finalBlocker) blocked = finalBlocker;
           return finalBlocker;
         } : undefined;
+        const preserveIgnored: TeardownExtensions["preserveIgnored"] = new Map([...ignoredByPath].map(([path, entries]) => [path, async () => {
+          const refusal = await preserveDisposableIgnored(path, entries, () => checkOwner() ??
+            (ignoredSweepMode() === "enforce" ? null : "ignored file sweep is off"));
+          if (refusal) {
+            blocked = refusal;
+            throw new Error(refusal);
+          }
+        }]));
 
         // Past the last guard, and only now. `autoCompleted` is a one-way in-memory drop that
         // makes an inferred completion irreversible, and doing it above would mean an attempt
@@ -8063,7 +8089,7 @@ export class TaskManager {
           const teardown = this.startupDeps.teardown ?? this.teardownWorktree;
           await this.holdingArchives(heldArchives, () => teardown(current, this.legacyWorktrees, "background", this.worktrees, beforeReturn,
             request.claimIsCurrent
-              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder }
+              ? { ...this.retentionTeardownExtensions(current, (path) => checkoutActivity?.get(path), (reason) => { blocked ??= reason; }), retainedUnder, preserveIgnored }
               : {}), (reason) => { blocked ??= reason; });
         } catch (error) {
           const partial = getDurableTask(taskId);

@@ -78,11 +78,11 @@ export interface ReturnBlockerOptions {
   expectedBranch?: string | null;
   readActivity?: ReadReturnActivity;
   /**
-   * `allow` only for a native pool slot. Its return resets and cleans without `-x`, so ignored
-   * dependency and build caches survive it and are the warm state the pool exists to keep. A
-   * disposable checkout has no such policy and keeps `block`, the default.
+   * `allow` for a native slot whose provider handles ignored files separately.
    */
   ignoredFiles?: "block" | "allow";
+  /** Disposable retention preflight only. The deletion guard must still block ignored files. */
+  captureIgnored?: (entries: readonly string[]) => string | null;
   /**
    * A commit some other evidence proves published, such as the recorded head of a merged pull
    * request whose branch was deleted. It stands in for reachability from `origin` only when it
@@ -97,7 +97,7 @@ export interface ReturnBlockerOptions {
   localWork?: "block" | "preserved";
 }
 
-/** Every uncertain read retains the checkout. Ignored files have no cache-disposal policy. */
+/** Every uncertain read retains the checkout. */
 export async function worktreeReturnBlocker(
   path: string,
   options: ReturnBlockerOptions = {},
@@ -142,10 +142,14 @@ export async function worktreeReturnBlocker(
     const status = await git(["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "-z",
       "--untracked-files=all", ...(options.ignoredFiles === "allow" ? [] : ["--ignored=matching"]),
       "--ignore-submodules=none"]);
-    if (status.code !== 0 || status.outcomeUnknown || status.overflowed) return "working tree could not be read";
+    if (status.code !== 0 || status.outcomeUnknown || status.overflowed ||
+        (options.captureIgnored && (status.stderr || !status.stdout.endsWith("\0")))) {
+      return "working tree could not be read";
+    }
     const records = status.stdout.split("\0").filter(Boolean);
-    if (options.localWork !== "preserved" && records.some((record) => !record.startsWith("# "))) {
-      return options.ignoredFiles === "allow"
+    if (options.localWork !== "preserved" && records.some((record) =>
+      !record.startsWith("# ") && !(options.captureIgnored && record.startsWith("! ")))) {
+      return options.ignoredFiles === "allow" || options.captureIgnored
         ? "checkout has uncommitted or untracked work"
         : "checkout has uncommitted, untracked or ignored work";
     }
@@ -174,7 +178,10 @@ export async function worktreeReturnBlocker(
       return "checkout Git metadata could not be verified";
     }
     const submodules = disposable ? await submoduleBlocker(path, gitDir, index) : null;
-    return submodules ?? await operationBlocker(git, gitDir);
+    const operation = submodules ?? await operationBlocker(git, gitDir);
+    if (operation || !options.captureIgnored) return operation;
+    const ignored = records.filter((record) => record.startsWith("! ")).map((record) => record.slice(2).replace(/\/$/, ""));
+    return options.captureIgnored(ignored);
   } catch {
     return "checkout safety could not be verified";
   }

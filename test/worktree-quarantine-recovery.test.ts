@@ -21,7 +21,9 @@ import { CheckLeaseManager } from "../src/server/workflows/check-lease.ts";
 import type { WorktreeOccupancy } from "../src/server/worktrees/occupancy.ts";
 import { taskResourceGeneration } from "../src/server/task-resource-generation.ts";
 import { prepareRun, run } from "../src/server/util/exec.ts";
+import { POOLED_SWEEP_FLAG_ID } from "../src/shared/feature-flag-registry.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { overrideFeatureFlag } from "./helpers/feature-flag-override.ts";
 import { gitIn, mkOriginAndClone } from "./helpers/git-fixture.ts";
 import { tempDir } from "./temp-root.mjs";
 
@@ -135,6 +137,42 @@ test("a transient quarantine is re-proven by reconcile and the pool regains its 
 
 // ---- store ---------------------------------------------------------------------------------
 
+test("reconcile reopens idle legacy Go quarantines only after current safety checks pass", async () => {
+  const repository = repo("mission-legacy-go-recovery-");
+  writeFileSync(join(repository.clone, ".git", "info", "exclude"), "scratch.go\n");
+  let occupied = false;
+  const { manager } = harness(1, {
+    occupancy: async (paths) => new Map(paths.map((path) => [path, occupied
+      ? { status: "known", occupants: [{ pid: 42, ppid: 1, cwd: path, command: "shell", startMs: 1, startRaw: "1", knownOwner: null }] }
+      : { status: "known", occupants: [] }])),
+  });
+  const input = { repositoryPath: repository.clone, baseSha: repository.sha, owner: { kind: "manual" as const, key: "first" } };
+  const lease = acquired(await manager.acquire(input));
+  assert.equal((await manager.release(lease)).outcome, "released");
+  const slot = manager.store.slot(lease.slotId)!;
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go". Check command did not run. Inspection left files preserved in place. Slot quarantined. Inspect and preserve the artifacts before recovering or destroying the slot.`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2), null);
+  assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version - 1, repository.sha, 2, true), null);
+  const goFile = join(slot.path, "scratch.go");
+  writeFileSync(goFile, "local ignored Go source");
+  const local = join(slot.path, "local-work");
+  writeFileSync(local, "do not discard");
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+  assert.equal(readFileSync(local, "utf8"), "do not discard");
+  rmSync(local);
+  occupied = true;
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "quarantined");
+  occupied = false;
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "available");
+  assert.equal(readFileSync(goFile, "utf8"), "local ignored Go source");
+  assert.equal(acquired(await manager.acquire(input)).slotId, slot.id);
+  assert.equal(manager.store.slots(lease.poolId).length, 1, "recovery restores capacity within the limit");
+});
+
 /** A released slot in a real pool, so the store's compare-and-swaps meet real rows. */
 async function releasedSlot(prefix: string) {
   const repository = repo(prefix);
@@ -144,6 +182,33 @@ async function releasedSlot(prefix: string) {
   assert.equal((await manager.release(lease)).outcome, "released");
   return { manager, lease, repository, slot: manager.store.slot(lease.slotId)! };
 }
+
+for (const [name, reasonFor] of [
+  ["an unrelated state reason", () => "available slot has dirty or untracked work"],
+  ["a Go finding from a different path", (path: string) => `Pool contamination in ${path}-other: 1 ignored Go source file(s): "scratch.go"`],
+  ["a Go diagnostic with no findings", (path: string) => `Pool contamination in ${path}: 0 ignored Go source file(s): "scratch.go"`],
+] as const) {
+  test(`legacy Go recovery refuses ${name} in the store and during reconciliation`, async () => {
+    const { manager, slot, repository } = await releasedSlot("mission-quarantine-unrelated-state-");
+    const quarantined = manager.store.quarantine(slot.id, "state", reasonFor(slot.path), null, 1, slot.version)!;
+    assert.equal(manager.store.recoverQuarantined(slot.id, quarantined.version, repository.sha, 2, true), null);
+    await manager.reconcile();
+    assert.deepEqual(manager.store.slot(slot.id), quarantined);
+  });
+}
+
+test("legacy Go recovery holds a matching quarantine while the ignored sweep flag is off", async (t) => {
+  const setSweep = overrideFeatureFlag(t, POOLED_SWEEP_FLAG_ID, false);
+  const { manager, slot } = await releasedSlot("mission-quarantine-go-sweep-off-");
+  const reason = `Pool contamination in ${slot.path}: 1 ignored Go source file(s): "scratch.go"`;
+  const quarantined = manager.store.quarantine(slot.id, "state", reason, null, 1, slot.version)!;
+  await manager.reconcile();
+  assert.deepEqual(manager.store.slot(slot.id), quarantined);
+
+  setSweep(true);
+  await manager.reconcile();
+  assert.equal(manager.store.slot(slot.id)?.state, "available", "the same slot passes with the sweep enabled");
+});
 
 test("store: only the transition into quarantine records its reason, category and time", async () => {
   const { manager, slot } = await releasedSlot("mission-quarantine-store-enter-");

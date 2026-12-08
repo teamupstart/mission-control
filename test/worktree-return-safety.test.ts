@@ -202,6 +202,29 @@ test("allowing ignored files never allows tracked or untracked work", async (t) 
   assert.equal(await worktreeReturnBlocker(path, { ignoredFiles: "allow" }), "checkout has uncommitted or untracked work");
 });
 
+test("disposable preflight reports only ignored entries and still requires clean, published work", async (t) => {
+  const { path, git } = fixture(t);
+  writeFileSync(join(path, ".gitignore"), "cache/\n");
+  git("add", ".gitignore");
+  git("commit", "-m", "ignore cache");
+  mkdirSync(join(path, "cache"));
+  writeFileSync(join(path, "cache", "local work"), "keep this");
+  const captures: (readonly string[])[] = [];
+  const options = { expectedBranch: "main", captureIgnored: (entries: readonly string[]) => {
+    captures.push(entries);
+    return null;
+  } };
+  assert.equal(await worktreeReturnBlocker(path, options), "checkout has unpublished commits");
+  git("push", "origin", "main");
+  writeFileSync(join(path, "untracked"), "also keep this");
+  assert.equal(await worktreeReturnBlocker(path, options), "checkout has uncommitted or untracked work");
+  assert.deepEqual(captures, []);
+  rmSync(join(path, "untracked"));
+  assert.equal(await worktreeReturnBlocker(path, options), null);
+  assert.deepEqual(captures, [["cache"]]);
+  assert.match(await worktreeReturnBlocker(path, { expectedBranch: "main" }) ?? "", /ignored work/);
+});
+
 test("a recorded merged head stands in for publication only when it is exactly HEAD", async (t) => {
   const { path, git } = fixture(t);
   git("switch", "-c", "task");

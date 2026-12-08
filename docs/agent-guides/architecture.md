@@ -140,6 +140,8 @@ Restoring-session rows are not `Session` objects. They have no driver and partic
 Sitrep, notification, selection, action, workflow, Foreman, or automation path. The supervisor owns
 their transient lifetime, while `Registry.sessions` remains the sole real-session collection.
 
+After each discovery sweep attempt, the poller asynchronously reads the current branch once per distinct live SDK checkout path. It waits for the refresh before scheduling the next sweep.
+
 Discovery's unseen-session loop applies only to `runtime === "terminal"`. A missing terminal process says nothing about an SDK session.
 
 Managed Pi may yield its SDK handle while startup awaits project trust or an extension's

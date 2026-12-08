@@ -1,7 +1,7 @@
 import { pollIntervalMs } from "../config.ts";
 import type { Registry } from "../registry.ts";
 import { unref } from "../util/timers.ts";
-import { gitInfo } from "../util/git.ts";
+import { readCheckoutBranch } from "../util/git.ts";
 import { configuredTerminalDeps } from "../terminals-config.ts";
 import { defaultDiscoverDeps, discover, gatherDiscoveryInput } from "./correlate.ts";
 
@@ -10,34 +10,28 @@ const configuredDiscoverDeps = {
   gather: () => gatherDiscoveryInput(configuredTerminalDeps.emulators),
 };
 
-/**
- * Re-read the live Git facts for every driver-run session's checkout, and adopt them.
- *
- * Runs on the discovery cadence rather than a timer of its own because it answers the same
- * question the sweep already answers for pane-backed sessions - "what branch is this cwd
- * on now?" - through the same `gitInfo`, which
- * is pure filesystem and explicitly cheap enough to run for every session every poll. One
- * cadence and one reader is what keeps the two runtimes from disagreeing about Git state.
- *
- * Kept out of `applyDiscovery`: that takes what terminal discovery found, and widening it to
- * carry sessions the process sweep deliberately excludes is exactly the scope creep its own
- * comments warn off. The registry does the reconciling, this does the reading - the same split
- * `discover()` / `applyDiscovery()` already makes. `read` is injected so a test can drive
- * the real reconciliation with no repository on disk.
- */
-export function refreshDriverGit(
+/** Read each checkout once per tick, with at most one filesystem or Git probe in flight. */
+export async function refreshDriverGit(
   registry: Registry,
-  read: (cwd: string) => { branch: string | null } = gitInfo,
-): void {
-  const targets = registry.driverGitTargets();
-  if (targets.length === 0) return;
-  registry.applyDriverGit(new Map(targets.map((t) => [t.id, read(t.cwd)])));
+  read = readCheckoutBranch,
+): Promise<void> {
+  const snapshots = new Map<string, { cwd: string; branch: string | null }>();
+  const checkouts = new Map<string, { branch: string | null }>();
+  for (const { id, cwd } of registry.driverGitTargets()) {
+    let snapshot = checkouts.get(cwd);
+    if (!snapshot) {
+      snapshot = await read(cwd);
+      checkouts.set(cwd, snapshot);
+    }
+    snapshots.set(id, { cwd, ...snapshot });
+  }
+  registry.applyDriverGit(snapshots);
 }
 
 export async function pollOnce(
   registry: Registry,
   find: typeof discover = discover,
-  refresh: (registry: Registry) => void = refreshDriverGit,
+  refresh: (registry: Registry) => Promise<void> | void = refreshDriverGit,
 ): Promise<void> {
   try {
     // The admission policy is read once per tick, before the sweep, so every candidate in it
@@ -55,7 +49,7 @@ export async function pollOnce(
   // they own are excluded with the rest of the daemon's subtree. Their filesystem refresh
   // therefore must not depend on terminal discovery succeeding.
   try {
-    refresh(registry);
+    await refresh(registry);
   } catch (err) {
     console.error("[poller] driver Git refresh failed:", err);
   }

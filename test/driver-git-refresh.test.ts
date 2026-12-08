@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { tempDir } from "./temp-root.mjs";
 
 // Isolate the daemon's SQLite DB before anything reads config/db.
@@ -41,13 +45,13 @@ function sdkSession(reg: InstanceType<typeof Registry>, over: { gitBranch?: stri
   });
 }
 
-test("a driver-run session adopts a branch cut after it launched", () => {
+test("a driver-run session adopts a branch cut after it launched", async () => {
   const reg = new Registry();
   sdkSession(reg);
   assert.equal(reg.snapshot().sessions[0]?.gitBranch, null, "leased with no branch");
 
   // The agent cuts its feature branch mid-run; the next sweep re-reads the checkout.
-  refreshDriverGit(reg, () => gitSnapshot(BRANCH));
+  await refreshDriverGit(reg, async () => gitSnapshot(BRANCH));
 
   assert.equal(reg.snapshot().sessions[0]?.gitBranch, BRANCH);
 });
@@ -77,7 +81,7 @@ test("the adopted branch is what makes the PR poller ask, and the chip appear", 
   assert.equal(reg.snapshot().sessions[0]?.prUrl, null);
 
   // After it: the branch is real, so the PR is found and the chip is set.
-  refreshDriverGit(reg, () => gitSnapshot(BRANCH));
+  await refreshDriverGit(reg, async () => gitSnapshot(BRANCH));
   await pollAndReconcilePrs(reg, lookup, async () => null);
 
   assert.deepEqual(asked, [BRANCH], "the adopted branch is what gets queried");
@@ -87,19 +91,19 @@ test("the adopted branch is what makes the PR poller ask, and the chip appear", 
   assert.equal(s?.prState, "open");
 });
 
-test("a detached HEAD reads as no branch, and does not invent one", () => {
+test("a detached HEAD reads as no branch, and does not invent one", async () => {
   const reg = new Registry();
   sdkSession(reg, { gitBranch: BRANCH });
 
   // `branchFromHead` returns null for a detached checkout - every `git rebase` passes
   // through one. Null must overwrite, exactly as it does for a pane-backed session, so the
   // first REAL branch is later adopted in place rather than looking like a branch change.
-  refreshDriverGit(reg, () => gitSnapshot(null));
+  await refreshDriverGit(reg, async () => gitSnapshot(null));
 
   assert.equal(reg.snapshot().sessions[0]?.gitBranch, null);
 });
 
-test("the refresh is scoped to driver-run sessions and never touches a pane-backed one", () => {
+test("the refresh is scoped to driver-run sessions and never touches a pane-backed one", async () => {
   const reg = new Registry();
   reg.applyDiscovery([
     {
@@ -119,20 +123,20 @@ test("the refresh is scoped to driver-run sessions and never touches a pane-back
   ]);
   sdkSession(reg);
 
-  const read = (cwd: string) => {
+  const read = async (cwd: string) => {
     // The sweep already answered for the pane-backed session; asking again here would be a
     // second answer to the same question, on a different cadence.
     assert.equal(cwd, "/wt/pooled", "only the driver-run session's checkout is re-read");
     return gitSnapshot(BRANCH);
   };
-  refreshDriverGit(reg, read);
+  await refreshDriverGit(reg, read);
 
   const byId = new Map(reg.snapshot().sessions.map((s) => [s.id, s]));
   assert.equal(byId.get("proc:ttys1:1:0")?.gitBranch, "mancej/from-the-sweep");
   assert.equal(byId.get("sdk:one")?.gitBranch, BRANCH);
 });
 
-test("an unchanged Git snapshot emits nothing", () => {
+test("an unchanged Git snapshot emits nothing", async () => {
   const reg = new Registry();
   sdkSession(reg, { gitBranch: BRANCH });
 
@@ -140,7 +144,7 @@ test("an unchanged Git snapshot emits nothing", () => {
   reg.on("event", (e: { type: string }) => {
     if (e.type === "session_upsert") emitted++;
   });
-  refreshDriverGit(reg, () => gitSnapshot(BRANCH));
+  await refreshDriverGit(reg, async () => gitSnapshot(BRANCH));
 
   assert.equal(emitted, 0, "steady Git state must not churn SSE on every 1.5s tick");
 });
@@ -158,11 +162,82 @@ test("a failed terminal sweep does not skip the driver Git refresh", async () =>
       async () => {
         throw new Error("terminal backend unavailable");
       },
-      (registry) => refreshDriverGit(registry, () => gitSnapshot(BRANCH)),
+      (registry) => refreshDriverGit(registry, async () => gitSnapshot(BRANCH)),
     );
   } finally {
     console.error = previousError;
   }
 
+  assert.equal(reg.snapshot().sessions[0]?.gitBranch, BRANCH);
+});
+
+test("the production refresh yields the event loop while reading 24 linked checkouts", async () => {
+  const reg = new Registry();
+  const root = tempDir("driver-git-worktrees-");
+  for (let i = 0; i < 24; i++) {
+    const cwd = join(root, String(i));
+    const admin = join(root, `admin-${i}`);
+    mkdirSync(cwd);
+    mkdirSync(admin);
+    writeFileSync(join(cwd, ".git"), `gitdir: ../admin-${i}\n`);
+    writeFileSync(join(admin, "HEAD"), `ref: refs/heads/topic/${i}\n`);
+    reg.registerSdkSession({ id: `sdk:${i}`, agent: "claude", name: "linked", cwd, gitBranch: null });
+  }
+  let serviced = false;
+  setImmediate(() => { serviced = true; });
+  await refreshDriverGit(reg);
+  assert.ok(serviced, "the daemon must service queued work during Git I/O");
+  for (const session of reg.snapshot().sessions) {
+    assert.equal(session.gitBranch, `topic/${session.id.slice(4)}`);
+  }
+});
+
+test("sessions sharing a checkout use one fresh read on each tick", async () => {
+  const reg = new Registry();
+  sdkSession(reg);
+  reg.registerSdkSession({ id: "sdk:two", agent: "claude", name: "second", cwd: "/wt/pooled", gitBranch: null });
+  let reads = 0;
+  const read = async () => ({ branch: `branch-${++reads}` });
+  for (let tick = 1; tick <= 2; tick++) {
+    await refreshDriverGit(reg, read);
+    assert.equal(reads, tick);
+    assert.deepEqual(reg.snapshot().sessions.map(s => s.gitBranch), [`branch-${tick}`, `branch-${tick}`]);
+  }
+});
+
+test("daemon timers run while checkout HEAD I/O is stalled", { skip: process.platform === "win32" }, async () => {
+  const reg = new Registry();
+  const cwd = tempDir("driver-git-slow-");
+  reg.registerSdkSession({ id: "sdk:slow", agent: "claude", name: "slow", cwd, gitBranch: null });
+  mkdirSync(join(cwd, ".git"));
+  const head = join(cwd, ".git", "HEAD");
+  execFileSync("mkfifo", [head]);
+  // The writer starts its delay only once the real reader connects. An independent
+  // process can release even a synchronous reader, so a regression fails without hanging.
+  const writer = promisify(execFile)(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const fd = fs.openSync(process.argv[1], "w");
+    setTimeout(() => { fs.writeSync(fd, "ref: refs/heads/slow\\n"); fs.closeSync(fd); }, 300);
+  `, head], { timeout: 10_000 });
+  let heartbeats = 0;
+  const timer = setInterval(() => heartbeats++, 25);
+  try {
+    await refreshDriverGit(reg);
+    assert.ok(heartbeats >= 2, `expected timer progress during stalled read, got ${heartbeats}`);
+    assert.equal(reg.snapshot().sessions[0]?.gitBranch, "slow");
+  } finally {
+    clearInterval(timer);
+    await writer;
+  }
+});
+
+test("driver Git snapshots update a session only when the checkout cwd matches", () => {
+  const reg = new Registry();
+  const session = sdkSession(reg, { gitBranch: "main" });
+
+  reg.applyDriverGit(new Map([[session.id, { cwd: "/wt/previous", branch: BRANCH }]]));
+  assert.equal(reg.snapshot().sessions[0]?.gitBranch, "main");
+
+  reg.applyDriverGit(new Map([[session.id, { cwd: "/wt/pooled", branch: BRANCH }]]));
   assert.equal(reg.snapshot().sessions[0]?.gitBranch, BRANCH);
 });

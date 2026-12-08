@@ -444,3 +444,21 @@ test("at the card limit a refusal still gives its notice, and a resend that repl
   assert.equal(await full.accepted, false);
   assert.equal(env.router.heard.list().some(heard => heard.id === full.key), false);
 });
+
+test("a source that recording the command pushes out of Recently heard is still the source the command resends", async t => {
+  const env = routerWith({ prefixRecovery: true });
+  t.after(() => env.router.reset());
+  for (let i = 0; i < 49; i++) await env.say(`Steve, check item ${i}`);
+  const hold = await env.say("Um, check the build", { localHold: true });
+  assert.equal(env.router.activeCards().length, 50);
+  // Commands naming nobody add history without cards, until the hold is the oldest of the 50 entries.
+  for (let i = 0; i < 49; i++) await env.say("send it to me");
+  assert.equal(env.router.heard.list().at(-1)?.id, hold);
+  // Recording this command evicts the hold; the source chosen before recording is the one resent.
+  const command = env.accept("send that to Luna");
+  assert.equal(await command.accepted, true);
+  assert.deepEqual([env.card(command.key).state, env.card(command.key).reason, env.card(command.key).parts[0]?.text],
+    ["pending", "resend", "Um, check the build"]);
+  assert.deepEqual([env.card(hold).state, env.card(hold).detail], ["cancelled", "Resent to Luna"]);
+  assert.equal(env.router.heard.list().some(heard => heard.id === hold), false);
+});

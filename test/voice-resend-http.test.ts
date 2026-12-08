@@ -132,3 +132,29 @@ test("an utterance the grammar does not match routes exactly as it does without 
   assert.deepEqual([card("to-steve")?.parts[0]?.target?.name, card("to-steve")?.parts[0]?.text, card("to-steve")?.reason],
     ["Steve", "send that last message to Will", "exact"]);
 });
+
+test("a spoken row whose session refresh throws is still drained, so its queued card is not stranded", async t => {
+  const sessionId = "sdk:Steve";
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const send = t.mock.method(sdk, "sendWhenIdle", async () => "started" as const);
+  registry.applyDriverEvent(sessionId, { kind: "state", state: "idle", activity: null });
+  // An observer of the refreshed session throws once, after the registry already holds the row. It is
+  // registered ahead of the pending-turn manager's own observer, so that observer never sees the update.
+  let thrown = false;
+  const observer = (event: import("../src/shared/types.ts").ServerEvent) => {
+    if (thrown || event.type !== "session_upsert" || event.session.id !== sessionId) return;
+    if (!event.session.pendingTurns.some(turn => turn.id === "voice:refresh-throws")) return;
+    thrown = true;
+    throw new Error("observer failed");
+  };
+  registry.prependListener("event", observer);
+  t.after(() => { registry.off("event", observer); });
+  await say("Steve, check the drain", "refresh-throws");
+  await act("refresh-throws", "send-now");
+  assert.equal(thrown, true);
+  assert.equal(card("refresh-throws")?.state, "queued");
+  t.mock.timers.tick(60_001);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(send.mock.callCount(), 1);
+  assert.equal(send.mock.calls[0]!.arguments[1]!.text, "check the drain");
+});

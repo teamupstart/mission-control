@@ -28,7 +28,7 @@ import type { VoiceDecider } from "./decide.ts";
 import type { HeardLogSink } from "./heard-log.ts";
 import type { HeardCaptureMode } from "@shared/voice-heard-log.ts";
 import { resendNoRecipientText, resendRefusalText, resendSource, VOICE_RESEND_WINDOW_OFF_MS, type HeardMessagePart, type HeardMessageOutcome,
-  type VoiceCardResend, type VoiceHistoryStart } from "@shared/voice-resend.ts";
+  type ResendSource, type VoiceCardResend, type VoiceHistoryStart } from "@shared/voice-resend.ts";
 
 type DeliveryResult = Exclude<VoiceDeliveryOutcome, "failed">
   | { outcome: "failed"; detail: string }
@@ -927,10 +927,14 @@ export class VoiceRouter {
     // Bind every potential part to the roster session present when the utterance arrived.
     const decision = routeUtterance(utterance, { roster: roster.map(target => ({ ...target })), unsureCards, priorPickNames,
       prefixRecovery: state.prefixRecovery === true, localHold: options.localHold === true });
+    // A resend's source is chosen once, before the command is recorded: recording it can push the
+    // oldest entry out of the 50-entry list, and that entry may be the source.
+    const resendPick = decision.kind === "resend" && decision.recipient.kind !== "none"
+      ? resendSource(this.heard.list(), { id, time: capturedAt }, this.heard.historyStart) : undefined;
     // An unsure card reserves its delivery slot so it can still be picked at capacity. A resend
     // card takes one too, unless it only refuses or replaces its source's own unsure card.
     const opensCard = decision.kind === "addressed" || decision.kind === "needs-model" || decision.kind === "suggest" ||
-      (decision.kind === "resend" && this.resendNeedsSlot(decision, { id, time: capturedAt }));
+      (resendPick !== undefined && this.resendNeedsSlot(resendPick));
     if (opensCard && this.open.size + this.delivering.size >= MAX_ACTIVE_CARDS) {
       options.onCapacity?.();
       return false;
@@ -943,7 +947,7 @@ export class VoiceRouter {
     this.heard.record(entry, options.mode);
     // The inbox and question routes pass over a resend command.
     if (decision.kind === "resend") {
-      this.routeResend(decision, entry, time, { localHold: options.localHold, heldSends: options.heldSends });
+      this.routeResend(decision, resendPick, entry, time, { localHold: options.localHold, heldSends: options.heldSends });
       return true;
     }
     if (this.questions) {
@@ -1040,8 +1044,8 @@ export class VoiceRouter {
    * that can be resent opens a resend card, or a recipient card when the name is in doubt; anything
    * else is a notice that says why. The command's own entry is never a source.
    */
-  private routeResend(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, entry: HeardEntry, time: ActionTime,
-    options: { localHold?: boolean; heldSends?: Set<string> }): void {
+  private routeResend(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, picked: ResendSource | undefined, entry: HeardEntry,
+    time: ActionTime, options: { localHold?: boolean; heldSends?: Set<string> }): void {
     const { recipient } = decision;
     const id = entry.id;
     if (recipient.kind === "one") recordMatchedName(entry, recipient.target);
@@ -1052,7 +1056,7 @@ export class VoiceRouter {
       return;
     }
     const named = recipient.kind === "one" ? spokenNameLabel(recipient.target) : null;
-    const picked = resendSource(this.heard.list(), entry, this.heard.historyStart);
+    if (!picked) return;
     if (!picked.ok) {
       const { refusal } = picked;
       this.resendNotice(entry, refusal.rule, resendRefusalText(refusal, named, entry.time),
@@ -1082,12 +1086,10 @@ export class VoiceRouter {
   }
 
   /**
-   * Whether a resend command would add a card: not when it names nobody or is refused (a notice takes
-   * no slot), and not when the card it opens replaces its source's own "Who is this for?" card.
+   * Whether a resend command would add a card: not when it is refused (a notice takes no slot), and
+   * not when the card it opens replaces its source's own "Who is this for?" card.
    */
-  private resendNeedsSlot(decision: Extract<VoiceRouteDecision, { kind: "resend" }>, command: Pick<HeardEntry, "id" | "time">): boolean {
-    if (decision.recipient.kind === "none") return false;
-    const picked = resendSource(this.heard.list(), command, this.heard.historyStart);
+  private resendNeedsSlot(picked: ResendSource): boolean {
     if (!picked.ok) return false;
     const sourceCard = this.open.get(picked.source.id);
     return !(sourceCard?.card.state === "unsure" && sourceCard.entry === picked.source);

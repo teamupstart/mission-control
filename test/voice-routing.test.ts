@@ -62,6 +62,10 @@ test("an agent that cannot take a message is never a choice or a second target b
   const prefixed = "Steve, check the build, and Release Captain, tag it";
   assert.deepEqual(decide(prefixed, [steve, agent("Release"), stopped("Release Captain")]),
     { kind: "addressed", target: steve, match: "exact", text: prefixed.slice(7), pauseMs: null });
+  for (const text of ["Steve, check the build, and Release Captain", "Steve, check the build, Release Captain."]) {
+    const whole = decide(text, [steve, agent("Release"), stopped("Release Captain")]);
+    assert.ok(whole.kind === "addressed" && whole.target === steve && whole.text === text.slice(7), text);
+  }
   const shorterStopped = decide(prefixed, [steve, stopped("Release"), agent("Release Captain")]);
   assert.ok(shorterStopped.kind === "needs-model" && shorterStopped.reason === "second-name");
   assert.deepEqual(shorterStopped.splits.map(split => [split.target.name, split.tail, split.ambiguousTarget]), [["Release Captain", "tag it", undefined]]);

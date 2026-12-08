@@ -353,9 +353,11 @@ Mission Control *talks* to it at all. That is a session's **runtime**, and there
   has already put on screen.
 - **Agent SDK** - the daemon runs the agent itself: Claude Code through
   `@anthropic-ai/claude-agent-sdk`, Codex through `codex app-server` (JSON-RPC over stdio),
-  and Pi through `@earendil-works/pi-coding-agent`'s own session runtime. There is no pane.
-  On Claude and Codex a permission prompt or an approval arrives as data, including what is
-  being asked and the exact rows to offer, which the session detail renders directly.
+  Pi through `@earendil-works/pi-coding-agent`'s own session runtime, and, behind the
+  `gemini-integration` preview flag, Gemini CLI through `gemini --acp` (the Agent Client
+  Protocol over stdio). There is no pane. On Claude, Codex and Gemini a permission prompt
+  or an approval arrives as data, including what is being asked and the exact rows to offer,
+  which the session detail renders directly.
 
 Human messages from either conversation composer first enter Mission Control's **editable
 outbox**, on both runtimes. The full message appears as a `You · queued` turn instead of a
@@ -467,9 +469,14 @@ Dispatch re-checks both prerequisites and refuses an SDK launch if either one la
 Turn it on per harness when you want it. [What a managed Pi session does
 differently](#what-a-managed-pi-session-does-differently) is below.
 
+Gemini CLI is a preview harness: nothing about it is offered until the `gemini-integration`
+flag is on. Once it is, a dispatched Gemini session starts on **Agent SDK** unless you choose
+Terminal for it in **Settings → Harnesses**. [What a managed Gemini session does
+differently](#what-a-managed-gemini-session-does-differently) is below.
+
 The runtime is chosen **per harness, in Settings → Harnesses**, and it is read at dispatch
 time, so flipping it mid-batch reaches the next session you launch. New installations use
-`sdk` for Claude and Codex and `terminal` for Pi. There is no per-task override. It is also
+`sdk` for Claude, Codex and Gemini and `terminal` for Pi. There is no per-task override. It is also
 scoped to dispatch, exactly like the model and effort defaults next to it: a Claude session
 you started yourself is pane-backed whatever this says, because Mission Control does not own
 your terminal.
@@ -654,12 +661,50 @@ looking up, and everything below follows from that or from what Pi itself has.
 The managed adapter pins `@earendil-works/pi-coding-agent` **0.85.1**. The
 [Pi Bedrock plan](plans/pi-bedrock-models/plan.md) records the implementation scope.
 
+#### What a managed Gemini session does differently
+
+Gemini CLI's embedded runtime is the `gemini` you already installed, started as
+`gemini --acp` and driven over the Agent Client Protocol (JSON-RPC over stdio). It is
+measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` preview flag.
+
+- **Gemini CLI owns every credential.** Sign in by running `gemini` once in a terminal, or
+  export `GEMINI_API_KEY` (or your Vertex AI environment) before starting Mission Control. A
+  failed sign-in names that remedy; a key never appears in the message.
+- **Reopening needs a saved sign-in.** Gemini CLI reopens a saved conversation
+  (`session/load`) only with a sign-in method saved in its settings: an exported API key starts
+  a session but cannot reopen one. A daemon restart, or a resume, of a session that signed in
+  only through the environment says so and asks you to run `gemini` once and choose a sign-in
+  method.
+- **Permission prompts arrive in the Attention Inbox** as **Yes**, **Yes, and don't ask
+  again** and **No**. "Don't ask again" is Gemini's own "Allow for this session": Mission
+  Control never chooses an option that saves a rule for every future session.
+- **A message sent mid-turn waits its turn.** Gemini CLI cancels a running turn when a new
+  prompt arrives, so Mission Control holds the message and sends it when the running turn
+  ends. The message still reports as delivered (`queued`), and each one ends in a turn of its
+  own.
+- **Folder trust can lower the approval mode, never raise it.** Gemini CLI refuses Auto Edit
+  and YOLO in a folder it has not been told to trust, and a dispatched worktree is a new
+  folder. The session then keeps Gemini's stricter Default mode, the card says so, and every
+  tool Gemini would have approved by itself is asked in the inbox instead. A session asked to
+  start in Plan mode that Gemini cannot put in Plan mode fails to launch rather than running
+  in a mode that can write. A live mode change from the card is never lowered: the refusal is
+  shown.
+- **No Mission MCP tools yet.** An embedded Gemini session starts with no MCP servers, and a
+  dispatch that requires Mission tools or secondary worktrees is refused. Mission tools,
+  multi-repository dispatch and usage-ledger accounting are planned for a later phase of the
+  [Gemini integration plan](plans/gemini-integration/plan.md).
+- **The transcript, the resume and the handoff are the same file.** Gemini CLI writes the
+  same chat file under `~/.gemini/tmp/` in this mode that its terminal UI writes, so the
+  conversation view reads it, a restart reopens it, and `gemini --resume <session id>`
+  continues it in a terminal.
+
 #### Continue in terminal
 
 `⇧T`, or the button where **Focus** sits on a pane-backed session detail. It stops the driver and
 reopens **the same conversation** in a terminal home in the same checkout -
-`claude --resume <session id>`, `codex resume <thread id>`, or `pi --session <session id>`,
-whichever harness the session detail is. All three vendors keep one session store across
+`claude --resume <session id>`, `codex resume <thread id>`, `pi --session <session id>`, or
+`gemini --resume <session id>`, whichever harness the session detail is. All four vendors keep
+one session store across
 their programmatic and interactive surfaces, which is what makes this a handoff rather than
 a lost conversation. Mission Control reserves the running task and every active pinned
 workflow before stopping the SDK. Discovery must prove the same native conversation,
@@ -671,15 +716,16 @@ The permission mode crosses with it, where the harness has one - Pi does not, so
 rides along on its resume. An embedded session's mode lives in the driver's own options -
 nothing on disk records it - so a bare resume would reopen a session you were running in
 auto back in the CLI's default mode. The handoff therefore re-asserts the stored
-mode on the command line: `--permission-mode` for Claude, and `--sandbox` /
-`--ask-for-approval` (plus the approvals-reviewer override that separates **Ask for
-approval** from **Approve for me**) for Codex. The same carry applies when an exited
+mode on the command line: `--permission-mode` for Claude, `--approval-mode` for Gemini, and
+`--sandbox` / `--ask-for-approval` (plus the approvals-reviewer override that separates **Ask
+for approval** from **Approve for me**) for Codex. The same carry applies when an exited
 session's session detail resumes its conversation. Model and reasoning effort are deliberately not
 re-stated; the resumed conversation carries those itself.
 
 Before stopping the SDK, Mission Control verifies its required tools and prepares a private
 environment. Claude and Codex receive launch-scoped Mission MCP configuration; Pi uses its
-verified installed extension. A missing bundle, tool, extension, executable, or unusable
+verified installed extension. Gemini has no Mission tools integration yet, so it resumes
+without one, and a task that requires Mission tools refuses the handoff. A missing bundle, tool, extension, executable, or unusable
 configuration refuses the handoff while the SDK remains available. Attached worktrees keep
 their existing write scope.
 

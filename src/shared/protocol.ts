@@ -3518,7 +3518,10 @@ const TerminalBackendSchema = z.enum(TERMINAL_BACKEND_IDS);
  * driver, and flipping the default would move every existing Pi dispatch onto a runtime
  * whose provider credentials, project-trust posture and in-process shell isolation the
  * operator has not looked at yet. It is offered in the Harnesses panel and taken on
- * purpose. Claude and Codex keep the Agent SDK they shipped on.
+ * purpose. Claude and Codex keep the Agent SDK they shipped on. Gemini, a preview harness
+ * that only a switched-on `gemini-integration` flag offers, starts on its embedded ACP
+ * driver; a configuration saved before runtimes were selectable keeps every harness,
+ * Gemini included, on the terminal through `LEGACY_SESSION_RUNTIMES`.
  *
  * Kept beside the schema so the server's first read and the browser's pre-load state
  * cannot disagree.
@@ -3527,7 +3530,7 @@ export const DEFAULT_HARNESSES_SESSION_RUNTIMES = {
   claude: "sdk",
   codex: "sdk",
   pi: "terminal",
-  gemini: "terminal",
+  gemini: "sdk",
 } as const satisfies Record<AgentType, SessionRuntime>;
 
 /** An untouched installation keeps the existing automatic backend selection. */

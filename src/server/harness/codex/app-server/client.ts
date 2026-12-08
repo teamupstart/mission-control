@@ -74,12 +74,27 @@ export class AppServerClient {
   private readonly waiting = new Map<number, Waiter>();
   private closed = false;
 
+  /**
+   * `peer` names the server in the one sentence this client composes itself - why a waiter
+   * was rejected when the connection ended. The protocol handling is shared with any other
+   * line-framed JSON-RPC 2.0 stdio server (Gemini CLI's `--acp` uses it too), and a Gemini
+   * session that ended must not report that an "app-server" went away.
+   */
   constructor(
     private readonly transport: AppServerTransport,
     private readonly listener: AppServerListener,
+    private readonly peer: string = "app-server",
   ) {}
 
   get runtimeClosed(): Promise<void> | undefined { return this.transport.runtimeClosed; }
+
+  /**
+   * True once the frame stream has ended, set BEFORE the waiters it strands are rejected, so a
+   * rejection handler can tell "the connection is gone" from "the server refused this call".
+   */
+  get ended(): boolean {
+    return this.closed;
+  }
 
   get pid(): number | null {
     return this.transport.pid;
@@ -151,7 +166,7 @@ export class AppServerClient {
       this.waiting.clear();
       for (const [, waiter] of waiters) {
         waiter.reject(
-          failure ?? new Error(`the app-server connection ended during ${waiter.method}`),
+          failure ?? new Error(`the ${this.peer} connection ended during ${waiter.method}`),
         );
       }
     }

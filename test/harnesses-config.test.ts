@@ -35,7 +35,7 @@ test("new installations default supported harnesses to the Agent SDK", () => {
     claude: "sdk",
     codex: "sdk",
     pi: "terminal",
-    gemini: "terminal",
+    gemini: "sdk",
   });
 });
 

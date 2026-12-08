@@ -174,9 +174,10 @@ test("every capability's null path is exercised, by a real harness or a named fi
   // there was no interrupt primitive to reach and the pane mechanism did not exist. Adding
   // `escape` to the terminal vocabulary gave pi the only mechanism it can ever have, the
   // slot lost its last null declarer, and this test went red until `interrupt` moved here.
-  // Gemini declares `skills: null`, `workQueue: null`, and `missionTools: null` in Phase 1,
-  // making it a real null declarer for those three slots.
-  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt"];
+  // Gemini declares `skills: null` and `missionTools: null`, making it a real null declarer
+  // for those slots. Its embedded driver gave it a Work Queue, which left `workQueue` with no
+  // real null declarer, so it moved here exactly as `interrupt` did.
+  const BY_FIXTURE: readonly SplitCap[] = ["clearContext", "interrupt", "workQueue"];
   for (const cap of [
     "extensions",
     "permissionModes",

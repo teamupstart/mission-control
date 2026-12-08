@@ -65,6 +65,16 @@ function interceptRemovalIO(t: TestContext, overrides: Partial<Pick<ReturnType<t
   return restore;
 }
 const signal = new AbortController().signal;
+/**
+ * The budget for every wait on BACKGROUND settlement in this file: a scheduled digest cleanup,
+ * a background disposal, a released lease. That work is scheduled with `setImmediate` and runs
+ * as an asynchronous pass of file-system work, so nothing in it is time-based - but
+ * `t.waitFor`'s default one-second budget is, and with the full suite's test files running
+ * concurrently that pass can take longer than a second to finish. The assertion is "this
+ * eventually settles", not "this settles within a second", so the budget is a ceiling well
+ * inside each test's own timeout.
+ */
+const SETTLED = { timeout: 10_000 } as const;
 
 async function interceptAllocationSync(t: TestContext, allocation: () => string | undefined, intercept: (path: string) => void) {
   const fs = (await import("node:fs")).default;
@@ -374,7 +384,7 @@ test("portable layered capture reads and diffs after source deletion, omits sens
   assert.ok(!entries.some((e) => e.path === "ignored"));
   assert.ok(entries.some((e) => e.path === "empty"));
   await lease.release();
-  await t.waitFor(() => assert.equal(existsSync(lease.objectDirectory), false));
+  await t.waitFor(() => assert.equal(existsSync(lease.objectDirectory), false), SETTLED);
   await f.service.release(first.submissionId);
   await f.service.reconcile();
   assert.equal(existsSync(artifact), false);
@@ -983,7 +993,7 @@ test("repair fills missing files from the sealed candidate within the temporary 
   f.activate(incoming);
   assert.ok(await f.service.verify(holder, signal));
   assert.ok(await f.service.verify(incoming, signal));
-  await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
+  await t.waitFor(() => assert.equal(f.service.status().bytes, charge), SETTLED);
   releaseProof();
   await Promise.all(f.service["removals"].values());
   assert.equal(lstatSync(surviving, { bigint: true }).ino, inode);
@@ -1069,7 +1079,7 @@ for (const repair of [false, true]) {
         await lease.release();
       }
     } finally { resume.resolve(); restore(); }
-    await t.waitFor(() => assert.equal(f.service.status().bytes, bytes));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, bytes), SETTLED);
     assert.equal(existsSync(join(f.root, "pending", candidate.id)), false);
   });
 }
@@ -1106,7 +1116,7 @@ for (const legacy of [false, true]) {
       f.activate(other);
       assert.ok(await f.service.verify(other, signal));
     } finally { resume.resolve(); restore(); }
-    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined));
+    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined), SETTLED);
     assert.equal(existsSync(pending), false);
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   });
@@ -1147,7 +1157,7 @@ test("prepare rejects a changed checkout after manifest write while its charged 
     const published = f.service.activeSnapshot(next.submissionId)!.artifact.byteCount;
     assert.equal(f.service.status().bytes, published + bytes);
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, published));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, published), SETTLED);
     assert.equal(existsSync(pending), false);
   } finally { resume.resolve(); restore(); }
 });
@@ -1187,11 +1197,11 @@ test("a failed allocation sync after seal marker replacement preserves the prepa
     assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
     restoreSync();
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
     assert.equal(ticket.get(basename(pending)), undefined);
     assert.equal(existsSync(pending), false);
     // The ticket clears before the final receipt unlink releases the temporary charge.
-    await t.waitFor(() => storage.checkTemporary(limit));
+    await t.waitFor(() => storage.checkTemporary(limit), SETTLED);
   } finally { resume.resolve(); restoreUnlink(); }
 });
 
@@ -1237,10 +1247,10 @@ test("failed seal marker rename preserves the original owner and charges the tem
     assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
     assert.equal(f.service.status().bytes, bytes);
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
     assert.equal(existsSync(pending), false);
     assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(id), undefined);
-    await t.waitFor(() => storage.checkTemporary(limit));
+    await t.waitFor(() => storage.checkTemporary(limit), SETTLED);
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
   } finally {
     resume.resolve(); restore();
@@ -1265,7 +1275,7 @@ test("discard of an unpublished sealed candidate preserves changed object bytes 
   await f.service.discard(candidate);
   const ticket = f.db.prepare("SELECT byte_count,cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
   assert.equal(ticket.get(candidate.id)?.byte_count, bytes);
-  await t.waitFor(() => assert.equal(ticket.get(candidate.id)?.cleanup_error, "deletion_failed"));
+  await t.waitFor(() => assert.equal(ticket.get(candidate.id)?.cleanup_error, "deletion_failed"), SETTLED);
   assert.deepEqual(readFileSync(path), foreign);
   assert.equal(storage.allocationBytes(pending), bytes);
   assert.equal(f.service.status().bytes, bytes);
@@ -1314,7 +1324,7 @@ test("discard resolves during stalled unlink and preserves the charge through fa
     assert.ok(existsSync(lease.objectDirectory));
     await lease.release();
   } finally { resume.resolve(); restore(); }
-  await t.waitFor(() => assert.equal(ticket()?.cleanup_error, "deletion_failed"));
+  await t.waitFor(() => assert.equal(ticket()?.cleanup_error, "deletion_failed"), SETTLED);
   assert.equal(storage.allocationBytes(path), bytes);
   assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
   const restoreSync = await interceptDigestSync(t, path, () => {
@@ -1398,7 +1408,7 @@ test("a stalled rollback candidate unlink leaves publication and readers availab
     await lease.release();
   } finally { resume.resolve(); restore(); }
   assert.equal((await recovery).orphans, 1);
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 2 * bytes));
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 2 * bytes), SETTLED);
   assert.equal(f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.cleanup_error, "deletion_failed");
   const restoreSync = await interceptDigestSync(t, pending, () => {
     if (f.db.prepare("SELECT directory_removed FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id)?.directory_removed) {
@@ -1570,7 +1580,7 @@ test("verified reader release returns during stalled object removal and schedule
     assert.equal((await f.service.verify(other, signal)).digest, other.digest);
     await lease.release();
     resume.resolve();
-    await t.waitFor(() => assert.equal(f.service.artifacts().some(a => a.digest === snapshot.digest), false));
+    await t.waitFor(() => assert.equal(f.service.artifacts().some(a => a.digest === snapshot.digest), false), SETTLED);
     assert.equal(existsSync(published), false);
     assert.equal(existsSync(lease.objectDirectory), false);
     assert.deepEqual(readdirSync(join(f.root, "leases")), []);
@@ -1600,7 +1610,7 @@ test("reader leases share storage with pending candidates until their directorie
   });
   try {
     await first.release();
-    await t.waitFor(() => assert.ok(failures));
+    await t.waitFor(() => assert.ok(failures), SETTLED);
     assert.ok(readdirSync(parent).some(name => name.endsWith(".empty")));
     assert.equal(storage.allocationBytes(first.objectDirectory), bytes);
     assert.throws(() => storage.checkTemporary(160_000 - bytes + 1), { code: "artifact_storage_limit" });
@@ -2067,7 +2077,7 @@ test("activation commits captured evidence atomically and corruption and namespa
   assert.equal(f.service.artifacts().find(row => row.digest === s.digest)?.state, "failed");
   rmSync(obj);
   await assert.rejects(f.service.materialize(r, signal));
-  await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []));
+  await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []), SETTLED);
   f.db.prepare("DELETE FROM workflow_submissions WHERE id=?").run(s.submissionId);
   renameSync(artifact, artifact + "-saved");
   symlinkSync(f.checkout, artifact);
@@ -2463,7 +2473,7 @@ test("a second missing file occupied during in-place repair survives EEXIST and 
   renameSync(join(published, "manifest.json"), join(f.root, "preserved-file"));
   assert.ok(f.activate(await f.service.promote(candidate, id)));
   assert.ok(await f.service.verify(holder, signal));
-  await t.waitFor(() => assert.equal(f.service.status().bytes, charge));
+  await t.waitFor(() => assert.equal(f.service.status().bytes, charge), SETTLED);
 });
 
 test("restart completes an interrupted in-place repair from the sealed candidate", async t => {
@@ -2604,7 +2614,7 @@ test("rollback replay transfers the displaced inode charge and releases it once"
   assert.equal(f.service.status().bytes, charge);
   assert.ok(await f.service.verify(holder, signal));
   await f.service.release(holder.submissionId);
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
 });
 
 test("a legacy rollback file substituted after authentication stays intact and charged through restart", async t => {
@@ -2777,7 +2787,7 @@ test("same-digest and unrelated captures publish during a stalled unlink and ret
     const charged = f.service.status().bytes;
     resume.resolve();
     await t.waitFor(() => assert.ok(f.db.prepare(`SELECT 1 FROM workflow_repository_digest_removals
-      WHERE digest=? AND superseded=1 AND cleanup_error='deletion_failed'`).get(first.digest)));
+      WHERE digest=? AND superseded=1 AND cleanup_error='deletion_failed'`).get(first.digest)), SETTLED);
     assert.equal(f.service.status().bytes, charged);
     assert.equal(f.service.activeSnapshot(second.submissionId)?.artifact.cleanupError, null);
     restoreUnlink();
@@ -2831,7 +2841,7 @@ test("cleanup refreshes its inventory after in-place repair and release of the l
     await f.service.release(repaired.submissionId);
     schedule.mock.restore();
   } finally { resume.resolve(); }
-  await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+  await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
   assert.equal(existsSync(published), false);
 });
 
@@ -2872,9 +2882,9 @@ test("a same-digest claim activated during cleanup inspection keeps the original
     assert.equal(lstatSync(source, { bigint: true }).ino, original);
     assert.ok(await f.service.verify(next, signal));
     assert.ok(charged > baseline);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, charged));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, charged), SETTLED);
     await f.service.release(next.submissionId);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, baseline));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, baseline), SETTLED);
     assert.equal(existsSync(source), false);
   } finally {
     resume.resolve();
@@ -2904,7 +2914,7 @@ test("an initial detach collision preserves the foreign directory, published sna
     },
   });
   await f.service.release(snapshot.submissionId);
-  await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"));
+  await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"), SETTLED);
   const ticket = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=?").get(snapshot.digest)!;
   const retired = join(f.root, "digests", `.removing-${ticket.id}`);
   assert.equal(ticket.inode, String(reserved.ino));
@@ -3475,10 +3485,10 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     });
     assert.equal((await reader.query("read", { path: "tracked" })).items[0]?.text, "fresh readable snapshot");
     await lease.release();
-    await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []));
+    await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "leases")), []), SETTLED);
     // A verified incumbent leaves the incoming seal with its own disposal
     // ticket. Finish that worker before handing the store to a fresh daemon.
-    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined));
+    await t.waitFor(() => assert.equal(f.db.prepare("SELECT id FROM workflow_repository_digest_removals WHERE id=?").get(candidate.id), undefined), SETTLED);
     assert.equal(f.service.status().bytes, 2 * charge);
     execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
       import assert from "node:assert/strict";
@@ -3529,13 +3539,13 @@ for (const occupant of ["vacant", "verified copy"] as const) {
     assert.ok(f.activate(replacement));
     assert.equal(f.service.activeSnapshot(shared.submissionId)?.digest, replacement.digest);
     assert.ok(await f.service.verify(shared, signal));
-    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes), SETTLED);
     const old = f.db.prepare("SELECT * FROM workflow_repository_digest_removals WHERE digest=? AND superseded=1").get(first.digest)!;
     assert.equal(old.device, String(original.dev));
     assert.equal(old.inode, String(original.ino));
     assert.equal(old.byte_count, bytes);
     const duplicate = await f.service.promote(await f.prepare(), f.submission());
-    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, base + 2 * bytes), SETTLED);
     await f.service.release(duplicate.submissionId);
     await f.service.release(replacement.submissionId);
     assert.equal((await f.service.reconcile()).deleted, 0);
@@ -3794,7 +3804,7 @@ test("an invalid digest namespace is never treated as absent and keeps the row o
   // The last release schedules cleanup on the running daemon. Identity-less, unclaimed and journal-free,
   // the row would be marked missing if the rejected lookup counted as absence.
   await service.release(snapshot.submissionId);
-  await t.waitFor(() => assert.equal(artifact()?.cleanupError, "deletion_failed"));
+  await t.waitFor(() => assert.equal(artifact()?.cleanupError, "deletion_failed"), SETTLED);
   assert.deepEqual(failures, [snapshot.digest]);
   const events = warnings.mock.calls.map(call => String(call.arguments[0]));
   assert.deepEqual(events.filter(e => e.includes("event=repository_digest_cleanup")), ["[workflow] event=repository_digest_cleanup error=artifact_unavailable"]);
@@ -3935,7 +3945,7 @@ for (const timing of ["before detach", "after detach"] as const) {
       });
     }
     await f.service.release(snapshot.submissionId);
-    await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"));
+    await t.waitFor(() => assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.cleanupError, "deletion_failed"), SETTLED);
     assert.equal(f.service.artifacts().find(a => a.digest === snapshot.digest)?.state, "cleanup_pending");
     assert.equal(f.service.status().bytes, bytes);
     if (timing === "before detach") {
@@ -4931,7 +4941,7 @@ test("a discard filesystem failure preserves retry, exhaustion and the original 
       const ticket = f.db.prepare("SELECT cleanup_error FROM workflow_repository_digest_removals WHERE id=?");
       await t.waitFor(() => {
         for (const path of stale) assert.equal(ticket.get(basename(path))?.cleanup_error, "deletion_failed");
-      });
+      }, SETTLED);
     } finally {
       blocked.mock.restore();
       syncBuiltinESMExports();
@@ -5949,7 +5959,7 @@ for (const [title, replacement, legacyHolder] of [
     const holder = await f.service.promote(await f.prepare(), f.submission());
     f.activate(holder);
     assert.equal(holder.digest, candidate.digest);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, replacement ? 2 * charge : charge), SETTLED);
     if (previousHolder) {
       assert.ok(await f.service.verify(previousHolder, signal));
       await f.service.release(previousHolder.submissionId);
@@ -5982,7 +5992,7 @@ for (const [title, replacement, legacyHolder] of [
     assert.ok(await f.service.verify(holder, signal));
     assert.equal(f.service.status().bytes, charge);
     await f.service.release(holder.submissionId);
-    await t.waitFor(() => assert.equal(f.service.status().bytes, 0));
+    await t.waitFor(() => assert.equal(f.service.status().bytes, 0), SETTLED);
     assert.ok(!existsSync(published));
     assert.equal(readFileSync(join(saved, "foreign"), "utf8"), "keep");
     assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
@@ -6310,7 +6320,8 @@ test("stable submission retries an index-only edit across the outer evidence bou
     },
   );
   assert.equal(stable?.captured, 2);
-  assert.deepEqual(readdirSync(join(f.root, "pending")), [stable!.candidate.id]);
+  // The abandoned first capture is removed in the background, after the retry has begun.
+  await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "pending")), [stable!.candidate.id]), SETTLED);
   const s = await f.service.promote(stable!.candidate, f.submission());
   f.activate(s);
   const lease = await f.service.materialize(f.request(s), signal);
@@ -6366,7 +6377,8 @@ for (const [initial, replacement] of [
       assert.ok(swapped && stable);
       assert.equal(retries, 1);
       assert.equal(stable.captured, 2);
-      assert.deepEqual(readdirSync(join(f.root, "pending")), [stable.candidate.id]);
+      // The abandoned first capture is removed in the background, after the retry has begun.
+      await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "pending")), [stable.candidate.id]), SETTLED);
       const snapshot = await f.service.promote(stable.candidate, f.submission());
       f.activate(snapshot);
       const lease = await f.service.materialize(f.request(snapshot), signal);
@@ -6484,7 +6496,8 @@ test("an index-only change between the context read and artifact preparation ret
   assert.equal(reads.length, 2);
   assert.notEqual(reads[0], reads[1]);
   assert.equal(discarded.length, 1);
-  assert.deepEqual(readdirSync(join(f.root, "pending")), [stable.candidate.id]);
+  // The abandoned first capture is removed in the background, after the retry has begun.
+  await t.waitFor(() => assert.deepEqual(readdirSync(join(f.root, "pending")), [stable.candidate.id]), SETTLED);
   const snapshot = await f.service.promote(stable.candidate, f.submission());
   f.activate(snapshot);
   const lease = await f.service.materialize(f.request(snapshot), signal);
@@ -6654,9 +6667,9 @@ test("discard returns while recovered first-publication unlink is paused and rel
     assert.throws(() => storage.checkTemporary(limit), { code: "artifact_storage_limit" });
     assert.equal(f.service.status().bytes, sealed.bytes);
   } finally { resume.resolve(); restore(); }
-  await t.waitFor(() => assert.equal(ticket.get(candidate.id), undefined));
+  await t.waitFor(() => assert.equal(ticket.get(candidate.id), undefined), SETTLED);
   assert.equal(existsSync(pending), false);
-  await t.waitFor(() => storage.checkTemporary(limit));
+  await t.waitFor(() => storage.checkTemporary(limit), SETTLED);
   assert.equal(f.service.status().bytes, 0);
   assert.deepEqual(await f.service.reconcile(), { deleted: 0, orphans: 0 });
 });

@@ -892,7 +892,8 @@ test("discoverGeminiModels is prompt-free: signed-out -> unavailable, signed-in 
 test("preview flag capability gate hides Gemini when off and retains saved values cleanly", () => {
   assert.equal(capabilitiesFor("gemini").previewFlag, GEMINI_INTEGRATION_FLAG_ID);
   assert.equal(capabilitiesFor("claude").previewFlag, null);
-  assert.equal(HARNESSES.gemini.sdk, null);
+  assert.notEqual(HARNESSES.gemini.sdk, null);
+  assert.equal(HARNESSES.gemini.sdk?.answersRequests, true);
   assert.equal(HARNESSES.gemini.usage, null);
 
   assert.equal(visibleAgentTypes(false).includes("gemini"), false);

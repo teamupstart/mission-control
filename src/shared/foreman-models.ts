@@ -1,7 +1,7 @@
 import { resolveModelChoice } from "./model-choice.ts";
 import type { ModelChoiceSpec, ModelSource, ResolvedModel } from "./model-choice.ts";
 import { guardProviderModel, providerModelDefault } from "./model.ts";
-import { EVERY_LLM_RUNNER, isLlmRunnerId } from "./llm.ts";
+import { llmRunnerHonoured } from "./llm.ts";
 import type { LlmRunnerAvailability, LlmRunnerId, ResolvedLlmRunner } from "./llm.ts";
 
 // Which model each of Foreman's four `claude -p` calls runs as.
@@ -127,13 +127,13 @@ export function resolveForemanRunner(
   cfg: ForemanRunnerConfig | null | undefined,
   appWide: ResolvedLlmRunner,
   /** A runner behind a preview flag that is off is walked past like an unreadable one. */
-  available: LlmRunnerAvailability = EVERY_LLM_RUNNER,
+  available: LlmRunnerAvailability,
 ): ResolvedLlmRunner {
   let unknown: string | null = null;
   for (const key of [FOREMAN_MODEL_SPECS[role].runnerKey, "runner"] as const) {
     const asked = cfg?.[key]?.trim() ?? "";
     if (!asked) continue;
-    if (isLlmRunnerId(asked) && available(asked)) return { id: asked, source: "config", unknown };
+    if (llmRunnerHonoured(asked, available)) return { id: asked, source: "config", unknown };
     // Recorded and then kept walking DOWN the ladder rather than bottoming out: an
     // unreadable role override still has Foreman's group-level answer under it, which is
     // closer to what the operator configured than the app-wide one and much closer than the
@@ -149,7 +149,7 @@ export function resolveForemanRunner(
 export function resolveForemanRunners(
   cfg: ForemanRunnerConfig | null | undefined,
   appWide: ResolvedLlmRunner,
-  available: LlmRunnerAvailability = EVERY_LLM_RUNNER,
+  available: LlmRunnerAvailability,
 ): Record<ForemanModelRole, ResolvedLlmRunner> {
   return Object.fromEntries(
     FOREMAN_MODEL_ROLES.map((role) => [role, resolveForemanRunner(role, cfg, appWide, available)]),

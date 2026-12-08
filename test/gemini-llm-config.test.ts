@@ -36,7 +36,10 @@ const {
   DEFAULT_GEMINI_TRANSPORT,
   GEMINI_TRANSPORT_ENV_VAR,
   GEMINI_TRANSPORTS,
+  EVERY_LLM_RUNNER,
+  honourStoredLlmRunner,
   LLM_RUNNER_IDS,
+  llmRunnerHonoured,
   pickableLlmProviders,
   pickableLlmRunners,
   visibleLlmRunners,
@@ -225,6 +228,26 @@ test("switching the app-wide provider to Gemini pins inheriting jobs to the outg
   setLlmConfig({ models: { "task-title": "claude-haiku-4-5" } });
   setLlmConfig({ runner: "gemini" });
   assert.equal(getLlmConfig().runners["task-title"], "claude", "a Claude model must not be reinterpreted against Gemini");
+});
+
+test("a stored Gemini default under a disabled flag pins to the provider that was really running", () => {
+  // The outgoing provider is the one IN FORCE: with the flag off a stored `gemini` was running
+  // its jobs on Claude, so moving to Codex pins a Claude-chosen model to Claude, not Gemini.
+  setLlmConfig({ runner: "gemini" });
+  setLlmConfig({ models: { "task-title": "claude-haiku-4-5" } });
+  setLlmConfig({ runner: "codex" });
+  assert.equal(getLlmConfig().runners["task-title"], "claude");
+});
+
+test("every ladder shares one gate, which keeps and reports what it drops", () => {
+  const inherit = () => ({ id: "codex" as const, source: "env" as const, unknown: null });
+  const off = (runner: string) => runner !== "gemini";
+  assert.equal(llmRunnerHonoured("gemini", EVERY_LLM_RUNNER), true);
+  assert.equal(llmRunnerHonoured("gemini", off), false);
+  assert.equal(llmRunnerHonoured("ollama", EVERY_LLM_RUNNER), false);
+  assert.deepEqual(honourStoredLlmRunner("claude", "config", off, inherit), { id: "claude", source: "config", unknown: null });
+  assert.deepEqual(honourStoredLlmRunner("gemini", "config", off, inherit), { id: "codex", source: "env", unknown: "gemini" });
+  assert.deepEqual(honourStoredLlmRunner("ollama", "config", EVERY_LLM_RUNNER, inherit), { id: "codex", source: "env", unknown: "ollama" });
 });
 
 test("Gemini model defaults and the provider guard keep the three catalogs apart", () => {

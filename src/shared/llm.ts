@@ -225,12 +225,40 @@ export function unreadableLlmProviderReason(id: string): string {
  * Whether a runner may run NEW work right now. Every resolver below takes one, so a stored
  * choice of a runner whose preview flag is off is treated like a stored id this build cannot
  * read: kept in the config, reported through `unknown`, and replaced by the next rung down.
- * Turning the flag back on restores it with no write. The default admits every runner, for
- * callers (and tests) with no flag state to apply.
+ * Turning the flag back on restores it with no write.
+ *
+ * Every resolver REQUIRES one - there is no default - so a new ladder that forgets the gate
+ * fails to compile rather than silently running a disabled provider. The daemon passes
+ * `liveLlmRunnerAvailable`; `EVERY_LLM_RUNNER` is for callers that genuinely have no flag state
+ * (tests, and schema-only checks), and must be passed on purpose.
  */
 export type LlmRunnerAvailability = (runner: LlmRunnerId) => boolean;
 
 export const EVERY_LLM_RUNNER: LlmRunnerAvailability = () => true;
+
+/**
+ * The one gate every ladder applies to a stored provider id: is it a provider this build has,
+ * AND may it run new work right now. Anything else - an unreadable id, or a preview provider
+ * whose flag is off - is treated identically by every caller.
+ */
+export function llmRunnerHonoured(asked: string, available: LlmRunnerAvailability): asked is LlmRunnerId {
+  return isLlmRunnerId(asked) && available(asked);
+}
+
+/**
+ * One rung of a provider ladder: the stored id when the gate honours it, otherwise the rung
+ * below (`inherit`) with the dropped id reported in `unknown`. Shared so the "keep it, report
+ * it, fall through" rule is written once rather than per ladder.
+ */
+export function honourStoredLlmRunner(
+  asked: string,
+  source: ModelSource,
+  available: LlmRunnerAvailability,
+  inherit: () => ResolvedLlmRunner,
+): ResolvedLlmRunner {
+  if (llmRunnerHonoured(asked, available)) return { id: asked, source, unknown: null };
+  return { ...inherit(), unknown: asked };
+}
 
 /** A runner id, and which of the three layers chose it. */
 export interface ResolvedLlmRunner {
@@ -263,7 +291,7 @@ export interface ResolvedLlmRunner {
 export function resolveLlmRunner(
   configValue: string | null | undefined,
   envValue: string | null | undefined,
-  available: LlmRunnerAvailability = EVERY_LLM_RUNNER,
+  available: LlmRunnerAvailability,
 ): ResolvedLlmRunner {
   for (const [value, source] of [
     [configValue, "config"],
@@ -271,8 +299,8 @@ export function resolveLlmRunner(
   ] as const) {
     const asked = value?.trim();
     if (!asked) continue;
-    if (isLlmRunnerId(asked) && available(asked)) return { id: asked, source, unknown: null };
-    return { id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: asked };
+    return honourStoredLlmRunner(asked, source, available, () =>
+      ({ id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: null }));
   }
   return { id: DEFAULT_LLM_RUNNER_ID, source: "default", unknown: null };
 }

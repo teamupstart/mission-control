@@ -174,6 +174,12 @@ export async function runGeminiSdkOneShot(
   prompt: string,
   opts: LlmRunOptions = {},
   deps: GeminiGenAiDeps = {},
+  /**
+   * Called once with the response's usage the moment a response exists, BEFORE the blocked and
+   * empty-reply checks: a reply Google refused or left empty (a thinking-heavy call that spent
+   * its output budget) was still billed, and the headless transport reports it the same way.
+   */
+  onSpend?: (runId: string, models: LlmSpendModelUsage[]) => void,
 ): Promise<GeminiSdkResult> {
   if (opts.grant) throw new Error("the gemini SDK transport does not support tool grants");
   if (opts.reviewConversation?.resume) {
@@ -226,15 +232,17 @@ export async function runGeminiSdkOneShot(
     }
     if (timedOut) throw new Error("gemini sdk run timed out");
     controller.signal.throwIfAborted();
+    const runId = response.responseId?.trim() || randomUUID();
+    // Priced as the id we ASKED for, like the Codex runner: `modelVersion` can name a dated
+    // revision the versioned price table does not list, which would land the row unpriced.
+    const models = usageRows(response, model);
+    onSpend?.(runId, models);
     const blocked = response.promptFeedback?.blockReason;
     // Not a ProviderFailure: those drive capacity retries, and the same prompt is blocked again.
     if (blocked) throw new Error(`Gemini blocked the prompt (${blocked.slice(0, 60)})`);
     const text = response.text ?? "";
     if (!text.trim()) throw new Error("gemini sdk returned no text");
-    const runId = response.responseId?.trim() || randomUUID();
-    // Priced as the id we ASKED for, like the Codex runner: `modelVersion` can name a dated
-    // revision the versioned price table does not list, which would land the row unpriced.
-    return { text, runId, models: usageRows(response, model) };
+    return { text, runId, models };
   } finally {
     timer.clear();
     opts.signal?.removeEventListener("abort", onAbort);

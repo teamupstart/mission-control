@@ -46,7 +46,7 @@ const {
   resolveForemanModel,
   resolveForemanRunner,
 } = await import("../src/shared/foreman-models.ts");
-const { DEFAULT_LLM_RUNNER_ID } = await import("../src/shared/llm.ts");
+const { DEFAULT_LLM_RUNNER_ID, EVERY_LLM_RUNNER } = await import("../src/shared/llm.ts");
 const { ForemanConfigPatchSchema, InspectorConfigPatchSchema } = await import(
   "../src/shared/protocol.ts"
 );
@@ -70,11 +70,11 @@ test("a role's own provider outranks Foreman's, which outranks the app-wide answ
   const appWide = { id: "codex", source: "env", unknown: null } as const;
 
   // Rung 3 only: nothing configured anywhere in Foreman.
-  assert.deepEqual(resolveForemanRunner("review", {}, appWide), appWide);
+  assert.deepEqual(resolveForemanRunner("review", {}, appWide, EVERY_LLM_RUNNER), appWide);
 
   // Rung 2: Foreman's group-level value, which every role inherits.
   for (const role of FOREMAN_MODEL_ROLES) {
-    assert.deepEqual(resolveForemanRunner(role, { runner: "claude" }, appWide), {
+    assert.deepEqual(resolveForemanRunner(role, { runner: "claude" }, appWide, EVERY_LLM_RUNNER), {
       id: "claude",
       source: "config",
       unknown: null,
@@ -84,10 +84,10 @@ test("a role's own provider outranks Foreman's, which outranks the app-wide answ
   // Rung 1: one role leaves, and ONLY that role leaves. This is the whole feature - the deep
   // pair on one account and the cheap pair on another.
   const split = { runner: "claude", reviewRunner: "codex" };
-  assert.equal(resolveForemanRunner("review", split, appWide).id, "codex");
-  assert.equal(resolveForemanRunner("verify", split, appWide).id, "claude");
-  assert.equal(resolveForemanRunner("triage", split, appWide).id, "claude");
-  assert.equal(resolveForemanRunner("backlog", split, appWide).id, "claude");
+  assert.equal(resolveForemanRunner("review", split, appWide, EVERY_LLM_RUNNER).id, "codex");
+  assert.equal(resolveForemanRunner("verify", split, appWide, EVERY_LLM_RUNNER).id, "claude");
+  assert.equal(resolveForemanRunner("triage", split, appWide, EVERY_LLM_RUNNER).id, "claude");
+  assert.equal(resolveForemanRunner("backlog", split, appWide, EVERY_LLM_RUNNER).id, "claude");
 });
 
 test("a blank override is an absence, not a choice, at every rung", () => {
@@ -95,10 +95,10 @@ test("a blank override is an absence, not a choice, at every rung", () => {
   // operator who set a provider once could never get back to following the row above.
   for (const blank of ["", "   "]) {
     assert.equal(
-      resolveForemanRunner("triage", { runner: "codex", triageRunner: blank }, APP_WIDE).id,
+      resolveForemanRunner("triage", { runner: "codex", triageRunner: blank }, APP_WIDE, EVERY_LLM_RUNNER).id,
       "codex",
     );
-    assert.equal(resolveForemanRunner("triage", { runner: blank }, APP_WIDE).id, APP_WIDE.id);
+    assert.equal(resolveForemanRunner("triage", { runner: blank }, APP_WIDE, EVERY_LLM_RUNNER).id, APP_WIDE.id);
   }
 });
 
@@ -106,11 +106,11 @@ test("an unreadable stored provider is reported, then inherits the rest of the l
   // A downgrade, or a provider withdrawn, leaves an id this build cannot resolve. Replacing it
   // silently would make the fallback read back as the operator's own pick - the exact failure
   // `ResolvedLlmRunner.unknown` exists to prevent.
-  const role = resolveForemanRunner("verify", { runner: "codex", verifyRunner: "ollama" }, APP_WIDE);
+  const role = resolveForemanRunner("verify", { runner: "codex", verifyRunner: "ollama" }, APP_WIDE, EVERY_LLM_RUNNER);
   assert.equal(role.id, "codex", "an unreadable role override falls to Foreman's own value");
   assert.equal(role.unknown, "ollama");
 
-  const group = resolveForemanRunner("verify", { runner: "ollama" }, APP_WIDE);
+  const group = resolveForemanRunner("verify", { runner: "ollama" }, APP_WIDE, EVERY_LLM_RUNNER);
   assert.equal(group.id, APP_WIDE.id, "an unreadable group value falls to the app-wide answer");
   assert.equal(group.unknown, "ollama");
 });

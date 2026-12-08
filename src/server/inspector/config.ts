@@ -8,7 +8,7 @@ import { envVar } from "@shared/harness-runtime.mjs";
 import { INSPECTOR_MODEL_ENV, inspectorEffortChoice, resolveInspectorModel } from "@shared/inspector.ts";
 import type { InspectorCall, ResolvedInspectorModel } from "@shared/inspector.ts";
 import { providerOwningModel } from "@shared/model.ts";
-import { isLlmRunnerId, resolveLlmEffort } from "@shared/llm.ts";
+import { honourStoredLlmRunner, resolveLlmEffort } from "@shared/llm.ts";
 import type { ResolvedLlmRunner } from "@shared/llm.ts";
 import { InspectorConfigSchema } from "@shared/protocol.ts";
 import type { InspectorConfig, InspectorConfigPatch } from "@shared/protocol.ts";
@@ -128,8 +128,7 @@ export function inspectorExecution(
 export function inspectorRunner(cfg: InspectorConfig = getInspectorConfig()): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice());
 }
 export function inspectorCheckout(pr: Pick<InspectorPr, "cwd" | "repoRoot">): string | null {
   if (pr.cwd && existsSync(pr.cwd)) return pr.cwd;

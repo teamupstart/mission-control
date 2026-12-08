@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { basename } from "node:path";
 import { envVar } from "@shared/harness-runtime.mjs";
 import type { CreatePersona, UpdatePersona } from "@shared/protocol.ts";
-import { LLM_RUNNER_IDS, isLlmRunnerId, resolveLlmRunner } from "@shared/llm.ts";
+import { LLM_RUNNER_IDS, isLlmRunnerId, llmRunnerHonoured, resolveLlmRunner } from "@shared/llm.ts";
 import type { LlmRunnerAvailability, LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { resolveModelChoice } from "@shared/model-choice.ts";
 import type { ResolvedModel } from "@shared/model-choice.ts";
@@ -127,7 +127,7 @@ export function resolveWorkflowNodeExecution<P extends Pick<Persona, "runner" | 
   // off) is kept in the published graph but not honoured: the node runs as its Persona would,
   // and says which id it dropped, exactly as the Persona, job and Foreman ladders do. Turning
   // the flag back on restores the override with no edit.
-  if (!available(override.runner)) {
+  if (!llmRunnerHonoured(override.runner, available)) {
     const inherited = resolvePersona(node.persona);
     return { ...inherited, runner: { ...inherited.runner, unknown: override.runner } };
   }

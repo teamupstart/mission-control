@@ -35,7 +35,7 @@ export interface ComparativeExecutionDeps {
   jobRunner: ResolvedLlmRunner;
   jobEffort?: ThinkingLevel | null;
   /** The daemon's live runner gate. A pinned runner behind a flag that is off falls back. */
-  available?: LlmRunnerAvailability;
+  available: LlmRunnerAvailability;
 }
 
 export function resolveEvaluatorExecution(

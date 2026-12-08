@@ -469,6 +469,29 @@ test("the SDK transport reports spend under the provider's response id", async (
   }]);
 });
 
+test("an SDK reply that was blocked or empty still reports what it spent", async () => {
+  // Google bills a refused or empty reply (a thinking-heavy call that spent its output budget),
+  // so the ledger gets the row before the run fails - as the headless transport already does.
+  const usage = { promptTokenCount: 500, candidatesTokenCount: 0, thoughtsTokenCount: 2000, cachedContentTokenCount: 0 };
+  for (const [what, reply, error] of [
+    ["blocked", { responseId: "resp-blocked", usageMetadata: usage, promptFeedback: { blockReason: "SAFETY" } }, /blocked the prompt/],
+    ["empty", { responseId: "resp-empty", usageMetadata: usage, text: "" }, /returned no text/],
+  ] as const) {
+    const { reports, restore } = captureSpend();
+    try {
+      await assert.rejects(
+        withSdk(fakeGenAi(() => reply).deps, () => runner.run("x", { model: "gemini-2.5-flash", role: "foreman:review" })),
+        error,
+      );
+    } finally {
+      restore();
+    }
+    assert.equal(reports.length, 1, `a ${what} reply reports its spend once`);
+    assert.equal(reports[0]!.runId, reply.responseId);
+    assert.equal(reports[0]!.models[0]!.reasoningOutput, 2000, `the ${what} reply's thinking tokens are billed`);
+  }
+});
+
 test("an SDK API error is classified and bounded, and never echoes the prompt", async () => {
   const unauthorized = fakeGenAi(() => {
     throw Object.assign(new Error("API key not valid. Please pass a valid API key."), { status: 400 });

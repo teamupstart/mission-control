@@ -21,7 +21,7 @@ import {
   resolveForemanModels,
 } from "@shared/foreman-models.ts";
 import type { ForemanModelRole } from "@shared/foreman-models.ts";
-import { isLlmRunnerId } from "@shared/llm.ts";
+import { honourStoredLlmRunner } from "@shared/llm.ts";
 import { providerOwningModel } from "@shared/model.ts";
 import type { LlmRunnerId, ResolvedLlmRunner } from "@shared/llm.ts";
 import { APP_CONFIG_ENTRIES } from "@shared/app-config-entries.ts";
@@ -199,7 +199,7 @@ function pinRoleProviders(
   // chosen under. Read off `before` deliberately: on a group-level change this is the
   // OUTGOING provider, so a role carrying a model keeps what it was running rather than
   // being carried over to the incoming one.
-  const outgoing = resolveForemanRunner("review", { runner: before.runner }, llmRunnerChoice());
+  const outgoing = resolveForemanRunner("review", { runner: before.runner }, llmRunnerChoice(), liveLlmRunnerAvailable);
   const merged = { ...before, ...patch };
   const movesGroup = Object.prototype.hasOwnProperty.call(patch, "runner");
   const pins: Partial<ForemanConfig> = {};
@@ -261,8 +261,7 @@ export function foremanGroupRunnerResolved(
 ): ResolvedLlmRunner {
   const asked = cfg.runner?.trim() ?? "";
   if (!asked) return llmRunnerChoice();
-  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice());
 }
 
 /** The same answer as an id, for the callers that only ever wanted one. */

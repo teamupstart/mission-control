@@ -410,8 +410,9 @@ async function runGemini(prompt: string, opts: LlmRunOptions = {}): Promise<stri
   refuseUnsupported(opts);
   // Resolved per call so a Settings edit reaches the next run rather than the next restart.
   if (resolveGeminiTransport() === "sdk") {
-    const result = await runGeminiSdkOneShot(prompt, opts, geminiSdkDeps);
-    reportGeminiSpend(opts, result.runId, result.models);
+    // Spend is reported by the SDK call itself, before its blocked and empty-reply checks.
+    const result = await runGeminiSdkOneShot(prompt, opts, geminiSdkDeps, (runId, models) =>
+      reportGeminiSpend(opts, runId, models));
     return result.text.trim();
   }
   return runHeadless(prompt, opts);

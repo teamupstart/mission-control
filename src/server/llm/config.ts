@@ -13,8 +13,8 @@ import {
   GEMINI_TRANSPORT_ENV,
   isClaudeTransport,
   isCodexTransport,
+  honourStoredLlmRunner,
   isGeminiTransport,
-  isLlmRunnerId,
   LLM_RUNNER_ENV,
   llmRunnerAvailable,
   resolveLlmRunner,
@@ -112,12 +112,14 @@ export function setLlmConfig(patch: LlmConfigPatch): LlmConfig {
 function pinOutgoingProvider(before: LlmConfig, patch: LlmConfigPatch): Record<string, string> {
   if (patch.runner === undefined) return {};
   const env = envVar(LLM_RUNNER_ENV);
-  const outgoing = resolveLlmRunner(before.runner, env);
+  // The provider IN FORCE, so a stored Gemini choice under a disabled flag pins to the provider
+  // the jobs were actually running on.
+  const outgoing = resolveLlmRunner(before.runner, env, liveLlmRunnerAvailable);
   // A write that lands on the same resolved provider is not a change, and pinning through it
   // would quietly convert every Inherit row into a pinned one for no reason - the provenance
   // is unchanged and still knowable at the next real change. Clearing the field IS a change,
   // because the effective provider then moves to the environment or the shipped default.
-  if (resolveLlmRunner(patch.runner, env).id === outgoing.id) return {};
+  if (resolveLlmRunner(patch.runner, env, liveLlmRunnerAvailable).id === outgoing.id) return {};
   const pins: Record<string, string> = {};
   for (const job of LLM_JOB_IDS) {
     if (!before.models[job]?.trim()) continue;
@@ -205,8 +207,7 @@ export function llmJobRunner(job: LlmJobId, cfg: LlmConfig = getLlmConfig()): Re
   const asked = cfg.runners[job]?.trim() ?? "";
   if (!asked) return llmRunnerChoice(cfg);
   // A runner behind a preview flag that is off inherits like an unreadable one would.
-  if (isLlmRunnerId(asked) && liveLlmRunnerAvailable(asked)) return { id: asked, source: "config", unknown: null };
-  return { ...llmRunnerChoice(cfg), unknown: asked };
+  return honourStoredLlmRunner(asked, "config", liveLlmRunnerAvailable, () => llmRunnerChoice(cfg));
 }
 
 /**

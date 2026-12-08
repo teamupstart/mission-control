@@ -578,16 +578,16 @@ test("one or two fillers or openers, and nothing else, is a filler-only capture"
 });
 
 test("a push-to-talk hold of only one or two fillers opens no card and is recorded as the same words are in Always-on", async t => {
-  for (const roster of [["Steve", "Luna"].map(agent), [], [agent("Uma")]]) {
-    const { router, cards, delivered, say, entry } = routerWith(true, roster);
+  // Uma is one edit from "Um" and sounds like "Umm"; Will and Willow sound like "Well".
+  const rosters = [["Steve", "Luna"].map(agent), [], [agent("Uma")], ["Will", "Willow"].map(agent)];
+  for (const [roster, prefixRecovery] of rosters.flatMap(roster => [[roster, true], [roster, false]] as const)) {
+    const { router, cards, delivered, say, entry } = routerWith(prefixRecovery, roster);
     t.after(() => router.reset());
-    for (const text of FILLER_ONLY_HOLDS) {
-      const automatic = entry(await say(text));
-      const id = await say(text, true);
-      const { rule, outcome, matchedName, message } = entry(id);
-      assert.deepEqual([rule, outcome, matchedName, message], [automatic.rule, automatic.outcome, automatic.matchedName, undefined], text);
-      assert.equal(outcome, "ignored", text);
-      assert.ok(["no-name", "near-miss", "no-message"].includes(rule), text);
+    for (const text of [...FILLER_ONLY_HOLDS, "Well, okay.", "Well."]) {
+      for (const localHold of [false, true]) {
+        const { rule, outcome, matchedName, message } = entry(await say(text, localHold));
+        assert.deepEqual([rule, outcome, matchedName, message], ["no-name", "ignored", null, undefined], text);
+      }
     }
     assert.deepEqual([cards, delivered], [[], []]);
   }

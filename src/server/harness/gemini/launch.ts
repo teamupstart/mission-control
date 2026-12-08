@@ -3,6 +3,10 @@ import { dirname, join } from "node:path";
 import { ownedScriptCommand, resolveOwnedRuntime } from "../../../shared/owned-runtime.mjs";
 import { geminiHookPath } from "../../config.ts";
 import { currentOwnedRuntime } from "../../owned-runtime.ts";
+import type { MissionMcpDescriptor } from "../../mission-mcp.ts";
+import { GEMINI_SKIP_TRUST_FLAG, geminiMissionPolicyArgs } from "./acp-launch.ts";
+import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
+import { geminiMissionServerProblem } from "./resident-mcp.ts";
 import { GEMINI_HOOK_EVENTS } from "./hooks.ts";
 
 export interface GeminiLaunchPreparation {
@@ -10,6 +14,56 @@ export interface GeminiLaunchPreparation {
   env: Record<string, string>;
   /** True when the Gemini hook bridge was found and wired into this launch's settings file. */
   instrumented: boolean;
+  /** True when this launch registers Mission's MCP server for itself. */
+  missionMcp: boolean;
+}
+
+/** What a terminal launch carries of Mission's: its MCP server and the operator's standing block. */
+export interface GeminiTerminalMission {
+  /** The checkout whose `.gemini/settings.json` policy paths the launch inherits. */
+  cwd: string;
+  /** Mission's MCP server for this launch, or null when it carries none. */
+  descriptor: MissionMcpDescriptor | null;
+  /** The composed standing-instruction block for the global memory file; empty for none. */
+  standingInstructions: string;
+}
+
+/**
+ * What a TERMINAL launch adds to carry Mission's server and the operator's standing instructions.
+ *
+ * Gemini CLI has no flag for an MCP server or for system text, so both travel in the launch's
+ * private `GEMINI_CLI_HOME` (`home-overlay.ts`): the server in a copy of the operator's settings,
+ * the block in the global `GEMINI.md`. A settings server starts only in a trusted folder, so
+ * `--skip-trust` trusts the workspace for this process alone, as argv so a managed resume carries
+ * it too, and the Mission policy lets the operator-input tools run. Nothing to carry renders
+ * nothing. Throws when the overlay or the policy cannot be written; the launch is refused.
+ */
+export function geminiTerminalMissionLaunch(
+  input: GeminiTerminalMission & { stateHome: string; baseEnv?: NodeJS.ProcessEnv },
+): { args: string[]; env: Record<string, string>; missionMcp: boolean } {
+  const { descriptor } = input;
+  if (!descriptor && !input.standingInstructions.trim()) return { args: [], env: {}, missionMcp: false };
+  if (descriptor) {
+    const clash = geminiMissionServerProblem({ cwd: input.cwd, serverName: descriptor.serverName, env: input.baseEnv });
+    if (clash) throw new Error(`Gemini CLI would not run Mission Control's own MCP server: ${clash}`);
+  }
+  const overlay = prepareGeminiHomeOverlay({
+    stateHome: input.stateHome,
+    standingInstructions: input.standingInstructions,
+    mcpServers: descriptor
+      ? { [descriptor.serverName]: { command: descriptor.command, args: descriptor.args, env: descriptor.env } }
+      : undefined,
+    baseEnv: input.baseEnv,
+  });
+  const args = descriptor
+    ? [GEMINI_SKIP_TRUST_FLAG, ...geminiMissionPolicyArgs({
+        cwd: input.cwd,
+        stateHome: input.stateHome,
+        serverName: descriptor.serverName,
+        baseEnv: input.baseEnv,
+      })]
+    : [];
+  return { args, env: overlay.env, missionMcp: descriptor !== null };
 }
 
 export type GeminiHookRuntime = ReturnType<typeof resolveOwnedRuntime>;
@@ -80,10 +134,15 @@ export function prepareGeminiLaunch(
   stateHome: string,
   baseEnv: NodeJS.ProcessEnv = process.env,
   runtime: GeminiHookRuntime = resolveOwnedRuntime(currentOwnedRuntime()),
+  /** Mission's server and standing block for this launch (`geminiTerminalMissionLaunch`). */
+  mission: GeminiTerminalMission | null = null,
 ): GeminiLaunchPreparation {
+  const carried = mission
+    ? geminiTerminalMissionLaunch({ ...mission, stateHome, baseEnv })
+    : { args: [] as string[], env: {} as Record<string, string>, missionMcp: false };
   const bridge = geminiHookPath();
   if (!existsSync(bridge)) {
-    return { args: [], env: {}, instrumented: false };
+    return { args: carried.args, env: carried.env, instrumented: false, missionMcp: carried.missionMcp };
   }
   const existing = readExistingDefaults(baseEnv.GEMINI_CLI_SYSTEM_DEFAULTS_PATH);
   const existingHooks =
@@ -105,8 +164,9 @@ export function prepareGeminiLaunch(
     "utf8",
   );
   return {
-    args: [],
-    env: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: settingsPath },
+    args: carried.args,
+    env: { GEMINI_CLI_SYSTEM_DEFAULTS_PATH: settingsPath, ...carried.env },
     instrumented: true,
+    missionMcp: carried.missionMcp,
   };
 }

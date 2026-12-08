@@ -37,7 +37,7 @@ function src(rel: string): string {
   return readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 }
 
-test("a mixed Claude/Codex wave launches each member with its own config from one pinned base", async () => {
+test("a mixed Claude/Codex/Gemini wave launches each member with its own config from one pinned base", async () => {
   const store = new EnsembleStore(db);
   const gateway = new FakeGateway();
   const engine = new EnsembleEngine({ store, tasks: gateway, publish: () => {}, armTimer: () => () => {}, adapters: stubAdapters() });
@@ -45,22 +45,24 @@ test("a mixed Claude/Codex wave launches each member with its own config from on
     { agent: "claude", model: "claude-opus-4-8", effort: "high" },
     { agent: "codex", model: "gpt-5-codex" },
     { agent: "claude" },
+    { agent: "gemini", model: "gemini-2.5-pro" },
   ]);
   const run = store.createRun(runInsert(plan, { sourceKey: "mixed-1", baseSha: "a".repeat(40) })).run;
   await engine.launch(run.id);
 
   // Every cell launched, with its own harness and overrides carried onto the create request.
-  assert.deepEqual(gateway.created.map((c) => c.agent), ["claude", "codex", "claude"]);
+  assert.deepEqual(gateway.created.map((c) => c.agent), ["claude", "codex", "claude", "gemini"]);
   const claudeCell = gateway.created[0]!;
   assert.equal(claudeCell.model, "claude-opus-4-8");
   assert.equal(claudeCell.effort, "high");
   assert.equal(gateway.created[1]!.model, "gpt-5-codex");
   assert.equal(gateway.created[1]!.effort, null, "an unset override stays null, never a fabricated default");
+  assert.equal(gateway.created[3]!.model, "gemini-2.5-pro");
   // The ensemble role appendix is folded into the first prompt each member receives.
   assert.match(claudeCell.intent, /submit/i, "the role prompt tells the member to submit for comparison");
 
   // The whole fleet is cut from the ONE pinned base - a mixed comparison is invalid otherwise.
-  assert.equal(gateway.dispatched.length, 3);
+  assert.equal(gateway.dispatched.length, 4);
   assert.ok(gateway.dispatched.every((d) => d.baseSha === "a".repeat(40)), "every member pinned to the same base");
 });
 
@@ -80,13 +82,13 @@ test("the ensemble member launch requires the submit tool for every harness, nev
   const fakeRegistry = { getTask: () => undefined, getSession: () => undefined };
   const gateway = new TaskManagerGateway(fakeTasks as never, fakeRegistry as never);
 
-  for (const agent of ["claude", "codex"] as const) {
+  for (const agent of ["claude", "codex", "gemini"] as const) {
     await gateway.dispatch({ taskId: `task-${agent}`, baseSha: "b".repeat(40), model: null, effort: null } as never);
   }
 
-  assert.equal(recorded.length, 2);
+  assert.equal(recorded.length, 3);
   for (const call of recorded) {
-    assert.deepEqual(call.missionMcpTools, [SUBMIT_ENSEMBLE_RESULT_TOOL], "both harnesses require exactly the submit tool");
+    assert.deepEqual(call.missionMcpTools, [SUBMIT_ENSEMBLE_RESULT_TOOL], "every harness requires exactly the submit tool");
     assert.equal(call.baseSha, "b".repeat(40));
   }
 });

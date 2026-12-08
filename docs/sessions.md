@@ -471,7 +471,14 @@ differently](#what-a-managed-pi-session-does-differently) is below.
 
 Gemini CLI is a preview harness: nothing about it is offered until the `gemini-integration`
 flag is on. Once it is, a dispatched Gemini session starts on **Agent SDK** unless you choose
-Terminal for it in **Settings → Harnesses**. [What a managed Gemini session does
+Terminal for it in **Settings → Harnesses**. Mission tools reach Gemini on both runtimes, and
+each launch registers Mission's server for itself. On Agent SDK the server is passed to its ACP
+session. In a terminal, Gemini CLI has no flag for a server, so the launch runs under a private
+`GEMINI_CLI_HOME` whose `settings.json` is a copy of yours with Mission's server added; a
+`mission-control` entry of your own is replaced for that launch only, and your file is not
+changed. The launch adds `--skip-trust` and a Mission `--policy` so that server starts and its
+question tools run. Nothing has to be registered on the machine first.
+[What a managed Gemini session does
 differently](#what-a-managed-gemini-session-does-differently) is below.
 
 The runtime is chosen **per harness, in Settings → Harnesses**, and it is read at dispatch
@@ -689,10 +696,54 @@ measured against Gemini CLI 0.72.1 and stays behind the `gemini-integration` pre
   start in Plan mode that Gemini cannot put in Plan mode fails to launch rather than running
   in a mode that can write. A live mode change from the card is never lowered: the refusal is
   shown.
-- **No Mission MCP tools yet.** An embedded Gemini session starts with no MCP servers, and a
-  dispatch that requires Mission tools or secondary worktrees is refused. Mission tools,
-  multi-repository dispatch and usage-ledger accounting are planned for a later phase of the
-  [Gemini integration plan](plans/gemini-integration/plan.md).
+- **Mission tools ride the launch.** Mission Control passes its MCP server in every
+  `session/new` and `session/load`, so scouts, managed plans, operator questions, Ensemble
+  workers and workflow and session control all work here, and nothing is written to
+  `~/.gemini/settings.json`. Gemini CLI starts no MCP server in a folder it has not been told
+  to trust, so a launch carrying Mission's server trusts its workspace for that one process
+  (`GEMINI_CLI_TRUST_WORKSPACE=true`; `trustedFolders.json` is not touched). Trust also lets
+  Auto Edit apply in the dispatched worktree, and it loads that checkout's own
+  `.gemini/settings.json`, as it would for any trusted folder. See
+  [Gemini workspace trust](security.md#gemini-workspace-trust).
+- **Questions reach the Attention Inbox.** A launch policy (`--policy`, a file in the
+  session's private state directory) lets `request_input` and `request_plan_decisions` run
+  without an approval card in front of the question and denies Gemini's own `ask_user`. Every
+  other Mission tool still asks. The operator's own `policyPaths` are passed along, because
+  `--policy` replaces that setting.
+- **Several repositories, one process.** A task with attached repositories starts
+  `gemini --acp` with `--include-directories <worktree>` for each secondary worktree, so the
+  session can read and write every checkout.
+- **Standing instructions stay out of the conversation.** ACP has no field for system text, so
+  the launch runs under a private `GEMINI_CLI_HOME` in the session's state directory. Every entry
+  of your `~/.gemini` is linked back (credentials, chats, skills, extensions, settings), and its
+  global `GEMINI.md` is your own followed by the repository's standing instructions. Gemini CLI
+  reads that file into the system instruction of every request, beside the checkout's own
+  `GEMINI.md`, which is read from the workspace and never touched. Turn one is the intent alone,
+  and a reopened conversation gets the block the same way. A terminal Gemini session uses the
+  same private home, so its turn one is the intent alone too, and its chat is still written under
+  your own `~/.gemini/tmp`, where a later resume finds it. On Agent SDK, if the private home cannot
+  be written, the block is sent as a first-turn preamble instead and the session's record says
+  so; a terminal launch that cannot write it is refused with the reason. Your settings file is
+  linked into the private home rather than copied, except on a terminal launch, which writes
+  Mission's server into a copy, and for a Resident, whose copy drops your MCP servers. Gemini
+  CLI saves a settings change by writing a new file over the link, so a setting it changes
+  during the session stays in the private home and is discarded with it, as is an edit to the
+  global memory file the standing instructions were written into.
+- **Spend comes from Gemini's own chat file.** The usage poller reads each model response's
+  tokens from the chat file under `~/.gemini/tmp/` and records one `usage_ledger` row per
+  request, priced at Google's Standard API rates (cached prompt tokens at the cached rate, tool
+  prompt tokens as input, the long-context rate above 200k prompt tokens). An unpriced model is
+  recorded with its tokens and no price. The driver's own per-turn usage feeds the card's chip
+  only and never writes a second row.
+- **A Resident harness, behind the same flag.** A Gemini resident's pinned MCP set rides
+  `session/new` in a private home without your servers or extensions, under
+  `--allowed-mcp-server-names`, and a workspace or system layer declaring one of its names refuses
+  the launch. ACP has no compaction request, so compaction asks for a summary and continues in a
+  new `gemini --acp` process seeded with it. See [Residents](residents.md#compaction-and-guardrails).
+- **Stopping stops everything it started.** Each `gemini --acp` runs in its own process group.
+  Gemini CLI relaunches itself as a child process that keeps running at end of input while MCP
+  servers are connected, so a stop that only closed the connection left the agent and its servers
+  running. A stop closes the connection, waits three seconds, then signals the group.
 - **The transcript, the resume and the handoff are the same file.** Gemini CLI writes the
   same chat file under `~/.gemini/tmp/` in this mode that its terminal UI writes, so the
   conversation view reads it, a restart reopens it, and `gemini --resume <session id>`
@@ -724,8 +775,9 @@ re-stated; the resumed conversation carries those itself.
 
 Before stopping the SDK, Mission Control verifies its required tools and prepares a private
 environment. Claude and Codex receive launch-scoped Mission MCP configuration; Pi uses its
-verified installed extension. Gemini has no Mission tools integration yet, so it resumes
-without one, and a task that requires Mission tools refuses the handoff. A missing bundle, tool, extension, executable, or unusable
+verified installed extension. A Gemini conversation resumes in a terminal with Mission tools in
+its own private `GEMINI_CLI_HOME`, started with `--skip-trust` and the Mission `--policy`, the
+same way a terminal dispatch carries them. A missing bundle, tool, extension, executable, or unusable
 configuration refuses the handoff while the SDK remains available. Attached worktrees keep
 their existing write scope.
 
@@ -1186,7 +1238,8 @@ npm run install-hooks -- --uninstall
 ```
 
 This also clears any `mission-*` and `fleet-*` skill links out of **every declaring harness's
-skills directory** - `~/.claude/skills`, `~/.agents/skills`, and `~/.pi/agent/skills` - as a
+skills directory** - `~/.claude/skills`, `~/.agents/skills`, `~/.pi/agent/skills`, and
+`~/.gemini/skills` - as a
 dev-teardown convenience, so a checkout you're walking away from leaves nothing loaded. It
 does not turn the feature off: the config still says the skills are on, so a daemon
 started from this checkout re-creates them. To switch skills off for good, use the

@@ -75,8 +75,9 @@ for (const masterEnabled of [true, false]) {
       body: JSON.stringify({ skills: { mockups: false } }),
     });
     expect(disable.ok).toBe(true);
-    const mockupLinks = Object.values(HARNESS_CAPABILITIES).flatMap(({ skills }) =>
-      skills ? [join(daemon.home, skills.isolatedDirName, "mission-mockups")] : []);
+    // A preview harness (Gemini) owns no skills directory while its flag is off, as it is here.
+    const mockupLinks = Object.values(HARNESS_CAPABILITIES).flatMap(({ skills, previewFlag }) =>
+      skills && !previewFlag ? [join(daemon.home, skills.isolatedDirName, "mission-mockups")] : []);
     for (const path of mockupLinks) expect(existsSync(path)).toBe(false);
     await daemon.shutdown();
     withDaemonDb(daemon, (db) => {

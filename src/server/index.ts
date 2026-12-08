@@ -15,7 +15,7 @@ import { scanWrittenReplies } from "./voice/direct-answer-records.ts";
 import { admitWrittenAnswer } from "./voice/direct-answer-playback.ts";
 import { unseenReportsNote } from "@shared/reports.ts";
 import { featureEnabled, onFeatureFlagsChanged } from "./feature-flags/index.ts";
-import { BUG_FIX_INSPECTOR_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
+import { BUG_FIX_INSPECTOR_FLAG_ID, GEMINI_INTEGRATION_FLAG_ID, INBOX_TITLE_BAR_FLAG_ID } from "@shared/feature-flag-registry.ts";
 import { announceShaperFolder } from "./shaping/discovery.ts";
 import { wireShapingConfigEvents } from "./shaping/events.ts";
 import { startShaperSignIns } from "./shaping/sign-in/index.ts";
@@ -116,6 +116,7 @@ import { getCostConfig, reconcileCostTelemetry, warnIfSessionAttributionDisabled
 import { refreshManagedMetricsPolicy } from "./environment/claude-managed.ts";
 import { reconcilePiExtension } from "./extensions/config.ts";
 import { reconcileSkills } from "./skills/config.ts";
+import { setPreviewHarnessGate } from "./skills/reconcile.ts";
 import { pendingPlanWriteWarnings } from "./plans/store.ts";
 import { startSkillsReloader } from "./skills/reload.ts";
 import { startTaskSourceSweeper } from "./task-sources/sweeper.ts";
@@ -220,6 +221,8 @@ sweepUploads();
 // onto a fresh machine. Idempotent, so the healthy case writes nothing and reloads
 // nobody. Best-effort - it touches the operator's home directory, and a daemon that
 // refused to start because of it would be worse than one running without a skill.
+// The reconciler leaves a preview harness's skills directory alone until it is told the flag.
+setPreviewHarnessGate(() => featureEnabled(GEMINI_INTEGRATION_FLAG_ID));
 try {
   reconcileSkills();
 } catch (err) {
@@ -268,6 +271,7 @@ try {
 const registry = new Registry();
 // One bridge for every writer, including settings restore and daemon listeners.
 let inspectorAvailable = featureEnabled(BUG_FIX_INSPECTOR_FLAG_ID);
+let geminiAvailable = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
 // The Inbox's Reports category takes the old reports-in-inbox switch's value the first time the
 // `inbox-title-bar` preview is on, here or on the change below, so every window reads one answer.
 const seedInbox = () => {
@@ -284,6 +288,17 @@ const stopFeatureFlags = onFeatureFlagsChanged((config) => {
   if (available !== inspectorAvailable) {
     inspectorAvailable = available;
     registry.replaceResidentProfiles(listLiveResidentProfiles());
+  }
+  // A preview harness's skills directory joins the reconcile when its flag turns on and
+  // has our links taken back when it turns off.
+  const gemini = featureEnabled(GEMINI_INTEGRATION_FLAG_ID);
+  if (gemini !== geminiAvailable) {
+    geminiAvailable = gemini;
+    try {
+      reconcileSkills();
+    } catch (err) {
+      console.error("[skills] could not reconcile after the Gemini preview flag changed:", err);
+    }
   }
 });
 // Mission Control's own deliveries, stored on a waiting session's wait as they are claimed, so

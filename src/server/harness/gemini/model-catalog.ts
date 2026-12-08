@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   HARNESS_MODEL_CATALOG_LIMITS,
@@ -11,6 +11,7 @@ import { MODEL_CATALOG, modelLabel } from "@shared/model.ts";
 import type { ModelCatalogDiscoveryResult } from "../types.ts";
 import { agentSubprocessEnv, cleanupAgentSubprocessEnv } from "../../agent-subprocess-env.ts";
 import { resolveBinPath, run, type RunResult } from "../../util/exec.ts";
+import { geminiCliHome } from "./settings-path.ts";
 
 export const GEMINI_MODEL_CATALOG_BOUNDS = {
   timeoutMs: 10_000,
@@ -35,11 +36,7 @@ function failure(problem: HarnessModelCatalogProblem): ModelCatalogDiscoveryResu
 }
 
 function geminiConfigDir(env: NodeJS.ProcessEnv): string {
-  const configured = env.GEMINI_CLI_HOME?.trim();
-  const base = configured
-    ? configured.replace(/^~(?=$|[/\\])/, homedir())
-    : env.HOME?.trim() || homedir();
-  return join(base, ".gemini");
+  return join(geminiCliHome(env), ".gemini");
 }
 
 function readGeminiSettings(configDir: string): Record<string, unknown> | null {

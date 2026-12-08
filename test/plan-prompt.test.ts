@@ -240,6 +240,10 @@ test("the appendix carries THIS harness's invocation syntax, not a hardcoded sla
       phased: "$phased-plan - run this skill now.",
     },
     pi: { html: "/skill:html-plans", phased: "/skill:phased-plan" },
+    gemini: {
+      html: "Activate the html-plans skill and follow it now.",
+      phased: "Activate the phased-plan skill and follow it now.",
+    },
   };
 
   for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
@@ -265,7 +269,6 @@ test("the appendix carries THIS harness's invocation syntax, not a hardcoded sla
       );
     }
   }
-  assert.equal(planSkillsForAgent("gemini", forAgent()).ok, false, "gemini has no skills capability in Phase 1");
 });
 
 test("a plan delivered without resolved invocations fails loudly rather than pointing at nothing", () => {

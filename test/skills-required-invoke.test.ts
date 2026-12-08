@@ -46,6 +46,7 @@ test("a required workflow skill uses each harness's native invocation", () => {
     claude: "/pull-request",
     codex: "$pull-request - run this skill now.",
     pi: "/skill:pull-request",
+    gemini: "Activate the pull-request skill and follow it now.",
   };
   for (const agent of Object.keys(expected) as Array<keyof typeof expected>) {
     const result = requiredSkillCommand(
@@ -55,12 +56,6 @@ test("a required workflow skill uses each harness's native invocation", () => {
     );
     assert.deepEqual(result, { ok: true, command: expected[agent] }, agent);
   }
-  const geminiResult = requiredSkillCommand(
-    mkSession({ agent: "gemini", startedAt: config.generationAt }),
-    "pull-request",
-    deps(),
-  );
-  assert.equal(geminiResult.ok, false, "gemini has no skills capability in Phase 1");
 });
 
 test("a required skill can be invoked from the catalog default without a row override", () => {

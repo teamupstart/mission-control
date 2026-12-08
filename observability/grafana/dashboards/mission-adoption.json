@@ -269,7 +269,7 @@
     {
       "id": 4,
       "title": "Installations that launched a task",
-      "description": "Distinct observed installations with at least one task launch in the selected time range. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.",
+      "description": "Distinct observed installations with at least one task launch in the selected time range. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. A launch stream gets a point only when a launch contributes, so a stream first seen in a window, including after more than 30 days of silence or in a range longer than retained history, is a launch. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -321,7 +321,7 @@
     {
       "id": 5,
       "title": "Installations that launched a task, per UTC day",
-      "description": "Distinct observed installations with at least one task launch in each UTC day, today included so far; the time picker selects the days. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only. A launch is dated by its exported point, the latest launch in that projection pass.",
+      "description": "Distinct observed installations with at least one task launch in each UTC day, today included so far; the time picker selects the days. A launch is a launched dispatch (mission.dispatches outcome=launched) or a session the dispatcher started (mission.sessions.started origin=dispatch): the tasks view start facts. An installation counts once however many tasks it launched. A launch stream gets a point only when a launch contributes, so a stream first seen in a window, including after more than 30 days of silence or in a range longer than retained history, is a launch. Installations are opted-in consent epochs, not people, so this is a lower bound. 0 means installations reported but none launched; no value means none reported. Environment and installation only. A launch is dated by its exported point, the latest launch in that projection pass.",
       "type": "timeseries",
       "datasource": {
         "type": "prometheus",

@@ -54,6 +54,25 @@ export function launchRuleTests() {
       ],
     },
     {
+      // A stream gets a point only when a launch contributes (pinned in test/telemetry-task-launch-adoption.test.ts).
+      name: 'a stream silent for more than 30 days, and a range longer than the 30-day lookback',
+      interval: '1h',
+      input_series: [
+        // g launches on day 0, is silent for 35 days, reports from day 35 and launches again on day 36.
+        series(DISPATCHES, { service_instance_id: 'g', outcome: 'launched' }, { 10: 1, [36 * 24 + 5]: 2 }, 38 * 24),
+        series(REPORTING, { service_instance_id: 'g', profile: 'user' }, hours(35 * 24, 38 * 24), 38 * 24),
+        // h launched only on day 1 and reports from day 35: inside a long range it launched nothing.
+        series(DISPATCHES, { service_instance_id: 'h', outcome: 'launched' }, { 27: 1 }, 38 * 24),
+        series(REPORTING, { service_instance_id: 'h', profile: 'user' }, hours(35 * 24, 38 * 24), 38 * 24),
+      ],
+      promql_expr_test: [
+        day(daily, 35 * 24 + 12, 0), day(daily, 36 * 24 + 12, 1, 'g'), day(daily, 36 * 24 + 12, 0, 'h'), day(daily, 37 * 24 + 12, 0),
+        { expr: query(launchedInRange.expr, '.*', '35d'), eval_time: `${37 * 24}h`, exp_samples: value(1) },
+        // (1d04h, 36d04h]: both reported, neither launched; their launches fall either side of the range.
+        { expr: query(launchedInRange.expr, '.*', '35d'), eval_time: `${36 * 24 + 4}h`, exp_samples: value(0) },
+      ],
+    },
+    {
       name: 'a launch at 23:59 and one at 00:00 fall on their own UTC days',
       interval: '1m',
       input_series: [

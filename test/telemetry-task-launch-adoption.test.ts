@@ -13,6 +13,7 @@ process.env.MISSION_HOME = join(home, "state");
 const { closeDb, openDb } = await import("../src/server/db.ts");
 const { setTelemetryConfig } = await import("../src/server/telemetry/config.ts");
 const { runProjectionPass } = await import("../src/server/telemetry/projection.ts");
+const { captureTelemetryHealth } = await import("../src/server/telemetry/health.ts");
 const { registerBuiltinTelemetry } = await import("../src/server/telemetry/service.ts");
 const { observeDispatchFinished, resetSessionTelemetryForTesting } = await import("../src/server/telemetry/sessions.ts");
 const { resetUsedBytesCache } = await import("../src/server/telemetry/store.ts");
@@ -73,6 +74,21 @@ test("many launches in a day export one launched stream, dated by its latest lau
   assert.equal(new Set(launched.map((p) => JSON.stringify(p.attributes))).size, 1);
   assert.ok(exportedDispatchPoints().some((p) => p.attributes.outcome === "failed"), "a failed dispatch is a separate stream");
 });
+
+// The panels' "first appeared" rule is only exact if a launch stream gets a point solely when a launch contributes.
+for (const temporality of ["cumulative", "delta"] as const) {
+  test(`an idle ${temporality} installation never re-sends its launch stream`, () => {
+    assert.equal(setTelemetryConfig({ enabled: true, user: { enabled: true, endpoint: "http://127.0.0.1:9/", temporality } }, T0).ok, true);
+    launch("task-once", T0 + 3_600_000);
+    runProjectionPass(T0 + 3_601_000);
+    for (const at of [T0 + 2 * 3_600_000, T0 + DAY, T0 + 5 * DAY]) {
+      captureTelemetryHealth(at);
+      runProjectionPass(at + 1000);
+    }
+    const launched = exportedDispatchPoints().filter((p) => p.attributes.outcome === "launched");
+    assert.deepEqual(launched.map((p) => p.value), [1], "one point, from the launch itself");
+  });
+}
 
 test("the launch sources are catalog instruments whose filter label and value the source event can carry", () => {
   const events = { "mission.dispatches": DISPATCH_FINISHED_EVENT, "mission.sessions.started": SESSION_STARTED_EVENT };

@@ -143,6 +143,14 @@ and the time picker.
   launch. Days are UTC `[00:00, 24:00)`: `[1d] offset 1ms` covers exactly that interval for
   millisecond sample times, so a launch at 00:00:00.000 belongs to the day it starts. The fixture
   also covers a stream that is re-sent unchanged and an app upgrade that starts a new stream.
+- **Why "first appeared" is a launch.** The growth check looks back 30 days, the reference
+  Prometheus retention. A stream with no earlier point in that lookback counts when it appears.
+  That covers a stream silent for more than 30 days, and a selected range longer than retained
+  history. It is exact because the exporter writes a launch stream's point only when a launch
+  contributes to it: an idle daemon, a restart and the delta heartbeat never re-send a counter.
+  `test/telemetry-task-launch-adoption.test.ts` pins that for cumulative and delta destinations.
+  An exporter that re-sent unchanged counters periodically would break both panels. That test
+  fails before such a change can land.
 - **Zero and absent.** `0` means at least one selected installation reported its telemetry
   health that day and none launched a task. No value means none reported.
 - **Day boundaries and timezones.** The dashboard is pinned to UTC. Grafana aligns a daily range
@@ -229,7 +237,8 @@ checks, including coherent, missing-field, mismatched-timestamp and stale snapsh
 partial update arriving between rule evaluations before its calculation metadata. It also runs
 the task-launch fixture against the panels' exact expressions: several launches in a day, an
 installation that only opened Mission Control, a day with reports but no launch, a day with no
-report, two installations on one day, a launch at 23:59 and one at 00:00, and the selected range.
+report, two installations on one day, a launch at 23:59 and one at 00:00, a stream silent for more
+than 30 days, and selected ranges of 2, 7 and 35 days.
 `test/telemetry-task-launch-stack.integration.ts`, part of `observability:integration`, runs two
 installations over five UTC days through the real owner, projection and delivery path, then reads
 both panels back from Prometheus and through Grafana's query API.

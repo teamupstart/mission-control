@@ -245,6 +245,33 @@ final class ListenerTests: XCTestCase {
         XCTAssertEqual(words.map(\.endMs), [250, 550, 850])
     }
 
+    func testRosterCorrectionNeverRewritesSwitchToOrSwapTo() {
+        func timed(_ text: String) -> [TimedWord] {
+            text.split(separator: " ").enumerated().map {
+                TimedWord(text: String($1), startMs: Double($0) * 300, endMs: Double($0) * 300 + 250)
+            }
+        }
+        let roster = ["Steve", "Mitch", "Release Captain"]
+        // The verb word before any form of "to" is the command the daemon reads, so it is never replaced.
+        for original in ["switch to Steve", "Switch two, Steve.", "SWAP too Steve", "“swap 2 Steve”", "(Switch to Steve)"] {
+            var text = original
+            var words = timed(original)
+            let decoded = words.map(\.text)
+            Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
+            XCTAssertEqual(text, original, original)
+            XCTAssertEqual(words.map(\.text), decoded, original)
+        }
+        var text = "um switch to Steve"
+        var words = timed(text)
+        Recognizer.applyAddressCorrection("Release Captain", in: 0..<2, roster: roster, text: &text, words: &words)
+        XCTAssertEqual(text, "um switch to Steve")
+        // Without its "to", "switch" is an ordinary word, corrected as before.
+        text = "Switch, check the build"
+        words = timed(text)
+        Recognizer.applyAddressCorrection("Mitch", in: 0..<1, roster: roster, text: &text, words: &words)
+        XCTAssertEqual(text, "Mitch, check the build")
+    }
+
     func testRosterCorrectionStillFixesAMisheardNameBeforeTheWordFocus() {
         // An ordinary message to an agent that contains "focus" keeps its opening correction.
         var text = "Luka, focus on the failing test"

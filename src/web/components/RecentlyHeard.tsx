@@ -59,8 +59,9 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
   const wordPattern = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
   // Dropped words stay unmarked: the mark shows the name that was matched, which starts right after them.
   const prefixEnd = entry.prefix && text.startsWith(entry.prefix) ? entry.prefix.length : 0;
-  // A focus, and a focus that asked, name the agent after the verb: "Um, focus on Steve" marks Steve.
-  const offset = rule === "focus" || rule === "focus-unsure" ? voiceFocusNameOffset(text) ?? prefixEnd : prefixEnd;
+  // A focus, and a focus that asked, name the agent after the verb, which starts where the dropped
+  // words end: "Um, focus on Steve" marks Steve, and "switch to Deep Focus" marks Deep Focus.
+  const offset = rule === "focus" || rule === "focus-unsure" ? voiceFocusNameOffset(text, prefixEnd) ?? prefixEnd : prefixEnd;
   const words = Array.from(text.slice(offset).matchAll(wordPattern));
   const last = count ? words[count - 1] : undefined;
   const start = offset + (words[0]?.index ?? 0);

@@ -138,10 +138,12 @@ test("guard 2: the regenerated oracle adds /dispatch entries and changes no othe
   // `available` flag and the Gemini row to the status's `runners`, and lists `gemini` in
   // POST /api/foreman/planner/health's runner enum error (no new route).
   // Voice focus adds POST /api/voice/focus-requests/:id/claim and /complete, which answer 404 with Voice off.
+  // Gemini Phase 3 lists `gemini-mcp-trust` in POST /api/setup/install's and
+  // POST /api/setup/service's schema errors (no new route).
   const others = Object.entries(oracle).filter(([key]) => !isDispatch(key)).sort(([a], [b]) => (a < b ? -1 : 1));
   assert.equal(others.length, 532);
   assert.equal(createHash("sha256").update(JSON.stringify(others)).digest("hex"),
-    "a391cbc7ce6fb2e0871f92ec0171c0f5234a8ce42dbfad0aa56213c52ddb58e6");
+    "1c67cafe7ba42a40e1f40138d4b1f058bc2ef137c0be5ed180e3f1e19a21d997");
 });
 
 function sourceFiles(dir: string): string[] {

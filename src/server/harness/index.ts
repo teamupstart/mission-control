@@ -2,7 +2,7 @@ import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mj
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
-import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
+import { claudeResumeTools, codexResumeTools, geminiResumeStandingInstructions, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -55,6 +55,7 @@ import { geminiControl } from "./gemini/control.ts";
 import { geminiTui } from "./gemini/tui.ts";
 import { discoverGeminiModels } from "./gemini/model-catalog.ts";
 import { geminiSdk } from "./gemini/sdk.ts";
+import { geminiUsage } from "./gemini/usage.ts";
 import { resolveBinPath } from "../util/exec.ts";
 
 // The registry of agent harnesses. Extend this; do not start a parallel list.
@@ -297,10 +298,12 @@ export const HARNESSES: Record<AgentType, Harness> = {
   },
   gemini: {
     resumeTools: geminiResumeTools,
+    resumeStandingInstructions: geminiResumeStandingInstructions,
     ...HARNESS_CAPABILITIES.gemini,
     transcript: geminiTranscript,
-    // Phase 3 wires `usage_ledger` rollout ingestion once single-writer parity is verified.
-    usage: null,
+    // The chat file both runtimes write is the one ledger writer; `geminiSdk` reports a
+    // turn's tokens for the card only, with no `turnId`, so no request is counted twice.
+    usage: geminiUsage,
     hooks: geminiHooks,
     detect: geminiDetect,
     bin: geminiBin,

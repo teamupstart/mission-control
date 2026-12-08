@@ -23,35 +23,38 @@ import { Tooltip } from "./Tooltip.tsx";
  * that is no longer only Claude - which is the same "a toggle that lies about what it
  * does" failure the panel is otherwise careful about.
  */
-const SKILLED = skillLoadingAgents();
-const SKILLED_LABEL = agentList(SKILLED);
-function unskilledAgents(geminiEnabled: boolean): AgentType[] {
-  return visibleAgentTypes(geminiEnabled).filter((a) => !capabilitiesFor(a).skills);
+function skillsAudience(geminiEnabled: boolean) {
+  // A preview harness is named nowhere while its flag is off: the reconciler writes nothing
+  // into its directory then, so naming it would promise a reach the switch does not have.
+  const visible = new Set(visibleAgentTypes(geminiEnabled));
+  const skilled = skillLoadingAgents().filter((a) => visible.has(a));
+  /**
+   * The agents a change still has to be TYPED at, which is a different list from `skilled`
+   * and is why the pending count below names its own.
+   *
+   * Codex loads the same skills and watches its directory for them, so it is in `skilled`
+   * and not here. Counting it as pending would leave the panel promising a pick-up that no
+   * keystroke is coming for; leaving it out of `skilled` would say the switch does not
+   * reach it, which is the "toggle that lies about what it does" failure the rest of this
+   * panel is careful about.
+   */
+  const reloaded = skillsAgents().filter((a) => visible.has(a));
+  return {
+    skilled,
+    skilledLabel: agentList(skilled),
+    unskilled: [...visible].filter((a) => !capabilitiesFor(a).skills),
+    reloaded,
+    hookReloaded: reloaded.filter((a) => capabilitiesFor(a).skills?.reloadIdleSource === "hooks"),
+    identityReloaded: reloaded.filter((a) => capabilitiesFor(a).skills?.reloadIdleSource === "transcript"),
+    selfReloading: skilled.filter((a) => !reloaded.includes(a)),
+    /**
+     * Where the links actually go, read off the same `homeDir` the reconciler symlinks
+     * into. Spelled out rather than said in prose because the operator may want to look:
+     * a path typed here by hand is one that can quietly stop being where the files are.
+     */
+    skilledDirs: skilled.map((a) => `~/${capabilitiesFor(a).skills!.homeDir.join("/")}`),
+  };
 }
-/**
- * The agents a change still has to be TYPED at, which is a different list from `SKILLED`
- * and is why the pending count below names its own.
- *
- * Codex loads the same skills and watches its directory for them, so it is in `SKILLED`
- * and not here. Counting it as pending would leave the panel promising a pick-up that no
- * keystroke is coming for; leaving it out of `SKILLED` would say the switch does not
- * reach it, which is the "toggle that lies about what it does" failure the rest of this
- * panel is careful about.
- */
-const RELOADED = skillsAgents();
-const HOOK_RELOADED = RELOADED.filter(
-  (a) => capabilitiesFor(a).skills?.reloadIdleSource === "hooks",
-);
-const IDENTITY_RELOADED = RELOADED.filter(
-  (a) => capabilitiesFor(a).skills?.reloadIdleSource === "transcript",
-);
-const SELF_RELOADING = SKILLED.filter((a) => !RELOADED.includes(a));
-/**
- * Where the links actually go, read off the same `homeDir` the reconciler symlinks
- * into. Spelled out rather than said in prose because the operator may want to look:
- * a path typed here by hand is one that can quietly stop being where the files are.
- */
-const SKILLED_DIRS = SKILLED.map((a) => `~/${capabilitiesFor(a).skills!.homeDir.join("/")}`);
 
 /**
  * What the enforcement rung actually promises, said out loud on every row.
@@ -76,11 +79,13 @@ function EnforcementBadge({ row }: { row: SkillRow }): React.JSX.Element {
 function SkillRowView({
   row,
   unskilled,
+  skilled,
   disabled,
   onToggle,
 }: {
   row: SkillRow;
   unskilled: readonly AgentType[];
+  skilled: readonly AgentType[];
   disabled: boolean;
   onToggle: (on: boolean) => void;
 }): React.JSX.Element {
@@ -105,21 +110,21 @@ function SkillRowView({
             <Tooltip
               label={`${agentList(unskilled)} sessions are unaffected - they have no skills directory.`}
             >
-              <span className="skill-badge skill-badge-agent">{agentList(SKILLED)} only</span>
+              <span className="skill-badge skill-badge-agent">{agentList(skilled)} only</span>
             </Tooltip>
           )}
         </span>
         <span className="kb-row-desc">{row.description}</span>
       </div>
       <div className="kb-row-controls">
-        <Tooltip label={`Symlink /${row.name} into every ${SKILLED_LABEL} session's skills directory`}>
+        <Tooltip label={`Symlink /${row.name} into every ${agentList(skilled)} session's skills directory`}>
           <label className="skill-switch">
             <input
               type="checkbox"
               checked={row.enabled}
               disabled={disabled}
               onChange={(e) => onToggle(e.target.checked)}
-              aria-label={`Enable /${row.name} in every ${SKILLED_LABEL} session`}
+              aria-label={`Enable /${row.name} in every ${agentList(skilled)} session`}
             />
           </label>
         </Tooltip>
@@ -131,7 +136,8 @@ function SkillRowView({
 export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Element {
   const { view, update, error } = state;
   const geminiEnabled = useFeatureFlag(GEMINI_INTEGRATION_FLAG_ID);
-  const unskilled = unskilledAgents(geminiEnabled);
+  const audience = skillsAudience(geminiEnabled);
+  const { unskilled } = audience;
   const draftPreference = (
     <div className="kb-row" data-anchor="skills/always-draft-pr">
       <div className="kb-row-text">
@@ -153,19 +159,19 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
         Shipped skills start enabled on a new installation. You can switch off all of them
         here or switch off individual rows. {" "}
         Skills switched on here are symlinked into{" "}
-        {SKILLED_DIRS.map((dir, i) => (
+        {audience.skilledDirs.map((dir, i) => (
           <span key={dir}>
             {i > 0 && " and "}
             <code>{dir}</code>
           </span>
         ))}
-        , so they reach <strong>every</strong> {SKILLED_LABEL} session on this machine - including
+        , so they reach <strong>every</strong> {audience.skilledLabel} session on this machine - including
         ones this app never launched.
-        {HOOK_RELOADED.length > 0 &&
-          ` Running ${agentList(HOOK_RELOADED)} sessions pick changes up at their next idle moment.`}
-        {IDENTITY_RELOADED.length > 0 &&
-          ` Dispatched, identity-bound ${agentList(IDENTITY_RELOADED)} sessions also reload at idle; operator-started ${agentList(IDENTITY_RELOADED)} sessions load changes on their next launch or restart.`}
-        {SELF_RELOADING.length > 0 && ` Changes are picked up automatically by ${agentList(SELF_RELOADING)}.`}
+        {audience.hookReloaded.length > 0 &&
+          ` Running ${agentList(audience.hookReloaded)} sessions pick changes up at their next idle moment.`}
+        {audience.identityReloaded.length > 0 &&
+          ` Dispatched, identity-bound ${agentList(audience.identityReloaded)} sessions also reload at idle; operator-started ${agentList(audience.identityReloaded)} sessions load changes on their next launch or restart.`}
+        {audience.selfReloading.length > 0 && ` Changes are picked up automatically by ${agentList(audience.selfReloading)}.`}
       </p>
 
       {error && <p className="settings-error">{error}</p>}
@@ -226,6 +232,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
             <SkillRowView
               row={row}
               unskilled={unskilled}
+              skilled={audience.skilled}
               disabled={!view.enabled}
               onToggle={(on) => void update({ skills: { [row.id]: on } })}
             />
@@ -245,7 +252,7 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
       )}
 
       {/*
-        Counts only harnesses a reload has to be TYPED at (`RELOADED`), not everyone the
+        Counts only harnesses a reload has to be TYPED at (`audience.reloaded`), not everyone the
         skill reaches, or the number lies on a mixed set of sessions in the other
         direction: a Codex session that already has the skill would be counted as still
         waiting for it, and the figure would never reach zero. Phrased as a promise about
@@ -255,8 +262,8 @@ export function SkillsPanel({ state }: { state: SkillsState }): React.JSX.Elemen
       {view && view.pending > 0 && (
         <p className="settings-hint">
           {view.pending === 1
-            ? `1 ${agentList(RELOADED)} session will pick this up when it next goes idle.`
-            : `${view.pending} ${agentList(RELOADED)} sessions will pick this up when they next go idle.`}
+            ? `1 ${agentList(audience.reloaded)} session will pick this up when it next goes idle.`
+            : `${view.pending} ${agentList(audience.reloaded)} sessions will pick this up when they next go idle.`}
         </p>
       )}
     </section>

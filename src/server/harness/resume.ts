@@ -15,6 +15,7 @@ import { LAUNCH_SCRIPT_FILE } from "../terminal/launch-process.ts";
 import { beginResumeLaunch, createResumeLease, reconcileResumeLeases, resumeLeaseRoot,
   revokeResumeLease, writeResumeRecord, type ResumeLease } from "../terminal/resume-lease.ts";
 import { harnessFor, resumeArgvFor } from "./index.ts";
+import { standingInstructionsForResume } from "../instructions/resume.ts";
 
 export interface ResumeContext {
   managed: boolean;
@@ -121,6 +122,10 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     if (needsTools && requiredTools.length === 0) requiredTools.push(...MISSION_MCP_TOOLS);
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;
+    let toolsEnv: Record<string, string> = {};
+    // The launch's snapshot, carried whether or not this resume is managed: a conversation whose
+    // task is gone resumes unmanaged and still has the rules it launched with.
+    const standingInstructions = standingInstructionsForResume(session.agentSessionId ?? session.id);
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -135,10 +140,15 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         const checked = await verifyMissionMcpTools(requiredTools, descriptor);
         if (!checked.ok) throw new Error(checked.reason);
       }
-      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home,
-        requiredTools });
+      const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
+        requiredTools, standingInstructions });
       argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
+    } else if (standingInstructions && harness.resumeStandingInstructions) {
+      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions });
+      argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));
@@ -148,7 +158,7 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     argv.push(...advisor.args);
     const workUnitId = context.workUnitId ?? null;
     const env = agentSubprocessEnv({}, { stateHome: lease.home, loopbackAccess: true, cwd: session.cwd,
-      extraEnv: { ...advisor.env, ...workUnitEnv(workUnitId) } });
+      extraEnv: { ...advisor.env, ...toolsEnv, ...workUnitEnv(workUnitId) } });
     dropPaneIdentityEnv(env);
     delete env.MISSION_SESSION_ID;
     env.MISSION_AGENT_SESSION_ID = session.agentSessionId;

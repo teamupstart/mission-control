@@ -67,7 +67,7 @@ test("an unclaimed warning cannot be taken by a replaced launch directory and is
 
 test("names reject assignments, duplicates, object keys, launcher identities and state credentials", () => {
   for (const name of ["TOKEN=example", "__proto__", "constructor", "MISSION_API_TOKEN", "FLEET_HOME",
-    "HARNESS_PORT", "CODEX_HOME", "PATH", "WORK_UNIT_ID", "TMUX_PANE", "RESIDENT_STATE_DIR"]) {
+    "HARNESS_PORT", "CODEX_HOME", "GEMINI_CLI_HOME", "PATH", "WORK_UNIT_ID", "TMUX_PANE", "RESIDENT_STATE_DIR"]) {
     assert.equal(AgentEnvironmentConfigSchema.safeParse({ names: [name] }).success, false, name);
   }
   assert.equal(AgentEnvironmentConfigSchema.safeParse({ names: ["TOKEN", "TOKEN"] }).success, false);
@@ -75,6 +75,7 @@ test("names reject assignments, duplicates, object keys, launcher identities and
 
 test("a stored list from before CODEX_HOME was reserved retains its other valid names", () => {
   assert.deepEqual(APP_CONFIG_ENTRIES.agentEnvironment.schema.parse({ names: ["SERVICE", "CODEX_HOME"] }), { names: ["SERVICE"] });
+  assert.deepEqual(APP_CONFIG_ENTRIES.agentEnvironment.schema.parse({ names: ["GEMINI_CLI_HOME", "SERVICE"] }), { names: ["SERVICE"] });
 });
 
 test("Agent environment accepts 32 unique names and rejects a 33rd", () => {

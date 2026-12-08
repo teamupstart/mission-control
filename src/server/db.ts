@@ -2462,14 +2462,21 @@ function createSchemaObjects(d: DatabaseSync): void {
     -- installation fact the work queue gates on. Non-hook records need their own
     -- tables for exactly this reason.
     --
-    -- Keyed on note_key, never on session_id: a session id is synthetic (tty+pid+start)
+    -- Keyed on note_key, not on session_id: a session id is synthetic (tty+pid+start)
     -- and re-mints on every restart, while this record is meant to outlive the session
     -- that made it. OTel's session.id attribute IS the agent session id, which is what
     -- noteKeyFor already prefers.
+    --
+    -- One read also matches session_id, and only beside note_key: sessionSpendSince, the
+    -- Resident spend guardrail. A Gemini Resident's compaction starts a new agent
+    -- conversation, so its note_key changes while the Mission session id does not, and the
+    -- guardrail would otherwise lose the spend before the compaction. It passes the run's
+    -- own sdk_sessions ids, which a daemon restart keeps, so the re-mint above does not
+    -- reach it, and note_key stays the key everywhere else.
     CREATE TABLE IF NOT EXISTS usage_ledger (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       note_key      TEXT NOT NULL,           -- agentSessionId (OTel session.id)
-      session_id    TEXT,                    -- provenance only; never joined on
+      session_id    TEXT,                    -- provenance; matched only by sessionSpendSince (see above)
       otel_session_id TEXT,                  -- automation's OTel identity when it differs from its turn key
       agent         TEXT NOT NULL DEFAULT 'claude',
       -- Both NOT NULL with an empty-string "unknown", and that is load-bearing rather
@@ -17251,14 +17258,22 @@ export interface AutomationRoleSpend {
   runs: number;
 }
 
-/** Session-ledger spend strictly inside a rolling window; any unpriced row makes the total unknown. */
-export function sessionSpendSince(noteKeys: readonly string[], tsMs: number): {
+/**
+ * Session-ledger spend strictly inside a rolling window; any unpriced row makes the total unknown.
+ *
+ * `sessionIds` also counts rows by the Mission session that wrote them, for a caller that must
+ * follow one session across every conversation it has held: a Gemini Resident's compaction moves
+ * it to a new conversation id, and the rows of the earlier one keep that id as their note key.
+ */
+export function sessionSpendSince(noteKeys: readonly string[], tsMs: number, sessionIds: readonly string[] = []): {
   costUsd: number | null; entries: Array<{ at: number; costUsd: number | null }>;
 } {
-  if (noteKeys.length === 0) return { costUsd: 0, entries: [] };
+  if (noteKeys.length === 0 && sessionIds.length === 0) return { costUsd: 0, entries: [] };
+  const byNote = noteKeys.length > 0 ? `note_key IN (${noteKeys.map(() => "?").join(",")})` : "0";
+  const bySession = sessionIds.length > 0 ? ` OR session_id IN (${sessionIds.map(() => "?").join(",")})` : "";
   const rows = openDb().prepare(`SELECT ts, cost_usd, cost_known FROM usage_ledger
-    WHERE spend_kind = 'session' AND note_key IN (${noteKeys.map(() => "?").join(",")}) AND ts > ?
-    ORDER BY ts`).all(...noteKeys, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
+    WHERE spend_kind = 'session' AND (${byNote}${bySession}) AND ts > ?
+    ORDER BY ts`).all(...noteKeys, ...sessionIds, tsMs) as Array<{ ts: number; cost_usd: number; cost_known: number }>;
   const entries = rows.map((r) => ({ at: r.ts, costUsd: r.cost_known === 1 ? r.cost_usd : null }));
   return { costUsd: entries.some((r) => r.costUsd === null) ? null : entries.reduce((sum, r) => sum + r.costUsd!, 0), entries };
 }

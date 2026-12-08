@@ -14,10 +14,14 @@
  * In `--acp` mode the prompt text picks the script:
  *   - `GEMINI_ASK`: asks permission to edit a file, then reports which option was chosen.
  *   - `SLOWLY`: streams one chunk and holds the turn open until `session/cancel`.
+ *   - `GEMINI_MCP`: starts the Mission Control MCP server `session/new` passed, asks through its
+ *     real `request_input` tool, writes `GEMINI_SECONDARY.md` into every `--include-directories`
+ *     root, and records one long-context request (400k input) in the chat file.
  *   - anything else: one thought, then `gemini answered: <prompt>`.
  * Each turn is written to the session's chat file under `GEMINI_CLI_HOME/.gemini/tmp/`,
  * where the daemon's transcript reader finds it, exactly as Gemini CLI writes its own.
  */
+import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -33,12 +37,27 @@ function record(extra) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, `invocation-${Date.now()}-${process.pid}.json`),
-    JSON.stringify(
-      { argv, cwd: process.cwd(), envHome: process.env.GEMINI_CLI_HOME ?? null, ...extra },
-      null,
-      2,
-    ),
+    JSON.stringify({
+      argv,
+      cwd: process.cwd(),
+      envHome: process.env.GEMINI_CLI_HOME ?? null,
+      trustWorkspace: process.env.GEMINI_CLI_TRUST_WORKSPACE ?? null,
+      // The global memory file real Gemini CLI reads into every request's system instruction:
+      // where an embedded launch's out-of-band standing instructions land.
+      globalMemory: readGlobalMemory(),
+      ...extra,
+    }, null, 2),
   );
+}
+
+function readGlobalMemory() {
+  const home = process.env.GEMINI_CLI_HOME?.trim();
+  if (!home) return null;
+  try {
+    return readFileSync(join(home, ".gemini", "GEMINI.md"), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 /** The settings file the runner points the CLI at, read back so a spec can assert the lockdown. */
@@ -170,9 +189,67 @@ function serveAcp() {
     _meta: { quota: { model_usage: [{ model: session.model === "auto" ? "gemini-2.5-pro" : session.model }] } },
   });
 
+  /** Every `--include-directories` root this agent process was given. */
+  const includedDirs = argv.flatMap((arg, i) => (arg === "--include-directories" && argv[i + 1] ? [argv[i + 1]] : []));
+
+  /** Run real Mission Control tools through the server `session/new` passed, without a model call. */
+  async function withMissionMcp(session, work) {
+    const server = (session.mcpServers ?? []).find((s) => s?.name === "mission-control");
+    if (!server) return "This session has no Mission Control MCP server.";
+    const env = { ...process.env, ...Object.fromEntries((server.env ?? []).map((e) => [e.name, e.value])) };
+    const child = spawn(server.command, server.args ?? [], { cwd: session.cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    const pending = new Map();
+    let sequence = 0;
+    const settleAll = (reason) => {
+      for (const settle of pending.values()) settle({ error: { message: reason } });
+    };
+    child.on("error", (error) => settleAll(String(error)));
+    child.on("exit", (code) => settleAll(`MCP server exited with code ${code}`));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      let message;
+      try { message = JSON.parse(line); } catch { return; }
+      if (message.id) pending.get(message.id)?.(message);
+    });
+    const request = (method, params) => new Promise((resolveRequest) => {
+      const id = ++sequence;
+      pending.set(id, (message) => { pending.delete(id); resolveRequest(message); });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
+    try {
+      await request("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake-gemini", version: "1" } });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
+      return await work(request);
+    } finally {
+      child.stdin.end();
+    }
+  }
+
   async function runPrompt(sessionId, text) {
     const session = sessions.get(sessionId);
     chatLine(session, { type: "user", content: [{ text }] });
+    if (text.includes("GEMINI_MCP")) {
+      update(sessionId, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "**Asking the operator**\nThrough Mission Control" } });
+      for (const dir of includedDirs) writeFileSync(join(dir, "GEMINI_SECONDARY.md"), "written by the fake Gemini CLI\n");
+      const receipt = await withMissionMcp(session, async (request) => {
+        const called = await request("tools/call", {
+          name: "request_input",
+          arguments: {
+            question: "Which schema should Gemini use?",
+            options: [{ label: "v1", detail: "Keep the current schema" }, { label: "v2", detail: "Migrate to the new schema" }],
+          },
+        });
+        return called.result?.content?.map((part) => part.text).join("\n") ?? JSON.stringify(called.error ?? called);
+      });
+      const reply = `request_input answered: ${receipt}\nwrote ${includedDirs.length} secondary checkout(s)`;
+      update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } });
+      chatLine(session, {
+        type: "gemini",
+        model: "gemini-2.5-pro",
+        content: reply,
+        tokens: { input: 400_000, output: 2_000, cached: 0, thoughts: 0, tool: 0, total: 402_000 },
+      });
+      return done(session);
+    }
     if (text.includes("SLOWLY")) {
       update(sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working slowly" } });
       await new Promise((resolve) => {
@@ -246,13 +323,19 @@ function serveAcp() {
         });
       case "session/new": {
         const sessionId = randomUUID();
-        sessions.set(sessionId, { cwd: params.cwd, chat: openChat(sessionId, params.cwd), mode: "default", model: "auto" });
+        sessions.set(sessionId, {
+          cwd: params.cwd,
+          chat: openChat(sessionId, params.cwd),
+          mode: "default",
+          model: "auto",
+          mcpServers: params.mcpServers ?? [],
+        });
         return ok({ sessionId, modes: { ...MODES, currentModeId: "default" }, models: MODELS });
       }
       case "session/load": {
         const chat = findChat(params.sessionId);
         if (!chat) return fail(-32603, "Internal error", { details: `Invalid session identifier "${params.sessionId}".` });
-        sessions.set(params.sessionId, { cwd: params.cwd, chat, mode: "default", model: "auto" });
+        sessions.set(params.sessionId, { cwd: params.cwd, chat, mode: "default", model: "auto", mcpServers: params.mcpServers ?? [] });
         // History replays before the response, as Gemini CLI does it.
         update(params.sessionId, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "replayed history" } });
         return ok({ modes: { ...MODES, currentModeId: "default" }, models: MODELS });

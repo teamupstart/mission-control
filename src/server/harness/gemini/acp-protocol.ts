@@ -45,6 +45,8 @@ export interface AcpInitializeResponse {
   agentCapabilities?: {
     loadSession?: boolean;
     promptCapabilities?: { image?: boolean; audio?: boolean; embeddedContext?: boolean };
+    /** The remote transports `session/new` accepts beyond stdio. */
+    mcpCapabilities?: { http?: boolean; sse?: boolean };
   };
 }
 
@@ -56,9 +58,19 @@ export interface AcpStdioMcpServer {
   env: Array<{ name: string; value: string }>;
 }
 
+/** A remote MCP server, accepted when `initialize` advertises the transport. */
+export interface AcpRemoteMcpServer {
+  type: "http" | "sse";
+  name: string;
+  url: string;
+  headers: Array<{ name: string; value: string }>;
+}
+
+export type AcpMcpServer = AcpStdioMcpServer | AcpRemoteMcpServer;
+
 export interface AcpNewSessionParams {
   cwd: string;
-  mcpServers: AcpStdioMcpServer[];
+  mcpServers: AcpMcpServer[];
 }
 
 export interface AcpLoadSessionParams extends AcpNewSessionParams {

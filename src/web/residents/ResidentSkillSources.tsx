@@ -1,10 +1,10 @@
 import { capabilitiesFor } from "@shared/harness-capabilities.ts";
-import { RESIDENT_AGENTS } from "@shared/residents.ts";
 import { AGENT_IDENTITY } from "@shared/agent.ts";
 import { useEffect, useState } from "react";
 import { RESIDENT_SKILL_RESCAN_COOLDOWN_MS, type ResidentSkillIndex, type ResidentSkillSources } from "@shared/resident-skills.ts";
 import { fetchResidentSkills, rescanResidentSkills, ResidentRequestError, saveResidentSkillSources } from "./api.ts";
 import { Tooltip } from "../components/Tooltip.tsx";
+import { useOfferedResidentAgents } from "./offered-agents.ts";
 
 /** A fetched catalog: rescanning is an explicit action, never a browser polling loop. */
 export function ResidentSkillSourcesPanel(): React.JSX.Element {
@@ -44,7 +44,8 @@ export function ResidentSkillSourcesPanel(): React.JSX.Element {
   const save = (config: ResidentSkillSources, added = false): void => {
     if (index) void apply(() => saveResidentSkillSources(config, index.configRevision), added);
   };
-  const unavailable = RESIDENT_AGENTS.filter((agent) => capabilitiesFor(agent).skillSelection === null)
+  const offered = useOfferedResidentAgents();
+  const unavailable = offered.filter((agent) => capabilitiesFor(agent).skillSelection === null)
     .map((agent) => AGENT_IDENTITY[agent].label).join(" and ");
   const needle = query.toLocaleLowerCase();
   const skills = index?.skills.filter((skill) => (!sourceId || skill.sourceId === sourceId)

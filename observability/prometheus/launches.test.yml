@@ -1,0 +1,345 @@
+{
+  "rule_files": [],
+  "evaluation_interval": "1m",
+  "tests": [
+    {
+      "name": "distinct installations that launched a task, per UTC day and per selected range",
+      "interval": "1h",
+      "input_series": [
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"a\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 2 3 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 4 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_telemetry_health_observed_at_seconds{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"a\",profile=\"user\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_sessions_started_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"b\",origin=\"dispatch\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ 2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"2\",service_instance_id=\"b\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_telemetry_health_observed_at_seconds{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"c\",profile=\"user\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_sessions_started_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"c\",origin=\"discovered\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"c\",outcome=\"failed\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"d\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 5 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_sessions_started_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"r\",origin=\"dispatch\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "29h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 3
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "24h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 3
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "47h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 3
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"a\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"a\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"a\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "29h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"c\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"c\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"c\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "29h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "53h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "77h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "72h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "101h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 2
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"d\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"d\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"d\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "101h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"r\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"r\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"r\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "113h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "125h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "149h",
+          "exp_samples": []
+        },
+        {
+          "expr": "(count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[2d]) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[2d]))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[2d])))))",
+          "eval_time": "96h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 3
+            }
+          ]
+        },
+        {
+          "expr": "(count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[2d]) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[2d]))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[2d])))))",
+          "eval_time": "168h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "(count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[7d]) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[7d]))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[7d])))))",
+          "eval_time": "168h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 4
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a stream silent for more than 30 days, and a range longer than 30 days",
+      "interval": "1h",
+      "input_series": [
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"g\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 2 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_telemetry_health_observed_at_seconds{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"g\",profile=\"user\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+        },
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"h\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_telemetry_health_observed_at_seconds{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"h\",profile=\"user\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "852h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"g\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"g\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"g\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "876h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"h\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"h\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"h\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "876h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "900h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "expr": "(count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[35d]) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[35d]))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[35d])))))",
+          "eval_time": "888h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "(count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",outcome=\"launched\"}[35d]) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\".*\",origin=\"dispatch\"}[35d]))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\".*\",profile=\"user\"}[35d])))))",
+          "eval_time": "868h",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a launch at 23:59 and one at 00:00 fall on their own UTC days",
+      "interval": "1m",
+      "input_series": [
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"e\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        },
+        {
+          "series": "mission_dispatches_total{deployment_environment_name=\"test\",service_version=\"1\",service_instance_id=\"f\",outcome=\"launched\"}",
+          "values": "_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _"
+        }
+      ],
+      "promql_expr_test": [
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"e\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"e\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"e\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "30m",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"f\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "30m",
+          "exp_samples": []
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"e\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"e\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"e\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "1470m",
+          "exp_samples": []
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"f\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "1470m",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        },
+        {
+          "expr": "last_over_time((count(max by (service_instance_id) (last_over_time(mission_dispatches_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",outcome=\"launched\"}[1d] offset 1ms) or last_over_time(mission_sessions_started_total{deployment_environment_name=~\"test\",service_instance_id=~\"f\",origin=\"dispatch\"}[1d] offset 1ms))) or (0 * count(max by (service_instance_id) (last_over_time(mission_telemetry_health_observed_at_seconds{deployment_environment_name=~\"test\",service_instance_id=~\"f\",profile=\"user\"}[1d] offset 1ms)))))[1d:1d] offset -1d)",
+          "eval_time": "1440m",
+          "exp_samples": [
+            {
+              "labels": "{}",
+              "value": 1
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

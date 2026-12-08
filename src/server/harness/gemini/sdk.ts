@@ -38,7 +38,7 @@ import {
   type AcpToolKind,
 } from "./acp-protocol.ts";
 import { classifyGeminiFailure, geminiLaunchError, GEMINI_SIGN_IN_REMEDY, type GeminiFailure } from "./auth-diagnosis.ts";
-import { defaultGeminiSdkDeps, type GeminiSdkDeps } from "./sdk-deps.ts";
+import { defaultGeminiSdkDeps, geminiAcpEnv, type GeminiSdkDeps } from "./sdk-deps.ts";
 import { GEMINI_TRUST_WORKSPACE_ENV, prepareGeminiAcpLaunch } from "./acp-launch.ts";
 import { prepareGeminiHomeOverlay } from "./home-overlay.ts";
 import {
@@ -922,14 +922,20 @@ class GeminiSdkSession implements SdkSessionHandle {
     };
     let created: AcpNewSessionResponse;
     let mcpServers: AcpMcpServer[];
-    try {
+    // A stall can fire while `start()` is still pending, when there is no candidate yet for it to
+    // close; checked again here so a candidate started after it is discarded, never kept waiting.
+    const halted = (): void => {
       if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
+      if (abandoned()) throw new Error("Compaction was interrupted.");
+    };
+    try {
+      halted();
       mcpServers = restart.mcpServers(next.init);
       created = await next.client.request<AcpNewSessionResponse>(ACP_METHODS.sessionNew, { cwd: this.config.cwd, mcpServers });
       if (!created || typeof created.sessionId !== "string" || !created.sessionId) {
         throw new Error("Gemini CLI started a session without naming it");
       }
-      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
+      halted();
     } catch (err) {
       await discard();
       throw geminiLaunchError("start a fresh session", err);
@@ -960,8 +966,7 @@ class GeminiSdkSession implements SdkSessionHandle {
         if (turn.failure) throw new Error(failureSentence(turn.failure));
         seeded = { response: turn.response };
       }
-      if (abandoned()) throw new Error("Compaction was interrupted.");
-      if (this.stopped) throw new Error("this Gemini CLI session's driver has stopped");
+      halted();
     } catch (err) {
       this.provisional = null;
       this.retired.add(created.sessionId);
@@ -1271,8 +1276,12 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         throw new Error("Gemini CLI cannot start a resident on all of its native MCP sources");
       }
       const missionServer = opts.mcp?.serverName ?? null;
+      // The environment the agent itself starts with, named values included, so the settings
+      // layers checked and read here are the ones Gemini CLI will load (a named
+      // `GEMINI_CLI_SYSTEM_SETTINGS_PATH`, for one).
+      const agentEnv = geminiAcpEnv(process.env, opts.cwd, opts.stateHome, null, null, opts.namedEnvironment);
       if (resident) {
-        const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names });
+        const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names, env: agentEnv });
         if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
       }
       // The native backstop: Gemini CLI's own compression, at the profile's threshold.
@@ -1282,6 +1291,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         stateHome: opts.stateHome,
         mcp: opts.mcp,
         extraDirs: opts.extraDirs,
+        baseEnv: agentEnv,
       });
       // The private home carries the standing instructions in its global memory file, and for a
       // Resident the settings copy without the operator's servers and with the backstop. A
@@ -1316,7 +1326,7 @@ export function geminiSdkSpec(deps: GeminiSdkDeps = defaultGeminiSdkDeps): SdkSp
         // Every start, not only the launch's: a compaction or a Resident's clear starts a new
         // process, and a workspace that gained a pinned server's name since would start it too.
         if (resident) {
-          const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names });
+          const problem = geminiResidentMcpProblem({ cwd: opts.cwd, missionServer, names: resident.names, env: agentEnv });
           if (problem) throw new Error(`this resident's MCP servers cannot be pinned: ${problem}`);
         }
         const transport = await deps.connect(args, opts.cwd, opts.stateHome, {

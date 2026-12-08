@@ -20,7 +20,7 @@ await managedResumeFixture(home);
 const { prepareTerminalResume, managedResumeRoot, RESUME_GUARD_CHECK_TIMEOUT_MS } = await import("../src/server/harness/resume.ts");
 const { resumeContext } = await import("../src/server/resume-context.ts");
 const { setHarnessesConfig } = await import("../src/server/harnesses.ts");
-const { openDb } = await import("../src/server/db.ts");
+const { openDb, insertStandingInstructions } = await import("../src/server/db.ts");
 const { MISSION_MCP_TOOLS, verifyMissionMcpTools } = await import("../src/server/mission-mcp.ts");
 const { HARNESSES } = await import("../src/server/harness/index.ts");
 const { claimResumeLease, completeResumeLease, createResumeLease, beginResumeLaunch, readResumeLease,
@@ -211,6 +211,20 @@ test("an embedded Gemini session resumed in a terminal keeps its tools in its ow
       const record = JSON.parse(readFileSync(join(plain.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
       assert.equal(record.env.GEMINI_CLI_HOME, undefined, "no private home: the operator's own applies");
     } finally { plain.dispose(); }
+
+    // An unmanaged resume (its task is gone) still gets back the standing instructions it
+    // launched with, in a private home that carries no server.
+    insertStandingInstructions({ noteKey: "gemini-orphan", text: "Never force-push.", mechanism: "gemini-home-memory", sources: [], createdAt: Date.now() });
+    const orphan = await prepareTerminalResume({ ...gemini, id: "gemini-orphan", agentSessionId: "gemini-orphan", runtime: "terminal" },
+      { ...context, managed: false });
+    try {
+      assert.equal(orphan.descriptor, null);
+      assert.ok(!orphan.argv.includes("--skip-trust"), "no server, so nothing to trust");
+      const record = JSON.parse(readFileSync(join(orphan.stateHome, "launch.json"), "utf8")) as { env: Record<string, string> };
+      const cliHome = record.env.GEMINI_CLI_HOME!;
+      assert.ok(cliHome?.startsWith(orphan.stateHome), String(cliHome));
+      assert.match(readFileSync(join(cliHome, ".gemini", "GEMINI.md"), "utf8"), /Never force-push\./);
+    } finally { orphan.dispose(); }
   } finally {
     if (previous === undefined) delete process.env.MISSION_GEMINI_BIN;
     else process.env.MISSION_GEMINI_BIN = previous;

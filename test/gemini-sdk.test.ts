@@ -470,14 +470,14 @@ function pinned(nativeSources: "pinned" | "all" = "pinned"): ResidentMcpLaunch &
 }
 
 /** Launch on a sequence of scripted processes, one per start, recording each start's argv and env. */
-async function launchOn(servers: FakeAcp[], opts: Partial<SdkLaunchOptions> = {}) {
+async function launchOn(servers: Array<FakeAcp | Promise<FakeAcp>>, opts: Partial<SdkLaunchOptions> = {}) {
   const starts: Array<{ args: string[]; env: Record<string, string> }> = [];
   const spec = geminiSdkSpec({
     connect: async (args, _cwd, _stateHome, options) => {
       starts.push({ args: [...args], env: (options?.env ?? {}) as Record<string, string> });
       const next = servers[starts.length - 1];
       assert.ok(next, "no scripted process left for this start");
-      return next;
+      return await next;
     },
   });
   const handle = await spec.launch({
@@ -754,6 +754,48 @@ test("a compaction whose new process never answers is closed when it stalls, and
   } finally {
     delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS;
   }
+});
+
+test("a stall while the new process is still starting discards it once it starts, and queued work runs", async () => {
+  process.env.MISSION_RESIDENT_COMPACTION_STALL_MS = "100";
+  try {
+    let first!: FakeAcp;
+    first = new FakeAcp(replies({
+      initialize: REMOTE_INIT,
+      "session/prompt": answerWith(() => first, "SUMMARY", { inputTokens: 10, outputTokens: 1 }),
+    }));
+    const second = new FakeAcp(replies({ initialize: REMOTE_INIT, "session/new": { ...NEW_SESSION, sessionId: SECOND } }));
+    let startSecond!: (acp: FakeAcp) => void;
+    const slow = new Promise<FakeAcp>((resolve) => { startSecond = resolve; });
+    const { handle, starts } = await launchOn([first, slow], { residentMcp: pinned() });
+    const compacted = handle.compact!("focus");
+    await until(() => starts.length === 2, "the candidate's start");
+    assert.equal(await handle.send({ text: "queued behind it" }), "queued");
+    // The stall fires with no candidate to close; the candidate arrives only afterwards.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    startSecond(second);
+    await assert.rejects(compacted, /made no progress/);
+    assert.equal(second.calls("session/new").length, 0, "the late candidate is never given a session");
+    assert.equal(second.closed, true, "and is closed");
+    assert.equal(first.closed, false);
+    await until(() => first.calls("session/prompt").length === 2, "the queued message on the original process");
+    await handle.stop();
+  } finally {
+    delete process.env.MISSION_RESIDENT_COMPACTION_STALL_MS;
+  }
+});
+
+test("the pinned-name check reads the system settings a named environment points Gemini at", async () => {
+  const system = join(tempDir("gemini-named-system-"), "settings.json");
+  writeFileSync(system, JSON.stringify({ mcpServers: { snap: { command: "native-snap" } } }));
+  const first = new FakeAcp(replies({ initialize: REMOTE_INIT }));
+  await assert.rejects(
+    launchOn([first], {
+      residentMcp: pinned(),
+      namedEnvironment: { extraEnv: { GEMINI_CLI_SYSTEM_SETTINGS_PATH: system }, missing: [] },
+    }),
+    /cannot be pinned: Gemini CLI's system settings .* also declare the MCP server snap/,
+  );
 });
 
 test("a stop while the new process is still being configured closes both processes", async () => {

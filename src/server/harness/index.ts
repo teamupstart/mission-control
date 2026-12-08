@@ -2,7 +2,7 @@ import { MISSION_PI_DISPATCH_INSTRUCTIONS_ENV } from "@shared/harness-runtime.mj
 import { operatorInputGuidance } from "../ask-channel-prompt.ts";
 import { claudeAdvisorEnvironment } from "./claude/advisor-environment.ts";
 import { piHooks } from "./pi/hooks.ts";
-import { claudeResumeTools, codexResumeTools, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
+import { claudeResumeTools, codexResumeTools, geminiResumeStandingInstructions, geminiResumeTools, piResumeTools } from "./resume-tools.ts";
 import { AGENT_TYPES } from "@shared/types.ts";
 import type { AgentType, PermissionMode, Session } from "@shared/types.ts";
 import { HARNESS_CAPABILITIES } from "@shared/harness-capabilities.ts";
@@ -298,6 +298,7 @@ export const HARNESSES: Record<AgentType, Harness> = {
   },
   gemini: {
     resumeTools: geminiResumeTools,
+    resumeStandingInstructions: geminiResumeStandingInstructions,
     ...HARNESS_CAPABILITIES.gemini,
     transcript: geminiTranscript,
     // The chat file both runtimes write is the one ledger writer; `geminiSdk` reports a

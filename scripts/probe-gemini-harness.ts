@@ -27,7 +27,7 @@
  * `GEMINI_CLI_HOME` overlay puts in the request: the stub refuses it, so nothing reaches Google.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer } from "node:http";
@@ -391,6 +391,28 @@ function mcpStartHome(root: string, label: string, opts: McpStartOptions) {
 }
 
 /**
+ * Wait for a one-shot `gemini -p` to exit, killing it after `timeoutMs`. A binary that cannot be
+ * started is an `error` event rather than an exit; heard here, it is returned so the probe
+ * records it and still writes its results and removes its temp root.
+ */
+function runToExit(child: ChildProcess, timeoutMs: number): Promise<Error | null> {
+  return new Promise((resolveRun) => {
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      resolveRun(null);
+    }, timeoutMs);
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      resolveRun(err);
+    });
+    child.once("exit", () => {
+      clearTimeout(timer);
+      resolveRun(null);
+    });
+  });
+}
+
+/**
  * Run the TERMINAL entry point once, non-interactively, and report which marker servers it
  * started. The one prompt it sends carries the placeholder key, so Google refuses it before any
  * model runs; the servers start while the CLI initializes, before that request.
@@ -400,26 +422,17 @@ async function terminalMcpStarts(
   root: string,
   label: string,
   opts: McpStartOptions,
-): Promise<{ started: string[]; inherited: unknown[] }> {
+): Promise<{ started: string[]; inherited: unknown[]; spawnError?: string }> {
   const { home, work, env } = mcpStartHome(root, label, opts);
   // The identity a dispatched pane carries, to see whether a machine-registered server sees it.
   env.MISSION_SESSION_ID = "probe-session";
   env.TMUX_PANE = "%probe";
   const child = spawn(bin, ["-p", "probe", ...(opts.extraArgs ?? [])], { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
-  await new Promise<void>((resolveRun) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolveRun();
-    }, 25_000);
-    child.on("exit", () => {
-      clearTimeout(timer);
-      resolveRun();
-    });
-  });
+  const spawnError = await runToExit(child, 25_000);
   const inherited = readdirSync(home)
     .filter((name) => name.startsWith("started-"))
     .map((name) => JSON.parse(readFileSync(join(home, name), "utf8")) as unknown);
-  return { started: startedMarkers(home), inherited };
+  return { started: startedMarkers(home), inherited, ...(spawnError ? { spawnError: spawnError.message } : {}) };
 }
 
 /**
@@ -428,7 +441,7 @@ async function terminalMcpStarts(
  * server. Reports which copies started and the environment the launch's copy received, including
  * a credential-path variable whose name Gemini's environment redaction matches.
  */
-async function terminalOverlayStarts(bin: string, root: string, policyFile: string): Promise<{ started: string[]; inherited: unknown[] }> {
+async function terminalOverlayStarts(bin: string, root: string, policyFile: string): Promise<{ started: string[]; inherited: unknown[]; spawnError?: string }> {
   const { home, work, server, env } = mcpStartHome(root, "term-launch-overlay", {
     trust: false,
     settingsServers: ["mission-control", "settings-srv"],
@@ -453,20 +466,11 @@ async function terminalOverlayStarts(bin: string, root: string, policyFile: stri
   env.GEMINI_CLI_HOME = overlay.home;
   env.MISSION_SESSION_ID = "probe-session";
   const child = spawn(bin, ["-p", "probe", "--skip-trust", "--policy", policyFile], { cwd: work, env, stdio: ["ignore", "ignore", "ignore"] });
-  await new Promise<void>((resolveRun) => {
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      resolveRun();
-    }, 25_000);
-    child.on("exit", () => {
-      clearTimeout(timer);
-      resolveRun();
-    });
-  });
+  const spawnError = await runToExit(child, 25_000);
   const inherited = readdirSync(home)
     .filter((name) => name.startsWith("started-"))
     .map((name) => ({ marker: name.replace(/\.\d+$/, ""), ...(JSON.parse(readFileSync(join(home, name), "utf8")) as object) }));
-  return { started: startedMarkers(home), inherited };
+  return { started: startedMarkers(home), inherited, ...(spawnError ? { spawnError: spawnError.message } : {}) };
 }
 
 /**
@@ -509,7 +513,16 @@ async function overlayMemoryReachesRequest(bin: string, root: string): Promise<R
     GOOGLE_GEMINI_BASE_URL: `http://127.0.0.1:${port}`,
   });
   const child = spawn(bin, ["--acp"], { cwd: work, env, stdio: ["pipe", "pipe", "pipe"] });
-  const waiting = new Map<number, (frame: Record<string, unknown>) => void>();
+  const waiting = new Map<number, (frame: Record<string, unknown> | null) => void>();
+  // As in `acpMcpStarts`: heard, a spawn failure settles every pending request and is reported.
+  let spawnError: Error | null = null;
+  const fail = (err: Error): void => {
+    if (spawnError) return;
+    spawnError = err;
+    for (const settle of waiting.values()) settle(null);
+  };
+  child.on("error", fail);
+  child.stdin.on("error", fail);
   let buffer = "";
   child.stdout.setEncoding("utf8");
   child.stdout.on("data", (chunk: string) => {
@@ -529,6 +542,7 @@ async function overlayMemoryReachesRequest(bin: string, root: string): Promise<R
   child.stderr.resume();
   let nextId = 0;
   const request = (method: string, params: unknown): Promise<Record<string, unknown> | null> => {
+    if (spawnError || child.stdin.destroyed) return Promise.resolve(null);
     const id = nextId++;
     child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
     return new Promise((resolveFrame) => {
@@ -547,6 +561,8 @@ async function overlayMemoryReachesRequest(bin: string, root: string): Promise<R
     const created = await request("session/new", { cwd: work, mcpServers: [] });
     const sessionId = (created?.result as { sessionId?: string } | undefined)?.sessionId;
     await request("session/prompt", { sessionId, prompt: [{ type: "text", text: "probe" }] });
+    const failure = spawnError as Error | null;
+    if (failure) return { spawnError: `probe could not talk to ${bin} --acp: ${failure.message}` };
     const sent = bodies.join(" ");
     return {
       requests: bodies.length,

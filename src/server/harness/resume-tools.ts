@@ -45,7 +45,7 @@ export async function geminiResumeTools(context: ResumeToolsContext): Promise<Re
   // Gemini CLI has no flag for an MCP server: the registration travels in the launch's private
   // `GEMINI_CLI_HOME` (`gemini/home-overlay.ts`), with the trust it starts under and the policy
   // its operator-input tools run under as argv.
-  if (!context.descriptor) return { args: [], instrumented: false };
+  if (!context.descriptor && !context.standingInstructions.trim()) return { args: [], instrumented: false };
   const { geminiTerminalMissionLaunch } = await import("./gemini/launch.ts");
   const launch = geminiTerminalMissionLaunch({
     cwd: context.cwd,
@@ -56,4 +56,14 @@ export async function geminiResumeTools(context: ResumeToolsContext): Promise<Re
     standingInstructions: context.standingInstructions,
   });
   return { args: launch.args, env: launch.env, instrumented: false };
+}
+
+/**
+ * A Gemini resume with no Mission tools that still has its launch's standing instructions to put
+ * back: the private home with the memory file alone, no server, no trust and no policy.
+ */
+export async function geminiResumeStandingInstructions(
+  context: Pick<ResumeToolsContext, "stateHome" | "cwd" | "standingInstructions">,
+): Promise<ResumeToolsRender> {
+  return geminiResumeTools({ ...context, descriptor: null, requiredTools: [] });
 }

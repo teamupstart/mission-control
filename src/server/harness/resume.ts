@@ -123,6 +123,9 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
     let descriptor: MissionMcpDescriptor | null = null;
     let instrumented = false;
     let toolsEnv: Record<string, string> = {};
+    // The launch's snapshot, carried whether or not this resume is managed: a conversation whose
+    // task is gone resumes unmanaged and still has the rules it launched with.
+    const standingInstructions = standingInstructionsForResume(session.agentSessionId ?? session.id);
     if (needsTools) {
       const available = await missionToolsAvailability(session.agent);
       if (!available.available) throw new Error(available.reason ?? "Mission tools are unavailable");
@@ -138,10 +141,14 @@ export async function prepareTerminalResume(session: ResumeSource, context: Resu
         if (!checked.ok) throw new Error(checked.reason);
       }
       const rendered = await harness.resumeTools({ descriptor, stateHome: lease.home, cwd: session.cwd,
-        requiredTools, standingInstructions: standingInstructionsForResume(session.agentSessionId ?? session.id) });
+        requiredTools, standingInstructions });
       argv.push(...rendered.args);
       toolsEnv = rendered.env ?? {};
       instrumented = rendered.instrumented;
+    } else if (standingInstructions && harness.resumeStandingInstructions) {
+      const rendered = await harness.resumeStandingInstructions({ stateHome: lease.home, cwd: session.cwd, standingInstructions });
+      argv.push(...rendered.args);
+      toolsEnv = rendered.env ?? {};
     }
     const scope = harness.multiRepoDispatch;
     if (context.extraDirs.length && scope?.kind === "flags") argv.push(...scope.launchArgs([...context.extraDirs]));

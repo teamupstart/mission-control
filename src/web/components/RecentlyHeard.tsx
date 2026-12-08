@@ -22,6 +22,7 @@ const ruleLabels: Record<string, string> = {
   "separator-only": "separator word only",
   "recovered-prefix": "name within the first five words", "suggested-prefix": "possible name within the first five words",
   "unaddressed-hold": "push-to-talk without a clear recipient",
+  focus: "focus command", "focus-unsure": "focus: which agent?",
 };
 const outcomes: Record<HeardEntry["outcome"], string> = {
   pending: "Pending", resolving: "Resolving", unsure: "Unsure", cancelled: "Cancelled", sent: "Routed",
@@ -31,12 +32,15 @@ const outcomes: Record<HeardEntry["outcome"], string> = {
 export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; roster: readonly SpokenName[]; now: number; compact?: boolean }) {
   const { text, matchedName, outcome, rule, detail, suggested } = entry;
   const miss = rule === "near-miss";
-  const openingName = rule === "exact" || rule === "phonetic" || rule === "recovered-prefix" ? matchedName : null;
+  // A focus marks the name it matched, after any dropped words, as an address does.
+  const openingName = rule === "exact" || rule === "phonetic" || rule === "recovered-prefix" || rule === "focus" ? matchedName : null;
   // A push-to-talk picker's rows were offered for the whole capture, not heard in it.
   const count = rule === "unaddressed-hold" ? 0 : miss ? 1 : (openingName ?? suggested?.[0])?.trim().split(/\s+/u).length ?? 0;
   const wordPattern = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
   // Dropped words stay unmarked: the mark shows the name that was matched, which starts right after them.
-  const offset = entry.prefix && text.startsWith(entry.prefix) ? entry.prefix.length : 0;
+  const prefixEnd = entry.prefix && text.startsWith(entry.prefix) ? entry.prefix.length : 0;
+  // A focus names its agent after the verb: "Um, focus on Steve" marks Steve.
+  const offset = prefixEnd + (rule === "focus" ? /^\s*focus(?:\s+on)?[\s,]*/iu.exec(text.slice(prefixEnd))?.[0].length ?? 0 : 0);
   const words = Array.from(text.slice(offset).matchAll(wordPattern));
   const last = count ? words[count - 1] : undefined;
   const start = offset + (words[0]?.index ?? 0);
@@ -60,7 +64,7 @@ export function HeardRow({ entry, roster, now, compact }: { entry: HeardEntry; r
     <td className="rh-mono">{ago}</td>
     <td>{end ? <>{text.slice(0, start)}<mark className={miss ? "is-miss" : undefined}>{text.slice(start, end)}</mark>{text.slice(end)}</> : text}
       {dropped && <div className="rh-dropped">{dropped}</div>}</td>
-    <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : ""}</>
+    <td>{miss ? <>None{matchedName && <>. Closest is {name}, a weak match</>}</> : matchedName ? <>{name}{rule === "exact" ? ", exactly" : rule === "phonetic" ? ", by sound" : rule === "recovered-prefix" ? `, after “${entry.prefix?.replace(/[\p{P}\s]+$/u, "") ?? ""}”` : rule === "focus" && detail.endsWith(", by sound") ? ", by sound" : ""}</>
       : suggested?.length ? <>Asked: {suggested.join(" or ")}</> : "None"}</td>
     <td className="rh-mono">{ruleLabels[rule] ?? rule}{detail === "picked" && " · operator selection"}</td>
     <td><span className={`rh-out is-${tone}`}>{outcomes[outcome]}{outcome === "sent" && matchedName && <> to {name}</>}</span>

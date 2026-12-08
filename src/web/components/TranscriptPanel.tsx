@@ -1,6 +1,7 @@
 import { withoutRequestLine, parseWrittenReply } from "@shared/voice-direct-answers.ts";
 import { VoiceIndicator, useVoiceComposerHint } from "./VoiceIndicators.tsx";
 import { useCallback, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ComposerFocusReport } from "../lib/composer-focus.ts";
 import { ComposerPauseButton, ComposerPausedBand } from "./PauseControls.tsx";
 import { usePauseConsoleControls } from "../lib/pause-controls.ts";
 import type {
@@ -275,7 +276,8 @@ function useOffscreenInFlight(
  */
 export interface TranscriptHandle {
   /** Focus the reply box, reporting whether one is mounted. */
-  focusReply: () => boolean;
+  /** Focus the reply box at the end of its draft. `report` hears whether the box took the caret. */
+  focusReply: (report?: ComposerFocusReport) => boolean;
   /** Scroll to the inline Foreman entry for this episode marker, if it's rendered. */
   scrollToEpisode: (marker: string | null) => void;
   /** Move the conversation reader by an arrow step or a whole visible page. */
@@ -601,6 +603,9 @@ export function TranscriptPanel({
   }
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  // Why the reply box would refuse the caret now, for a voice focus that lands on it.
+  const blockedRef = useRef("");
+  blockedRef.current = !canSend ? "No pane to send to." : dialogOpen ? "Waiting on a menu." : "It did not take the cursor.";
   const composerActivity = useComposerActivity(sessionId);
   /**
    * WHY this session cannot be replied to, when it cannot: the reason behind `canSend`.
@@ -878,7 +883,7 @@ export function TranscriptPanel({
   // boolean rather than assumed: the detail may have another tab mounted and must know
   // whether to fall back to its own send box.
   useImperativeHandle(ref, () => ({
-    focusReply: () => {
+    focusReply: (report) => {
       const el = inputRef.current;
       if (!el) return false;
       el.focus();
@@ -886,6 +891,9 @@ export function TranscriptPanel({
       // whatever offset the last mount happened to leave behind.
       const end = el.value.length;
       el.setSelectionRange(end, end);
+      // A disabled box takes no focus: only the caret really being there counts.
+      if (report) report(el.ownerDocument.activeElement === el ? { result: "focused" }
+        : { result: "box-unavailable", reason: blockedRef.current });
       return true;
     },
     scrollToEpisode: (marker) => {

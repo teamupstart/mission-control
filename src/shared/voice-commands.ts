@@ -1,0 +1,221 @@
+import type { SpokenName } from "./voice-names.ts";
+import { VOICE_COMMON_WORDS } from "./voice-common-words.ts";
+import {
+  matchSpokenName,
+  normalizedSpoken,
+  relayedAt,
+  spokenWords,
+  VOICE_ADDRESS_WINDOW_WORDS,
+  VOICE_PREFIX_FILLERS,
+  VOICE_PREFIX_OPENERS,
+} from "./voice-routing.ts";
+
+/**
+ * Verb-first voice commands: speech that starts (after up to four lead words) with a command verb
+ * and names an agent after it, such as "focus Steve". The router reads this registry once, at the
+ * top of routing, before the opening-name rule and the address window. Everything that does not
+ * have a command's shape falls through to today's routing unchanged.
+ *
+ * Each entry's `couldStart` reads only the words heard so far, for the live-preview hold; `parse`
+ * reads the final phrase against the roster the capture was authorized against.
+ */
+export interface VoiceVerbCommand<Parse> {
+  id: string;
+  couldStart(text: string): boolean;
+  parse(text: string, roster: readonly SpokenName[]): Parse | null;
+}
+
+/** How many words a focus command's name can have. */
+export const VOICE_FOCUS_NAME_WORDS = 4;
+/** The closing words a focus command can end with: "focus Steve, please". */
+const COURTESY = [["thank", "you"], ["please"], ["thanks"], ["now"]] as const;
+/** At most a four-word name and "thank you" after the verb. */
+const FOCUS_TAIL_WORDS = VOICE_FOCUS_NAME_WORDS + 2;
+
+export type VoiceFocusMatch =
+  | { kind: "exact" | "phonetic"; target: SpokenName }
+  /** A one-edit near miss of a name, or a name several agents share with no sole running owner. */
+  | { kind: "ask"; candidates: SpokenName[] }
+  | { kind: "unknown" };
+
+export interface VoiceFocusParse {
+  command: "focus";
+  /** The lead words before the verb, verbatim from the start of the capture. Empty when none. */
+  prefix: string;
+  /** Every lead word is a filler or an opener ("um", "hey"), or there is none. */
+  leadOnlyFillers: boolean;
+  /** The name as said, without the verb or the closing words. */
+  nameText: string;
+  match: VoiceFocusMatch;
+}
+
+interface Located { word: string; index: number; normalized: string }
+
+function located(text: string): Located[] {
+  return spokenWords(text).map((w) => ({ ...w, normalized: normalizedSpoken(w.word) }));
+}
+
+/** The verb's word position and how many words it takes ("focus" or "focus on"), within the window. */
+function verbAt(words: readonly Located[]): { at: number; length: 1 | 2 } | null {
+  const at = words.findIndex((w) => w.normalized === "focus");
+  if (at < 0 || at >= VOICE_ADDRESS_WINDOW_WORDS) return null;
+  return { at, length: words[at + 1]?.normalized === "on" ? 2 : 1 };
+}
+
+/** Whether only spacing, and at most one comma, separates two words: "Focus, Steve". */
+function plainGap(text: string, from: number, to: number): boolean {
+  const gap = text.slice(from, to);
+  return /^\s*,?\s*$/u.test(gap) && gap.length > 0;
+}
+
+function endOf(word: Located): number {
+  return word.index + word.word.length;
+}
+
+/** The closing words at the end of `tail`, as a word count, or 0. */
+function courtesyLength(tail: readonly Located[]): number {
+  for (const phrase of COURTESY) {
+    if (tail.length < phrase.length) continue;
+    const end = tail.slice(tail.length - phrase.length).map((w) => w.normalized);
+    if (end.every((word, i) => word === phrase[i])) return phrase.length;
+  }
+  return 0;
+}
+
+/** A roster name spelled across `words`, as the opening rule would read it: exact, or by sound. */
+function nameSpelled(text: string, words: readonly Located[], roster: readonly SpokenName[], refusePossessive = true) {
+  const spoken = normalizedSpoken(text.slice(words[0]!.index, endOf(words.at(-1)!)));
+  // Only the whole span is a name: `heard[i]` is a name of `i + 1` words, so the shorter lengths stay out.
+  const heard: (string | undefined)[] = Array.from({ length: words.length });
+  heard[words.length - 1] = spoken;
+  return matchSpokenName(heard, roster, { refusePossessive, nearMiss: spoken });
+}
+
+/** Whether an exact roster name is spelled anywhere in the lead words: then the lead addresses it. */
+function leadNamesAnAgent(words: readonly Located[], roster: readonly SpokenName[]): boolean {
+  const names = new Set(roster.map((target) => normalizedSpoken(target.name)));
+  for (let start = 0; start < words.length; start++) {
+    for (let end = start + 1; end <= words.length; end++) {
+      if (names.has(words.slice(start, end).map((w) => w.normalized).join(" "))) return true;
+    }
+  }
+  return false;
+}
+
+function parseFocus(text: string, roster: readonly SpokenName[]): VoiceFocusParse | null {
+  // A call sign spelled like the verb addresses its agent, as a call sign spelled like the separator does.
+  if (roster.some((target) => normalizedSpoken(target.name) === "focus")) return null;
+  const words = located(text);
+  const verb = verbAt(words);
+  if (!verb) return null;
+  const verbWord = words[verb.at]!;
+  // "Tell Luna to focus Steve" relays speech: it is not the command.
+  if (relayedAt(text, verbWord.index)) return null;
+  const lead = words.slice(0, verb.at);
+  // "Steve, focus on the build" is a message to Steve, as the address window reads it.
+  if (leadNamesAnAgent(lead, roster)) return null;
+  const lastVerbWord = words[verb.at + verb.length - 1]!;
+  if (verb.length === 2 && !/^\s+$/u.test(text.slice(endOf(verbWord), lastVerbWord.index))) return null;
+  const after = words.slice(verb.at + verb.length);
+  if (!after.length || !plainGap(text, endOf(lastVerbWord), after[0]!.index)) return null;
+  // Only sentence punctuation may follow the last word.
+  if (!/^[\p{P}\s]*$/u.test(text.slice(endOf(after.at(-1)!)))) return null;
+  // A roster name that ends in a closing word ("Now") keeps it; otherwise the closing words are dropped.
+  const whole = after.length <= VOICE_FOCUS_NAME_WORDS && nameSpelled(text, after, roster);
+  const closing = whole && whole.kind !== "none" && whole.kind !== "near" ? 0 : courtesyLength(after);
+  const name = after.slice(0, after.length - closing);
+  if (!name.length || name.length > VOICE_FOCUS_NAME_WORDS) return null;
+  if (closing) {
+    const last = name.at(-1)!;
+    const first = after[name.length]!;
+    if (!plainGap(text, endOf(last), first.index)) return null;
+    for (let i = name.length; i < after.length - 1; i++) if (!/^\s+$/u.test(text.slice(endOf(after[i]!), after[i + 1]!.index))) return null;
+  }
+  const match = nameSpelled(text, name, roster);
+  if (match.kind === "none" || match.kind === "near") {
+    // A name followed by more words carries more than a name: "focus Steve on the build", and
+    // "focus Steve's build" talks about Steve.
+    for (let length = 1; length < name.length; length++) {
+      if (nameSpelled(text, name.slice(0, length), roster, false).kind !== "none") return null;
+    }
+    // Words that a comma or a sentence mark splits are not one name: "focus Steve, check the build".
+    for (let i = 0; i + 1 < name.length; i++) {
+      if (!/^\s+$/u.test(text.slice(endOf(name[i]!), name[i + 1]!.index))) return null;
+    }
+  }
+  const nameText = text.slice(name[0]!.index, endOf(name.at(-1)!));
+  return {
+    command: "focus",
+    prefix: text.slice(0, verbWord.index),
+    leadOnlyFillers: lead.every((w) => VOICE_PREFIX_FILLERS.has(w.normalized) || VOICE_PREFIX_OPENERS.has(w.normalized)),
+    nameText,
+    match: match.kind === "none" ? { kind: "unknown" }
+      : match.kind === "near" || match.candidates.length > 1 ? { kind: "ask", candidates: match.candidates }
+      : { kind: match.kind, target: match.candidates[0]! },
+  };
+}
+
+/**
+ * While the words so far could still become a focus command: the verb is within the first five
+ * words, and no more words follow it than a four-word name and "thank you". A dictated phrase that
+ * starts like the command therefore shows its later words a pass late, or only at the final.
+ */
+function couldStartFocus(text: string): boolean {
+  const words = located(text);
+  const verb = verbAt(words);
+  if (!verb) return false;
+  // "on" right after the verb is part of it. Before the next word arrives it could be either.
+  const tail = words.length - verb.at - verb.length;
+  return tail <= FOCUS_TAIL_WORDS;
+}
+
+export const VOICE_FOCUS_COMMAND: VoiceVerbCommand<VoiceFocusParse> = {
+  id: "focus",
+  couldStart: couldStartFocus,
+  parse: parseFocus,
+};
+
+/** Every verb-first command, in the order the router tries them. */
+export const VOICE_VERB_COMMANDS = [VOICE_FOCUS_COMMAND] as const;
+export type VoiceVerbParse = NonNullable<ReturnType<(typeof VOICE_VERB_COMMANDS)[number]["parse"]>>;
+
+/** The first verb-first command `text` has the shape of, or null for ordinary routing. */
+export function parseVoiceVerbCommand(text: string, roster: readonly SpokenName[]): VoiceVerbParse | null {
+  for (const command of VOICE_VERB_COMMANDS) {
+    const parsed = command.parse(text, roster);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+/** Whether the live words could still become a verb-first command: the preview hold. */
+export function voiceVerbCommandCouldStart(text: string): boolean {
+  return VOICE_VERB_COMMANDS.some((command) => command.couldStart(text));
+}
+
+/**
+ * Whether an unknown name gets a notice (D10 and reading 5 of the plan). A push-to-talk hold
+ * always does: the operator meant it for someone. In Always-on only a single word that is not an
+ * everyday word, after nothing but fillers and openers: "focus Orion", never "Focus on it." or
+ * "We should focus on testing.", which stay rows in Recently heard.
+ */
+export function focusUnknownNameNotice(parse: VoiceFocusParse, localHold: boolean): boolean {
+  if (localHold) return true;
+  const words = located(parse.nameText);
+  return parse.leadOnlyFillers && words.length === 1 && !VOICE_COMMON_WORDS.has(words[0]!.normalized);
+}
+
+/**
+ * How long a focus request waits for its window: for the claim after the event, then for the
+ * result after the claim, as an inbox action does. An unanswered request settles as unconfirmed.
+ */
+export const VOICE_FOCUS_REQUEST_TIMEOUT_MS = 5000;
+
+/**
+ * What a dashboard window reports for a focus request. `focused`: the caret is in the box, in a
+ * window in front. `background`: the same, prepared behind another app or browser tab. The rest
+ * moved nothing to type into: an open dialog, a leave dialog that held navigation, a disabled
+ * box (with its reason), or a session the window does not have.
+ */
+export const VOICE_FOCUS_RESULTS = ["focused", "background", "dialog-open", "stayed", "box-unavailable", "unavailable"] as const;
+export type VoiceFocusResult = (typeof VOICE_FOCUS_RESULTS)[number];

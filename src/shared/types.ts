@@ -4459,6 +4459,17 @@ export type ServerEvent =
   | { type: "voice_dictation"; windowId: string; target: string; text: string; capture: string; interim: boolean }
   | { type: "voice_dictation_probe"; windowId: string; sequence: number }
   | { type: "voice_confirm_focus"; windowId: string; sequence: number }
+  /**
+   * A voice focus ("focus Steve"): the one dashboard window `windowId` opens the session's
+   * conversation and puts the caret at the end of its message box, then claims and completes
+   * `requestId` (`POST /api/voice/focus-requests/:id/claim` and `/complete`). `activate` is
+   * "Bring Mission Control forward" as it read when the request was made. `dictation` is a phrase
+   * heard while one of this window's fields held the caret: once its claim succeeds the window
+   * removes the phrase's live preview when it moves, or types it into the field when it cannot.
+   * Sent only while the `voice` flag is on. Never replayed: a reconnect snapshot carries none.
+   */
+  | { type: "voice_focus_session"; windowId: string; requestId: string; sessionId: string; resident: boolean; activate: boolean;
+      dictation?: { capture: string; target: string; text: string } }
   | { type: "voice_card_remove"; id: string }
   | { type: "voice_card"; card: import("./voice-routing.ts").VoiceCard; voiceServerTime?: number; voiceStreamStartedAt?: number }
   | { type: "voice_state"; state: import("./voice.ts").VoiceState }

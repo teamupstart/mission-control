@@ -238,6 +238,14 @@ both open cards and in-flight deliveries in `voiceCards`
 while voice is enabled. The daemon drops them and the dashboard clears its map when voice turns
 off. Recently heard stays in daemon memory and is read separately through the voice routes.
 
+`voice_focus_session` carries `{ windowId, requestId, sessionId, resident, activate, dictation? }`:
+a voice focus ([focus a session by voice](voice.md#focus-a-session-by-voice)) for the one dashboard
+window `windowId`, which opens the session's conversation with the caret in its message box, then
+claims and completes `requestId`. `activate` is “Bring Mission Control forward” when the request was
+made. `dictation` (`{ capture, target, text }`) is a phrase heard in one of that window's fields:
+the window removes its live preview when it moves, or types it back when it cannot. Sent only while
+the `voice` flag is on. A reconnect snapshot carries none, and a reconnecting window never replays one.
+
 `voice_roster` carries `{ roster }`, who can be addressed (`SpokenName[]` in
 `src/shared/voice-names.ts`), whenever it changes: a resident profile or run, a task's call sign,
 or a session starting or stopping a task with a call sign. It replaces `VoiceState.roster` and

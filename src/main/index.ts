@@ -34,6 +34,7 @@ import { holdQuitUntilDrained } from "./quit-drain.ts";
 import { startForeman, type ForemanController } from "./foreman.ts";
 import { foremanLogPath } from "../server/foreman/decision-log.ts";
 import { createWindow, getMainWindow, onMainWindowClosed, onMainWindowLoaded, showWindow, stopWindowStartup } from "./window.ts";
+import { voiceRevealHandler } from "./voice-reveal.ts";
 import { installAppMenu, setRendererOwnsNumberRow } from "./menu.ts";
 import { createTray, destroyTray, setTrayVoice } from "./tray.ts";
 import { shellVoiceSigner } from "./voice-signing.ts";
@@ -240,10 +241,12 @@ function registerIpc(updateController: UpdateController): void {
     }
     return "unavailable";
   });
-  ipcMain.on("mission:voice-reveal-dashboard", event => {
-    const owner = getMainWindow()?.webContents;
-    if (owner && event.sender === owner && event.senderFrame === owner.mainFrame) showWindow(paths.preload);
-  });
+  ipcMain.on("mission:voice-reveal-dashboard", voiceRevealHandler({
+    owner: () => getMainWindow()?.webContents,
+    show: () => showWindow(paths.preload),
+    focusApp: () => app.focus({ steal: true }),
+    platform: process.platform,
+  }));
   ipcMain.handle("mission:version", () => app.getVersion());
   ipcMain.handle("mission:open-external", (_e, url: string) => shell.openExternal(url));
   ipcMain.handle("mission:install-integrations", () => {

@@ -162,9 +162,11 @@ type Decision =
 
 const BOUNDARY_PUNCTUATION = /^[\p{P}\s]+|[\p{P}\s]+$/gu;
 
-function normalized(text: string): string {
+/** A spoken name or word as routing compares it: case and the punctuation at its edges ignored. */
+export function normalizedSpoken(text: string): string {
   return normalizeSpokenName(text).replace(BOUNDARY_PUNCTUATION, "").trim();
 }
+const normalized = normalizedSpoken;
 
 /** An identical spoken name can identify its sole running owner. Sound-alikes stay distinct. */
 function preferRunning(candidates: SpokenName[]): SpokenName[] {
@@ -335,6 +337,63 @@ export function routeUtterance(utterance: VoiceUtterance, context: VoiceRouteCon
   return addressInWindow(utterance, context) ?? recoverCancel(utterance) ?? (soundAlike ? soundAlikeAsk(decision, "") : null) ?? decision;
 }
 
+/**
+ * Which roster entries a spoken name is. `heard[i]` is the heard name of `i + 1` words, already
+ * normalized, or undefined to leave that length out. The first exact match wins, shortest first;
+ * failing that, the longest sound-alike. A name several agents spell the same way resolves to its
+ * sole running owner (`preferRunning`). With neither, the roster entries one edit from `nearMiss`,
+ * by default the one-word name.
+ */
+export type SpokenNameMatch =
+  | { kind: "exact" | "phonetic"; candidates: SpokenName[]; words: number }
+  | { kind: "near"; candidates: SpokenName[] }
+  | { kind: "none" };
+
+export function matchSpokenName(heard: readonly (string | undefined)[], roster: readonly SpokenName[],
+  options: { refusePossessive?: boolean; nearMiss?: string } = {}): SpokenNameMatch {
+  const names = roster.map((target) => ({ target, name: normalized(target.name) }));
+  let count = 1;
+  let match: "exact" | "phonetic" = "exact";
+  let candidates: SpokenName[] = [];
+  // The first exact match wins. For phonetic matches, retain the longest matching name.
+  for (const kind of ["exact", "phonetic"] as const) {
+    for (const [index, spoken] of heard.entries()) {
+      // A caller that reads only one length leaves the others out.
+      if (spoken === undefined) continue;
+      const length = index + 1;
+      // Internal punctuation may belong to a literal roster name such as "Dr. Ada".
+      // A phonetic key would erase it and could cross a sentence boundary.
+      if (kind === "phonetic" && /\p{P} | \p{P}/u.test(spoken)) continue;
+      const heardKey = kind === "phonetic" ? phoneticKey(spoken) : "";
+      const matches = names.filter(({ name }) => {
+        if (name.split(" ").length !== length) return false;
+        if (kind === "exact") return spoken === name;
+        // Will and Willow can even have identical phonetic keys. A partial name is
+        // never an address, but the complete "Steven" may still sound like Steve.
+        const nameKey = phoneticKey(name);
+        const possessive = spoken.replace(/[’']s$/u, "");
+        // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
+        if (options.refusePossessive && possessive !== spoken) return false;
+        if (possessive === name) return true;
+        if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
+        return keysSoundAlike(heardKey, nameKey);
+      }).map(({ target }) => target);
+      if (matches.length) {
+        candidates = preferRunning(matches);
+        count = length;
+        match = kind;
+        if (kind === "exact") break;
+      }
+    }
+    if (candidates.length) break;
+  }
+  if (candidates.length) return { kind: match, candidates, words: count };
+  const first = options.nearMiss ?? heard[0];
+  if (first === undefined) return { kind: "none" };
+  const near = names.filter(({ name }) => Math.abs(name.length - first.length) <= 1 && editDistance(first, name) === 1);
+  return near.length ? { kind: "near", candidates: near.map(({ target }) => target) } : { kind: "none" };
+}
+
 function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): Decision {
   const { text, words } = utterance;
   // Keep offsets into the original capture. Name matching ignores boundary punctuation,
@@ -361,47 +420,14 @@ function routeOpening(utterance: VoiceUtterance, context: VoiceRouteContext): De
 
   const names = context.roster.map((target) => ({ target, name: normalized(target.name) }));
   if (names.some(({ name }) => name === phrase)) return { kind: "ignored", reason: "no-message" };
-  const leadingNames = namesStartingAt(text, firstToken, secondToken);
-  let count = 1;
-  let match: "exact" | "phonetic" = "exact";
-  let candidates: SpokenName[] = [];
-  // The first exact match wins. For phonetic matches, retain the longest matching name.
-  for (const kind of ["exact", "phonetic"] as const) {
-    for (const [index, heard] of leadingNames.entries()) {
-      const length = index + 1;
-      // Internal punctuation may belong to a literal roster name such as "Dr. Ada".
-      // A phonetic key would erase it and could cross a sentence boundary.
-      if (kind === "phonetic" && /\p{P} | \p{P}/u.test(heard)) continue;
-      const heardKey = kind === "phonetic" ? phoneticKey(heard) : "";
-      const matches = names.filter(({ name }) => {
-        if (name.split(" ").length !== length) return false;
-        if (kind === "exact") return heard === name;
-        // Will and Willow can even have identical phonetic keys. A partial name is
-        // never an address, but the complete "Steven" may still sound like Steve.
-        const nameKey = phoneticKey(name);
-        const possessive = heard.replace(/[’']s$/u, "");
-        // With the address window, “Steve's build broke” talks about Steve, as it does after a prefix.
-        if (context.prefixRecovery && possessive !== heard) return false;
-        if (possessive === name) return true;
-        if (name.startsWith(possessive) || (heardKey === nameKey && possessive.startsWith(name))) return false;
-        return keysSoundAlike(heardKey, nameKey);
-      }).map(({ target }) => target);
-      if (matches.length) {
-        candidates = preferRunning(matches);
-        count = length;
-        match = kind;
-        if (kind === "exact") break;
-      }
-    }
-    if (candidates.length) break;
-  }
-  if (!candidates.length) {
-    const first = leadingNames[0];
-    const near = names.filter(({ name }) => Math.abs(name.length - first.length) <= 1 && editDistance(first, name) === 1);
-    if (!near.length) return { kind: "ignored", reason: "no-name" };
-    if (near.length === 1) return { kind: "ignored", reason: "near-miss", closest: near[0]!.target.name, ...(near[0]!.target.isReferenceName && { closestReferenceName: true }) };
+  const heard = matchSpokenName(namesStartingAt(text, firstToken, secondToken), context.roster, { refusePossessive: context.prefixRecovery });
+  if (heard.kind === "none") return { kind: "ignored", reason: "no-name" };
+  if (heard.kind === "near") {
+    const [closest] = heard.candidates;
+    if (heard.candidates.length === 1) return { kind: "ignored", reason: "near-miss", closest: closest!.name, ...(closest!.isReferenceName && { closestReferenceName: true }) };
     return { kind: "ignored", reason: "near-miss" };
   }
+  const { candidates, words: count, kind: match } = heard;
   const { body, offset, wrappersClosed } = bodyAfter(tokens[count - 1]!);
   if (!body) return { kind: "ignored", reason: "no-message" };
   const pauseMs = observedPause(words, tokens, count);
@@ -513,6 +539,11 @@ const GLUE = /(?<=[\p{L}\p{N}])[.!?;:…\-‐‑–—]+(?=[\p{L}\p{N}])/gu;
 const POSSESSIVE = /[’']s[\p{P}]*$/u;
 const SPOKEN_WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}'’-]*/gu;
 
+/** The spoken words of `text`, each with its offset, as the address window counts them. */
+export function spokenWords(text: string): { word: string; index: number }[] {
+  return Array.from(text.matchAll(SPOKEN_WORD), (match) => ({ word: match[0], index: match.index }));
+}
+
 /** A boundary the recognizer wrote right after the name: a comma or a sentence or clause mark. */
 function delimitedAfter(text: string, token: Token): boolean {
   return /[\p{Sentence_Terminal};:…][\p{Pe}\p{Pf}"']*$/u.test(token.raw) ||
@@ -546,7 +577,7 @@ function startsWithin(token: Token): Token[] {
  * A relay word earlier in the name's own phrase, which a comma or a sentence or clause mark ends:
  * "Tell Steve", "I told Steve", "Tell Steve and Luna". "Let me think. Sidekick, ..." still addresses.
  */
-function relayedAt(text: string, at: number): boolean {
+export function relayedAt(text: string, at: number): boolean {
   const phrase = text.slice(0, at).split(/[,\p{Sentence_Terminal};:…]/u).at(-1) ?? "";
   return Array.from(phrase.matchAll(SPOKEN_WORD), (word) => normalized(word[0])).some((word) => RELAY_WORDS.has(word));
 }

@@ -1,0 +1,153 @@
+import { useEffect, useRef } from "react";
+import type { ServerEvent } from "@shared/types.ts";
+import { VOICE_FOCUS_REQUEST_TIMEOUT_MS, type VoiceFocusResult } from "@shared/voice-commands.ts";
+import type { ComposerFocusOutcome } from "./composer-focus.ts";
+
+/**
+ * A voice focus in this window ("focus Steve"): open the session's conversation and put the caret
+ * at the end of its message box. The daemon chose this window and sent `voice_focus_session`; the
+ * window claims the request, moves, and completes it with what happened. See docs/voice.md,
+ * "Focus a session by voice".
+ */
+export type VoiceFocusEvent = Extract<ServerEvent, { type: "voice_focus_session" }>;
+export interface VoiceFocusOutcome { result: VoiceFocusResult; reason?: string }
+
+/** What the window knows before it moves anything. */
+export interface VoiceFocusBefore {
+  /** A dialog or other overlay owns the screen: the operator is in the middle of something. */
+  overlayOpen: boolean;
+  /** The session as this window has it, or null when it has none by that id. */
+  session: { canMessage: boolean; blockReason: string | null } | null;
+}
+
+/**
+ * The checks made before anything moves. A refusal here leaves the view, the caret and the field
+ * exactly as they were, so a phrase heard in that field is typed into it as dictation would have.
+ */
+export function voiceFocusBefore({ overlayOpen, session }: VoiceFocusBefore): VoiceFocusOutcome | null {
+  if (overlayOpen) return { result: "dialog-open" };
+  if (!session) return { result: "unavailable" };
+  if (!session.canMessage) return { result: "box-unavailable", reason: session.blockReason ?? "No pane to send to." };
+  return null;
+}
+
+/**
+ * The result once the view moved: the message box's own report, and whether this page is in front.
+ * A page behind another app or browser tab still has the caret in the box, ready for when the
+ * operator switches back: that is `background`, and the daemon says where to look.
+ */
+export function voiceFocusAfter(composer: ComposerFocusOutcome | null, pageInFront: boolean): VoiceFocusOutcome {
+  if (!composer) return { result: "unavailable" };
+  if (composer.result === "box-unavailable") return composer;
+  return { result: pageInFront ? "focused" : "background" };
+}
+
+/** Whether a phrase the request carries is removed (the caret moved) or typed back into its field. */
+export function voiceFocusKeepsPhrase(outcome: VoiceFocusOutcome): boolean {
+  return outcome.result !== "focused" && outcome.result !== "background";
+}
+
+export interface VoiceFocusActions {
+  overlayOpen(): boolean;
+  session(sessionId: string): VoiceFocusBefore["session"];
+  /**
+   * Go to the fleet. False when a leave dialog holds the page: the focus has then stayed, whatever
+   * the operator decides in that dialog later, and the phrase is typed back before it renders.
+   */
+  navigateToFleet(): boolean;
+  open(sessionId: string, resident: boolean): void;
+  /** Park a composer focus request for the session and wait for its view's report. */
+  focusComposer(sessionId: string): Promise<ComposerFocusOutcome | null>;
+  reveal(activate: boolean): void;
+  pageInFront(): boolean;
+  /** Remove the phrase's live preview from its field. */
+  retract(dictation: NonNullable<VoiceFocusEvent["dictation"]>): void;
+  /** Type the final phrase into its field, as dictation would have. */
+  typeBack(dictation: NonNullable<VoiceFocusEvent["dictation"]>): void;
+  receipt(requestId: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean>;
+}
+
+/**
+ * Run one request. A refused claim does nothing at all, even with a phrase: the daemon has already
+ * typed it back. Once claimed, the phrase is this window's to settle, removed when the caret moved
+ * or typed into its field when it did not, before the request completes.
+ */
+export async function runVoiceFocus(event: VoiceFocusEvent, actions: VoiceFocusActions): Promise<VoiceFocusOutcome | null> {
+  if (!await actions.receipt(event.requestId, "claim")) return null;
+  const phrase = event.dictation;
+  const finish = async (outcome: VoiceFocusOutcome) => {
+    if (phrase && voiceFocusKeepsPhrase(outcome)) actions.typeBack(phrase);
+    await actions.receipt(event.requestId, "complete", outcome);
+    return outcome;
+  };
+  const refused = voiceFocusBefore({ overlayOpen: actions.overlayOpen(), session: actions.session(event.sessionId) });
+  if (refused) return finish(refused);
+  // The preview goes while its field still holds the caret. Should the move fail, the final is typed back.
+  if (phrase) actions.retract(phrase);
+  // Only "Bring Mission Control forward" raises the app. Without it nothing is raised.
+  if (event.activate) actions.reveal(true);
+  if (!actions.navigateToFleet()) return finish({ result: "stayed" });
+  actions.open(event.sessionId, event.resident);
+  const composer = await actions.focusComposer(event.sessionId);
+  return finish(voiceFocusAfter(composer, actions.pageInFront()));
+}
+
+async function postFocusReceipt(id: string, stage: "claim" | "complete", outcome?: VoiceFocusOutcome): Promise<boolean> {
+  try {
+    const response = await fetch(`/api/voice/focus-requests/${encodeURIComponent(id)}/${stage}`, { method: "POST",
+      signal: AbortSignal.timeout(2 * VOICE_FOCUS_REQUEST_TIMEOUT_MS),
+      ...(outcome && { headers: { "content-type": "application/json" }, body: JSON.stringify(outcome) }) });
+    if (response.ok) return true;
+    console.warn("voice_focus_session", id, stage, response.status);
+  } catch {
+    console.warn("voice_focus_session", id, stage, "request failed");
+  }
+  return false;
+}
+
+/** How long the window waits for the message box to report, inside the daemon's own timer. */
+const COMPOSER_REPORT_MS = 3500;
+
+/**
+ * Serve this window's focus requests, one at a time: a newer request waits until the older one's
+ * phrase is removed or typed back, so a replaced request's words still reach their field.
+ */
+export function useVoiceFocusRequests(windowId: string | undefined,
+  actions: Omit<VoiceFocusActions, "receipt" | "retract" | "typeBack" | "pageInFront" | "focusComposer"> &
+    { requestComposerFocus(sessionId: string, report: (outcome: ComposerFocusOutcome) => void): void }): void {
+  const actionsRef = useRef(actions);
+  actionsRef.current = actions;
+  useEffect(() => {
+    if (!windowId) return;
+    let queue = Promise.resolve();
+    let stopped = false;
+    const dictation = (phrase: NonNullable<VoiceFocusEvent["dictation"]>) =>
+      ({ type: "voice_dictation" as const, windowId, target: phrase.target, text: phrase.text, capture: phrase.capture, interim: false });
+    const run = (event: VoiceFocusEvent) => runVoiceFocus(event, {
+      ...actionsRef.current,
+      receipt: postFocusReceipt,
+      pageInFront: () => document.hasFocus() && !document.hidden,
+      retract: phrase => window.dispatchEvent(new CustomEvent("voice-dictation-retract", { detail: { target: phrase.target, capture: phrase.capture } })),
+      typeBack: phrase => window.dispatchEvent(new CustomEvent("voice-dictation", { detail: dictation(phrase) })),
+      focusComposer: sessionId => new Promise(resolve => {
+        const timer = setTimeout(() => resolve(null), COMPOSER_REPORT_MS);
+        actionsRef.current.requestComposerFocus(sessionId, outcome => {
+          clearTimeout(timer);
+          resolve(outcome);
+        });
+      }),
+    });
+    const receive = (event: Event) => {
+      const message = (event as CustomEvent<VoiceFocusEvent>).detail;
+      if (message.windowId !== windowId) return;
+      queue = queue.then(() => stopped ? undefined : run(message)).then(() => undefined, () => {
+        console.warn("voice_focus_session", message.requestId, "failed");
+      });
+    };
+    window.addEventListener("voice-focus-session", receive);
+    return () => {
+      stopped = true;
+      window.removeEventListener("voice-focus-session", receive);
+    };
+  }, [windowId]);
+}

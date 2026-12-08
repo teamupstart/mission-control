@@ -99,6 +99,43 @@ export class DictationEditor {
     for (const capture of this.spans.keys()) this.spans.set(capture, null);
   }
 
+  /**
+   * Remove one phrase's live preview, and the space it added: a voice focus moved the caret, so
+   * the words it typed while the phrase was spoken were a command, not text. A span the operator
+   * edited is already protected (`null`) and stays as edited. Returns whether anything changed.
+   */
+  retract(field: HTMLElement, capture: string): boolean {
+    const span = this.spans.get(capture);
+    this.spans.delete(capture);
+    if (!span) return false;
+    const owner = isControl(field) ? null : EditorView.findFromDOM(field);
+    const view = owner?.contentDOM === field ? owner : null;
+    const value = valueOf(field, view);
+    const cursor = caret(field, view);
+    // Anything typed since the preview means its offsets no longer describe the field.
+    if (value !== this.value || cursor !== this.cursor || value.slice(span.start, span.end) !== span.space + span.text) {
+      this.interrupt();
+      return false;
+    }
+    if (view) {
+      view.dispatch({ changes: { from: span.start, to: span.end, insert: "" }, selection: { anchor: span.start }, userEvent: "delete" });
+    } else if (!selectOffsets(field, span.start, span.end) || !document.execCommand("delete", false)) {
+      this.interrupt();
+      return false;
+    }
+    const removed = span.end - span.start;
+    for (const [id, other] of this.spans) {
+      if (!other) continue;
+      if (other.start >= span.end) {
+        other.start -= removed;
+        other.end -= removed;
+      } else if (other.end > span.start) this.spans.set(id, null);
+    }
+    this.value = valueOf(field, view);
+    this.cursor = caret(field, view);
+    return true;
+  }
+
   insert(field: HTMLElement, message: Dictation): void {
     const previous = this.spans.get(message.capture);
     if (!message.interim) this.spans.delete(message.capture);

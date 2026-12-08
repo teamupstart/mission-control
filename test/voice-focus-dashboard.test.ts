@@ -1,0 +1,129 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { runVoiceFocus, voiceFocusAfter, voiceFocusBefore, voiceFocusKeepsPhrase, type VoiceFocusActions, type VoiceFocusEvent, type VoiceFocusOutcome } from "../src/web/lib/voice-focus.ts";
+import { requestComposerFocus, takeComposerFocus } from "../src/web/lib/composer-focus.ts";
+
+const runnable = { canMessage: true, blockReason: null };
+
+test("before moving: an open dialog, a missing session and a box that cannot take a message refuse", () => {
+  assert.deepEqual(voiceFocusBefore({ overlayOpen: true, session: runnable }), { result: "dialog-open" });
+  assert.deepEqual(voiceFocusBefore({ overlayOpen: false, session: null }), { result: "unavailable" });
+  assert.deepEqual(voiceFocusBefore({ overlayOpen: false, session: { canMessage: false, blockReason: "A pipeline drives this session." } }),
+    { result: "box-unavailable", reason: "A pipeline drives this session." });
+  assert.equal(voiceFocusBefore({ overlayOpen: false, session: runnable }), null);
+});
+
+test("after moving: the box's report and whether the page is in front", () => {
+  assert.deepEqual(voiceFocusAfter({ result: "focused" }, true), { result: "focused" });
+  assert.deepEqual(voiceFocusAfter({ result: "focused" }, false), { result: "background" });
+  assert.deepEqual(voiceFocusAfter({ result: "box-unavailable", reason: "Waiting on a menu." }, true), { result: "box-unavailable", reason: "Waiting on a menu." });
+  assert.deepEqual(voiceFocusAfter(null, true), { result: "unavailable" });
+  assert.equal(voiceFocusKeepsPhrase({ result: "focused" }), false);
+  assert.equal(voiceFocusKeepsPhrase({ result: "background" }), false);
+  for (const result of ["dialog-open", "stayed", "box-unavailable", "unavailable"] as const) assert.equal(voiceFocusKeepsPhrase({ result }), true);
+});
+
+const event = (extra: Partial<VoiceFocusEvent> = {}): VoiceFocusEvent => ({ type: "voice_focus_session", windowId: "w1", requestId: "r1",
+  sessionId: "s1", resident: false, activate: false, ...extra });
+const phrase = { capture: "c1", target: "t1", text: "Focus Luna." };
+
+function fake(options: { claim?: boolean; overlay?: boolean; session?: VoiceFocusActions["session"]; allowed?: boolean;
+  composer?: Awaited<ReturnType<VoiceFocusActions["focusComposer"]>>; front?: boolean } = {}) {
+  const calls: string[] = [];
+  const completed: VoiceFocusOutcome[] = [];
+  const actions: VoiceFocusActions = {
+    overlayOpen: () => options.overlay ?? false,
+    session: options.session ?? (() => runnable),
+    navigateToFleet: () => { calls.push("navigate"); return options.allowed ?? true; },
+    open: (id, resident) => calls.push(`open:${id}:${resident}`),
+    focusComposer: async id => { calls.push(`composer:${id}`); return options.composer === undefined ? { result: "focused" } : options.composer; },
+    reveal: activate => calls.push(`reveal:${activate}`),
+    pageInFront: () => options.front ?? true,
+    retract: d => calls.push(`retract:${d.capture}`),
+    typeBack: d => calls.push(`type:${d.text}`),
+    receipt: async (_id, stage, outcome) => {
+      calls.push(stage);
+      if (outcome) completed.push(outcome);
+      return stage === "complete" || (options.claim ?? true);
+    },
+  };
+  return { actions, calls, completed };
+}
+
+test("a claimed request opens the session, focuses its box and completes with the result", async () => {
+  const f = fake();
+  assert.deepEqual(await runVoiceFocus(event({ resident: true }), f.actions), { result: "focused" });
+  assert.deepEqual(f.calls, ["claim", "navigate", "open:s1:true", "composer:s1", "complete"]);
+});
+
+test("only activate raises the app", async () => {
+  const f = fake();
+  await runVoiceFocus(event({ activate: true }), f.actions);
+  assert.ok(f.calls.includes("reveal:true"));
+  const g = fake();
+  await runVoiceFocus(event(), g.actions);
+  assert.ok(!g.calls.some(call => call.startsWith("reveal")));
+});
+
+test("a refused claim does nothing, not even with the phrase", async () => {
+  const f = fake({ claim: false });
+  assert.equal(await runVoiceFocus(event({ dictation: phrase }), f.actions), null);
+  assert.deepEqual(f.calls, ["claim"]);
+});
+
+test("a phrase is retracted when the caret moves, and typed back into its field when it cannot", async () => {
+  const moved = fake();
+  await runVoiceFocus(event({ dictation: phrase }), moved.actions);
+  assert.deepEqual(moved.calls, ["claim", "retract:c1", "navigate", "open:s1:false", "composer:s1", "complete"]);
+
+  const background = fake({ front: false });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), background.actions), { result: "background" });
+  assert.ok(!background.calls.some(call => call.startsWith("type:")));
+
+  const dialog = fake({ overlay: true });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), dialog.actions), { result: "dialog-open" });
+  assert.deepEqual(dialog.calls, ["claim", "type:Focus Luna.", "complete"], "nothing moved: the words land where they were said");
+
+  const missing = fake({ session: () => null });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), missing.actions), { result: "unavailable" });
+  assert.deepEqual(missing.calls, ["claim", "type:Focus Luna.", "complete"]);
+
+  const stayed = fake({ allowed: false });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), stayed.actions), { result: "stayed" });
+  assert.deepEqual(stayed.calls, ["claim", "retract:c1", "navigate", "type:Focus Luna.", "complete"]);
+
+  const disabled = fake({ composer: { result: "box-unavailable", reason: "Waiting on a menu." } });
+  assert.deepEqual(await runVoiceFocus(event({ dictation: phrase }), disabled.actions), { result: "box-unavailable", reason: "Waiting on a menu." });
+  assert.ok(disabled.calls.includes("type:Focus Luna."));
+});
+
+test("a newer request for the window waits until the older one's phrase is settled", async () => {
+  const order: string[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const first = fake();
+  first.actions.focusComposer = async () => { await gate; return { result: "box-unavailable", reason: "Waiting on a menu." }; };
+  first.actions.typeBack = d => order.push("first typed " + d.text);
+  const second = fake();
+  second.actions.receipt = async (_id, stage) => { if (stage === "claim") order.push("second claimed"); return true; };
+  let queue = Promise.resolve();
+  for (const [request, actions] of [[event({ dictation: phrase }), first.actions], [event({ requestId: "r2" }), second.actions]] as const) {
+    queue = queue.then(() => runVoiceFocus(request, actions)).then(() => undefined);
+  }
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(order, []);
+  release();
+  await queue;
+  assert.deepEqual(order, ["first typed Focus Luna.", "second claimed"]);
+});
+
+test("a composer focus request carries its report to the view that takes it", () => {
+  const reports: string[] = [];
+  requestComposerFocus("s9", 1_000, outcome => reports.push(outcome.result));
+  const taken = takeComposerFocus("s9", 1_500);
+  assert.equal(typeof taken, "function");
+  if (typeof taken === "function") taken({ result: "focused" });
+  assert.deepEqual(reports, ["focused"]);
+  requestComposerFocus("s9", 1_000);
+  assert.equal(takeComposerFocus("s9", 1_500), true, "a caller without a report is unchanged");
+});

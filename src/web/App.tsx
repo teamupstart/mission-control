@@ -76,6 +76,8 @@ import type {
 } from "./components/TranscriptPanel.tsx";
 import { ReviewModal } from "./components/ReviewModal.tsx";
 import { requestComposerFocus } from "./lib/composer-focus.ts";
+import { useVoiceFocusRequests } from "./lib/voice-focus.ts";
+import { canMessage, messageBlockReason } from "@shared/pane.ts";
 import { ReportDocumentReader } from "./components/ReportDocumentReader.tsx";
 import type { ReportPublishState } from "./lib/sessionReports.ts";
 import { AttentionInbox, type InboxReportControls, type PinnedReport } from "./components/AttentionInbox.tsx";
@@ -2518,6 +2520,21 @@ export function App(): React.JSX.Element {
     },
     [openSessionOnFleet],
   );
+  // A voice focus ("focus Steve") the daemon sent this dashboard window. The floating pill and
+  // the tray popover are not dashboards: they never move for one.
+  useVoiceFocusRequests(voiceHints && connected && route.page !== "voice-card" ? voiceWindowId : undefined, {
+    overlayOpen: () => overlays.anyOpen,
+    session: (sessionId) => {
+      const session = sessions.find((s) => s.id === sessionId);
+      if (!session) return null;
+      const block = messageBlockReason(session);
+      return { canMessage: canMessage(session), blockReason: block === "pipeline" ? "A pipeline drives this session." : block ? "No pane to send to." : null };
+    },
+    navigateToFleet: () => navigate({ page: "fleet" }),
+    open: (sessionId, resident) => (resident ? openResidentDetail : openSessionOnFleet)(sessionId),
+    requestComposerFocus: (sessionId, report) => requestComposerFocus(sessionId, Date.now(), report),
+    reveal: (activate) => window.missionDesktop?.revealVoiceDashboard?.({ activate }),
+  });
   /**
    * Put the keyboard on one resident's card once the drawer can show it, or, with `null`, on
    * whichever card the drawer selects once it has one: opened before any resident has arrived,

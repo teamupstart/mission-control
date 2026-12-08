@@ -24,7 +24,8 @@ export interface UtilityProcessOptions {
   env: NodeJS.ProcessEnv;
   cwd?: string;
   onSpawn?: (child: UtilityProcess) => void;
-  shouldRestartAfterExit?: (code: number) => boolean;
+  /** When this exit code arrives before stop(), leave the utility stopped and notify its owner. */
+  stopOnExit?: { code: number; onExit: () => void };
   captureChildOutput?: boolean;
   includeFailureDetails?: boolean;
 }
@@ -77,7 +78,8 @@ export function superviseUtilityProcess(opts: UtilityProcessOptions): UtilityPro
           attachUtilityProcessOutput(spawned, log, opts.captureChildOutput);
           spawned.once("exit", (code) => {
             child = null;
-            const restart = !stopped && opts.shouldRestartAfterExit?.(code) !== false;
+            const completed = opts.stopOnExit?.code === code ? opts.stopOnExit : undefined;
+            const restart = !stopped && !completed;
             endUtilityProcessLog(
               spawned,
               log,
@@ -86,6 +88,7 @@ export function superviseUtilityProcess(opts: UtilityProcessOptions): UtilityPro
                 : `[mission-control] ${opts.serviceName} stopped\n`,
             );
             if (restart) scheduleRestart();
+            else if (!stopped) completed?.onExit();
           });
           opts.onSpawn?.(spawned);
         },

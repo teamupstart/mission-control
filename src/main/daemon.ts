@@ -70,6 +70,8 @@ export interface StartDaemonOptions {
   webDir: string;
   /** Where to append the daemon's stdout/stderr. */
   logPath: string;
+  /** Called after an owned daemon finishes its timed drain and exits. */
+  onLiveDurationComplete: () => void;
   /**
    * The packaged app this daemon belongs to. The daemon cannot work this out for itself (a utility
    * process runs a helper binary), and the `mctl` command shim needs the app's own binary.
@@ -108,7 +110,7 @@ export async function startDaemon(opts: StartDaemonOptions): Promise<DaemonContr
     serviceName: "mission-control-daemon",
     logPath: opts.logPath,
     env,
-    shouldRestartAfterExit: (code) => code !== DAEMON_LIVE_DURATION_EXIT_CODE,
+    stopOnExit: { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit: opts.onLiveDurationComplete },
     // A Report click is armed in the shell over IPC and consumed here over the private
     // utility-process port. A loopback caller has access to neither side of that handoff.
     onSpawn: (child) => {

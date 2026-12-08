@@ -324,8 +324,8 @@ terminal and its checkout are kept. A failed cleanup can also leave a checkout o
 task. Reclaim any retained terminal or checkouts before dispatching or assigning the task
 again, or before changing its repositories.
 Once those operations have settled, the daemon follows its existing clean
-shutdown path, including when idle at expiry. A standalone daemon exits 0. The desktop app
-recognizes an intentional timed shutdown and leaves the daemon stopped. There is no forced drain timeout.
+shutdown path, including when idle at expiry. A standalone daemon exits 0. When the desktop app
+owns the daemon, the app quits after the daemon exits. There is no forced drain timeout.
 A task waiting for human input can therefore keep a run draining indefinitely. SIGINT,
 SIGTERM and desktop Quit retain their existing immediate shutdown behavior. Changing the
 preview during a run cannot extend or remove a deadline already installed at startup.

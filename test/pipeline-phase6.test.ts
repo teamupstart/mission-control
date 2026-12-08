@@ -34,6 +34,7 @@ import {
   upsertPipelineCommissionAttempt,
 } from "../src/server/db.ts";
 import { setPipelinesConfig } from "../src/server/pipelines/config.ts";
+import { overrideConductorIntegrationForTests } from "../src/server/pipelines/availability.ts";
 import {
   bindPipelineCommissionAttempt,
   createPipelineCommission,
@@ -1522,6 +1523,55 @@ test("commissioned requests sharing derived task identity reserve separate provi
     commissions[0]?.attempts[0]?.engineerRunId,
     commissions[1]?.attempts[0]?.engineerRunId,
   );
+});
+
+test("live drain refuses a ready Pipeline host without changing its reservation", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const registry = new Registry();
+  const task = mkTask({
+    id: "pipeline-ready-during-drain",
+    kind: "pipeline",
+    status: "running",
+    sessionId: null,
+    repoRoot: "/repo/ready-during-drain",
+  });
+  registry.upsertTask(task);
+  const reserved = createPipelineCommission({
+    id: "pipeline-ready-during-drain",
+    taskId: task.id,
+    provider: "ai-conductor",
+    repoRoot: task.repoRoot!,
+  });
+  const commission: PipelineCommission = {
+    ...reserved,
+    readinessRequired: true,
+    readiness: {
+      status: "ready",
+      permitted: true,
+      code: "ready",
+      summary: "Provider is ready",
+      checkedCapabilities: [],
+      retryable: false,
+      remedy: null,
+      diagnostic: null,
+      fingerprint: "ready",
+      checkedAt: "2026-09-04T12:00:00.000Z",
+    },
+    attempts: [{ ...reserved.attempts[0]!, state: "created" }],
+  };
+  registry.upsertTask({ ...task, pipelineCommissionId: commission.id });
+  registry.initializePipelineCommissions([commission]);
+  overrideConductorIntegrationForTests(true);
+  t.after(() => overrideConductorIntegrationForTests(null));
+  t.mock.method(liveRun, "allowsStart", () => false);
+  const dispatch = t.mock.method(Dispatcher.prototype, "dispatch", async () => {});
+  const before = registry.getTask(task.id);
+  const result = await new TaskManager(registry).startPipelineAfterReadiness(task.id);
+  assert.partialDeepStrictEqual(result, { ok: false, draining: true, task: before });
+  assert.match(result.error ?? "", /draining/);
+  assert.equal(dispatch.mock.callCount(), 0);
+  assert.deepEqual(registry.getTask(task.id), before);
+  assert.deepEqual(registry.pipelineCommission(commission.id), commission);
 });
 
 test("a lost retry reservation response retains one attempt and an explicit unknown outcome", async (t) => {

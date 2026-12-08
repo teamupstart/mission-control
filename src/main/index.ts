@@ -320,7 +320,7 @@ app.on("activate", () => {
 
 // The window hides on close and stays resident (menu bar), so we intentionally
 // do NOT quit when all windows are gone - the tray keeps the app (and alerts)
-// alive until the user explicitly quits.
+// alive until the app is asked to quit.
 app.on("window-all-closed", () => {
   /* keep running for the tray */
 });
@@ -427,6 +427,7 @@ app.whenReady().then(async () => {
         // Logs live beside the daemon's own state (honors MISSION_HOME), matching where
         // it keeps its db + token.
         logPath: join(stateDir(), "daemon.log"),
+        onLiveDurationComplete: () => { if (!isQuitting()) app.quit(); },
         requireFresh: requireFreshDaemon,
         ...(runningBundle ? { app: { executable: process.execPath, appRoot } } : {}),
       }),

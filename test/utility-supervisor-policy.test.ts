@@ -27,7 +27,7 @@ test("daemon initialization failures retain their original diagnostic", () => {
   );
 });
 
-test("a timed daemon exit stays stopped and unexpected exits still restart", async (t) => {
+test("a timed daemon exit notifies the shell once and unexpected exits still restart", async (t) => {
   const root = tempDir("utility-supervisor-");
   const electron = join(root, "electron.mjs");
   const fixture = join(root, "fixture.mjs");
@@ -59,13 +59,14 @@ test("a timed daemon exit stays stopped and unexpected exits still restart", asy
     superviseUtilityProcess: typeof import("../src/main/utility-supervisor.ts").superviseUtilityProcess;
   };
   t.mock.timers.enable({ apis: ["setTimeout"] });
+  const onExit = t.mock.fn();
   const controller = superviseUtilityProcess({
     entry: "fixture-daemon",
     serviceName: "fixture-daemon",
     logPath,
     env: {},
     captureChildOutput: false,
-    shouldRestartAfterExit: code => code !== DAEMON_LIVE_DURATION_EXIT_CODE,
+    stopOnExit: { code: DAEMON_LIVE_DURATION_EXIT_CODE, onExit },
   });
   assert.equal(children.length, 1);
   children[0]!.emit("exit", 1);
@@ -74,9 +75,11 @@ test("a timed daemon exit stays stopped and unexpected exits still restart", asy
   children[1]!.emit("exit", 0);
   t.mock.timers.tick(1000);
   assert.equal(children.length, 3);
+  assert.equal(onExit.mock.callCount(), 0);
   children[2]!.emit("exit", DAEMON_LIVE_DURATION_EXIT_CODE);
   t.mock.timers.tick(5000);
   assert.equal(children.length, 3);
+  assert.equal(onExit.mock.callCount(), 1);
   assert.match(readFileSync(logPath, "utf8"), /fixture-daemon stopped\n$/);
   await controller.stop();
 });

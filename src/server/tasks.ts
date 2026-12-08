@@ -4465,6 +4465,7 @@ export class TaskManager {
     if (task.sessionId || task.status !== "running") {
       return { ok: false, error: "Pipeline task is not waiting for its initial host", task };
     }
+    if (!liveRun.allowsStart()) return { ok: false, error: new LiveRunDraining().message, task, draining: true };
     void this.dispatcher.dispatch(id);
     return { ok: true, task };
   }
@@ -6184,9 +6185,11 @@ export class TaskManager {
           // backlog task liable to paste the same prompt a second time on the next startup.
           (phase) => (phase !== "submit" && !liveRun.allowsStart() ? new LiveRunDraining().message : null)
             ?? taskPlanInputProblem(ready) ?? this.registry.promptResourceBlockerForSession(s.id) ?? sessionChanged(),
+          () => liveRun.assertCanStart(),
         );
       } catch (err) {
         discardScoutPromptBoundary(boundary);
+        if (err instanceof LiveRunDraining) return { ok: false, error: err.message, scope: "session" };
         throw err;
       }
       // The boundary is discarded on anything short of a VERIFIED submit, which is a wider

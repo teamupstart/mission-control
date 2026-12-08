@@ -2010,6 +2010,32 @@ test("a turn that starts during the handover's last pane probe is caught by the 
   }
 });
 
+test("live expiry during task prompt paste preparation refuses the pane write", async (t) => {
+  const { liveRun } = await import("../src/server/live-run.ts");
+  const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-paste-");
+  r.upsertTask(mkTask({ repoRoot: clone }));
+  let admitting = true;
+  let pasted = false;
+  t.mock.method(liveRun, "allowsStart", () => admitting);
+  const res = await tasks.assign("t1", sessionId, {
+    paneReady,
+    reset: cleanReset,
+    inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
+      assert.equal(beforeWrite?.("preflight"), null);
+      beforePaste?.();
+      // tmux can cross the deadline while loading its buffer, before writing to the pane.
+      admitting = false;
+      beforePaste?.();
+      pasted = true;
+      return { ok: true, pasted: true, submitVerified: true };
+    },
+  });
+  assert.equal(res.ok, false);
+  assert.match(res.error ?? "", /draining/);
+  assert.equal(pasted, false);
+  assert.equal(r.getTask("t1")?.status, "backlog");
+});
+
 test("live expiry after a task prompt paste does not refuse its Enter", async (t) => {
   const { liveRun } = await import("../src/server/live-run.ts");
   const { r, tasks, sessionId, clone } = setupInRepo("mission-assign-draining-submit-");
@@ -2019,8 +2045,9 @@ test("live expiry after a task prompt paste does not refuse its Enter", async (t
   const res = await tasks.assign("t1", sessionId, {
     paneReady,
     reset: cleanReset,
-    inject: async (_session, _text, _deps, beforeWrite) => {
+    inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
       assert.equal(beforeWrite?.("preflight"), null);
+      beforePaste?.();
       admitting = false;
       const refused = beforeWrite?.("submit");
       return refused ? { ok: false, pasted: true, submitVerified: false, error: refused }

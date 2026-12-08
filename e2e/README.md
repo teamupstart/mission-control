@@ -182,6 +182,14 @@ Video is off. Recording it cost 16s of every CI shard whether or not anything fa
 showed nothing the trace does not already replay. A failure still leaves a trace and a
 screenshot; open the trace with `npx playwright show-trace`.
 
+### Desktop quit after a timed live run
+
+`live-duration-desktop.spec.ts` starts the production Electron shell with an isolated daemon
+and a scripted Pi turn waiting for an answer. The window remains open through expiry. After
+the test answers the question, it verifies the scripted reply was saved, the daemon logged
+its orderly shutdown, and the Electron process exited. Run under a desktop session or
+`xvfb-run` on Linux. Set `MC_E2E_EVIDENCE=1` to capture the window during drain.
+
 ### Accepting a desktop update during a workflow check
 
 `update-during-workflow.spec.ts` runs on macOS with complete disposable Electron bundles.

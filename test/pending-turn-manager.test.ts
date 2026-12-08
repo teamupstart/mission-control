@@ -1,11 +1,12 @@
 import { unexpectedActiveSdkDelivery } from "./helpers/pending-turn-sender.ts";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { appendFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DiscoveredSession } from "../src/server/discovery/correlate.ts";
 import type { InjectResult } from "../src/server/actions.ts";
 import type { BoundPane } from "../src/server/terminal/registry.ts";
+import type { PasteResult } from "../src/server/terminal/types.ts";
 import type { PaneDialog, SessionState, TranscriptMessage } from "../src/shared/types.ts";
 import type { TranscriptMessages } from "../src/server/harness/types.ts";
 import type { SessionMessages } from "../src/server/harness/index.ts";
@@ -170,7 +171,7 @@ function userPromptHook(registry: InstanceType<typeof Registry>, name: string): 
 
 function terminalFixture(
   name: string,
-  inject: (text: string, beforeWrite: () => string | null, beforePaste?: () => void) => Promise<InjectResult>,
+  inject: (text: string, beforeWrite: () => string | null, beforePaste?: (phase: "prepare" | "write") => void) => Promise<InjectResult>,
   pickupTimeoutMs = 15,
   beforeBoundary: () => Promise<void> = async () => {},
 ) {
@@ -212,9 +213,9 @@ test("live expiry during terminal buffer preparation keeps the unsent outbox row
   let pasted = false;
   t.mock.method(liveRun, "allowsStart", () => admitting);
   const f = terminalFixture("outbox-paste-drain", async (_text, _beforeWrite, beforePaste) => {
-    beforePaste?.();
+    beforePaste?.("prepare");
     admitting = false;
-    beforePaste?.();
+    beforePaste?.("write");
     pasted = true;
     return { ok: true, pasted: true, submitVerified: true };
   });
@@ -227,38 +228,82 @@ test("live expiry during terminal buffer preparation keeps the unsent outbox row
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 
-test("a direct terminal submit holds timed drain open through pickup and completion", async (t) => {
+async function directTimedTerminal(t: TestContext, name: string) {
   const { liveRun } = await import("../src/server/live-run.ts");
   const { injectPromptForRuntime } = await import("../src/server/sdk/deliver.ts");
   const deadline = Object.getOwnPropertyDescriptor(liveRun, "deadline")!;
   Object.defineProperty(liveRun, "deadline", { value: Number.MAX_SAFE_INTEGER });
   t.after(() => { Object.defineProperty(liveRun, "deadline", deadline); });
-  const f = terminalFixture("direct-inject-drain", async () => assert.fail("no outbox delivery"));
+  const f = terminalFixture(name, async () => assert.fail("no outbox delivery"));
   t.after(() => f.manager.stop());
-  const pane: BoundPane = {
-    kind: "multiplexer", backend: "tmux", label: "tmux", token: "direct-submit", capture: null, mode: null,
-    write: {
-      text: async () => assert.fail("direct inject uses paste"),
-      keys: async () => assert.fail("the paste already submitted"),
-      paste: async (_text, beforePaste) => {
-        beforePaste?.();
-        return { ok: true, outcomeUnknown: false, submitted: true };
+  const inject = (paste: (text: string, beforePaste?: () => void) => Promise<PasteResult>) => {
+    const pane: BoundPane = {
+      kind: "multiplexer", backend: "tmux", label: "tmux", token: "direct-submit", capture: null, mode: null,
+      write: {
+        text: async () => assert.fail("direct inject uses paste"),
+        keys: async () => assert.fail("the paste already submitted"),
+        paste,
       },
-    },
+    };
+    return injectPromptForRuntime(undefined, f.registry.getSession(f.id)!, "direct prompt", {
+      pane: () => pane, capture: async () => null, sleep: async () => {},
+    }, undefined, "human", (id, boundaryAt) => f.manager.retainTerminalSubmission(id, boundaryAt));
   };
-  const session = f.registry.getSession(f.id)!;
-  assert.equal(session.state, "idle");
-  const result = await injectPromptForRuntime(undefined, session, "direct prompt", {
-    pane: () => pane, capture: async () => null, sleep: async () => {},
-  }, undefined, "human", (id, boundaryAt) => f.manager.retainTerminalSubmission(id, boundaryAt));
+  return { ...f, liveRun, inject };
+}
+
+const submitDirectPaste = async (_text: string, beforePaste?: () => void) => {
+  beforePaste?.();
+  return { ok: true, outcomeUnknown: false, submitted: true } as const;
+};
+
+test("a direct terminal submit holds timed drain open through pickup and completion", async (t) => {
+  const f = await directTimedTerminal(t, "direct-inject-drain");
+  assert.equal(f.registry.getSession(f.id)?.state, "idle");
+  const result = await f.inject(submitDirectPaste);
   assert.equal(result.ok, true, result.error);
-  assert.equal(liveRun.inFlight, 0, "the transport has returned");
+  assert.equal(f.liveRun.inFlight, 0, "the transport has returned");
   assert.equal(f.registry.getSession(f.id)?.state, "idle", "discovery has not observed pickup yet");
   assert.equal(f.manager.hasInFlightTerminalWork(), true);
   userPromptHook(f.registry, "direct-inject-drain");
   assert.equal(f.registry.getSession(f.id)?.state, "working");
   assert.equal(f.manager.hasInFlightTerminalWork(), true);
   stopHook(f.registry, "direct-inject-drain");
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+});
+
+test("a direct terminal turn can finish before paste returns", async (t) => {
+  const name = "direct-inject-fast-completion";
+  const f = await directTimedTerminal(t, name);
+  const result = await f.inject(async (text, beforePaste) => {
+    const submitted = await submitDirectPaste(text, beforePaste);
+    userPromptHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "working");
+    stopHook(f.registry, name);
+    assert.equal(f.registry.getSession(f.id)?.state, "idle");
+    assert.equal(f.liveRun.inFlight, 1, "transport still owns the operation");
+    return submitted;
+  });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(f.liveRun.inFlight, 0);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false, "the already-completed turn cannot hold drain open");
+});
+
+test("a confirmed direct paste refusal removes only its own hold", async (t) => {
+  const name = "direct-inject-refused";
+  const f = await directTimedTerminal(t, name);
+  const refuse = async (_text: string, beforePaste?: () => void) => {
+    beforePaste?.();
+    return { ok: false, outcomeUnknown: false, error: "pane refused the write" } as const;
+  };
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), false);
+
+  assert.equal((await f.inject(submitDirectPaste)).ok, true);
+  assert.equal((await f.inject(refuse)).pasted, false);
+  assert.equal(f.manager.hasInFlightTerminalWork(), true, "the first submission still awaits pickup");
+  userPromptHook(f.registry, name);
+  stopHook(f.registry, name);
   assert.equal(f.manager.hasInFlightTerminalWork(), false);
 });
 

@@ -2022,10 +2022,10 @@ test("live expiry during task prompt paste preparation refuses the pane write", 
     reset: cleanReset,
     inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
       assert.equal(beforeWrite?.("preflight"), null);
-      beforePaste?.();
+      beforePaste?.("prepare");
       // tmux can cross the deadline while loading its buffer, before writing to the pane.
       admitting = false;
-      beforePaste?.();
+      beforePaste?.("write");
       pasted = true;
       return { ok: true, pasted: true, submitVerified: true };
     },
@@ -2047,7 +2047,7 @@ test("live expiry after a task prompt paste does not refuse its Enter", async (t
     reset: cleanReset,
     inject: async (_session, _text, _deps, beforeWrite, beforePaste) => {
       assert.equal(beforeWrite?.("preflight"), null);
-      beforePaste?.();
+      beforePaste?.("write");
       admitting = false;
       const refused = beforeWrite?.("submit");
       return refused ? { ok: false, pasted: true, submitVerified: false, error: refused }

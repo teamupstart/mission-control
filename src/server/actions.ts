@@ -1087,13 +1087,14 @@ export async function paneAcceptsPrompt(
  * landed and then failed to submit must not be retyped over. Note that the second
  * of those is now RARE rather than routine, and it is reported honestly instead of
  * being returned as a success the agent never saw.
+ * A paste guard can refuse preparation, then runs again at the adapter's write boundary.
  */
 export async function injectPrompt(
   session: Session,
   text: string,
   deps: InjectDeps = defaultInjectDeps,
   beforeWrite?: PromptWriteGuard,
-  beforePaste?: () => void,
+  beforePaste?: (phase: "prepare" | "write") => void,
 ): Promise<InjectResult> {
   // A refusal here is `pasted: false`, and that is the contract doing its job rather
   // than a detail: the lock turns a would-be write away BEFORE any byte reaches the
@@ -1111,7 +1112,7 @@ async function injectPromptLocked(
   text: string,
   deps: InjectDeps,
   beforeWrite?: PromptWriteGuard,
-  beforePaste?: () => void,
+  beforePaste?: (phase: "prepare" | "write") => void,
 ): Promise<InjectResult> {
   // Refused ahead of every pane question, and `undelivered` because nothing was written:
   // this session's pane is real and writable, and the process behind it reads none of it.
@@ -1145,8 +1146,8 @@ async function injectPromptLocked(
 
   const resourceBlock = beforeWrite?.();
   if (resourceBlock) return undelivered({ ok: false, error: resourceBlock });
-  beforePaste?.();
-  const pasted = await paste(text, beforePaste);
+  beforePaste?.("prepare");
+  const pasted = await paste(text, beforePaste && (() => beforePaste("write")));
   if (!pasted.ok) {
     // The one place `TerminalResult.outcomeUnknown` decides something, and the reason the
     // interface makes it required. A paste that REPORTED failure resolved its target

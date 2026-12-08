@@ -308,7 +308,7 @@ export class PendingTurnManager {
   private readonly settlementRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly idleTimers = new Map<string, ArmedDrain>();
   private readonly pickup = new Map<string, PickupCandidate>();
-  private readonly terminalDrainBoundaries = new Map<string, TerminalDrainBoundary>();
+  private readonly terminalDrainBoundaries = new Map<string, Set<TerminalDrainBoundary>>();
   private readonly sdkHandoffs = new Map<string, SdkHandoff>();
   private readonly interruptions = new Map<string, { turn: PendingTurn; cancel: () => void }>();
   private readonly interruptHolds = new Map<string, number>();
@@ -382,18 +382,36 @@ export class PendingTurnManager {
     return this.pickup.size > 0 || this.terminalDrainBoundaries.size > 0;
   }
 
-  /** Bridge a direct submit to the same terminal pickup and completion evidence as the outbox. */
-  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number): void {
+  /** Register before writing and return a release for a confirmed refusal of this paste. */
+  retainTerminalSubmission(sessionId: string, writeBoundaryAt: number): (() => void) | undefined {
     if (this.stopped || liveRun.deadline === null) return;
     const session = this.registry.getSession(sessionId);
     if (!session || session.runtime !== "terminal") return;
     const key = noteKeyFor(session);
-    const current = this.terminalDrainBoundaries.get(key);
-    if (current?.sessionId === sessionId && current.writeBoundaryAt > writeBoundaryAt) return;
-    const boundary = { sessionId, writeBoundaryAt, activityObservedAt: null };
-    if (this.terminalBoundarySettled(session, boundary)) return;
-    this.terminalDrainBoundaries.set(key, boundary);
+    const boundary: TerminalDrainBoundary = { sessionId, writeBoundaryAt, activityObservedAt: null };
+    this.addTerminalDrainBoundary(key, boundary);
     this.cancelIdleTimer(key);
+    return () => {
+      const currentKey = this.knownKeys.get(sessionId) ?? key;
+      if (this.removeTerminalDrainBoundaries(currentKey, entry => entry === boundary)) this.scheduleDrain(currentKey);
+    };
+  }
+
+  private addTerminalDrainBoundary(key: string, boundary: TerminalDrainBoundary): void {
+    const boundaries = this.terminalDrainBoundaries.get(key) ?? new Set<TerminalDrainBoundary>();
+    boundaries.add(boundary);
+    this.terminalDrainBoundaries.set(key, boundaries);
+  }
+
+  private removeTerminalDrainBoundaries(key: string, remove: (boundary: TerminalDrainBoundary) => boolean): boolean {
+    const boundaries = this.terminalDrainBoundaries.get(key);
+    if (!boundaries) return false;
+    const size = boundaries.size;
+    for (const boundary of boundaries) {
+      if (remove(boundary)) boundaries.delete(boundary);
+    }
+    if (!boundaries.size) this.terminalDrainBoundaries.delete(key);
+    return boundaries.size !== size;
   }
 
   /**
@@ -746,9 +764,7 @@ export class PendingTurnManager {
       const key = this.knownKeys.get(event.id);
       this.knownKeys.delete(event.id);
       if (key) {
-        if (this.terminalDrainBoundaries.get(key)?.sessionId === event.id) {
-          this.terminalDrainBoundaries.delete(key);
-        }
+        this.removeTerminalDrainBoundaries(key, boundary => boundary.sessionId === event.id);
         const owner = this.registry.sessionForNoteKey(key);
         if (owner) this.observeSession(owner);
         else if (!transferForNote(key)) this.registry.forgetSteers(key);
@@ -814,14 +830,11 @@ export class PendingTurnManager {
     if (sdkHandoff && sdkHandoff.sessionId !== session.id && session.state !== "exited") {
       sdkHandoff.ownershipUncertain = true;
     }
-    const drainBoundary = this.terminalDrainBoundaries.get(key);
-    if (drainBoundary) {
-      if (drainBoundary.sessionId !== session.id || this.terminalBoundarySettled(session, drainBoundary)) {
-        this.terminalDrainBoundaries.delete(key);
-      } else {
-        this.cancelIdleTimer(key);
-        return;
-      }
+    this.removeTerminalDrainBoundaries(key, boundary =>
+      boundary.sessionId !== session.id || this.terminalBoundarySettled(session, boundary));
+    if (this.terminalDrainBoundaries.has(key)) {
+      this.cancelIdleTimer(key);
+      return;
     }
     const candidate = this.pickup.get(key);
     if (candidate && candidate.sessionId !== session.id && session.state !== "exited") {
@@ -872,7 +885,6 @@ export class PendingTurnManager {
     this.cancelIdleTimer(fromKey);
     const candidate = this.pickup.get(fromKey);
     const sdkHandoff = this.sdkHandoffs.get(fromKey);
-    const drainBoundary = this.terminalDrainBoundaries.get(fromKey);
     if (
       (candidate && candidate.sessionId !== sessionId) ||
       (sdkHandoff && sdkHandoff.sessionId !== sessionId)
@@ -882,9 +894,7 @@ export class PendingTurnManager {
       return;
     }
     if (!rekeyPendingTurns(fromKey, toKey, this.deps.now())) {
-      if (drainBoundary?.sessionId === sessionId) {
-        this.terminalDrainBoundaries.delete(fromKey);
-      }
+      this.removeTerminalDrainBoundaries(fromKey, boundary => boundary.sessionId === sessionId);
       return;
     }
     if (candidate) {
@@ -897,10 +907,11 @@ export class PendingTurnManager {
       sdkHandoff.turn.noteKey = toKey;
       this.sdkHandoffs.set(toKey, sdkHandoff);
     }
-    if (drainBoundary?.sessionId === sessionId) {
-      this.terminalDrainBoundaries.delete(fromKey);
-      this.terminalDrainBoundaries.set(toKey, drainBoundary);
-    }
+    this.removeTerminalDrainBoundaries(fromKey, boundary => {
+      if (boundary.sessionId !== sessionId) return false;
+      this.addTerminalDrainBoundary(toKey, boundary);
+      return true;
+    });
     this.registry.refreshPendingTurns(fromKey);
     this.registry.refreshPendingTurns(toKey);
   }
@@ -917,10 +928,10 @@ export class PendingTurnManager {
    * driver events are the only thing that ever pokes its card, would never ask again.
    */
   private canDrain(session: Session): boolean {
-    const drainBoundary = this.terminalDrainBoundaries.get(noteKeyFor(session));
+    const drainBoundaries = this.terminalDrainBoundaries.get(noteKeyFor(session));
     return (
       !this.stopped &&
-      drainBoundary?.sessionId !== session.id &&
+      !Array.from(drainBoundaries ?? []).some(boundary => boundary.sessionId === session.id) &&
       session.stateConfirmed &&
       session.state === "idle" &&
       // `activePaneDialog`, not the raw field, because that helper is where this codebase
@@ -1881,7 +1892,7 @@ export class PendingTurnManager {
     // is observed and a later idle transition proves that work finished. When a hook or
     // passive read already supplied pickup evidence, carry that evidence into the boundary
     // so only the corresponding idle transition remains.
-    this.terminalDrainBoundaries.set(turn.noteKey, {
+    this.addTerminalDrainBoundary(turn.noteKey, {
       sessionId,
       writeBoundaryAt: candidate.boundaryAt,
       activityObservedAt: candidate.pickupObservedAt,

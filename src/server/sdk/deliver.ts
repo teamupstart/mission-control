@@ -14,7 +14,7 @@ import { liveRun, LiveRunDraining } from "../live-run.ts";
 
 /** The two prompt routes' complete authorship vocabulary. */
 export type PromptOrigin = "human" | TurnOrigin;
-type TerminalSubmissionObserver = (sessionId: string, writeBoundaryAt: number) => void;
+type TerminalSubmissionObserver = (sessionId: string, writeBoundaryAt: number) => (() => void) | undefined;
 
 /**
  * Delivering a turn to an embedded session - the driver arm of `/send` and `/inject`.
@@ -98,20 +98,23 @@ export async function injectPromptForRuntime(
 ): Promise<InjectResult> {
   if (session.runtime !== "sdk") {
     using _operation = liveRun.track();
+    let releaseSubmission: (() => void) | undefined;
     try {
       liveRun.assertCanStart();
       // This check runs only before the paste. Once the composer owns the text,
       // it may finish submitting even if the live window closes.
-      let writeBoundaryAt = 0;
-      const result = await injectPrompt(session, text, deps, beforeWrite, () => {
+      const result = await injectPrompt(session, text, deps, beforeWrite, (phase) => {
         liveRun.assertCanStart();
-        writeBoundaryAt = Date.now();
+        // A fast turn can start and finish before the paste returns.
+        if (phase === "write") releaseSubmission = onTerminalSubmission?.(session.id, Date.now());
       });
-      // Hand off to pickup tracking before releasing the transport's live-run ownership.
-      if (result.ok) onTerminalSubmission?.(session.id, writeBoundaryAt);
+      if (result.pasted === false) releaseSubmission?.();
       return result;
     } catch (error) {
-      if (error instanceof LiveRunDraining) return drainRefusal(error);
+      if (error instanceof LiveRunDraining) {
+        releaseSubmission?.();
+        return drainRefusal(error);
+      }
       throw error;
     }
   }
